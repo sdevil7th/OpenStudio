@@ -528,3 +528,94 @@ longer requests, other accelerators and end-to-end installer UI.
 Local evidence lives under `%LOCALAPPDATA%\OpenStudio-QA\audio-direct-1218`
 in the worker reports, `pcm-checks.json` and `weights-check.txt`.
 The MiniMax baseline is under `minimax-perf-1218\compact-original`.
+
+## MiniMax Original GPU transfers, 19 December 2026
+
+The test used the Windows RTX 4080, the prepared Original checkpoint and
+the same five-second lyrics request as the direct-loading comparison.
+The GPU link was still Gen 1 x16 under load. The BIOS and power settings
+were unchanged. The timing includes model preparation for each request.
+"Repeated GB" counts language-model weight uploads in the token loop,
+excluding the initial placement, activations and other stages. It is a
+worker counter in decimal GB. PCIe bus traffic includes other transfers.
+
+**diagnostic_only** for elapsed time. Available GPU memory and other
+applications varied. The reference is the earlier successful mapped run.
+The final worker's initial admission estimate was also 25 blocks.
+The adaptive and matrix-only trial used a smaller budget with an initial
+estimate of 22. The two changes were measured together.
+
+| Worker | Request to WAV (s) | Token phase (s) | Full GPU blocks | Repeated GB |
+| --- | ---: | ---: | ---: | ---: |
+| Previous mapped Original | 193.031 | 166.360 | 25 | 534.85 |
+| Adaptive reserve and matrix staging | 191.297 | 165.219 | 26 | 486.20 |
+| Hybrid CPU projections, rejected | 73.765 | 33.110 | 27 | 0 |
+| Final Debug worker, first | 41.547 | 13.485 | 36 | 0 |
+| Final Debug worker, repeat | 33.078 | 12.437 | 36 | 0 |
+
+The packaged worker at `f0ad8a45` reported version `9b98192b981bba84`.
+Each request uploaded 13.89 GB of BF16 projection data once and verified
+all 252 matrices. Their packed payload occupied 10.64 GB. No matrices
+needed disk streaming or packed host storage during the token loop.
+Time to first file fell by 78.5% on this workload. The idle CUDA cache
+after the first request measured 1.12 GB. The repeat kept the same
+number of layers resident. The worker shut down cleanly.
+
+The development worker uses the following policy for eligible Windows
+CUDA 12.8 installations with a prepared Original model and partial placement.
+
+- After placing the decoder and small tensors, recheck the GPU budget.
+  Reserve 2 GiB plus twice the KV estimate, capped at 3 GiB, in addition
+  to the KV cache itself. Keep 3 GiB under host memory pressure.
+- Use a single 96 MiB BF16 projection buffer in CUDA stream order. The
+  packed path adds about 74 MiB. The previous path staged two whole
+  blocks totaling 736 MiB. Missing codec support selects BF16 staging.
+- Pack common BF16 patterns into 12 bits with an exception list. Verify
+  the decoded bits of each matrix before use. A list overflow uses the
+  original matrix. Group nine layers per allocation and return idle memory
+  at the transition from token generation to synthesis.
+- Keep the CPU arithmetic experiment in the benchmark harness only.
+  Its activation uploads totaled 0.230 GB. **fail** for parity, with
+  439,851 differing float32 values out of 440,320. The maximum absolute
+  difference was 0.88671875. Separate CPU arithmetic changed the result.
+
+**pass** for matching the reference audio on the five-second request
+with 30 diffusion steps, seed 123, the qualification prompt and lyrics.
+Independent decoding checked both channels, 220,160 frames at 44,100 Hz
+and every bit of the 440,320 float32 sample values. The maximum absolute
+sample difference was zero. The WAV PEAK timestamp can differ. The
+decoded SHA-256 remains
+`8189e922f270f14e6991b20f8c2440f8a472c0bdf457c7c8924a3323152eb135`.
+The CUDA round-trip test also covered all 65,536 BF16 patterns.
+**not_asserted** for subjective listening, other seeds, long songs,
+other hardware and other runtime versions.
+
+The initial packed trial used a shorter exception list. Two matrices
+needed raw staging. That 76.891 s prototype is excluded from the final
+timings. On the subsequent build with nine layers per allocation, a
+42.704 s run verified 252 matrices and retained all 36 layers. A repeat
+under memory pressure took 145.406 s with 28 resident blocks, 217 packed
+matrices and 35 raw streamed matrices. It uploaded 348.30 GB during token
+generation. Both matched the reference. That build retained 5.84 GB
+of idle CUDA cache after synthesis. The final build releases that cache
+at the second stage boundary too.
+
+Excluded incomplete trials include a baseline stopped at the 4 GiB host
+memory guard, a stalled render during GPU contention and a pre-cleanup
+synthesis stall. The latter two QA workers were stopped. Performance can
+still fall sharply when another application occupies GPU memory.
+
+For another comparison, use `tests/benchmark_minimax_transfer.py` with
+`--strategy previous`, `matrix`, `hybrid` or `packed` and the normal
+`qualify_generation_worker.py` arguments. Give each run its own output
+directory. Use `--durations 5 5` and the decoded hash above with
+`--expect-pcm-sha256` for parity checks. Hybrid is expected to fail that
+check. The app worker has no test strategy switch.
+
+Local evidence for the earlier trials is under
+`%LOCALAPPDATA%\OpenStudio-QA\minimax-original-1219`. The reference is
+`audio-direct-1218\mini-mapped` alongside it. The final packaged worker
+reports, WAVs and independent `pcm-verified.json` comparison are under
+`D:\OpenStudio-QA\minimax-original-1219`. All 172 Python tests passed
+with temporary storage on D: after low disk headroom on C: blocked 21
+disk-backed tests. No disk guard was disabled.

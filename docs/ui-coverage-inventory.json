@@ -113,6 +113,24 @@
       "coverage": []
     },
     {
+      "id": "frontend/src/components/AceFlashConnection.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/AceFlashConnection.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/AceFlashPreview.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/AceFlashPreview.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/AceFlashSongEditor.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/AceFlashSongEditor.tsx",
+      "coverage": []
+    },
+    {
       "id": "frontend/src/components/AddMultipleTracksModal.tsx",
       "kind": "component",
       "source": "frontend/src/components/AddMultipleTracksModal.tsx",
@@ -2900,6 +2918,12 @@
       "coverage": []
     },
     {
+      "id": "frontend/src/components/speech/LinePerformance.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/speech/LinePerformance.tsx",
+      "coverage": []
+    },
+    {
       "id": "frontend/src/components/speech/SentenceRepair.tsx",
       "kind": "component",
       "source": "frontend/src/components/speech/SentenceRepair.tsx",
@@ -4802,6 +4826,22 @@
       "coverage": []
     },
     {
+      "id": "feature:858958a8e290a25a",
+      "kind": "feature",
+      "section": "AI / Assisted Audio",
+      "description": "[ACE Music](https://acemusic.ai) V1 Flash setup with a dedicated storage folder, license confirmation, verification and retry, automatic start on generation and idle shutdown of OpenStudio\u2019s own service. Can also connect to an existing local app. [Development setup and qualification](ace-music-flash.md)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:f45a0810f3db7f24",
+      "kind": "feature",
+      "section": "AI / Assisted Audio",
+      "description": "Flash Instrumental and Lyrics + Style on AI tracks, ABC score input and transposition, opening preview when available, cancellation and undoable insertion of the finished take ([development workflow](USER_MANUAL.md#182-ai-tracks), Windows service 0.3.0)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
       "id": "feature:1786db04951a6b04",
       "kind": "feature",
       "section": "AI / Assisted Audio",
@@ -4965,7 +5005,7 @@
       "id": "feature:c301eff6d9d3cf32",
       "kind": "feature",
       "section": "Workflow / UI Customization",
-      "description": "Custom actions editor: 1–32 guarded arrangement steps, preference recall, stable registry/key/toolbar identity and one compound Undo with failure compensation (development, main window)",
+      "description": "Custom actions editor: 1\u201332 guarded arrangement steps, preference recall, stable registry/key/toolbar identity and one compound Undo with failure compensation (development, main window)",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -5181,7 +5221,7 @@
       "id": "feature:3d25e61170ab7949",
       "kind": "feature",
       "section": "Sync / Control / Video / Pro Tools",
-      "description": "Speech controls/timing fit (development): installed-language filtering, stock rate/pitch, measured duration/rate estimate and explicit retained 80–125% timing alternatives with provenance, cancellation, recovery and Undoable adoption; broader speech controls/phrase alignment and listening remain open",
+      "description": "Speech controls/timing fit (development): installed-language filtering, stock rate/pitch, measured duration/rate estimate and explicit retained 80\u2013125% timing alternatives with provenance, cancellation, recovery and Undoable adoption; broader speech controls/phrase alignment and listening remain open",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -5221,7 +5261,7 @@
       "id": "feature:072c2c0c9b4c3c1a",
       "kind": "feature",
       "section": "Sync / Control / Video / Pro Tools",
-      "description": "Reviewed dubbing extensions (development): cue and translation drafts, conversational word suggestions for single takes and overlapping characters, editable gaps with source and suggestion history, separate recordings or assigned stereo microphones, Windows stock onsets and en-US word-specific IPA/pauses, ten-language VoiceDesign direction and Qwen batch reuse. [Workflow](speech-synthesis.md#align-two-speakers-against-picture) · [Measured coverage](speech-synthesis.md#conversational-timing-results)",
+      "description": "Reviewed dubbing extensions (development): cue and translation drafts, conversational word suggestions for single takes and overlapping characters, editable gaps with source and suggestion history, separate recordings or assigned stereo microphones, Windows stock onsets and en-US word-specific IPA/pauses, ten-language VoiceDesign direction and Qwen batch reuse. [Workflow](speech-synthesis.md#align-two-speakers-against-picture) \u00b7 [Measured coverage](speech-synthesis.md#conversational-timing-results)",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -5245,7 +5285,7 @@
       "id": "feature:a7be184eb60d4263",
       "kind": "feature",
       "section": "Sync / Control / Video / Pro Tools",
-      "description": "Optional local English reference transcription (development): explicit pinned Whisper tiny.en setup, offline recognition of the owned 3–15 second interval into an editable draft, encrypted task result, review/save/discard/cancel and stale-reference protection; no automatic save, translation or accuracy claim",
+      "description": "Optional local English reference transcription (development): explicit pinned Whisper tiny.en setup, offline recognition of the owned 3\u201315 second interval into an editable draft, encrypted task result, review/save/discard/cancel and stale-reference protection; no automatic save, translation or accuracy claim",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
