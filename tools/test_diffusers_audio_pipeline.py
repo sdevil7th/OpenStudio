@@ -44,9 +44,14 @@ class DiffusersContractTests(unittest.TestCase):
         self.from_pipe = Mock(side_effect=lambda **kwargs: self.pipe)
         adapter = self.from_pipe
         module = types.SimpleNamespace(StableAudio3InpaintPipeline=adapter, StableAudio3AudioToAudioPipeline=adapter)
-        self.import_patch = patch.dict(sys.modules, {"diffusers": module})
-        self.import_patch.start()
-        self.addCleanup(self.import_patch.stop)
+        # Restore only our stub. Restoring the entire module cache can unload
+        # PyTorch extensions imported lazily here and register them twice.
+        name = "diffusers"
+        if name in sys.modules:
+            self.addCleanup(sys.modules.__setitem__, name, sys.modules[name])
+        else:
+            self.addCleanup(sys.modules.pop, name, None)
+        sys.modules[name] = module
         self.source = torch.linspace(-0.6, 0.6, 1000).repeat(2, 1)
 
     def test_text_contract_does_not_pass_ineffective_controls(self):

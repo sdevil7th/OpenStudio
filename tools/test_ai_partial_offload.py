@@ -29,9 +29,14 @@ class PlacementTests(unittest.TestCase):
         import hashlib
         import sys
         module = types.SimpleNamespace(encoders=types.SimpleNamespace(__file__=__file__))
-        modules = patch.dict(sys.modules, {"diffusers.modular_pipelines.minimax_music3": module})
-        modules.start()
-        self.addCleanup(modules.stop)
+        # Restore only our stub. Restoring the entire module cache can unload
+        # PyTorch extensions imported lazily here and register them twice.
+        name = "diffusers.modular_pipelines.minimax_music3"
+        if name in sys.modules:
+            self.addCleanup(sys.modules.__setitem__, name, sys.modules[name])
+        else:
+            self.addCleanup(sys.modules.pop, name, None)
+        sys.modules[name] = module
         # Simulate the table sizes without allocating the multi-GB checkpoint.
         embed = torch.nn.Embedding(200000, 4096, device="meta")
         head = torch.nn.Linear(4096, 200000, bias=False, device="meta")

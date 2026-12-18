@@ -72,7 +72,7 @@ class MatrixStage:
         self.round = 0
         self.scratch = torch.empty(largest, dtype=torch.bfloat16, device=device)
         self.buffers = [torch.empty(largest, dtype=torch.bfloat16, pin_memory=True) for _ in range(2)]
-        self.codec = self.open_codec(device)
+        self.codec = self.open_codec(self.scratch.device)
         if self.codec:
             self.wire = torch.empty(packed_bytes(largest), dtype=torch.uint8, device=device)
         # Observe physical room after materializing the decoder, compact vocab,
@@ -85,9 +85,20 @@ class MatrixStage:
         self.stats.update(matrixBytes=self.scratch.nbytes, reserveBytes=reserve, deviceBudget=budget,
                           mode="packed" if self.codec else "matrix")
         verify = torch.empty_like(self.scratch) if self.codec else None
-        for group in self.groups:
+        slab = None
+        for index, group in enumerate(self.groups):
             if self.codec:
-                used, complete = self.pack_layer(group, room, verify)
+                # The Windows allocator rounds a 282 MiB layer to 320 MiB.
+                # Nine fit in a single 2560 MiB allocation, saving about
+                # 1.25 GiB across this model. Keep smaller tails independent.
+                if index % 9 == 0 and len(self.groups) - index >= 9:
+                    batch = self.groups[index:index+9]
+                    total = sum(packed_bytes(m.weight.numel()) for g in batch for m in g)
+                    if total <= room:
+                        slab = torch.empty(total, dtype=torch.uint8, device=device)
+                used, complete = self.pack_layer(group, room, verify, slab)
+                if slab is not None:
+                    slab = slab[used:] if slab.numel() > used else None
             else:
                 used, complete = self.raw_layer(group, room)
             room -= used
@@ -105,10 +116,9 @@ class MatrixStage:
                 self.stage_linear(m)
         return (total, True) if total <= room else (0, False)
 
-    def pack_layer(self, group, room, verify):
+    def pack_layer(self, group, room, verify, slab):
         import torch
-        # One allocation for the resident projections in this layer. Even
-        # the boundary layer can keep a subset of its matrices on the GPU.
+        # Keep the projections that fit even at a partial layer boundary.
         sizes = [packed_bytes(m.weight.numel()) for m in group]
         offsets = []
         used = 0
@@ -117,7 +127,8 @@ class MatrixStage:
             offsets.append(used if resident else None)
             if resident:
                 used += size
-        slab = torch.empty(used, dtype=torch.uint8, device=self.owner.device)
+        if slab is None:
+            slab = torch.empty(used, dtype=torch.uint8, device=self.owner.device)
         complete = True
         can_cache = used == sum(sizes) or (host_available() or 0) >= 6*GIB + sum(sizes) - used
         for m, size, offset in zip(group, sizes, offsets):
@@ -151,7 +162,6 @@ class MatrixStage:
         return used, complete
 
     def upload(self, destination, weight, packed):
-        import torch
         slot = self.round % len(self.buffers)
         self.round += 1
         if slot in self.events:

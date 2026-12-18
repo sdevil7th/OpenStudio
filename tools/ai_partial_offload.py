@@ -431,6 +431,11 @@ class PartialStagePlacement:
                 value.data = source
             # Parameters are already on CPU; this moves any small buffers.
             self.models[name].to("cpu")
+        if self.transfer is not None and self.stage == "ar":
+            # The diffusion transformer cannot efficiently reuse the large
+            # packed slabs. Return idle segments before WDDM pages them out.
+            import torch
+            torch.cuda.empty_cache()
         self.stage = None
 
     def close(self):
