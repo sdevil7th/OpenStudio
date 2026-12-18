@@ -71,6 +71,7 @@ class TransferTests(unittest.TestCase):
                         else:
                             owner.activate("ar")
                     self.assertEqual(stage.stats["residentBlocks"], 9)
+                    self.assertEqual(stage.details["prefetchStagingBytes"], 0)
                     self.assertEqual(stage.stats["verifiedMatrices"], 0 if raw else 70)
                     self.assertEqual(stage.stats["rawStreamedMatrices"], 7 if raw else 0)
                     for _ in range(3):
@@ -85,7 +86,9 @@ class TransferTests(unittest.TestCase):
                     self.assertEqual(last.weight.data_ptr(), addresses[-1])
                     with patch("torch.cuda.empty_cache", wraps=torch.cuda.empty_cache) as release_cache:
                         owner.activate("transformer")
-                    release_cache.assert_called_once()
+                        release_cache.assert_called_once()
+                        owner.activate("vocoder")
+                        self.assertEqual(release_cache.call_count, 2)
                     self.assertFalse(stage.handles)
                     self.assertEqual([p.data_ptr() for p in lm.parameters()], addresses)
         finally:

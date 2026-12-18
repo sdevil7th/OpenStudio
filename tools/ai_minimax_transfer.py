@@ -58,6 +58,7 @@ class MatrixStage:
         device = owner.device
         self.owner = owner
         self.stream = torch.cuda.current_stream(device)
+        self.details["prefetchStagingBytes"] = 0  # No whole-block prefetch.
         self.stats = self.details["matrixTransfers"] = {
             "initialUploads": 0, "packedHostBytes": 0, "verifiedMatrices": 0,
             "rawStreamedMatrices": 0, "residentBlocks": 0, "residentBytes": 0,
