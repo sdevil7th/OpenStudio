@@ -6036,6 +6036,8 @@ export function PianoRoll({ clipId, trackId, sessionId, additionalClipIds = [], 
               <button className="piano-roll-transform-item" onClick={() => { invertMIDINotes(clipId); setShowTransformMenu(false); }}>Invert</button>
               <div className="piano-roll-transform-separator" />
               <button className="piano-roll-transform-item" onClick={() => { quantizeSelectedMIDINotesUsingLast(trackId, clipId); setShowTransformMenu(false); }}>Quantize Last Settings</button>
+              <button className="piano-roll-transform-item" disabled={isDetached || windowRole !== "main"} title="Open Groove Exchange in the main window"
+                onClick={() => { useDAWStore.getState().openGrooveExchange(trackId, clipId); setShowTransformMenu(false); }}>Groove Exchange...</button>
               <button className="piano-roll-transform-item" onClick={() => { resetMIDIQuantize(trackId, clipId); setShowTransformMenu(false); }}>Reset Quantize</button>
               <button className="piano-roll-transform-item" onClick={() => { freezeMIDIQuantize(trackId, clipId); setShowTransformMenu(false); }}>Freeze Quantize</button>
             </div>

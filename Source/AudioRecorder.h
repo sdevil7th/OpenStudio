@@ -7,6 +7,8 @@
 #include <functional>
 #include "RecordingWriterSafety.h"
 #include "RecordingDiskWriter.h"
+#include "RecordingRecoveryWriter.h"
+#include "RecordingBufferPolicy.h"
 
 // Handles recording audio to disk for individual tracks.
 // Copies PCM into a prepared FIFO; a polling disk client writes it in the
@@ -27,7 +29,9 @@ public:
     void writeBlock(const juce::String& trackId,
                     const juce::AudioBuffer<float>& buffer,
                     int numSamples,
-                    double compensatedBlockStartTimeSeconds = -1.0);
+                    double compensatedBlockStartTimeSeconds = -1.0,
+                    juce::int64 captureStartSample = -1, uint64 captureGeneration = 0,
+                    juce::int64 timelineStartSample = -1);
 
     // Check if a track is currently recording (audio-thread safe)
     bool isRecording(const juce::String& trackId) const;
@@ -44,6 +48,8 @@ public:
         juce::File file;
         double startTime = 0.0;  // When recording started (in seconds)
         double duration = 0.0;   // Duration in seconds
+        double sourceOffset = 0.0;
+        juce::int64 firstTimelineSample = -1;
     };
     bool rolloverRecording(const juce::String& trackId,
                            const juce::File& nextFile,
@@ -52,6 +58,24 @@ public:
                            double nextStartTime,
                            CompletedRecording& completedPreviousTake);
     std::vector<CompletedRecording> stopAllRecordings(double currentSampleRate);
+
+    struct StartRequest {
+        juce::String trackId;
+        juce::File file;
+        double sampleRate = 44100.0;
+        int channels = 2;
+        double startTime = 0.0;
+    };
+    struct PendingRecordings;
+    using Pending = std::shared_ptr<PendingRecordings>;
+    // Disk worker prepares complete writers/FIFOs/preview storage. Only an ID
+    // crosses the message queue; unpublished writers remain owned by this recorder.
+    uint64 prepareRecordingBatch(const std::vector<StartRequest>& requests);
+    void discardPreparedBatch(uint64 id); // Disk worker (or joined shutdown).
+    Pending publishPreparedBatch(uint64 id, bool& published, double startTime, bool hasStartTimeFallback = true,
+                                 uint64 captureGeneration = 0);
+    Pending detachRecordings(); // Control thread: unpublish, without disk IO.
+    static std::vector<CompletedRecording> finalizeRecordings(Pending recordings); // Disk worker.
 
     // Control-thread maintenance is independent of preview visibility/polling.
     void maintainRecordingPreviews();
@@ -101,6 +125,9 @@ private:
         double sampleRate = 44100.0;
         bool captureStartOnFirstWrite = true;
         bool hasStartTimeFallback = false;
+        juce::int64 nextCaptureSample = -1; // Uncompensated input clock; -1 for legacy callers without a clock.
+        uint64 captureGeneration = 0; // Zero is the synchronous/direct-recorder compatibility path.
+        juce::int64 firstTimelineSample = -1;
 #if OPENSTUDIO_AUDIO_RECORD_DEBUG
         int debugLoggedBlocks = 0;
 #endif
@@ -114,6 +141,12 @@ private:
     };
 
     std::map<juce::String, ActiveRecording> activeRecordings;
+    std::unique_ptr<PendingRecordings> prepareSingleRecording(const StartRequest& request,
+        RecordingBufferPolicy::Reserve reserve, std::shared_ptr<void> reservation);
+    RecordingBufferPolicy bufferPolicy;
+    juce::CriticalSection preparedLock; // Only protects map publication, never disk IO.
+    std::map<uint64, Pending> preparedRecordings;
+    std::atomic<uint64> nextPreparedRecordingId { 1 };
     // Neither preview nor status polling ever acquires writerLock. Shared
     // preview ownership keeps immutable published buckets alive for readers.
     std::map<juce::String, std::shared_ptr<RecordingPreview>> recordingPreviews;
@@ -129,6 +162,7 @@ private:
                                 CompletedRecording* replacedTake);
     juce::WavAudioFormat wavFormat;
     RecoveryJournal recoveryJournal;
+    RecordingRecoveryWriter recoveryWriter;
     mutable juce::CriticalSection writerLock;  // Protects activeRecordings map structure
 
     // Background thread for disk I/O (shared by all recordings)

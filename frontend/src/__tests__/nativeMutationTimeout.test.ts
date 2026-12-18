@@ -25,7 +25,7 @@ function bridge() {
   } } };
   new Function("window", "console", script!)(window, { log: () => undefined });
   return {
-    invoke: (name: string) => backend.getNativeFunction!(name)(), listeners,
+    invoke: (name: string, ...args: unknown[]) => backend.getNativeFunction!(name)(...args), listeners,
     complete: (index: number, value: unknown) => {
       for (const listener of [...listeners.values()]) listener({ promiseId: invokes[index].resultId, result: value });
     },
@@ -34,6 +34,15 @@ function bridge() {
 
 afterEach(() => vi.useRealTimers());
 describe("native bridge deadlines during offline transactions", () => {
+  it("receives queued recovery discovery after the ordinary bridge deadline", async () => {
+    vi.useFakeTimers();
+    const native = bridge();
+    const pending = native.invoke("workRecovery", "discover");
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(native.listeners.size).toBe(1);
+    native.complete(0, []);
+    await expect(pending).resolves.toEqual([]);
+  });
   it.each(deferredNames)("keeps %s pending until native completion after a long export", async name => {
     vi.useFakeTimers();
     const native = bridge();
@@ -53,6 +62,35 @@ describe("native bridge deadlines during offline transactions", () => {
     await expect(result).resolves.toEqual({ success: true });
     expect(native.listeners.size).toBe(0);
   });
+  it.each(["setTransportStateWithToken", "setTransportPlaying", "setTransportRecording", "setTransportPosition"])(
+    "waits for %s through slow recording finalization without losing the native result", async name => {
+      vi.useFakeTimers();
+      const native = bridge();
+      const stopped = native.invoke(name), superseded = native.invoke(name);
+      await vi.advanceTimersByTimeAsync(120000);
+      expect(native.listeners.size).toBe(2);
+      // Preserve both successful completion and native cancellation, even out
+      // of order. A browser deadline cannot undo a transaction already applied.
+      native.complete(1, false); native.complete(0, true);
+      await expect(stopped).resolves.toBe(true);
+      await expect(superseded).resolves.toBe(false);
+      expect(native.listeners.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+  it.each(["getLastCompletedClips", "getLastCompletedMIDIClips"])(
+    "retains the consumed %s batch when native dispatch is delayed", async name => {
+      vi.useFakeTimers();
+      const native = bridge(), result = native.invoke(name);
+      const take = [{ trackId: "recorded-track", duration: 12, notes: [{ pitch: 60, velocity: 100 }] }];
+      await vi.advanceTimersByTimeAsync(120000);
+      expect(native.listeners.size).toBe(1);
+      native.complete(0, take);
+      await expect(result).resolves.toBe(take);
+      expect(native.listeners.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
   it("retains the ordinary read deadline and removes its listener", async () => {
     vi.useFakeTimers();
     const native = bridge();

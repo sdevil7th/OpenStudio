@@ -172,7 +172,7 @@ test("ASIO successful coercion keeps OK open and reports requested versus accept
   await dialog.getByLabel("ASIO Driver", { exact: true }).selectOption("Other ASIO");
   await expect(dialog.getByLabel("ASIO Driver", { exact: true })).toHaveValue("Other ASIO");
   await expect(dialog.getByRole("status").filter({ hasText: "Requested 16 samples; the driver accepted 8 samples." })).toBeHidden();
-  await expect(dialog.getByRole("status").filter({ hasText: "Changes are pending" })).toBeVisible();
+  await expect(dialog.getByRole("status").filter({ hasText: /^Pending:/ })).toBeVisible();
   expect(await page.evaluate(() => window.audioSettingsQa.applied.current.outputDevice)).toBe("Audient ASIO");
   await dialog.getByRole("button", { name: "OK", exact: true }).click();
   await expect(dialog).toBeHidden();
@@ -297,7 +297,8 @@ test("failed ASIO panel restart publishes no open device and supports selecting 
   await page.evaluate(() => { window.audioSettingsQa.rejectPanelRestart = true; });
   await dialog.getByRole("button", { name: "Open ASIO Control Panel", exact: true }).click();
   await expect(dialog.getByText("The audio device did not reopen after its control panel closed.", { exact: true })).toBeVisible();
-  await expect(dialog.getByText("No audio device is currently open. Select a device and choose Apply to restore audio.", { exact: true })).toBeVisible();
+  const unavailable = dialog.getByRole("status").filter({ hasText: /^Audio is unavailable\./ });
+  await expect(unavailable).toBeVisible();
   await expect(buffer).toHaveValue("0");
   await expect(buffer.locator('option[value="8"]')).toHaveCount(0);
   await expect(dialog.getByLabel("Sample Rate", { exact: true })).toHaveValue("0");
@@ -311,5 +312,5 @@ test("failed ASIO panel restart publishes no open device and supports selecting 
   await dialog.getByRole("button", { name: "Apply", exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.audioSettingsQa.store.getState().audioDeviceSetup))
     .toMatchObject({ inputDevice: "Audient ASIO", outputDevice: "Audient ASIO", sampleRate: 48000, bufferSize: 8 });
-  await expect(dialog.getByText("No audio device is currently open. Select a device and choose Apply to restore audio.", { exact: true })).toBeHidden();
+  await expect(unavailable).toBeHidden();
 });

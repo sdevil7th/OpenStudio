@@ -63,6 +63,18 @@ endif()
 option(OPENSTUDIO_ENABLE_EXTERNAL_PYTHON_AI_FALLBACK "Allow dev/unbundled builds to bootstrap AI tools from a system Python interpreter" ON)
 option(OPENSTUDIO_REQUIRE_ARA "Fail configuration when the ARA SDK is unavailable" ON)
 option(OPENSTUDIO_REQUIRE_ASIO "Fail configuration when the ASIO SDK is unavailable for a Windows build" OFF)
+option(OPENSTUDIO_ENABLE_LINUX_ASIO "Build the experimental Linux ASIO host (requires an external driver)" OFF)
+set(OPENSTUDIO_LINUX_ASIO_SDK "" CACHE PATH "ASIO 2.3.5 SDK directory containing common/asiodrvr.h")
+if(OPENSTUDIO_ENABLE_LINUX_ASIO)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "OPENSTUDIO_ENABLE_LINUX_ASIO requires a Linux target")
+    endif()
+    foreach(header asiodrvr.h asio.h asiosys.h)
+        if(NOT EXISTS "${OPENSTUDIO_LINUX_ASIO_SDK}/common/${header}")
+            message(FATAL_ERROR "Set OPENSTUDIO_LINUX_ASIO_SDK to the extracted ASIOSDK root (missing common/${header})")
+        endif()
+    endforeach()
+endif()
 option(OPENSTUDIO_ENABLE_CALLBACK_DIAGNOSTICS "Instrument audio callbacks for explicit diagnostic builds (never release packages)" OFF)
 
 # Some third-party dependencies still expect CMAKE_BUILD_TYPE to exist even
@@ -137,6 +149,8 @@ FetchContent_MakeAvailable(juce)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplyJUCERealtimePatches.cmake"
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplyJUCEHeapBlockPatch.cmake"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplyJUCEConvolutionPatch.cmake"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplyJUCEStreamingPatches.cmake"
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplyJUCEVST3StatePatch.cmake"
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplyJUCEAutomationPatch.cmake"
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplyJUCELV2IdentifierPatch.cmake"
@@ -341,6 +355,18 @@ FetchContent_MakeAvailable(clap)
 # NeuralAmpModelerCore v0.5.4 -- native NAM/A1/A2 DSP loader.
 # The upstream project primarily builds tools, so OpenStudio wraps the NAM source
 # files in a local static library and links that into the native rack processor.
+# Invalidate FetchContent's stamp when the patch list or its contents change. Otherwise
+# existing build trees can silently keep the previous dependency sources.
+set(OPENSTUDIO_NAM_PATCH_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplyNAMCorePatches.cmake")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${OPENSTUDIO_NAM_PATCH_SCRIPT}")
+file(SHA256 "${OPENSTUDIO_NAM_PATCH_SCRIPT}" OPENSTUDIO_NAM_PATCH_REVISION)
+file(GLOB OPENSTUDIO_NAM_PATCH_FILES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/NAMCore*.patch")
+foreach(patch IN LISTS OPENSTUDIO_NAM_PATCH_FILES)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}")
+    file(SHA256 "${patch}" patch_hash)
+    string(SHA256 OPENSTUDIO_NAM_PATCH_REVISION "${OPENSTUDIO_NAM_PATCH_REVISION}${patch_hash}")
+endforeach()
 FetchContent_Declare(
     neural_amp_modeler_core
     GIT_REPOSITORY https://github.com/sdatkinson/NeuralAmpModelerCore.git
@@ -355,11 +381,14 @@ FetchContent_Declare(
     # active-column WaveNet clearing, a lock-free SlimmableWavenet pending
     # fast path, allocation-free ConvNet processing after Reset(), and an A2
     # tail mirror whose work scales with the current callback rather than the
-    # prepared maximum block size.
+    # prepared maximum block size. Use the short eight-channel A2 multiply
+    # on MSVC x64 with runtime AVX detection and an SSE2 fallback. Both
+    # preserve the model's accumulation order.
     PATCH_COMMAND
         "${CMAKE_COMMAND}"
         "-DNAM_SOURCE_DIR=<SOURCE_DIR>"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplyNAMCorePatches.cmake"
+        "-DNAM_PATCH_REVISION=${OPENSTUDIO_NAM_PATCH_REVISION}"
+        -P "${OPENSTUDIO_NAM_PATCH_SCRIPT}"
 )
 FetchContent_GetProperties(neural_amp_modeler_core)
 if(NOT neural_amp_modeler_core_POPULATED)
@@ -494,9 +523,9 @@ if(WIN32)
 endif()
 if(MSVC)
     # C++/WinRT requires standard coroutine library support even though the
-    # Store transport uses callbacks. Keep this C++17 translation unit on the
+    # Store transport uses callbacks. Keep these C++17 WinRT units on the
     # supported ABI instead of the removed experimental coroutine headers.
-    set_property(SOURCE Source/StoreUpdater.cpp APPEND PROPERTY
+    set_property(SOURCE Source/StoreUpdater.cpp Source/LocalSpeech.cpp APPEND PROPERTY
         COMPILE_OPTIONS /await:strict)
     # Optimize the entire Debug host, including JUCE core and UI/regression
     # translation units. Header-defined COMDAT helpers are shared at link time:
@@ -573,6 +602,16 @@ target_sources(OpenStudio PRIVATE
     Source/AudioRecorder.cpp
     Source/RecordingDiskWriter.cpp
     Source/PlaybackEngine.cpp
+    Source/ProjectMedia.cpp
+    Source/DurableRenderQueue.cpp
+    Source/ProjectMediaRegression.cpp
+    Source/MediaPreviewPlayer.cpp
+    Source/CompositionMIDIRegression.cpp
+    Source/DrumPatternPreview.cpp
+    Source/DrumPatternRegression.cpp
+    Source/AudioWarp.cpp
+    Source/AudioWarpRegression.cpp
+    Source/MediaPreviewRegression.cpp
     Source/PeakCache.cpp
     Source/AudioConverter.cpp
     Source/AudioFileConversion.cpp
@@ -614,11 +653,22 @@ target_sources(OpenStudio PRIVATE
     Source/PitchResynthesizer.cpp
     Source/LpcEnvelopeTransfer.cpp
     Source/OwnPitchEngine.cpp
+    Source/FXRack.cpp
+    Source/FXRackRegression.cpp
+    Source/ClipLauncher.cpp
+    Source/ClipLauncherRegression.cpp
     Source/TriggerEngine.cpp
     Source/SessionInterchange.cpp
+    Source/SessionExchange.cpp
+    Source/ProductionTools.cpp
+    Source/LocalSpeech.cpp
+    Source/VoiceCloning.cpp
+    Source/CollaborationPrototype.cpp
     Source/PolyPitchDetector.cpp
     Source/StemSeparator.cpp
     Source/AITrackEngine.cpp
+    Source/AceMusicManager.cpp
+    Source/LocalAssistant.cpp
     Source/OwnedChildProcess.cpp
     Source/ARAHostController.cpp
 )
@@ -663,10 +713,36 @@ if(NOT MSVC)
     endif()
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(OpenStudio PRIVATE Source/LinuxASIODevice.cpp)
+    if(OPENSTUDIO_ENABLE_LINUX_ASIO)
+        set_property(SOURCE Source/LinuxASIODevice.cpp APPEND PROPERTY
+            COMPILE_DEFINITIONS OPENSTUDIO_ENABLE_LINUX_ASIO=1)
+        set_property(SOURCE Source/LinuxASIODevice.cpp APPEND PROPERTY
+            INCLUDE_DIRECTORIES "${OPENSTUDIO_LINUX_ASIO_SDK}")
+        # Synthetic fixture and checks are excluded from the app and normal builds.
+        add_library(openstudio_asio_fixture MODULE EXCLUDE_FROM_ALL
+            tools/LinuxAsioFactory.cpp tools/LinuxAsioTestDriver.cpp)
+        target_include_directories(openstudio_asio_fixture SYSTEM PRIVATE "${OPENSTUDIO_LINUX_ASIO_SDK}")
+        target_link_libraries(openstudio_asio_fixture PRIVATE pthread)
+        add_executable(openstudio_asio_checks EXCLUDE_FROM_ALL
+            tools/LinuxAsioChecks.cpp Source/LinuxASIODevice.cpp)
+        target_include_directories(openstudio_asio_checks PRIVATE Source)
+        target_compile_definitions(openstudio_asio_checks PRIVATE
+            JUCE_JACK=1 JUCE_ALSA=1 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1)
+        target_link_libraries(openstudio_asio_checks PRIVATE juce::juce_audio_devices)
+        add_custom_target(check_linux_asio
+            COMMAND openstudio_asio_checks $<TARGET_FILE:openstudio_asio_fixture>
+            DEPENDS openstudio_asio_checks openstudio_asio_fixture
+            VERBATIM)
+    endif()
+endif()
+
 # Non-MSVC developer builds keep the production audio callback path optimized
 # with source-local options. MSVC optimizes the full Debug host above so that
 # shared header COMDAT helpers cannot come from an unoptimized translation unit.
 set(OPENSTUDIO_REALTIME_AUDIO_SOURCES
+    Source/LinuxASIODevice.cpp
     Source/AudioEngine.cpp
     Source/RealtimeTrackExecutor.cpp
     Source/AudioRecorder.cpp
@@ -765,7 +841,8 @@ target_link_libraries(OpenStudio PRIVATE
 if(WIN32)
     # AudioEngine registers ASIO callback threads with the Windows Multimedia
     # Class Scheduler Service's "Pro Audio" task.
-    target_link_libraries(OpenStudio PRIVATE avrt windowsapp)
+    # cfgmgr32 watches the selected MIDI device for same-name USB reconnects.
+    target_link_libraries(OpenStudio PRIVATE avrt windowsapp cfgmgr32)
 endif()
 
 # ONNX Runtime link (optional)
@@ -1223,10 +1300,31 @@ if(WIN32)
         "${CMAKE_CURRENT_SOURCE_DIR}/tools/ffmpeg-runtime")
     set(OPENSTUDIO_FFMPEG_RUNTIME_LOCK
         "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/ffmpeg/runtime-lock.json")
+    set(ffmpeg_development_runtime OFF)
+    file(READ "${OPENSTUDIO_FFMPEG_RUNTIME_LOCK}" ffmpeg_published_lock_json)
+    string(JSON ffmpeg_published_version GET "${ffmpeg_published_lock_json}" runtimeVersion)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/ffmpeg/development-runtime-lock.json" AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/ffmpeg-runtime-development/runtime-manifest.json")
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/ffmpeg/development-runtime-lock.json" ffmpeg_candidate_lock_json)
+        string(JSON ffmpeg_candidate_version GET "${ffmpeg_candidate_lock_json}" runtimeVersion)
+        # Once promoted, the published asset is authoritative even if an old
+        # local candidate installation remains for evidence/reproduction.
+        if(NOT ffmpeg_candidate_version STREQUAL ffmpeg_published_version)
+            set(OPENSTUDIO_FFMPEG_RUNTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tools/ffmpeg-runtime-development")
+            set(OPENSTUDIO_FFMPEG_RUNTIME_LOCK "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/ffmpeg/development-runtime-lock.json")
+            set(ffmpeg_development_runtime ON)
+        endif()
+    endif()
     set(OPENSTUDIO_FFMPEG_RUNTIME_MANIFEST
         "${OPENSTUDIO_FFMPEG_RUNTIME_DIR}/runtime-manifest.json")
     set(OPENSTUDIO_FFMPEG_SOURCE_LOCK
         "${OPENSTUDIO_FFMPEG_RUNTIME_DIR}/source-lock.json")
+    # Revalidate pins and files on a direct `cmake --build`, not only build.py.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/ffmpeg/runtime-lock.json"
+        "${OPENSTUDIO_FFMPEG_RUNTIME_LOCK}"
+        "${OPENSTUDIO_FFMPEG_RUNTIME_MANIFEST}"
+        "${OPENSTUDIO_FFMPEG_SOURCE_LOCK}")
 
     if(NOT EXISTS "${OPENSTUDIO_FFMPEG_RUNTIME_LOCK}" OR
        NOT EXISTS "${OPENSTUDIO_FFMPEG_RUNTIME_MANIFEST}" OR
@@ -1238,6 +1336,22 @@ if(WIN32)
 
     file(READ "${OPENSTUDIO_FFMPEG_RUNTIME_LOCK}" ffmpeg_runtime_lock_json)
     file(READ "${OPENSTUDIO_FFMPEG_RUNTIME_MANIFEST}" ffmpeg_runtime_manifest_json)
+    if(ffmpeg_development_runtime)
+        string(JSON ffmpeg_runtime_status GET "${ffmpeg_runtime_lock_json}" status)
+        if(NOT ffmpeg_runtime_status STREQUAL "development")
+            message(FATAL_ERROR "The local FFmpeg candidate is not marked as development.")
+        endif()
+    endif()
+    string(JSON ffmpeg_has_probe ERROR_VARIABLE ffmpeg_probe_error GET "${ffmpeg_runtime_manifest_json}" capabilities ffprobe)
+    string(JSON ffmpeg_has_h264 ERROR_VARIABLE ffmpeg_h264_error GET "${ffmpeg_runtime_manifest_json}" capabilities h264MediaFoundation)
+    set(ffmpeg_has_video_runtime OFF)
+    if(NOT ffmpeg_probe_error AND NOT ffmpeg_h264_error AND ffmpeg_has_probe AND ffmpeg_has_h264)
+        set(ffmpeg_has_video_runtime ON)
+    endif()
+    add_custom_command(TARGET OpenStudio PRE_BUILD
+        COMMAND ${CMAKE_COMMAND} -DCONFIG=$<CONFIG> -DDEVELOPMENT_RUNTIME=${ffmpeg_development_runtime}
+            -DHAS_VIDEO_RUNTIME=${ffmpeg_has_video_runtime} -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-video-runtime-build.cmake"
+        COMMENT "Checking video runtime release eligibility" VERBATIM)
     string(JSON ffmpeg_expected_manifest_sha256 GET
         "${ffmpeg_runtime_lock_json}" runtimeManifestSha256)
     string(JSON ffmpeg_expected_source_lock_sha256 GET
@@ -1273,6 +1387,7 @@ if(WIN32)
             "${ffmpeg_runtime_manifest_json}" files ${ffmpeg_file_index} sha256)
         set(ffmpeg_source_path
             "${OPENSTUDIO_FFMPEG_RUNTIME_DIR}/${ffmpeg_relative_path}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ffmpeg_source_path}")
         if(NOT EXISTS "${ffmpeg_source_path}")
             message(FATAL_ERROR
                 "Pinned Windows FFmpeg runtime file is missing: ${ffmpeg_relative_path}")
@@ -1414,6 +1529,49 @@ endforeach()
 
 # Copy stem separator Python script to output directory
 set(STEM_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tools/stem_separator.py")
+set(INTERCHANGE_VENDOR "${CMAKE_CURRENT_SOURCE_DIR}/tools/interchange_vendor")
+file(STRINGS "${INTERCHANGE_VENDOR}/SHA256SUMS" INTERCHANGE_HASHES)
+set(INTERCHANGE_EXPECTED_PY)
+foreach(ENTRY IN LISTS INTERCHANGE_HASHES)
+    if(NOT ENTRY MATCHES "^([a-f0-9]+) (.+)$")
+        message(FATAL_ERROR "Invalid interchange adapter checksum record")
+    endif()
+    set(EXPECTED_HASH "${CMAKE_MATCH_1}")
+    set(VENDOR_PATH "${CMAKE_MATCH_2}")
+    if(NOT EXISTS "${INTERCHANGE_VENDOR}/${VENDOR_PATH}")
+        message(FATAL_ERROR "Missing pinned interchange adapter file: ${VENDOR_PATH}")
+    endif()
+    file(SHA256 "${INTERCHANGE_VENDOR}/${VENDOR_PATH}" ACTUAL_HASH)
+    if(NOT ACTUAL_HASH STREQUAL EXPECTED_HASH)
+        message(FATAL_ERROR "Pinned interchange adapter changed: ${VENDOR_PATH}")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${INTERCHANGE_VENDOR}/${VENDOR_PATH}")
+    openstudio_copy_runtime_file("${INTERCHANGE_VENDOR}/${VENDOR_PATH}" "scripts/interchange_vendor/${VENDOR_PATH}" "Copying pinned AAF adapter")
+    if(VENDOR_PATH MATCHES "[.]py$")
+        list(APPEND INTERCHANGE_EXPECTED_PY "${VENDOR_PATH}")
+    endif()
+endforeach()
+file(GLOB_RECURSE INTERCHANGE_ACTUAL_PY RELATIVE "${INTERCHANGE_VENDOR}" CONFIGURE_DEPENDS "${INTERCHANGE_VENDOR}/*.py")
+list(SORT INTERCHANGE_ACTUAL_PY)
+list(SORT INTERCHANGE_EXPECTED_PY)
+if(NOT INTERCHANGE_ACTUAL_PY STREQUAL INTERCHANGE_EXPECTED_PY)
+    message(FATAL_ERROR "Unexpected interchange adapter Python source")
+endif()
+openstudio_copy_runtime_file("${INTERCHANGE_VENDOR}/SHA256SUMS" "scripts/interchange_vendor/SHA256SUMS" "Copying AAF adapter integrity manifest")
+openstudio_copy_runtime_file("${CMAKE_CURRENT_SOURCE_DIR}/tools/session_interchange.py" "scripts/session_interchange.py" "Copying audio AAF adapter")
+set(OPENSTUDIO_SPEECH_ASSETS
+    picture_dialogue.py dialogue_alignment.py dialogue_alignment_review.py cue_translation.py translation-m2m100-MIT.txt
+    voice_design.py voice-design-model.json voice-design-licenses.md voice_clone.py voice-clone-model.json
+    voice-clone-requirements-windows-cpu.txt voice-clone-licenses.md voice-clone-Apache-2.0.txt
+    reference_asr.py reference-asr-model.json reference-asr-MIT.txt alignment-multilingual-model.json
+    indic_speech.py indic_speech_engines.py indic_speech_install.py indic-speech-models.json)
+foreach(VOICE_CLONE_FILE IN LISTS OPENSTUDIO_SPEECH_ASSETS)
+    openstudio_copy_runtime_file("${CMAKE_CURRENT_SOURCE_DIR}/tools/${VOICE_CLONE_FILE}" "scripts/${VOICE_CLONE_FILE}" "Copying local cloning worker/lock")
+endforeach()
+foreach(COLLABORATION_FILE collaboration_server.py collaboration_client.py collaboration_private.py collaboration-certificate.ps1)
+    openstudio_copy_runtime_file("${CMAKE_CURRENT_SOURCE_DIR}/tools/${COLLABORATION_FILE}" "scripts/${COLLABORATION_FILE}" "Copying local collaboration prototype")
+endforeach()
+openstudio_copy_runtime_file("${INTERCHANGE_VENDOR}/LICENSE" "licenses/pyaaf2-LICENSE.txt" "Copying pyaaf2 MIT license")
 if(EXISTS "${STEM_SCRIPT}")
     openstudio_copy_runtime_file(
         "${STEM_SCRIPT}"
@@ -1450,7 +1608,7 @@ if(EXISTS "${AI_MUSIC_GENERATION_SCRIPT}")
 endif()
 
 set(AI_STABLE_AUDIO_GENERATION_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tools/stable_audio3_generate.py")
-foreach(AI_POLICY_MODULE ai_model_variants ai_execution_policy ai_memory_manager ai_system_memory ai_telemetry ai_attention_policy ai_partial_offload ai_disk_store ai_group_offload ai_compilation ai_layerwise_storage ai_rocm_startup ai_compiler_profile setup_ai_compiler qualify_generation_worker ai_generation_preflight stem_streaming stem_chunking stem_acceleration)
+foreach(AI_POLICY_MODULE ai_minimax_transfer ai_minimax_codec ai_model_variants ai_execution_policy ai_memory_manager ai_system_memory ai_telemetry ai_attention_policy ai_partial_offload ai_disk_store ai_group_offload ai_compilation ai_layerwise_storage ai_rocm_startup ai_compiler_profile setup_ai_compiler qualify_generation_worker ai_generation_preflight ace_music_flash ace_music_service ace_music_install stem_streaming stem_chunking stem_acceleration)
     openstudio_copy_runtime_file(
         "${CMAKE_CURRENT_SOURCE_DIR}/tools/${AI_POLICY_MODULE}.py"
         "scripts/${AI_POLICY_MODULE}.py"
@@ -1460,6 +1618,9 @@ endforeach()
 # Worker edits must reach a Debug run even when no C++ object needs rebuilding.
 # POST_BUILD copies above/below also cover explicit OpenStudio target builds.
 set(OPENSTUDIO_AI_WORKER_FILES)
+foreach(SPEECH_ASSET IN LISTS OPENSTUDIO_SPEECH_ASSETS)
+    list(APPEND OPENSTUDIO_AI_WORKER_FILES "${CMAKE_CURRENT_SOURCE_DIR}/tools/${SPEECH_ASSET}")
+endforeach()
 list(APPEND OPENSTUDIO_AI_WORKER_FILES "${CMAKE_CURRENT_SOURCE_DIR}/tools/ai-worker-modules.json")
 openstudio_copy_runtime_file("${CMAKE_CURRENT_SOURCE_DIR}/tools/ai-worker-modules.json"
     "scripts/ai-worker-modules.json" "Copying shared AI worker dependency manifest")
@@ -1468,6 +1629,10 @@ openstudio_copy_runtime_file("${CMAKE_CURRENT_SOURCE_DIR}/tools/ai-compiler-runt
     "scripts/ai-compiler-runtime-requirements-windows.txt" "Copying reviewed optional compiler requirements")
 if(WIN32)
     set(OPENSTUDIO_AI_PLAN_FILES ai-runtime-install-plan-windows-cuda.json ai-runtime-install-plan-windows-directml.json ai-runtime-install-plan-windows-cpu.json)
+elseif(APPLE)
+    list(APPEND OPENSTUDIO_AI_WORKER_FILES "${CMAKE_CURRENT_SOURCE_DIR}/tools/diffusers_audio_runtime.py")
+    openstudio_copy_runtime_file("${CMAKE_CURRENT_SOURCE_DIR}/tools/diffusers_audio_runtime.py"
+        "scripts/diffusers_audio_runtime.py" "Copying macOS audio runtime installer and health probe")
 elseif(UNIX AND NOT APPLE)
     set(OPENSTUDIO_AI_PLAN_FILES ai-runtime-install-plan-linux-cuda.json ai-runtime-install-plan-linux-cpu.json ai-runtime-install-plan-linux-rocm.json ai-runtime-install-plan-linux-rocm-gfx1151.json)
 endif()
@@ -1477,9 +1642,9 @@ foreach(AI_PLAN_FILE IN LISTS OPENSTUDIO_AI_PLAN_FILES)
         "${CMAKE_CURRENT_SOURCE_DIR}/tools/${AI_PLAN_FILE}" "scripts/${AI_PLAN_FILE}"
         "Copying reviewed AI backend plan ${AI_PLAN_FILE}")
 endforeach()
-foreach(AI_WORKER_MODULE ai_model_variants ai_execution_policy ai_memory_manager ai_system_memory ai_telemetry ai_attention_policy ai_partial_offload ai_disk_store ai_group_offload ai_compilation ai_layerwise_storage ai_rocm_startup ai_compiler_profile setup_ai_compiler qualify_generation_worker
+foreach(AI_WORKER_MODULE ai_minimax_transfer ai_minimax_codec ai_model_variants ai_execution_policy ai_memory_manager ai_system_memory ai_telemetry ai_attention_policy ai_partial_offload ai_disk_store ai_group_offload ai_compilation ai_layerwise_storage ai_rocm_startup ai_compiler_profile setup_ai_compiler qualify_generation_worker
         diffusers_audio_pipeline generate_music stable_audio3_generate stem_separator stem_streaming stem_chunking stem_acceleration
-        ai_runtime_probe prepare_diffusers_audio ai_generation_preflight)
+        ai_runtime_probe prepare_diffusers_audio ai_generation_preflight ace_music_flash ace_music_service ace_music_install)
     list(APPEND OPENSTUDIO_AI_WORKER_FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/tools/${AI_WORKER_MODULE}.py")
 endforeach()

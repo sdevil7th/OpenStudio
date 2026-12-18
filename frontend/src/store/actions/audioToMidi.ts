@@ -3,6 +3,8 @@ import { nativeBridge, type PolyNoteData } from "../../services/NativeBridge";
 import { MIDI_NOTE_MIN_DURATION } from "../../utils/midiNotes";
 import { commandManager, type Command } from "../commands";
 import type { MIDIEvent } from "../useDAWStore";
+import { getProjectEpoch } from "../../utils/projectLifetime";
+import { syncTrackMIDIClipsToBackend } from "../../utils/midiClipSerialization";
 
 type SetFn = (...args: any[]) => void;
 type GetFn = () => any;
@@ -83,10 +85,26 @@ function insertGeneratedTrack(tracks: any[], sourceTrackId: string, generatedTra
   return nextTracks;
 }
 
-async function syncGeneratedMIDITrack(get: GetFn, track: any) {
-  await nativeBridge.addTrack(track.id, "midi").catch(() => "");
-  await nativeBridge.setTrackType(track.id, "midi").catch(() => false);
-  await get().syncMIDITrackToBackend?.(track.id, { debounce: false });
+async function syncGeneratedMIDITrack(track: any, epoch: number, index: number) {
+  let added = false;
+  const check = () => { if (epoch !== getProjectEpoch()) throw new Error("The project changed during MIDI track creation."); };
+  try {
+    check();
+    if (!await nativeBridge.addTrack(track.id, "midi")) throw new Error("The audio engine rejected the MIDI track.");
+    added = true; check();
+    if (!await nativeBridge.setTrackType(track.id, "midi")) throw new Error("The audio engine rejected the MIDI track type.");
+    check();
+    if (!await syncTrackMIDIClipsToBackend(track.id, track.midiClips, [])) throw new Error("The audio engine rejected the detected MIDI notes.");
+    check();
+    if (!await nativeBridge.reorderTrack(track.id, index)) throw new Error("The audio engine rejected the MIDI track order.");
+    check();
+  } catch (error) {
+    if (added && epoch === getProjectEpoch() && !await nativeBridge.removeTrack(track.id).catch(() => false)) {
+      const failure = new Error(`${String(error)} Native cleanup failed; reopen the original project before saving.`);
+      failure.cleanupFailed = true; throw failure;
+    }
+    throw error;
+  }
 }
 
 function createGeneratedMIDITrack(trackId: string, name: string, color: string) {
@@ -149,6 +167,8 @@ function createGeneratedMIDITrack(trackId: string, name: string, color: string) 
 
 export const audioToMidiActions = (set: SetFn, get: GetFn) => ({
   convertAudioClipToMIDI: async (trackId: string, clipId: string) => {
+    const epoch = getProjectEpoch();
+    if (get().globalLocked || get().isProjectLoading || commandManager.isBusy()) return null;
     const initial = findAudioClip(get(), trackId, clipId);
     if (!initial.track || !initial.clip) {
       get().showToast?.("Select an audio clip to convert to MIDI.", "error");
@@ -170,6 +190,7 @@ export const audioToMidiActions = (set: SetFn, get: GetFn) => ({
     }
 
     const current = findAudioClip(get(), trackId, clipId);
+    if (epoch !== getProjectEpoch() || current.clip !== initial.clip || get().globalLocked || get().isProjectLoading || commandManager.isBusy()) return null;
     if (!current.track || !current.clip) {
       get().showToast?.("The source audio clip is no longer available.", "error");
       return null;
@@ -212,11 +233,15 @@ export const audioToMidiActions = (set: SetFn, get: GetFn) => ({
       }],
     };
 
+    const before = get();
+    const selectionBefore = { selectedTrackId: before.selectedTrackId, selectedTrackIds: [...before.selectedTrackIds],
+      lastSelectedTrackId: before.lastSelectedTrackId, selectedClipId: before.selectedClipId, selectedClipIds: [...before.selectedClipIds], isModified: before.isModified };
     const command: Command = {
       type: "CONVERT_AUDIO_TO_MIDI",
       description: `Convert "${sourceName}" to MIDI`,
       timestamp: Date.now(),
-      execute: () => {
+      execute: async () => {
+        if (epoch !== getProjectEpoch()) return false;
         set((state: any) => ({
           tracks: insertGeneratedTrack(state.tracks, trackId, generatedTrack),
           selectedTrackId: generatedTrackId,
@@ -226,27 +251,25 @@ export const audioToMidiActions = (set: SetFn, get: GetFn) => ({
           selectedClipIds: [generatedClipId],
           isModified: true,
         }));
-        void syncGeneratedMIDITrack(get, generatedTrack).catch((error) => {
-          console.error("[AudioToMIDI] Failed to sync generated MIDI track:", error);
-        });
+        try { await syncGeneratedMIDITrack(generatedTrack, epoch, get().tracks.findIndex(track => track.id === generatedTrackId)); }
+        catch (error) {
+          if (epoch === getProjectEpoch()) set((state: any) => ({ tracks: state.tracks.filter(track => track.id !== generatedTrackId), ...selectionBefore,
+            ...(error.cleanupFailed ? {projectRestoreError:String(error)} : {}) }));
+          throw error;
+        }
       },
-      undo: () => {
-        void nativeBridge.removeTrack(generatedTrackId).catch((error) => {
-          console.error("[AudioToMIDI] Failed to remove generated MIDI track:", error);
-        });
+      undo: async () => {
+        if (epoch !== getProjectEpoch()) return false;
+        if (!await nativeBridge.removeTrack(generatedTrackId)) throw new Error("The audio engine rejected MIDI track removal.");
+        if (epoch !== getProjectEpoch()) return false;
         set((state: any) => ({
           tracks: state.tracks.filter((track: any) => track.id !== generatedTrackId),
-          selectedTrackId: state.selectedTrackId === generatedTrackId ? null : state.selectedTrackId,
-          selectedTrackIds: state.selectedTrackIds.filter((id: string) => id !== generatedTrackId),
-          lastSelectedTrackId: state.lastSelectedTrackId === generatedTrackId ? null : state.lastSelectedTrackId,
-          selectedClipId: state.selectedClipId === generatedClipId ? null : state.selectedClipId,
-          selectedClipIds: state.selectedClipIds.filter((id: string) => id !== generatedClipId),
-          isModified: true,
+          ...selectionBefore,
         }));
       },
     };
 
-    commandManager.execute(command);
+    if (!await commandManager.execute(command)) return null;
     set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
 
     get().showToast?.(

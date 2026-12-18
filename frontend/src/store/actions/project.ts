@@ -1,4 +1,13 @@
 // @ts-nocheck
+import { emptyProductionDocument, parseProductionDocument } from "../../utils/productionDocument";
+import { projectPathIdentity } from "./projectTabs";
+import { parseStemHistory } from "../../utils/stemWorkflow";
+import { restoreAIHistory } from "../../utils/aiHistory";
+import { buildStarterTracks, findStarterContent, starterNotes, STOCK_SOUNDS } from "../../data/starterContent";
+import { parseLauncherDocument } from "../../utils/clipLauncher";
+import { createChordTrack } from "../../utils/compositionHarmony";
+import { createStepSequencer, parseDrumPattern } from "../../utils/drumPatterns";
+import { projectMediaInventory, restoreCollectedMediaDocument } from "../../utils/projectMedia";
 import { normalizeTrimDB } from "../../utils/automationTrim";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type SetFn = (...args: any[]) => void;
@@ -12,7 +21,8 @@ type GetFn = () => any;
 import { nativeBridge, type MissingMediaEntry } from "../../services/NativeBridge";
 import { commandManager } from "../commands";
 import { usePitchEditorStore } from "../pitchEditorStore";
-import { advanceProjectEpoch, getProjectEpoch, getRecoveryDocumentId, getProjectEditRevision, markProjectEdited, serializeProjectSave } from "../../utils/projectLifetime";
+import { advanceProjectEpoch, getProjectActivation, getProjectEpoch, getRecoveryDocumentId, getProjectEditRevision, markProjectEdited, serializeProjectSave } from "../../utils/projectLifetime";
+import { currentRecordingStop, recordingInProgress } from "../../utils/recordingStop";
 import { logBridgeError } from "../../utils/bridgeErrorHandler";
 import { restoreProjectRouting } from "../../utils/projectRoutingRestore";
 import { resetSyncCache } from "./clips";
@@ -72,6 +82,7 @@ const BUILT_IN_PLUGIN_NAMES = new Set([
   "OpenStudio Graphic EQ",
   "OpenStudio Gain Phase",
   "OpenStudio NAM Rack",
+  "OpenStudio FX Rack",
   "OpenStudio Pitch Correct",
 ]);
 
@@ -263,6 +274,7 @@ const TRANSIENT_STATE_KEYS: ReadonlySet<string> = new Set([
   "pianoRollTrackId", "pianoRollClipId", "dynamicSplitClipId", "crossfadeEditorClipIds",
   "tempoDetectionTarget", "audioConversionJobs", "mixerHeight",
   "stepInputEnabled", "stepInputSize", "stepInputPosition",
+  "launcherRuntime",
   "audioDeviceSetup", "canUndo", "canRedo",
   "isProjectLoading", "projectLoadingMessage",
   "metronomePracticeEnabled", "metronomePracticePending", "metronomePracticeError",
@@ -270,7 +282,7 @@ const TRANSIENT_STATE_KEYS: ReadonlySet<string> = new Set([
   "tapTimestamps", "recentActions", "scriptConsoleOutput", "pluginABStates",
 ]);
 
-function projectJsonReplacer(key: string, value: unknown): unknown {
+export function projectJsonReplacer(key: string, value: unknown): unknown {
   if (key && TRANSIENT_STATE_KEYS.has(key)) return undefined;
   if (key === "meterLevel" || key === "peakLevel" || key === "clipping") return undefined;
   return value;
@@ -499,6 +511,9 @@ function buildSerializedProjectData(
     projectName: state.projectName,
     projectPersistentId: state.projectPersistentId,
     projectNotes: state.projectNotes,
+    aiGenerationHistory: state.aiGenerationHistory,
+    stemSeparations: state.stemSeparations,
+    productionDocument: state.productionDocument ?? emptyProductionDocument(),
     projectSampleRate: state.projectSampleRate,
     projectAudioImportPolicy: state.projectAudioImportPolicy,
     projectBitDepth: state.projectBitDepth,
@@ -517,6 +532,9 @@ function buildSerializedProjectData(
     gridSize: state.gridSize,
     quantizePresetId: state.quantizePresetId,
     quantizePresets: state.quantizePresets,
+    chordTrack: state.chordTrack, articulationMaps: state.articulationMaps, showChordTrack: state.showChordTrack,
+    timingGrooves: state.timingGrooves,
+    stepSequencer: state.stepSequencer, drumPatterns: state.drumPatterns,
     markers: state.markers,
     regions: state.regions,
     tempoMarkers: state.tempoMarkers,
@@ -577,9 +595,34 @@ function documentFingerprint(state: any) {
   return JSON.stringify({ ...document, savedAt: 0, undoHistory: undefined }, projectJsonReplacer);
 }
 
-async function teardownCurrentProject(get: GetFn, set: SetFn) {
+function recordingBlocksProjectChange(get: GetFn) {
+  if (!recordingInProgress(get())) return false;
+  get().showToast("Stop recording and wait for the take to finish before changing or closing the project.", "info");
+  return true;
+}
+
+// Loading a second copy of an inactive tab's file would prevent either tab
+// from saving. Keep its in-memory edits and history when opening it again.
+function openRetainedTab(get: GetFn, path: string, options?: { bypassFX?: boolean; recoveryCopy?: boolean }) {
+  if (!path || options?.recoveryCopy) return;
+  const state = get();
+  const key = projectPathIdentity(path);
+  const tab = state.projectTabs.find(tab =>
+    tab.id !== state.activeTabId && tab.projectPath && projectPathIdentity(tab.projectPath) === key);
+  if (!tab) return;
+  if (options?.bypassFX) {
+    state.showToast("Close the existing tab before reopening that project in Safe Mode.", "info");
+    return Promise.resolve(false);
+  }
+  return state.switchProjectTab(tab.id);
+}
+
+async function teardownCurrentProject(get: GetFn, set: SetFn, transaction = false) {
   if (!await get().cancelAutomationPreview()) return [{ location: "Automation Preview", phase: "remove", detail: "temporary values could not be restored" }];
   const retiredDocumentId = getRecoveryDocumentId();
+  await nativeBridge.resetClipLauncher();
+  if (recordingInProgress(get())) return [{ location: "Recording", phase: "remove", detail: "wait for the take to finish" }];
+  get().closeAudioWarpEditor();
   advanceProjectEpoch();
   const freshProjectState = createFreshProjectDocumentState();
   const removalIssues: NAMProjectStateIssue[] = [];
@@ -590,7 +633,8 @@ async function teardownCurrentProject(get: GetFn, set: SetFn) {
     removalIssues.push({ phase: "remove", location: "Metronome", detail: "could not stop click-only playback" });
     return removalIssues;
   }
-  await nativeBridge.closeAllPluginWindows().catch(() => false);
+  const editorsClosed=await nativeBridge.closeAllPluginWindows().catch(() => false);
+  if(transaction&&!editorsClosed)return [{location:"Plugin editors",phase:"remove",detail:"could not close the previous project's editors"}];
   for (const lane of get().masterAutomationLanes) {
     await nativeBridge.setAutomationMode("master", lane.param, "off");
     await nativeBridge.clearAutomation("master", lane.param);
@@ -658,11 +702,15 @@ async function teardownCurrentProject(get: GetFn, set: SetFn) {
 
   const tracks = [...get().tracks];
   for (let i = tracks.length - 1; i >= 0; i--) {
-    await get().removeTrack(tracks[i].id);
+    if (!await nativeBridge.removeTrack(tracks[i].id)) {
+      removalIssues.push({ phase: "remove", location: tracks[i].name, detail: "native track removal failed" });
+      return removalIssues;
+    }
+    set({ tracks: get().tracks.filter(track => track.id !== tracks[i].id) });
   }
 
-  set(buildProjectResetState());
-  await nativeBridge.dismissProjectRecovery(retiredDocumentId, true).catch(logBridgeError("sync"));
+  set({ ...buildProjectResetState(), ...(transaction ? { isProjectLoading: true, projectLoadingMessage: "Restoring session..." } : {}) });
+  if (!transaction) await nativeBridge.dismissProjectRecovery(retiredDocumentId, true).catch(logBridgeError("sync"));
   await nativeBridge.setProcessingPrecision(freshProjectState.processingPrecision).catch(logBridgeError("sync"));
   await nativeBridge.setTempo(freshProjectState.transport.tempo).catch(logBridgeError("sync"));
   await nativeBridge.setTimeSignature(
@@ -683,12 +731,14 @@ async function teardownCurrentProject(get: GetFn, set: SetFn) {
   for (const lane of freshProjectState.masterAutomationLanes) {
     syncAutomationLaneToBackend("master", lane);
   }
-  commandManager.clear();
+  if (!transaction) commandManager.clear();
   return removalIssues;
 }
 
 async function performPendingProjectAction(action: any, get: GetFn) {
   if (!action) return false;
+  if (get().pictureDialogueDraft?.lines.length && !await get().confirmPictureDraftLoss([get().activeTabId])) return false;
+  if (recordingBlocksProjectChange(get)) return false;
 
   switch (action.type) {
     case "newProject":
@@ -699,9 +749,13 @@ async function performPendingProjectAction(action: any, get: GetFn) {
     case "quit":
       await nativeBridge.quitApplication();
       return true;
-    case "loadTemplate":
-      get().loadTemplate(action.index);
-      return true;
+    case "loadStarterContent":
+      return await get().loadStarterContent(action.id);
+    case "loadTemplate": {
+      const index = action.template ? get().projectTemplates.indexOf(action.template) : action.index;
+      if (index < 0) { get().showToast("The selected template is no longer available. Choose it again.", "error"); return false; }
+      return await get().loadTemplate(index);
+    }
     default:
       return false;
   }
@@ -741,164 +795,8 @@ async function verifyAndRepairLoadedMIDISync(get: GetFn) {
   }
 }
 
-export const projectActions = (set: SetFn, get: GetFn) => ({
-    hydrateRecentProjects: async () => {
-      const browserRecent = readBrowserRecentProjects();
-      const nativeRecent = await nativeBridge.getRecentProjects().catch(() => []);
-      const merged = sanitizeRecentProjects([...browserRecent, ...nativeRecent]);
-      if (merged.length === 0) return;
 
-      const current = sanitizeRecentProjects(get().recentProjects || []);
-      if (JSON.stringify(current) !== JSON.stringify(merged)) {
-        set({ recentProjects: merged });
-      }
-      persistRecentProjects(merged);
-    },
-
-    newProject: async () => {
-      const removalIssues = await teardownCurrentProject(get, set);
-      if (removalIssues.length > 0) {
-        const detail = removalIssues
-          .slice(0, 3)
-          .map((issue) => `${issue.location}: ${issue.detail}`)
-          .join("; ");
-        console.error("[newProject] Native project teardown failed", removalIssues);
-        get().showToast(`Could not reset project. ${detail}`, "error");
-        return false;
-      }
-      return true;
-    },
-
-    requestNewProject: async () => {
-      const action = { type: "newProject" };
-      if (!get().isModified)
-        return performPendingProjectAction(action, get);
-
-      set({
-        showUnsavedChangesDialog: true,
-        pendingProjectAction: action,
-        pendingProjectActionLabel: "before creating a new project",
-      });
-      return true;
-    },
-
-    requestOpenProject: async (path, options) => {
-      const action = { type: "openProject", path, options };
-      if (!get().isModified)
-        return performPendingProjectAction(action, get);
-
-      set({
-        showUnsavedChangesDialog: true,
-        pendingProjectAction: action,
-        pendingProjectActionLabel: "before opening another project",
-      });
-      return true;
-    },
-
-    requestCloseProject: async () => {
-      const action = { type: "closeProject" };
-      if (!get().isModified)
-        return performPendingProjectAction(action, get);
-
-      set({
-        showUnsavedChangesDialog: true,
-        pendingProjectAction: action,
-        pendingProjectActionLabel: "before closing the current project",
-      });
-      return true;
-    },
-
-    requestQuit: async (installPreparedUpdate = false) => {
-      if (installPreparedUpdate) {
-        const state = get();
-        // Update consent cannot survive a deferred unsaved-changes dialog.
-        if (state.isModified || state.transport.isPlaying || state.transport.isRecording)
-          return false;
-        await nativeBridge.quitApplication(true);
-        return true;
-      }
-      const action = { type: "quit" };
-      if (!get().isModified)
-        return performPendingProjectAction(action, get);
-
-      set({
-        showUnsavedChangesDialog: true,
-        pendingProjectAction: action,
-        pendingProjectActionLabel: "before closing OpenStudio",
-      });
-      return true;
-    },
-
-    requestLoadTemplate: async (index) => {
-      const action = { type: "loadTemplate", index };
-      if (!get().isModified)
-        return performPendingProjectAction(action, get);
-
-      set({
-        showUnsavedChangesDialog: true,
-        pendingProjectAction: action,
-        pendingProjectActionLabel: "before loading a project template",
-      });
-      return true;
-    },
-
-    dismissUnsavedChangesDialog: () =>
-      set({
-        showUnsavedChangesDialog: false,
-        pendingProjectAction: null,
-        pendingProjectActionLabel: "",
-      }),
-
-    resolveUnsavedChanges: async (choice) => {
-      const pendingAction = get().pendingProjectAction;
-      if (!pendingAction) {
-        get().dismissUnsavedChangesDialog();
-        return;
-      }
-
-      if (choice === "cancel") {
-        get().dismissUnsavedChangesDialog();
-        return;
-      }
-
-      if (choice === "save") {
-        const saved = await get().saveProject(!get().projectPath);
-        if (!saved)
-          return;
-      }
-
-      set({
-        showUnsavedChangesDialog: false,
-        pendingProjectAction: null,
-        pendingProjectActionLabel: "",
-      });
-
-      await performPendingProjectAction(pendingAction, get);
-    },
-
-    setModified: (modified) => { if (modified) markProjectEdited(); set({ isModified: modified }); },
-
-    saveProject: (saveAs = false, recoveryOnly = false) => serializeProjectSave(async () => {
-      if (!await get().cancelAutomationPreview()) return false;
-      if (get().projectRestoreError) {
-        get().showToast("Project restoration was incomplete. Reopen the original saved project before saving so its retained data is not overwritten.", "error");
-        return false;
-      }
-      const epoch = getProjectEpoch();
-      const documentId = getRecoveryDocumentId();
-      let path = get().projectPath;
-
-      if (!recoveryOnly && (!path || saveAs)) {
-        path = await nativeBridge.showSaveDialog(path || undefined);
-        if (!path) return false;
-      }
-
-      try {
-      const state = get();
-      if (epoch !== getProjectEpoch()) return false;
-      const savedRevision = commandManager.getRevision();
-      const savedEditRevision = getProjectEditRevision();
-      const savedFingerprint = documentFingerprint(state);
+export async function captureSerializedProject(state: any, strict = false) {
       const namLibraryPayload = await nativeBridge.getNAMLibrary().catch(() => ({ installed: [] }));
       const namInstalledByPath = buildNAMInstalledPathIndex(namLibraryPayload.installed || []);
 
@@ -983,6 +881,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
           }
 
           const serializedTrack = {
+            ...track,
             id: track.id,
             name: track.name,
             color: track.color,
@@ -1007,16 +906,20 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
             parentFolderId: track.parentFolderId,
             folderCollapsed: track.folderCollapsed,
             takes: track.takes,
+            takeComps: track.takeComps,
+            takeLaneClipId: track.takeLaneClipId,
             activeTakeIndex: track.activeTakeIndex,
             recordSafe: track.recordSafe,
             muted: track.muted,
             soloed: track.soloed,
             soloSafe: !!track.soloSafe,
             armed: track.armed,
-            monitorEnabled: track.monitorEnabled,
+            monitorEnabled: track.previewMonitorActive ? false : track.monitorEnabled,
+            monitorAutoOff: track.armed && track.monitorAutoOff ? true : undefined,
             inputChannel: track.inputChannel,
             clips: track.clips,
             midiClips: track.midiClips,
+            articulationMapId: track.articulationMapId,
             midiEffects: track.midiEffects || [],
             midiInputDevice: track.midiInputDevice,
             midiChannel: track.midiChannel,
@@ -1033,6 +936,10 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
             aiMusicModelId: track.aiMusicModelId,
             aiWorkflow: track.aiWorkflow,
             aiWorkflowParams: track.aiWorkflowParams,
+            inputFXBypassed: inputFXList.map(item => !!item.bypassed),
+            inputFXForceFloat: inputFXList.map(item => item.precisionOverride === "float32"),
+            trackFXBypassed: trackFXList.map(item => !!item.bypassed),
+            trackFXForceFloat: trackFXList.map(item => item.precisionOverride === "float32"),
             inputFXPaths,
             inputFXTypes,
             inputFXStates,
@@ -1055,6 +962,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
             suspendedAutomationState: null,
           };
 
+          delete serializedTrack.previewMonitorActive;
           return { track: serializedTrack, namAssets: trackNAMAssets };
         }),
       );
@@ -1087,6 +995,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
           }
         }
       } catch (e) {
+        if (strict) throw e;
         console.warn("[saveProject] Failed to serialize master FX:", e);
       }
 
@@ -1158,112 +1067,113 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
       }
       projectData.masterAutomationSafeParameters = stageSafeParameters;
 
-      if (epoch !== getProjectEpoch()) return false;
-      const success = await nativeBridge.saveProjectToFile(
-        path || "",
-        JSON.stringify(projectData, projectJsonReplacer, 2),
-        recoveryOnly,
-        state.autoSaveMaxVersions,
-        documentId,
-      );
+  return projectData;
+}
 
-      if (epoch !== getProjectEpoch()) return false;
-      if (recoveryOnly) {
-        if (!success) get().showToast("Recovery backup failed; your last saved project was retained.", "error");
-        return success; // A recovery copy does not replace Save or clear dirty state.
+type PendingInputs = Map<string, { name: string; armed: boolean; monitorEnabled: boolean; monitorAutoOff: boolean }>;
+
+// Both switches can admit live audio or MIDI. Keep them off until the entire
+// graph is ready, including downstream sends, monitor FX and NAM resources.
+async function restoreProjectInputs(bridge: typeof nativeBridge, inputs: PendingInputs, activation: number) {
+  const disable: Array<() => Promise<boolean>> = [];
+  try {
+    for (const [id, track] of inputs) {
+      if (activation !== getProjectActivation()) return;
+      if (track.monitorAutoOff) {
+        disable.push(() => bridge.setTrackInputMonitoring(id, false, false));
+        if (!await bridge.setTrackInputMonitoring(id, false, true))
+          throw new Error(`${track.name}: could not suppress automatic input monitoring`);
       }
-      if (success) {
-        get().showToast("Project saved", "success");
-        set((ctx) => {
-          const newRecent = [
-            path!,
-            ...ctx.recentProjects.filter((p) => p !== path),
-          ].slice(0, 10);
-          return {
-            projectPath: path,
-            isModified: commandManager.getRevision() !== savedRevision
-              || getProjectEditRevision() !== savedEditRevision
-              || documentFingerprint(ctx) !== savedFingerprint,
-            recentProjects: newRecent,
-          };
-        });
-        persistRecentProjects(get().recentProjects);
-        if (!get().isModified)
-          await nativeBridge.dismissProjectRecovery(documentId, true).catch(logBridgeError("sync"));
-      } else {
-        console.error(`[saveProject] Save failed for path: ${path}`);
-        get().showToast("Failed to save project", "error");
+      if (track.monitorEnabled) {
+        disable.push(() => bridge.setTrackInputMonitoring(id, false));
+        if (!await bridge.setTrackInputMonitoring(id, true))
+          throw new Error(`${track.name}: input monitoring was rejected`);
       }
-
-      return success;
-      } catch (e) {
-        console.error("[saveProject] Exception during save:", e);
-        get().showToast("Save failed: " + String(e), "error");
-        return false;
+      if (track.armed) {
+        if (activation !== getProjectActivation()) return;
+        disable.push(() => bridge.setTrackRecordArm(id, false));
+        if (!await bridge.setTrackRecordArm(id, true))
+          throw new Error(`${track.name}: record arm was rejected`);
       }
-    }),
+    }
+    return "";
+  } catch (error) {
+    // A replacement document may already have reused the same track IDs.
+    if (activation !== getProjectActivation()) return;
+    // An exception can arrive after a switch changed. Reset every attempted
+    // switch, even if another reset fails, before reporting a partial restore.
+    const results = await Promise.allSettled(disable.map(async reset => reset()));
+    if (results.some(result => result.status === "rejected" || !result.value))
+      throw new Error(`Could not confirm that live inputs were disabled after ${String(error)}`);
+    return String(error);
+  }
+}
 
-    saveNewVersion: async () => {
-      const state = get();
-      let basePath = state.projectPath;
-      if (!basePath) {
-        // No existing path — fallback to Save As
-        return get().saveProject(true);
+// Ports are shared. Preserve named requests (including disconnected devices
+// the native host can watch), then include available ports for live omni tracks.
+async function restoreProjectMIDIPorts(
+  bridge: typeof nativeBridge, tracks: Track[], inputs: PendingInputs, activation: number,
+) {
+  const ports = new Set<string>();
+  const livePorts = new Set<string>();
+  let allInputs = false;
+  for (const track of tracks) {
+    const live = inputs.has(track.id);
+    if (track.midiInputDevice) {
+      ports.add(track.midiInputDevice);
+      if (live) livePorts.add(track.midiInputDevice);
+    } else if (live && (track.type === "midi" || track.type === "instrument" || track.inputType === "midi")) {
+      allInputs = true;
+    }
+  }
+  let warning = "";
+  if (allInputs) {
+    if (activation !== getProjectActivation()) return "";
+    const devices = await bridge.getMIDIInputDevices().catch(logBridgeError("restore MIDI inputs"));
+    if (activation !== getProjectActivation()) return "";
+    if (!Array.isArray(devices) || !devices.every(name => typeof name === "string" && name)) {
+      warning = "Could not check MIDI inputs. Check the input meter before recording.";
+    } else {
+      for (const name of devices) {
+        ports.add(name);
+        livePorts.add(name);
       }
+      if (!devices.length) warning = "No MIDI inputs found. The virtual keyboard still works.";
+    }
+  }
+  const unavailable: string[] = [];
+  for (const name of ports) {
+    if (activation !== getProjectActivation()) return "";
+    const opened = await bridge.openMIDIDevice(name).catch(logBridgeError("restore MIDI input"));
+    if (!opened && livePorts.has(name)) unavailable.push(name);
+  }
+  return unavailable.length ? `MIDI input unavailable: ${unavailable.join(", ")}. Check the connection before recording.` : warning;
+}
 
-      // Increment version: "project.osproj" → "project_v2.osproj" → "project_v3.osproj"
-      const ext = basePath.match(/\.[^.]+$/)?.[0] || ".osproj";
-      const base = basePath.replace(/\.[^.]+$/, "");
-      const versionMatch = base.match(/_v(\d+)$/);
-      let newPath: string;
-      if (versionMatch) {
-        const nextVersion = parseInt(versionMatch[1], 10) + 1;
-        newPath = base.replace(/_v\d+$/, `_v${nextVersion}`) + ext;
-      } else {
-        newPath = base + "_v2" + ext;
-      }
-
-      // Update projectPath and save
-      set({ projectPath: newPath });
-      return get().saveProject(false);
-    },
-
-    loadProject: async (path, options) => {
-      if (!await get().cancelAutomationPreview()) return false;
-      await resetSyncCache();
-
-      const bypassFX = options?.bypassFX ?? false;
-      const recoveryCopy = options?.recoveryCopy ?? false;
-      if (!path) {
-        path = await nativeBridge.showOpenDialog();
-        if (!path) return false;
-      }
-
-      set({ isProjectLoading: true, projectLoadingMessage: "Opening project..." });
-      await new Promise((resolve) => {
-        if (typeof requestAnimationFrame === "function") {
-          requestAnimationFrame(() => resolve(undefined));
-        } else {
-          setTimeout(resolve, 0);
-        }
-      });
-
-      let json: string;
+export async function applyProjectDocument(json: string, path: string, options: any, get: GetFn, set: SetFn) {
+  const bypassFX = options?.bypassFX ?? false, recoveryCopy = options?.recoveryCopy ?? false;
+  const nativeFailures: string[] = [];
+  const bridge = options?.transaction ? new Proxy(nativeBridge, { get(target, key) {
+    const value = Reflect.get(target, key);
+    if (typeof value !== "function") return value;
+    return async (...args: any[]) => {
       try {
-        json = await nativeBridge.loadProjectFromFile(path);
-        if (!json) throw new Error("The project file could not be read");
-      } catch (error) {
-        set({ isProjectLoading: false, projectLoadingMessage: "" });
-        console.error("[loadProject] File read failed", path, error);
-        get().showToast(`Could not open project: ${String(error)}`, "error");
-        return false;
-      }
-
-      set({ projectLoadingMessage: "Parsing project..." });
-      await new Promise((r) => setTimeout(r, 0));
-
+        const result = await value.apply(target, args);
+        if ((result === false || (key === "addTrack" && !result)) && /^(add|set|remove|bypass|restore|loadInstrument)/.test(String(key))) {
+          throw new Error(`${String(key)} was rejected`);
+        }
+        return result;
+      } catch (error) { nativeFailures.push(`${String(key)}: ${String(error)}`); throw error; }
+    };
+  } }) : nativeBridge;
       try {
         const data = parseValidatedProject(json);
+        if(data.mediaRelinks!==undefined){
+          const media=restoreCollectedMediaDocument({tracks:data.tracks.map(track=>({...createDefaultTrack(track.id,track.name,track.color,track.type),...track})),
+            clipLauncher:parseLauncherDocument(data.clipLauncher||createFreshProjectDocumentState().clipLauncher,data.tracks),
+            metronomeClickPath:data.metronomeClickPath||"",metronomeAccentPath:data.metronomeAccentPath||"",aiGenerationHistory:data.aiGenerationHistory,stemSeparations:data.stemSeparations,productionDocument:data.productionDocument},data.mediaRelinks);
+          Object.assign(data,media);delete data.mediaRelinks;
+        }
         const namProjectStateIssues: NAMProjectStateIssue[] = [];
         const pluginRestoreIssues: string[] = [];
         const routingIssues: string[] = [];
@@ -1286,11 +1196,14 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
         set({ projectLoadingMessage: "Resetting current project..." });
         await new Promise((r) => setTimeout(r, 0));
 
-        const resetSucceeded = await get().newProject();
+        const resetSucceeded = options?.transaction
+          ? (await teardownCurrentProject(get, set, true)).length === 0
+          : await get().newProject();
         if (!resetSucceeded) {
           set({ isProjectLoading: false, projectLoadingMessage: "" });
           return false;
         }
+        const activation = getProjectActivation();
         const freshProjectState = createFreshProjectDocumentState();
         const loadedTempo = data.tempo || 120;
         const loadedTimeSignature = data.timeSignature || freshProjectState.timeSignature;
@@ -1332,10 +1245,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
           ...freshProjectState.renderDialogOptions,
           ...(data.renderDialogOptions || {}),
         };
-        const loadedClipLauncher = {
-          ...freshProjectState.clipLauncher,
-          ...(data.clipLauncher || {}),
-        };
+        const loadedClipLauncher = parseLauncherDocument(data.clipLauncher || freshProjectState.clipLauncher, data.tracks);
         const loadedQuantizePresets = Array.isArray(data.quantizePresets) && data.quantizePresets.length > 0
           ? data.quantizePresets
           : [...FACTORY_QUANTIZE_PRESETS];
@@ -1343,26 +1253,30 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
           ? data.quantizePresetId
           : "factory-1/16";
 
-        await nativeBridge.setProcessingPrecision(loadedProcessingPrecision).catch(logBridgeError("sync"));
-        await nativeBridge.setTempo(loadedTempo).catch(logBridgeError("sync"));
-        await nativeBridge.setTimeSignature(
+        await bridge.setProcessingPrecision(loadedProcessingPrecision).catch(logBridgeError("sync"));
+        await bridge.setTempo(loadedTempo).catch(logBridgeError("sync"));
+        await bridge.setTimeSignature(
           loadedTimeSignature.numerator,
           loadedTimeSignature.denominator,
         ).catch(logBridgeError("sync"));
-        await nativeBridge.setMetronomeAccentBeats(loadedMetronomeAccentBeats).catch(logBridgeError("sync"));
-        await nativeBridge.setMetronomeVolume(loadedMetronomeVolume).catch(logBridgeError("sync"));
+        await bridge.setMetronomeAccentBeats(loadedMetronomeAccentBeats).catch(logBridgeError("sync"));
+        await bridge.setMetronomeVolume(loadedMetronomeVolume).catch(logBridgeError("sync"));
         const restoredClicks = await restoreMetronomeProjectSounds(data);
-        await nativeBridge.setMetronomeEnabled(Boolean(data.metronomeEnabled)).catch(logBridgeError("sync"));
-        await nativeBridge.setMasterVolume(loadedMasterVolume).catch(logBridgeError("sync"));
-        await nativeBridge.setMasterPan(loadedMasterPan).catch(logBridgeError("sync"));
-        await nativeBridge.setAutomationTrimValue("master", normalizeTrimDB(data.masterTrimVolumeDB)).catch(logBridgeError("sync"));
-        await nativeBridge.setMasterMono(Boolean(data.masterMono)).catch(logBridgeError("sync"));
+        await bridge.setMetronomeEnabled(Boolean(data.metronomeEnabled)).catch(logBridgeError("sync"));
+        if (!await bridge.setMasterVolume(loadedMasterVolume).catch(logBridgeError("sync")))
+          routingIssues.push("Master volume could not be restored");
+        await bridge.setMasterPan(loadedMasterPan).catch(logBridgeError("sync"));
+        await bridge.setAutomationTrimValue("master", normalizeTrimDB(data.masterTrimVolumeDB)).catch(logBridgeError("sync"));
+        await bridge.setMasterMono(Boolean(data.masterMono)).catch(logBridgeError("sync"));
 
         set({
           projectName: data.projectName || "Untitled Project",
           projectPersistentId: typeof data.projectPersistentId === "string" && /^[a-f0-9-]{36}$/i.test(data.projectPersistentId)
             ? data.projectPersistentId : freshProjectState.projectPersistentId,
           projectNotes: data.projectNotes || "",
+          aiGenerationHistory: restoreAIHistory(data.aiGenerationHistory),
+          stemSeparations: parseStemHistory(data.stemSeparations, true),
+          productionDocument: parseProductionDocument(data.productionDocument),
           projectSampleRate: data.projectSampleRate || 44100,
           projectAudioImportPolicy: data.projectAudioImportPolicy === "project-rate-copy" ? "project-rate-copy" : "preserve",
           projectBitDepth: data.projectBitDepth || 24,
@@ -1383,6 +1297,10 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
           gridSize: SAVED_GRID_VALUES.has(data.gridSize) ? data.gridSize : freshProjectState.gridSize,
           quantizePresetId: loadedQuantizePresetId,
           quantizePresets: loadedQuantizePresets,
+            chordTrack: data.chordTrack || createChordTrack(), articulationMaps: data.articulationMaps || [], showChordTrack: data.showChordTrack !== false,
+            timingGrooves: data.timingGrooves || [],
+            stepSequencer: data.stepSequencer ? { ...parseDrumPattern(data.stepSequencer), selectedPitch: 0, selectedStep: 0 } : createStepSequencer(),
+            drumPatterns: data.drumPatterns || [],
           markers: Array.isArray(data.markers) ? data.markers : freshProjectState.markers,
           regions: Array.isArray(data.regions) ? data.regions : freshProjectState.regions,
           tempoMarkers: Array.isArray(data.tempoMarkers) ? data.tempoMarkers : freshProjectState.tempoMarkers,
@@ -1427,15 +1345,28 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
         syncTempoMarkersToBackend(
           Array.isArray(data.tempoMarkers) ? data.tempoMarkers : [],
         );
-        await nativeBridge.setMasterMute(Boolean(data.isMasterMuted)).catch(logBridgeError("sync"));
+        if (!await bridge.setMasterMute(Boolean(data.isMasterMuted)).catch(logBridgeError("sync")))
+          routingIssues.push("Master mute could not be restored");
 
         const pendingSidechains: Array<{ trackId: string; fxIndex: number; sourceTrackId: string }> = [];
+        const pendingInputs: PendingInputs = new Map();
         const restoredMIDILearnMappings = [];
         const savedMIDILearnMappings = normalizeSavedMIDILearnMappings(data.midiLearnMappings);
         const totalTracks = data.tracks.length;
         let lastTrackLoadYield = performance.now();
         for (let ti = 0; ti < totalTracks; ti++) {
           const trackData = prepareUnavailableFXForLoad(data.tracks[ti]);
+          const armed = trackData.armed === true && !trackData.recordSafe;
+          const monitorEnabled = trackData.monitorEnabled === true;
+          const monitorAutoOff = armed && trackData.type === "audio" && trackData.monitorAutoOff === true;
+          if (armed || monitorEnabled)
+            pendingInputs.set(trackData.id, { name: trackData.name, armed, monitorEnabled, monitorAutoOff });
+          // Neither the rollback placeholder nor the staged track should
+          // advertise live inputs before the native host has accepted them.
+          trackData.armed = false;
+          trackData.monitorEnabled = false;
+          trackData.monitorAutoOff = false;
+          delete trackData.previewMonitorActive;
           const plannedMIDILearnMappings = savedMIDILearnMappings.filter(mapping => mapping.trackId === trackData.id).flatMap(mapping => {
             const index = trackData.liveIndices[mapping.chainType].get(mapping.pluginIndex);
             return index === undefined ? [] : [{ ...mapping, pluginIndex: index }];
@@ -1453,7 +1384,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
             const midiCandidates = plannedMIDILearnMappings.filter(mapping => mapping.chainType === chain && mapping.pluginIndex === originalIndex);
             const safeCandidates = (trackData.automationSafeParameters ?? []).filter(entry => new RegExp(`^(builtin|plugin)_${chain}_${originalIndex}_`).test(entry.param));
             if (!candidates.length && !midiCandidates.length && !safeCandidates.length) return true;
-            const parameters = await nativeBridge.getPluginParameters(trackData.id, index, chain === "input");
+            const parameters = await bridge.getPluginParameters(trackData.id, index, chain === "input");
             restoredParameters[chain].set(originalIndex, parameters);
             if (!safeCandidates.every(entry => resolveSavedSafeParameter(entry, parameters))) return false;
             if (!trackData.recoveryKeys[chain].has(originalIndex)) return true;
@@ -1483,31 +1414,34 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
 
           try {
             const restoredTrackType = trackData.type || "audio";
-            await nativeBridge.addTrack(trackData.id, restoredTrackType);
-            await nativeBridge.setTrackType(trackData.id, restoredTrackType).catch(logBridgeError("sync"));
-            await nativeBridge.setTrackVolume(trackData.id, trackData.volumeDB);
-            await nativeBridge.setTrackPan(trackData.id, trackData.pan);
-            await nativeBridge.setAutomationTrimValue(trackData.id, normalizeTrimDB(trackData.trimVolumeDB));
+            if (!await bridge.addTrack(trackData.id, restoredTrackType)) throw new Error(`Could not create track ${trackData.name}`);
+            // A rollback must also see tracks whose FX/properties fail before
+            // normal frontend publication at the end of this iteration.
+            if (options?.transaction) set(state => ({ tracks: [...state.tracks, { ...createDefaultTrack(trackData.id, trackData.name, trackData.color, restoredTrackType), ...trackData }] }));
+            await bridge.setTrackType(trackData.id, restoredTrackType).catch(logBridgeError("sync"));
+            if (!await bridge.setTrackVolume(trackData.id, trackData.volumeDB))
+              routingIssues.push(`${trackData.name}: volume could not be restored`);
+            await bridge.setTrackPan(trackData.id, trackData.pan);
+            await bridge.setAutomationTrimValue(trackData.id, normalizeTrimDB(trackData.trimVolumeDB));
+            if (trackData.frozen === true && trackData.freezeCaptureStage === "postInsert"
+                && !await bridge.setTrackFreezePlayback(trackData.id, true))
+              throw new Error(`Could not restore frozen playback on ${trackData.name}`);
             // Set the track's channel layout before preparing its FX processors.
             routingIssues.push(...await restoreProjectRouting([trackData]));
 
-            if (trackData.muted)
-              await nativeBridge.setTrackMute(trackData.id, true);
-            await nativeBridge.setTrackSoloSafe(trackData.id, !!trackData.soloSafe);
+            if (trackData.muted && !await bridge.setTrackMute(trackData.id, true))
+              routingIssues.push(`${trackData.name}: mute could not be restored`);
+            await bridge.setTrackSoloSafe(trackData.id, !!trackData.soloSafe);
+            await bridge.setTrackRecordSafe(trackData.id, !!trackData.recordSafe);
             if (trackData.soloed)
-              await nativeBridge.setTrackSolo(trackData.id, true);
-            if (trackData.armed)
-              await nativeBridge.setTrackRecordArm(trackData.id, true);
-            if (trackData.monitorEnabled)
-              await nativeBridge.setTrackInputMonitoring(trackData.id, true);
-
+              await bridge.setTrackSolo(trackData.id, true);
             const inputStartCh = trackData.inputStartChannel ?? 0;
             const inputChCount = trackData.inputChannelCount ?? 2;
-            await nativeBridge.setTrackInputChannels(
+            if (!await bridge.setTrackInputChannels(
               trackData.id,
               inputStartCh,
               inputChCount,
-            );
+            )) throw new Error(`Could not restore input channels on ${trackData.name}`);
 
             if (
               trackData.type === "midi" ||
@@ -1515,19 +1449,18 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
               trackData.inputType === "midi" ||
               trackData.midiInputDevice
             ) {
-              if (trackData.midiInputDevice)
-                await nativeBridge.openMIDIDevice(trackData.midiInputDevice).catch(logBridgeError("sync"));
-
-              await nativeBridge.setTrackMIDIInput(
+              const routed = await bridge.setTrackMIDIInput(
                 trackData.id,
                 trackData.midiInputDevice || "",
                 trackData.midiChannel ?? 0,
               ).catch(logBridgeError("sync"));
+              if (!routed && nativeBridge.hasNativeBackend())
+                routingIssues.push(`${trackData.name}: MIDI input could not be restored`);
             }
 
-            await nativeBridge.setTrackMIDIOutputMergeKeys(trackData.id, Boolean(trackData.midiOutputMergeKeys)).catch(logBridgeError("sync"));
+            await bridge.setTrackMIDIOutputMergeKeys(trackData.id, Boolean(trackData.midiOutputMergeKeys)).catch(logBridgeError("sync"));
             if (trackData.midiOutputDevice) {
-              await nativeBridge.setTrackMIDIOutput(trackData.id, trackData.midiOutputDevice)
+              await bridge.setTrackMIDIOutput(trackData.id, trackData.midiOutputDevice)
                 .catch(logBridgeError("sync"));
             }
 
@@ -1535,14 +1468,16 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
             if (!bypassFX && trackData.instrumentPlugin) {
               set({ projectLoadingMessage: `Restoring instrument for ${trackData.name}...` });
               await new Promise((r) => setTimeout(r, 0));
-              const success = await nativeBridge.loadInstrument(trackData.id, trackData.instrumentPlugin);
+              const success = await bridge.loadInstrument(trackData.id, trackData.instrumentPlugin);
               console.log(`[DEBUG LOAD]   loadInstrument result: ${success}`);
               if (success) {
                 if (trackData.instrumentState) {
-                  const restored = await nativeBridge.setInstrumentState(trackData.id, trackData.instrumentState).catch(() => false);
+                  const restored = await bridge.setInstrumentState(trackData.id, trackData.instrumentState).catch(() => false);
                   if (!restored) pluginRestoreIssues.push(`${trackData.name}: instrument state could not be restored`);
                 }
                 restoredInstrumentPlugin = trackData.instrumentPlugin;
+                if (trackData.instrumentPrecisionOverride === "float32")
+                  await bridge.setInstrumentPrecisionOverride(trackData.id, "float32");
               } else {
                 pluginRestoreIssues.push(`${trackData.name}: ${trackData.instrumentPlugin} could not be loaded`);
               }
@@ -1550,8 +1485,8 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
 
             if (trackData.clips) {
               for (const clip of trackData.clips) {
-                if (clip.filePath) {
-                  await nativeBridge.addPlaybackClip(
+                if (clip.filePath && !clip.muted) {
+                  const published=await nativeBridge.addPlaybackClip(
                     trackData.id,
                     clip.filePath,
                     clip.startTime,
@@ -1566,8 +1501,22 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
                     clip.fadeInShape ?? 0,
                     clip.fadeOutShape ?? 0,
                   );
+                  if(published===false){
+                    if(await bridge.fileExists(clip.filePath)){
+                      const issue=`${trackData.name}: audio could not be read from ${clip.filePath}`;
+                      if(options?.transaction)throw new Error(issue);
+                      nativeFailures.push(issue);
+                    }else{
+                      const remembered=await bridge.addPlaybackClipsBatch([{
+                        trackId:trackData.id,clipId:clip.id,filePath:clip.filePath,startTime:clip.startTime,duration:clip.duration,
+                        offset:clip.offset||0,volumeDB:clip.volumeDB||0,fadeIn:clip.fadeIn||0,fadeOut:clip.fadeOut||0,
+                        fadeInCurve:clip.fadeInShape??0,fadeOutCurve:clip.fadeOutShape??0,missingProjectMedia:true,
+                      }]);
+                      if(!remembered)throw new Error(`Could not retain the missing audio clip on ${trackData.name}.`);
+                    }
+                  }
                   const envelope = getClipPlaybackGainEnvelope(clip);
-                  if (envelope.length) await nativeBridge.setClipGainEnvelope(trackData.id, clip.id, envelope);
+                  if (envelope.length) await bridge.setClipGainEnvelope(trackData.id, clip.id, envelope);
                 }
               }
             }
@@ -1586,10 +1535,10 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
                 const restoredFxIndex = inputFxRestored;
                 const success = await (
                   isBuiltInPluginPath(fxPath)
-                    ? nativeBridge.addTrackBuiltInFX(trackData.id, fxPath, true)
+                    ? bridge.addTrackBuiltInFX(trackData.id, fxPath, true)
                     : trackData.inputFXTypes?.[i] === "jsfx" || /\.jsfx$/i.test(fxPath)
-                      ? nativeBridge.addTrackJSFX(trackData.id, fxPath, true)
-                    : nativeBridge.addTrackInputFX(trackData.id, fxPath, false)
+                      ? bridge.addTrackJSFX(trackData.id, fxPath, true)
+                    : bridge.addTrackInputFX(trackData.id, fxPath, false)
                 ).catch((error) => {
                   if (isNAMRack) {
                     recordNAMProjectStateIssue(
@@ -1606,7 +1555,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
                 if (success) {
                   restoredInputIndices.set(i, restoredFxIndex);
                   if (trackData.inputFXStates && trackData.inputFXStates[i]) {
-                    const stateResult = await nativeBridge
+                    const stateResult = await bridge
                       .setPluginState(trackData.id, restoredFxIndex, true, trackData.inputFXStates[i])
                       .catch(() => false);
                     console.log(`[DEBUG LOAD]   setPluginState(input) result: ${stateResult}`);
@@ -1614,7 +1563,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
                       if (isNAMRack) recordNAMProjectStateIssue("restore", `${trackData.name} / Input FX ${i + 1}`, `${fxPath} was added, but its saved NAM state was rejected`);
                       retainUnavailableFX("input", i, fxPath);
                       restoredInputIndices.delete(i);
-                      if (!await nativeBridge.removeTrackInputFX(trackData.id, restoredFxIndex)) throw new Error("Could not roll back rejected input FX recovery");
+                      if (!await bridge.removeTrackInputFX(trackData.id, restoredFxIndex)) throw new Error("Could not roll back rejected input FX recovery");
                       pluginRestoreIssues.push(`${trackData.name} / Input FX ${i + 1}: ${fxPath} state could not be restored; original data retained`);
                       continue;
                     }
@@ -1622,10 +1571,13 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
                   }
                   if (!await verifyParameters("input", i, restoredFxIndex)) {
                     retainUnavailableFX("input", i, fxPath); restoredInputIndices.delete(i);
-                    if (!await nativeBridge.removeTrackInputFX(trackData.id, restoredFxIndex)) throw new Error("Could not roll back incompatible input FX recovery");
+                    if (!await bridge.removeTrackInputFX(trackData.id, restoredFxIndex)) throw new Error("Could not roll back incompatible input FX recovery");
                     pluginRestoreIssues.push(`${trackData.name} / Input FX ${i + 1}: saved automation parameters changed; original data retained`);
                     continue;
                   }
+                  if (trackData.inputFXBypassed?.[i] && !await bridge.bypassTrackInputFX(trackData.id, restoredFxIndex, true))
+                    pluginRestoreIssues.push(`${trackData.name} / Input FX ${i + 1}: bypass could not be restored`);
+                  if (trackData.inputFXForceFloat?.[i]) await bridge.setTrackPluginPrecisionOverride(trackData.id, restoredFxIndex, true, "float32");
                   inputFxRestored++;
                 } else if (isNAMRack && !namProjectStateIssues.some((issue) =>
                   issue.phase === "add" && issue.location === `${trackData.name} / Input FX ${i + 1}`)) {
@@ -1651,10 +1603,10 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
                 restoredBuiltInInstrumentFX = restoredBuiltInInstrumentFX || isBuiltInInstrumentPluginPath(fxPath);
                 const success = await (
                   isBuiltInPluginPath(fxPath)
-                    ? nativeBridge.addTrackBuiltInFX(trackData.id, fxPath, false)
+                    ? bridge.addTrackBuiltInFX(trackData.id, fxPath, false)
                     : trackData.trackFXTypes?.[i] === "jsfx" || /\.jsfx$/i.test(fxPath)
-                      ? nativeBridge.addTrackJSFX(trackData.id, fxPath, false)
-                    : nativeBridge.addTrackFX(trackData.id, fxPath, false)
+                      ? bridge.addTrackJSFX(trackData.id, fxPath, false)
+                    : bridge.addTrackFX(trackData.id, fxPath, false)
                 ).catch((error) => {
                   if (isNAMRack) {
                     recordNAMProjectStateIssue(
@@ -1671,7 +1623,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
                 if (success) {
                   restoredTrackIndices.set(i, restoredFxIndex);
                   if (trackData.trackFXStates && trackData.trackFXStates[i]) {
-                    const stateResult = await nativeBridge
+                    const stateResult = await bridge
                       .setPluginState(trackData.id, restoredFxIndex, false, trackData.trackFXStates[i])
                       .catch(() => false);
                     console.log(`[DEBUG LOAD]   setPluginState(track) result: ${stateResult}`);
@@ -1679,7 +1631,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
                       if (isNAMRack) recordNAMProjectStateIssue("restore", `${trackData.name} / Track FX ${i + 1}`, `${fxPath} was added, but its saved NAM state was rejected`);
                       retainUnavailableFX("track", i, fxPath);
                       restoredTrackIndices.delete(i);
-                      if (!await nativeBridge.removeTrackFX(trackData.id, restoredFxIndex)) throw new Error("Could not roll back rejected track FX recovery");
+                      if (!await bridge.removeTrackFX(trackData.id, restoredFxIndex)) throw new Error("Could not roll back rejected track FX recovery");
                       pluginRestoreIssues.push(`${trackData.name} / Track FX ${i + 1}: ${fxPath} state could not be restored; original data retained`);
                       continue;
                     }
@@ -1687,13 +1639,16 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
                   }
                   if (!await verifyParameters("track", i, restoredFxIndex)) {
                     retainUnavailableFX("track", i, fxPath); restoredTrackIndices.delete(i);
-                    if (!await nativeBridge.removeTrackFX(trackData.id, restoredFxIndex)) throw new Error("Could not roll back incompatible track FX recovery");
+                    if (!await bridge.removeTrackFX(trackData.id, restoredFxIndex)) throw new Error("Could not roll back incompatible track FX recovery");
                     pluginRestoreIssues.push(`${trackData.name} / Track FX ${i + 1}: saved automation parameters changed; original data retained`);
                     continue;
                   }
                   const sourceTrackId = trackData.trackFXSidechains?.[i];
                   if (typeof sourceTrackId === "string" && sourceTrackId)
                     pendingSidechains.push({ trackId: trackData.id, fxIndex: restoredFxIndex, sourceTrackId });
+                  if (trackData.trackFXBypassed?.[i] && !await bridge.bypassTrackFX(trackData.id, restoredFxIndex, true))
+                    pluginRestoreIssues.push(`${trackData.name} / Track FX ${i + 1}: bypass could not be restored`);
+                  if (trackData.trackFXForceFloat?.[i]) await bridge.setTrackPluginPrecisionOverride(trackData.id, restoredFxIndex, false, "float32");
                   trackFxRestored++;
                 } else if (isNAMRack && !namProjectStateIssues.some((issue) =>
                   issue.phase === "add" && issue.location === `${trackData.name} / Track FX ${i + 1}`)) {
@@ -1707,7 +1662,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
             }
 
             if (restoredBuiltInInstrumentFX) {
-              await nativeBridge.setTrackType(trackData.id, "instrument").catch(logBridgeError("built-in instrument type restore"));
+              await bridge.setTrackType(trackData.id, "instrument").catch(logBridgeError("built-in instrument type restore"));
             }
 
             if (bypassFX) for (const chain of ["input", "track"]) {
@@ -1732,15 +1687,15 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
             const needsInstrumentSchema = instrumentSafe.length || (trackData.automationLanes ?? []).some(lane => savedAutomationAddress(lane.param)?.chain === "instrument");
             let samplerLoaded = false;
             if (trackData.samplerSamplePath) {
-              samplerLoaded = await nativeBridge.setTrackSamplerSample(trackData.id, trackData.samplerSamplePath, trackData.samplerRootNote ?? 60)
+              samplerLoaded = await bridge.setTrackSamplerSample(trackData.id, trackData.samplerSamplePath, trackData.samplerRootNote ?? 60)
                 .catch(logBridgeError("sampler load"));
             } else if (trackData.type === "instrument" && trackData.builtInInstrument) {
               const modeMap = { synth: 0, piano: 1, drums: 2 };
-              await nativeBridge.setBuiltInPluginParam({ trackId: trackData.id, chain: "instrument", fxIndex: -1 },
+              await bridge.setBuiltInPluginParam({ trackId: trackData.id, chain: "instrument", fxIndex: -1 },
                 "instrumentMode", modeMap[trackData.builtInInstrument] ?? 0).catch(logBridgeError("built-in instrument load"));
             }
             const instrumentParameters = (restoredInstrumentPlugin || ["instrument", "midi"].includes(trackData.type)) && needsInstrumentSchema
-              ? await nativeBridge.getPluginParameters(trackData.id, -1, false) : undefined;
+              ? await bridge.getPluginParameters(trackData.id, -1, false) : undefined;
             if (instrumentParameters) for (const kind of ["plugin", "builtin"])
               registerPluginParameterManifest(trackData.id, `${kind}_instrument_0_`, instrumentParameters, restoredInstrumentPlugin);
             if (instrumentSafe.some(param => !instrumentParameters || !resolveSavedSafeParameter(
@@ -1938,6 +1893,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
                   : trackData.aiGenerationLastProgressAgeMs,
               clips: trackData.clips || [],
               midiClips: restoredMidiClips,
+              articulationMapId: trackData.articulationMapId,
               midiEffects: trackData.midiEffects || [],
               samplerSamplePath: trackData.samplerSamplePath || undefined,
               samplerRootNote: trackData.samplerRootNote ?? 60,
@@ -1979,7 +1935,9 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
                 .catch(logBridgeError("midi load sync"));
             }
 
-            set((state) => ({ tracks: [...state.tracks, frontendTrack] }));
+            set((state) => ({ tracks: options?.transaction
+              ? state.tracks.map(track => track.id === frontendTrack.id ? frontendTrack : track)
+              : [...state.tracks, frontendTrack] }));
             notifyFXChainChanged({ trackId: frontendTrack.id, chainType: "input" });
             notifyFXChainChanged({ trackId: frontendTrack.id, chainType: "track" });
             notifyInstrumentChanged({ trackId: frontendTrack.id });
@@ -2004,7 +1962,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
         // Restore graph edges only after all destination tracks and their processors exist.
         for (const track of get().tracks) {
           try {
-            if (!await nativeBridge.replaceTrackSends(track.id, track.sends ?? []))
+            if (!await bridge.replaceTrackSends(track.id, track.sends ?? []))
               throw new Error("complete send configuration rejected");
             for (const lane of track.automationLanes)
               if (parseSendAutomationParamId(lane.param)) await syncAutomationLaneToBackend(track.id, lane);
@@ -2018,7 +1976,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
         }
 
         for (const route of pendingSidechains) {
-          const restored = await nativeBridge.setSidechainSource(route.trackId, route.fxIndex, route.sourceTrackId).catch(() => false);
+          const restored = await bridge.setSidechainSource(route.trackId, route.fxIndex, route.sourceTrackId).catch(() => false);
           if (!restored) pluginRestoreIssues.push(`Sidechain for ${route.trackId} / FX ${route.fxIndex + 1}: source ${route.sourceTrackId} could not be restored`);
         }
         set({ projectLoadingMessage: "Verifying MIDI signal path..." });
@@ -2043,7 +2001,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
         const monitorStagePlan = stagePlan("monitor", data.monitorFXStageState);
         const restoredStageChains = [];
         if (Array.isArray(masterStagePlan)) {
-          const restored = !bypassFX && await nativeBridge.setFXStageState("master", masterStagePlan).catch(() => false);
+          const restored = !bypassFX && await bridge.setFXStageState("master", masterStagePlan).catch(() => false);
           if (restored) { restoredMasterFxCount = masterStagePlan.length; restoredStageChains.push("master"); }
           else if (masterStagePlan.length) {
             unavailableFXStages.master = masterStagePlan;
@@ -2052,7 +2010,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
         }
 
         if (Array.isArray(monitorStagePlan)) {
-          const restored = !bypassFX && await nativeBridge.setFXStageState("monitor", monitorStagePlan).catch(() => false);
+          const restored = !bypassFX && await bridge.setFXStageState("monitor", monitorStagePlan).catch(() => false);
           if (restored) restoredStageChains.push("monitor");
           if (!restored && monitorStagePlan.length) {
             unavailableFXStages.monitor = monitorStagePlan;
@@ -2062,8 +2020,8 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
         set({ masterFxCount: restoredMasterFxCount, unavailableFXStages });
         let stageSafe = [...(get().masterAutomationSafeParams ?? [])];
         for (const chain of restoredStageChains) {
-          const slots = await (chain === "master" ? nativeBridge.getMasterFX() : nativeBridge.getMonitoringFX());
-          const schemas = await Promise.all(slots.map(slot => nativeBridge.getPluginParameters(chain, slot.index, false)));
+          const slots = await (chain === "master" ? bridge.getMasterFX() : bridge.getMonitoringFX());
+          const schemas = await Promise.all(slots.map(slot => bridge.getPluginParameters(chain, slot.index, false)));
           schemas.forEach((parameters, index) => {
             const prefixes = new Set(parameters.map(parameter => parameter.automationId && savedAutomationAddress(parameter.automationId)?.prefix).filter(Boolean));
             for (const prefix of prefixes) registerPluginParameterManifest("master", prefix, parameters, slots[index]?.pluginPath ?? "");
@@ -2086,27 +2044,27 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
           syncAutomationLaneToBackend("master", lane);
         }
 
-        if (data.undoHistory) {
+        if (data.undoHistory && !options?.transaction) {
           commandManager.deserialize(data.undoHistory);
           set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
         }
 
         set((ctx) => {
-          const newRecent = recoveryCopy ? ctx.recentProjects : [
+          const newRecent = recoveryCopy || options?.transaction ? ctx.recentProjects : [
             path,
             ...ctx.recentProjects.filter((p) => p !== path),
           ].slice(0, 10);
 
           return {
-            projectPath: recoveryCopy ? null : path,
-            isModified: recoveryCopy || routingIssues.length > 0,
+            projectPath: options?.transaction ? options.projectPath : recoveryCopy ? null : path,
+            isModified: options?.transaction ? options.isModified : recoveryCopy || routingIssues.length > 0,
             recentProjects: newRecent,
           };
         });
-        persistRecentProjects(get().recentProjects);
+        if (!options?.transaction) persistRecentProjects(get().recentProjects);
 
         try {
-          if (!await nativeBridge.setMIDILearnMappings(restoredMIDILearnMappings))
+          if (!await bridge.setMIDILearnMappings(restoredMIDILearnMappings))
             throw new Error("The native host rejected the saved MIDI Learn controls");
         } catch (error) {
           set({ projectRestoreError: `MIDI Learn restoration failed: ${String(error)}` });
@@ -2116,42 +2074,55 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
         set({ projectLoadingMessage: "Checking media files..." });
         await new Promise((r) => setTimeout(r, 0));
         const missingFiles: MissingMediaEntry[] = [];
-        const checkedPaths = new Map<string, boolean>();
-        for (const track of get().tracks) {
-          for (const clip of track.clips) {
-            if (!clip.filePath) continue;
-            if (!checkedPaths.has(clip.filePath)) {
-              const exists = await nativeBridge.fileExists(clip.filePath).catch(() => true);
-              checkedPaths.set(clip.filePath, exists);
-            }
-            if (!checkedPaths.get(clip.filePath)) {
-              const existing = missingFiles.find((entry) => entry.kind === "media" && entry.path === clip.filePath);
-              if (existing) {
-                existing.clipIds.push(clip.id);
-              } else {
-                missingFiles.push({ path: clip.filePath, kind: "media", clipIds: [clip.id] });
-              }
-            }
-          }
+        const {missingProjectAsset}=await import("../../services/linkedMediaRecovery");
+        for (const item of projectMediaInventory(get())) {
+          const missing=await missingProjectAsset(item,!!options?.projectTab);
+          if(missing)missingFiles.push(missing);
         }
         const missingNAMAssets = await collectRestoredMissingNAMAssets(data);
+        if (activation !== getProjectActivation()) return false;
         missingFiles.push(...missingNAMAssets);
-        if (missingFiles.length > 0) {
-          set({ showMissingMedia: true, missingMediaFiles: missingFiles });
-        }
+        set({ showMissingMedia: missingFiles.length>0, missingMediaFiles: missingFiles });
+        if(missingFiles.length&&options?.projectTab)throw new Error(`The destination tab has missing media: ${missingFiles.map(item=>item.path).join("; ")}`);
 
+        if (options?.transaction && (nativeFailures.length || routingIssues.length || pluginRestoreIssues.length || namProjectStateIssues.length))
+          throw new Error([...nativeFailures, ...routingIssues, ...pluginRestoreIssues, ...namProjectStateIssues.map(issue => `${issue.location}: ${issue.detail}`)].join("; "));
+        let inputWarning = "";
+        const incompleteGraph = bypassFX || routingIssues.length || pluginRestoreIssues.length
+          || namProjectStateIssues.length || missingNAMAssets.length;
+        if (pendingInputs.size) {
+          const error = !incompleteGraph && await restoreProjectInputs(bridge, pendingInputs, activation);
+          if (activation !== getProjectActivation()) return false;
+          if (error) routingIssues.push(error);
+          if (incompleteGraph || error) {
+            inputWarning = "Record arm and input monitoring are off. Check routing and FX before enabling them.";
+            if (options?.transaction) throw new Error([...routingIssues, inputWarning].join(" "));
+            set({ isModified: true });
+          } else {
+            set(state => ({ tracks: state.tracks.map(track => {
+              const input = pendingInputs.get(track.id);
+              return input ? { ...track, armed: input.armed, monitorEnabled: input.monitorEnabled, monitorAutoOff: input.monitorAutoOff } : track;
+            }) }));
+          }
+        }
+        if (!incompleteGraph && !inputWarning) {
+          inputWarning = await restoreProjectMIDIPorts(bridge, get().tracks, pendingInputs, activation);
+          if (activation !== getProjectActivation()) return false;
+        }
         set({ isProjectLoading: false, projectLoadingMessage: "" });
+        const reportError = (message: string) => get().showToast(inputWarning ? `${inputWarning} ${message}` : message, "error");
         if (routingIssues.length > 0) {
-          get().showToast(`Project opened with routing errors: ${routingIssues.join("; ")}`, "error");
+          reportError(`Project opened with routing errors: ${routingIssues.join("; ")}`);
         } else if (pluginRestoreIssues.length > 0) {
-          get().showToast(`Project opened with plugin errors: ${pluginRestoreIssues.join("; ")}${namProjectStateIssues.length ? "; " + summarizeNAMProjectStateIssues(namProjectStateIssues) : ""}`, "error");
+          reportError(`Project opened with plugin errors: ${pluginRestoreIssues.join("; ")}${namProjectStateIssues.length ? "; " + summarizeNAMProjectStateIssues(namProjectStateIssues) : ""}`);
         } else if (namProjectStateIssues.length > 0) {
-          get().showToast(summarizeNAMProjectStateIssues(namProjectStateIssues), "error");
+          reportError(summarizeNAMProjectStateIssues(namProjectStateIssues));
+        } else if (nativeFailures.length) {
+          reportError(`Project opened with audio errors: ${nativeFailures.join("; ")}`);
         } else if (missingNAMAssets.length > 0) {
-          get().showToast(
-            `Project loaded with ${missingNAMAssets.length} missing NAM resource file${missingNAMAssets.length === 1 ? "" : "s"}. Relink or reinstall them in Missing Media.`,
-            "error",
-          );
+          reportError(`Project loaded with ${missingNAMAssets.length} missing NAM resource file${missingNAMAssets.length === 1 ? "" : "s"}. Relink or reinstall them in Missing Media.`);
+        } else if (inputWarning) {
+          get().showToast(inputWarning, "warning");
         } else {
           get().showToast(`Loaded project "${data.projectName || "Untitled Project"}"`, "success");
         }
@@ -2162,144 +2133,460 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
         get().showToast("Failed to load project: " + String(e), "error");
         return false;
       }
+}
+
+// Template layouts and starter arrangements share the same recovery/document
+// transaction. Resource Undo/Redo owns complete snapshots, not retired callbacks.
+async function replaceWithStartingPoint(label, prepare, get: GetFn, set: SetFn, type = "LOAD_TEMPLATE") {
+  const state = get();
+  if (state.isProjectLoading || recordingInProgress(state) || state.projectRestoreError || commandManager.isBusy()) return false;
+  set({ isProjectLoading: true, projectLoadingMessage: "Preserving current session..." });
+  try {
+    if (!await state.cancelAutomationPreview()) return false;
+    const epoch = getProjectEpoch(), fingerprint = documentFingerprint(get());
+    const before = { data: await captureSerializedProject(get(), true), projectPath: get().projectPath, isModified: get().isModified,
+      view: type === "LOAD_STARTER_CONTENT" ? { scrollX: get().scrollX, scrollY: get().scrollY, pixelsPerSecond: get().pixelsPerSecond } : undefined };
+    parseValidatedProject(JSON.stringify(before.data, projectJsonReplacer));
+    const data = await prepare();
+    if (type !== "RESTORE_PROJECT_VERSION") data.projectPersistentId = crypto.randomUUID();
+    data.undoHistory = undefined;
+    parseValidatedProject(JSON.stringify(data, projectJsonReplacer));
+    if (epoch !== getProjectEpoch() || fingerprint !== documentFingerprint(get())) return false;
+    if (!await nativeBridge.saveProjectToFile(before.projectPath || "", JSON.stringify(before.data, projectJsonReplacer), true, state.autoSaveMaxVersions, getRecoveryDocumentId()))
+      throw new Error("The session recovery copy could not be written. The starting point was not applied.");
+    if (epoch !== getProjectEpoch() || fingerprint !== documentFingerprint(get())) return false;
+    const after = { data, projectPath: type === "RESTORE_PROJECT_VERSION" ? before.projectPath : null, isModified: true,
+      view: type === "LOAD_STARTER_CONTENT" ? { scrollX: 0, scrollY: 0, pixelsPerSecond: 50 } : undefined };
+    const restore = async (target, fallback) => {
+      set({ isProjectLoading: true, projectLoadingMessage: "Restoring session..." });
+      const apply = async snapshot => {
+        const ok = await applyProjectDocument(JSON.stringify(snapshot.data, projectJsonReplacer), "", { transaction: true, projectPath: snapshot.projectPath, isModified: snapshot.isModified }, get, set);
+        if (ok && snapshot.view) set(snapshot.view);
+        return ok;
+      };
+      try {
+        if (await apply(target)) return true;
+        const reason = get().projectRestoreError || "Session restoration failed";
+        if (!await apply(fallback)) set({ projectRestoreError: `${reason}. Rollback also failed. Open the retained recovery copy before saving.` });
+        get().showToast(`${reason}. ${get().projectRestoreError ? "The recovery copy was retained." : "The previous session was restored."}`, "error");
+        return false;
+      } finally { set({ isProjectLoading: false, projectLoadingMessage: "" }); }
+    };
+    return await commandManager.execute({ type, description: label, timestamp: Date.now(), documentBoundary: true,
+      execute: () => restore(after, before), undo: () => restore(before, after) });
+  } catch (error) { get().showToast(`Could not load starting point: ${String(error)}`, "error"); return false; }
+  finally { set({ isProjectLoading: false, projectLoadingMessage: "" }); }
+}
+
+export const projectActions = (set: SetFn, get: GetFn) => ({
+    captureProjectSnapshot: async () => {
+      const state = get(), epoch = getProjectEpoch(), fingerprint = documentFingerprint(state);
+      if (state.isProjectLoading || recordingInProgress(state) || commandManager.isBusy() || state.projectRestoreError) throw new Error("Finish the current project operation first.");
+      const data = await captureSerializedProject(state, true);
+      if (epoch !== getProjectEpoch() || fingerprint !== documentFingerprint(get())) throw new Error("The project changed during snapshot preparation.");
+      const json = JSON.stringify(data, projectJsonReplacer); parseValidatedProject(json); return json;
+    },
+    restoreProjectVersion: (json: string) => replaceWithStartingPoint("Restore named project version", async () => {
+      const data = parseValidatedProject(json);
+      if (data.projectPersistentId !== get().projectPersistentId) throw new Error("This version belongs to another project.");
+      for (const item of projectMediaInventory({ ...data, tracks: data.tracks, clipLauncher: data.clipLauncher } as any))
+        if (!await nativeBridge.fileExists(item.path)) throw new Error("A version asset is missing: " + item.name);
+      return data;
+    }, get, set, "RESTORE_PROJECT_VERSION"),
+    getProjectMediaReferences: async () => {
+      const state=get(),epoch=getProjectEpoch(),fingerprint=documentFingerprint(state);
+      if(state.isProjectLoading||recordingInProgress(state)||commandManager.isBusy())throw new Error("Finish the current project operation first.");
+      const document=await captureSerializedProject(state,true);
+      if(epoch!==getProjectEpoch()||fingerprint!==documentFingerprint(get()))throw new Error("The project changed. Scan again.");
+      return [...projectMediaInventory(state).map(item=>item.path),...(document.namAssets??[]).map(asset=>asset.path).filter(Boolean)];
+    },
+    collectProjectMedia: async (parent:string) => {
+      const epoch=getProjectEpoch();
+      if(get().isProjectLoading||recordingInProgress(get())||commandManager.isBusy()||get().projectRestoreError)return {success:false,error:"Finish the current project operation before collecting."};
+      if(!await get().cancelAutomationPreview())return {success:false,error:"Automation preview could not be restored."};
+      const state=get(),fingerprint=documentFingerprint(state);
+      try{
+        const document=await captureSerializedProject(state,true);
+        if(epoch!==getProjectEpoch()||fingerprint!==documentFingerprint(get()))return {success:false,error:"The project changed while its snapshot was captured. Collect again."};
+        return await nativeBridge.collectProjectMedia(JSON.stringify(document,projectJsonReplacer),state.projectPath||"",parent,state.projectName||"Project");
+      }catch(error){return {success:false,error:String(error)};}
+    },
+    hydrateRecentProjects: async () => {
+      const browserRecent = readBrowserRecentProjects();
+      const nativeRecent = await nativeBridge.getRecentProjects().catch(() => []);
+      const merged = sanitizeRecentProjects([...browserRecent, ...nativeRecent]);
+      if (merged.length === 0) return;
+
+      const current = sanitizeRecentProjects(get().recentProjects || []);
+      if (JSON.stringify(current) !== JSON.stringify(merged)) {
+        set({ recentProjects: merged });
+      }
+      persistRecentProjects(merged);
     },
 
+    newProject: async () => {
+      if(get().projectTabBusy || recordingBlocksProjectChange(get))return false;
+      const removalIssues = await teardownCurrentProject(get, set);
+      if (removalIssues.length > 0) {
+        const detail = removalIssues
+          .slice(0, 3)
+          .map((issue) => `${issue.location}: ${issue.detail}`)
+          .join("; ");
+        console.error("[newProject] Native project teardown failed", removalIssues);
+        get().showToast(`Could not reset project. ${detail}`, "error");
+        return false;
+      }
+      return true;
+    },
 
-    saveAsTemplate: (name: string) => {
-      const state = get();
-      // Capture track layout without clips
-      const templateTracks = state.tracks.map((t) => ({
-        ...t,
-        clips: [],        // No clips in templates
-        midiClips: [],     // No MIDI clips
-        takes: [],         // No takes
-        automationLanes: serializeAutomationLanesForProject(t.automationLanes),
-        automationReadEnabled: deriveAutomationReadEnabled(t, t.automationLanes || []),
-        automationWriteEnabled: false,
-        automationTrimWriteEnabled: false,
-        trimVolumeDB: normalizeTrimDB(t.trimVolumeDB),
-        automationEnabled: deriveAutomationReadEnabled(t, t.automationLanes || []),
-        meterLevel: 0,
-        peakLevel: 0,
-        clipping: false,
-      }));
+    requestNewProject: async () => {
+      if (recordingBlocksProjectChange(get)) return false;
+      const action = { type: "newProject" };
+      if (!get().isModified)
+        return performPendingProjectAction(action, get);
 
-      const template: ProjectTemplate = {
-        name,
-        automationCurveVersion: AUTOMATION_CURVE_VERSION,
-        tracks: templateTracks,
-        masterVolume: state.masterVolume,
-        masterPan: state.masterPan,
-    masterTrimVolumeDB: normalizeTrimDB(state.masterTrimVolumeDB),
-        tempo: state.transport.tempo,
-        timeSignature: { ...state.timeSignature },
-      };
-
-      set((s) => {
-        const updated = [...s.projectTemplates, template];
-        localStorage.setItem("openstudio_projectTemplates", JSON.stringify(updated));
-        return { projectTemplates: updated };
+      set({
+        showUnsavedChangesDialog: true,
+        pendingProjectAction: action,
+        pendingProjectActionLabel: "before creating a new project",
       });
-      get().showToast(`Template "${name}" saved`, "success");
+      return true;
     },
 
-    loadTemplate: (index: number) => {
+    requestOpenProject: async (path, options) => {
+      if (get().projectTabBusy || recordingBlocksProjectChange(get)) return false;
+      if (!path && get().projectTabs.length > 1) {
+        const activation = getProjectActivation();
+        path = await nativeBridge.showOpenDialog();
+        if (!path || activation !== getProjectActivation() || get().projectTabBusy || recordingBlocksProjectChange(get)) return false;
+      }
+      const retained = openRetainedTab(get, path, options);
+      if (retained) return retained;
+      const action = { type: "openProject", path, options };
+      if (!get().isModified)
+        return performPendingProjectAction(action, get);
+
+      set({
+        showUnsavedChangesDialog: true,
+        pendingProjectAction: action,
+        pendingProjectActionLabel: "before opening another project",
+      });
+      return true;
+    },
+
+    requestCloseProject: async () => {
+      if (recordingBlocksProjectChange(get)) return false;
+      if(get().projectTabs.length>1)return get().closeProjectTab(get().activeTabId);
+      const action = { type: "closeProject" };
+      if (!get().isModified)
+        return performPendingProjectAction(action, get);
+
+      set({
+        showUnsavedChangesDialog: true,
+        pendingProjectAction: action,
+        pendingProjectActionLabel: "before closing the current project",
+      });
+      return true;
+    },
+
+    requestQuit: async (installPreparedUpdate = false) => {
+      if(get().projectTabBusy || recordingBlocksProjectChange(get))return false;
+      if(!installPreparedUpdate&&(get().projectTabs.length>1||get().projectTabsEnabled))return get().requestQuitProjectTabs();
+      if (installPreparedUpdate) {
+        const state = get();
+        // Update consent cannot survive a deferred unsaved-changes dialog.
+        if (state.isModified || state.projectTabs.some(tab=>tab.id!==state.activeTabId&&tab.isModified) || state.isProjectLoading || state.automationRecoveryBusy
+          || state.projectRestoreError || commandManager.isBusy()
+          || state.transport.isPlaying || state.transport.isRecording)
+          return false;
+        if(!await get().confirmPictureDraftLoss(state.projectTabs.map(tab => tab.id), false))return false;
+        if(state.projectTabsEnabled&&!await get().saveProjectTabSession())return false;
+        if (recordingBlocksProjectChange(get) || get().isModified) return false;
+        await nativeBridge.quitApplication(true);
+        return true;
+      }
+      const action = { type: "quit" };
+      if (!get().isModified)
+        return performPendingProjectAction(action, get);
+
+      set({
+        showUnsavedChangesDialog: true,
+        pendingProjectAction: action,
+        pendingProjectActionLabel: "before closing OpenStudio",
+      });
+      return true;
+    },
+
+    requestLoadTemplate: async (index) => {
+      if (recordingBlocksProjectChange(get)) return false;
+      const template = get().projectTemplates[index];
+      if (!template) return false;
+      const action = { type: "loadTemplate", index, template };
+      if (!get().isModified)
+        return performPendingProjectAction(action, get);
+
+      set({
+        showUnsavedChangesDialog: true,
+        pendingProjectAction: action,
+        pendingProjectActionLabel: "before loading a project template",
+      });
+      return true;
+    },
+
+    requestLoadStarterContent: async (id: string) => {
+      if (recordingBlocksProjectChange(get)) return false;
+      if (!findStarterContent(id) || get().isProjectLoading || get().transport.isPlaying || get().transport.isRecording || get().projectRestoreError || commandManager.isBusy()) return false;
+      const action = { type: "loadStarterContent", id };
+      if (!get().isModified) return performPendingProjectAction(action, get);
+      set({ showUnsavedChangesDialog: true, pendingProjectAction: action,
+        pendingProjectActionLabel: "before opening starter content as a new project" });
+      return true;
+    },
+
+    dismissUnsavedChangesDialog: () =>
+      set({
+        showUnsavedChangesDialog: false,
+        pendingProjectAction: null,
+        pendingProjectActionLabel: "",
+      }),
+
+    resolveUnsavedChanges: async (choice) => {
+      if (choice !== "cancel" && recordingBlocksProjectChange(get)) return;
+      const pendingAction = get().pendingProjectAction;
+      if(pendingAction?.type==="closeTab"||pendingAction?.type==="closeRetainedTab"||pendingAction?.type==="quitTabs")return get().resolveProjectTabUnsaved(choice);
+      if (!pendingAction) {
+        get().dismissUnsavedChangesDialog();
+        return;
+      }
+
+      if (choice === "cancel") {
+        get().dismissUnsavedChangesDialog();
+        return;
+      }
+
+      if (choice === "save") {
+        const saved = await get().saveProject(!get().projectPath);
+        if (!saved || get().pendingProjectAction !== pendingAction) return;
+        if (get().isModified) {
+          get().showToast("There were new edits during Save. Save again before continuing.", "info");
+          return;
+        }
+      }
+
+      set({
+        showUnsavedChangesDialog: false,
+        pendingProjectAction: null,
+        pendingProjectActionLabel: "",
+      });
+
+      await performPendingProjectAction(pendingAction, get);
+    },
+
+    setModified: (modified) => { if (modified) markProjectEdited(); set({ isModified: modified }); },
+
+    saveProject: (saveAs = false, recoveryOnly = false, newVersion = false) => serializeProjectSave(async () => {
+      if(get().projectTabBusy)return false;
+      const activation = getProjectActivation();
+      // The transport is already idle while the native take is being drained.
+      // Never capture that transient document for Save or a recovery backup.
+      const stopping = currentRecordingStop();
+      if (stopping) await stopping.done;
+      if (activation !== getProjectActivation() || get().projectTabBusy) return false;
+      if (!await get().cancelAutomationPreview()) return false;
+      if (get().projectRestoreError) {
+        get().showToast("Project restoration was incomplete. Reopen the original saved project before saving so its retained data is not overwritten.", "error");
+        return false;
+      }
+      const epoch = getProjectEpoch();
+      const documentId = getRecoveryDocumentId();
+      let path = get().projectPath;
+      // Resolve inside the save queue. A rejected/cancelled write must never
+      // change the path targeted by the next ordinary Save.
+      if (newVersion && path) {
+        const base = path.replace(/\.osproj$/i, "");
+        const version = base.match(/_v(\d+)$/);
+        path = version ? base.slice(0, -version[0].length) + "_v" + (Number(version[1]) + 1) + ".osproj"
+          : base + "_v2.osproj";
+      }
+
+
+      if (!recoveryOnly && (!path || saveAs)) {
+        path = await nativeBridge.showSaveDialog(path || undefined);
+        if (!path) return false;
+      }
+
+      try {
+      const stopAfterDialog = currentRecordingStop();
+      if (stopAfterDialog) await stopAfterDialog.done;
       const state = get();
-      const template = state.projectTemplates[index];
-      if (!template) return;
+      if (activation !== getProjectActivation() || state.projectTabBusy || currentRecordingStop()) return false;
+      if(path&&state.projectTabs.some(tab=>tab.id!==state.activeTabId&&tab.projectPath&&projectPathIdentity(tab.projectPath)===projectPathIdentity(path))) {
+        get().showToast("That file belongs to another open project tab. Switch to it or choose another save path.","error");return false;
+      }
+      const savedRevision = commandManager.getRevision();
+      const savedEditRevision = getProjectEditRevision();
+      const savedFingerprint = documentFingerprint(state);
+      const projectData = await captureSerializedProject(state);
 
-      // Capture old state for undo
-      const oldTracks = JSON.parse(JSON.stringify(state.tracks)) as Track[];
-      const oldMasterVolume = state.masterVolume;
-      const oldMasterPan = state.masterPan;
-      const oldTempo = state.transport.tempo;
-      const oldTimeSig = { ...state.timeSignature };
+      if (epoch !== getProjectEpoch()) return false;
+      const success = await nativeBridge.saveProjectToFile(
+        path || "",
+        JSON.stringify(projectData, projectJsonReplacer, 2),
+        recoveryOnly,
+        state.autoSaveMaxVersions,
+        documentId,
+      );
 
-      const command: Command = {
-        type: "LOAD_TEMPLATE",
-        description: `Load template "${template.name}"`,
-        timestamp: Date.now(),
-        execute: async () => {
-          // Clear current project
-          if (!(await get().newProject())) {
-            return;
-          }
+      if (epoch !== getProjectEpoch()) return false;
+      if (recoveryOnly) {
+        if (!success) get().showToast("Recovery backup failed; your last saved project was retained.", "error");
+        return success; // A recovery copy does not replace Save or clear dirty state.
+      }
+      if (success) {
+        get().showToast("Project saved", "success");
+        set((ctx) => {
+          const newRecent = [
+            path!,
+            ...ctx.recentProjects.filter((p) => p !== path),
+          ].slice(0, 10);
+          return {
+            projectPath: path,
+            isModified: commandManager.getRevision() !== savedRevision
+              || getProjectEditRevision() !== savedEditRevision
+              || documentFingerprint(ctx) !== savedFingerprint,
+            recentProjects: newRecent,
+          };
+        });
+        persistRecentProjects(get().recentProjects);
+        if (!get().isModified)
+          await nativeBridge.dismissProjectRecovery(documentId, true).catch(logBridgeError("sync"));
+      } else {
+        console.error(`[saveProject] Save failed for path: ${path}`);
+        get().showToast("Failed to save project", "error");
+      }
 
-          // Restore global settings from template
-          get().setTempo(template.tempo);
-          get().setTimeSignature(template.timeSignature.numerator, template.timeSignature.denominator);
-          get().setMasterVolume(template.masterVolume);
-          get().setMasterPan(template.masterPan);
+      return success;
+      } catch (e) {
+        console.error("[saveProject] Exception during save:", e);
+        get().showToast("Save failed: " + String(e), "error");
+        return false;
+      }
+    }),
 
-          // Add template tracks (skip undo for individual tracks during template load)
-          for (const trackData of template.tracks) {
-            const newId = crypto.randomUUID();
-            const normalizedAutomationLanes = normalizeAutomationLanes(
-              trackData.automationLanes || [],
-              trackData,
-              Number(template.automationCurveVersion) || 1,
-            );
-            const automationReadEnabled = deriveAutomationReadEnabled(trackData, normalizedAutomationLanes);
-            const newTrack = {
-              ...trackData,
-              id: newId,
-              clips: [],
-              midiClips: [],
-              takes: [],
-              automationLanes: resolveLoadedAutomationLaneModes(
-                normalizedAutomationLanes,
-                automationReadEnabled,
-              ),
-              automationReadEnabled,
-              automationWriteEnabled: false,
-              automationTrimWriteEnabled: false,
-              trimVolumeDB: normalizeTrimDB(trackData.trimVolumeDB),
-              automationEnabled: automationReadEnabled,
-              meterLevel: 0,
-              peakLevel: 0,
-              clipping: false,
-            };
-            set((s) => ({ tracks: [...s.tracks, newTrack] }));
-            nativeBridge.addTrack(newId, newTrack.type).catch(logBridgeError("sync"));
-            // Sync track properties to backend
-            nativeBridge.setTrackVolume(newId, trackData.volumeDB).catch(logBridgeError("sync"));
-            nativeBridge.setTrackPan(newId, trackData.pan).catch(logBridgeError("sync"));
-            nativeBridge.setAutomationTrimValue(newId, normalizeTrimDB(trackData.trimVolumeDB)).catch(logBridgeError("sync"));
-            if (trackData.muted) nativeBridge.setTrackMute(newId, true).catch(logBridgeError("sync"));
-            void nativeBridge.setTrackSoloSafe(newId, !!trackData.soloSafe);
-            if (trackData.soloed) nativeBridge.setTrackSolo(newId, true).catch(logBridgeError("sync"));
-          }
+    saveNewVersion: () => get().saveProject(false, false, true),
 
-          set({ isModified: true });
-          get().showToast(`Loaded template "${template.name}"`, "success");
-        },
-        undo: async () => {
-          // Clear current project
-          const currentTracks = get().tracks;
-          for (let i = currentTracks.length - 1; i >= 0; i--) {
-            await nativeBridge.removeTrack(currentTracks[i].id).catch(logBridgeError("sync"));
-          }
+    loadProject: async (path, options) => {
+      if(get().projectTabBusy || recordingBlocksProjectChange(get))return false;
+      const activation = getProjectActivation();
+      if (!path) {
+        path = await nativeBridge.showOpenDialog();
+        if (!path) return false;
+      }
 
-          // Restore old state
-          set({
-            tracks: oldTracks,
-            masterVolume: oldMasterVolume,
-            masterPan: oldMasterPan,
-            transport: { ...get().transport, tempo: oldTempo },
-            timeSignature: oldTimeSig,
-          });
+      if (activation !== getProjectActivation() || get().projectTabBusy || recordingBlocksProjectChange(get)) return false;
+      const retained = openRetainedTab(get, path, options);
+      if (retained) return retained;
+      if (!await get().cancelAutomationPreview()) return false;
+      await resetSyncCache();
+      if (activation !== getProjectActivation() || get().projectTabBusy || recordingBlocksProjectChange(get)) return false;
+      set({ isProjectLoading: true, projectLoadingMessage: "Opening project..." });
+      await new Promise((resolve) => {
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => resolve(undefined));
+        } else {
+          setTimeout(resolve, 0);
+        }
+      });
 
-          // Sync old tracks to backend
-          for (const t of oldTracks) {
-            await nativeBridge.addTrack(t.id, t.type).catch(logBridgeError("sync"));
-            nativeBridge.setTrackVolume(t.id, t.volumeDB).catch(logBridgeError("sync"));
-            nativeBridge.setTrackPan(t.id, t.pan).catch(logBridgeError("sync"));
-          }
-        },
-      };
+      let json: string;
+      try {
+        json = await nativeBridge.loadProjectFromFile(path);
+        if (!json) throw new Error("The project file could not be read");
+      } catch (error) {
+        set({ isProjectLoading: false, projectLoadingMessage: "" });
+        console.error("[loadProject] File read failed", path, error);
+        get().showToast(`Could not open project: ${String(error)}`, "error");
+        return false;
+      }
 
-      commandManager.execute(command);
-      set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
+      set({ projectLoadingMessage: "Parsing project..." });
+      await new Promise((r) => setTimeout(r, 0));
+
+      return applyProjectDocument(json, path, options, get, set);
+    },
+
+
+    saveAsTemplate: async (name: string) => {
+      const state = get(), epoch = getProjectEpoch();
+      if (!name.trim() || state.isProjectLoading || commandManager.isBusy()) return false;
+      try {
+        const captured = await captureSerializedProject(state, true);
+        if (epoch !== getProjectEpoch()) return false;
+        const tracks = captured.tracks.map(track => ({ ...track, articulationMapId: undefined,
+          clips: [], midiClips: [], takes: [], takeComps: [], frozen: false, freezeFilePath: undefined,
+          freezeCaptureStage: undefined,
+          frozenOriginalClips: undefined, frozenOriginalMIDIClips: undefined,
+          frozenOriginalFxBypassed: undefined, frozenInputFXBypassSnapshot: undefined, frozenTrackFXBypassSnapshot: undefined,
+          automationWriteEnabled: false, automationTrimWriteEnabled: false }));
+        const fresh = createFreshProjectDocumentState();
+        const document = { ...buildSerializedProjectData({ ...fresh, projectName: name.trim(),
+          transport: { ...fresh.transport, tempo: state.transport.tempo }, timeSignature: state.timeSignature,
+          masterVolume: state.masterVolume, masterPan: state.masterPan, masterTrimVolumeDB: state.masterTrimVolumeDB,
+          processingPrecision: state.processingPrecision }, tracks, captured.masterFXPaths, captured.masterFXStates, captured.namAssets, captured.midiLearnMappings),
+          masterFXStageState: captured.masterFXStageState, monitorFXStageState: captured.monitorFXStageState, undoHistory: undefined };
+        const template = { name: name.trim(), automationCurveVersion: AUTOMATION_CURVE_VERSION, tracks,
+          masterVolume: state.masterVolume, masterPan: state.masterPan, tempo: state.transport.tempo,
+          timeSignature: { ...state.timeSignature }, document };
+        const updated = [...get().projectTemplates, template];
+        localStorage.setItem("openstudio_projectTemplates", JSON.stringify(updated));
+        set({ projectTemplates: updated });
+        get().showToast(`Template "${template.name}" saved`, "success");
+        return true;
+      } catch (error) { get().showToast(`Could not save template: ${String(error)}`, "error"); return false; }
+    },
+
+    loadTemplate: async (index: number) => {
+      const template = get().projectTemplates[index];
+      if (!template) return false;
+      return replaceWithStartingPoint(`Load template "${template.name}"`, async () => {
+        const fresh = createFreshProjectDocumentState();
+        const data = structuredClone(template.document ?? buildSerializedProjectData({ ...fresh,
+          transport: { ...fresh.transport, tempo: template.tempo }, timeSignature: template.timeSignature,
+          masterVolume: template.masterVolume, masterPan: template.masterPan, projectName: template.name }, template.tracks, [], []));
+        const ids = new Map(data.tracks.map(track => [track.id, crypto.randomUUID()]));
+        for (const track of data.tracks) {
+          track.id = ids.get(track.id); track.articulationMapId = undefined;
+          track.parentFolderId = ids.get(track.parentFolderId) ?? null;
+          track.sends = (track.sends ?? []).filter(send => ids.has(send.destTrackId)).map(send => ({ ...send, destTrackId: ids.get(send.destTrackId) }));
+          track.trackFXSidechains = (track.trackFXSidechains ?? []).map(id => ids.get(id) ?? "");
+          track.clips = []; track.midiClips = []; track.takes = []; track.takeComps = [];
+        }
+        data.midiLearnMappings = (data.midiLearnMappings ?? []).map(mapping => ({ ...mapping, trackId: ids.get(mapping.trackId) ?? mapping.trackId }));
+        return data;
+      }, get, set);
+    },
+
+    loadStarterContent: async (id: string) => {
+      const entry = findStarterContent(id);
+      if (!entry || get().transport.isPlaying) return false;
+      return replaceWithStartingPoint(`Open starter "${entry.name}"`, async () => {
+        const states = new Map();
+        for (const soundId of entry.sounds) {
+          const sound = STOCK_SOUNDS.find(candidate => candidate.id === soundId);
+          if (!sound) throw new Error("Unknown stock sound");
+          // Explicit factory-only lookup prevents same-name user presets from
+          // silently changing an original starter arrangement.
+          const fullState = await nativeBridge.getBuiltInFXPresetData(sound.plugin, sound.preset, true);
+          if (!fullState) throw new Error(`Factory sound ${sound.name} is unavailable`);
+          states.set(soundId, fullState);
+        }
+        const fresh = createFreshProjectDocumentState();
+        const tracks = buildStarterTracks(entry, states, (trackId, name, color) => createDefaultTrack(trackId, name, color, "instrument"));
+        const duration = entry.bars * 4 * 60 / entry.tempo;
+        return buildSerializedProjectData({ ...fresh, transport: { ...fresh.transport, tempo: entry.tempo },
+          timeSignature: { numerator: 4, denominator: 4 }, projectName: entry.name,
+          projectNotes: starterNotes(entry), projectRange: { start: 0, end: duration } }, tracks, [], []);
+      }, get, set, "LOAD_STARTER_CONTENT");
     },
 
     deleteTemplate: (index: number) => {
@@ -2331,6 +2618,12 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
 
         // --- Settings diff ---
         const settingsDiff: Array<{ field: string; oldValue: string; newValue: string }> = [];
+        const savedProduction = parseProductionDocument(saved.productionDocument);
+        if (JSON.stringify(savedProduction) !== JSON.stringify(state.productionDocument)) {
+          const describe = value => value.cues.length + " cues / " + value.voices.length + " vocal sources / " + value.reviews.length + " comments / " + (value.video ? "video linked" : "no video");
+          settingsDiff.push({ field: "Production notes / content", oldValue: describe(savedProduction), newValue: describe(state.productionDocument) + " (content differs)" });
+        }
+
         if (saved.projectName !== state.projectName) {
           settingsDiff.push({ field: "Project Name", oldValue: saved.projectName || "", newValue: state.projectName });
         }

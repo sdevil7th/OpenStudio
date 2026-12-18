@@ -60,6 +60,8 @@ public:
     // Check if editor is open
     bool isEditorOpen(juce::AudioProcessor* processor) const;
     bool isEditorVisible(const PluginEditorTarget& target) const;
+    juce::var getOpenEditors() const;
+    bool manageEditor(const juce::String& id, bool close);
     std::optional<PluginEditorTarget> getFocusedEditorTarget() const;
 
     void setMainWindowComponent(juce::Component* component);
@@ -92,6 +94,7 @@ private:
         juce::AudioProcessor& processor;
         std::shared_ptr<juce::AudioProcessor> keepAlive;
         PluginEditorTarget target;
+        const juce::String editorId = juce::Uuid().toString();
     };
 
 #if ! JUCE_WINDOWS

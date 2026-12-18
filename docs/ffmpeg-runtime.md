@@ -39,12 +39,65 @@ the result on a real Windows runner. The test gate covers:
 - sample-rate conversion;
 - tempo and pitch-filter execution;
 - video audio and frame extraction;
+- bundled FFprobe metadata and Windows Media Foundation software H.264/AAC
+  encoding, including 1080p60 High-profile output and decoding;
 - Unicode and space-containing paths;
 - expected failures for corrupt input and video without audio.
 
 These are deterministic functional checks. They do not assert subjective audio
 quality; release listening tests remain required where a change can affect
 perceived output.
+
+## Bundled FFprobe and edited H.264 (November 17)
+
+The source lock describes `8.0.1-openstudio.2`. It enables FFprobe and FFmpeg's
+`h264_mf` encoder, backed by Windows Media Foundation. OpenStudio explicitly uses
+software encoding (`-hw_encoding 0`), numeric High profile, NV12 and no B frames.
+The bitrate follows canvas size and frame rate within 2–30 Mbit/s. No additional
+H.264 encoder library, GPL mode or model download is introduced. Windows media
+components are still required; a failed encoder reports an error instead of
+silently substituting MPEG-4. Other platforms retain their explicit MPEG-4/FFV1
+paths; this runtime does not qualify a macOS/Linux H.264 encoder.
+
+Published executable/DLL payload: **28,411,392 bytes (27.10 MiB)** including the
+195,072-byte FFprobe executable. This is **342 KiB / 1.25%** above the previous
+runtime. The compressed runtime is about **11.47 MiB**; native packaging rejects
+executable/DLL payloads above 36 MiB. Build tools and corresponding source are
+separate from the application payload.
+
+`tools/build-windows-ffmpeg-runtime-native.py` supplies a native Windows build
+using Git Bash and hash-pinned portable LLVM-MinGW, NASM, make and pkgconf. It
+does not install tools globally or modify system PATH. It verifies the same
+media source archives, builds the shared runtime and packages complete source.
+The original Linux cross-build workflow remains the release path.
+
+The [published runtime release](https://github.com/sdevil7th/OpenStudio/releases/tag/ffmpeg-runtime-v8.0.1-openstudio.2)
+was built from runtime-only commit `55075bf9`, including reviewed release notes.
+The [tagged workflow](https://github.com/sdevil7th/OpenStudio/actions/runs/44131686188)
+passed build, corresponding-source rebuild, Windows conversion checks and publication.
+Both downloaded archives, their checksum list, all manifest files and the upstream
+archives inside the source ZIP were verified before updating `runtime-lock.json`.
+The previous `.1` tag/assets remain unchanged. The public app release is still
+`v0.1.09`; publishing this runtime did not publish an application or change its feed.
+
+`development-runtime-lock.json` retains the earlier native Windows build as local
+development evidence (27.15 MiB); it is not the published Linux-cross-built asset.
+Setup and CMake prefer the published pin when both have the same runtime version.
+`tools/setup-ffmpeg.ps1 -Development` uses a candidate only for a different version
+with local files present; otherwise it installs the published runtime. Setup and
+CMake verify manifest and file hashes. Non-Debug builds continue to reject
+unpublished candidates and published runtimes without the required capabilities.
+Never replace an old tag or copy an untracked system probe into an installer.
+
+The actual-video acceptance pass restricts PATH so neither FFmpeg nor FFprobe can
+come from the system installation. See [evidence and remaining qualification](testing.md#bundled-ffprobe-and-edited-h264-november-17-2026).
+The [November 17 CI run](testing.md#runtime-publication-and-installed-release-qualification-november-17-2026)
+passed installation, startup, native export and uninstall. Its WebView UI
+connection failed three times. On November 18, the supplied movie passed the
+interactive import, edit and delivery checks in a privately registered Windows
+package and the extracted desktop installer. Public Store servicing,
+per-machine desktop upgrades and physical picture/sound sync remain separate
+release checks. See the [Windows verification record](testing.md#november-18-video-and-dubbing-verification).
 
 ## Updating the runtime
 

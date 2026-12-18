@@ -7,7 +7,7 @@ namespace OpenStudioAI
 // is hardware evidence. Use argv directly, never a quoted shell command string.
 inline bool readCommandOutput(const juce::StringArray& arguments, juce::String& output,
                               const juce::StringPairArray& environment = {}, double timeoutMs = 8000.0,
-                              std::intptr_t inputHandle = -1)
+                              std::intptr_t inputHandle = -1, const std::atomic<bool>* stop = nullptr)
 {
     OwnedChildProcess process;
     if (!process.start(arguments, 1, environment, inputHandle)) return false;
@@ -15,6 +15,7 @@ inline bool readCommandOutput(const juce::StringArray& arguments, juce::String& 
     const auto deadline = juce::Time::getMillisecondCounterHiRes() + timeoutMs;
     for (;;)
     {
+        if (stop != nullptr && stop->load()) return false;
         const bool running = process.isRunning();
         char buffer[4096];
         for (int block = 0; block < 16; ++block)

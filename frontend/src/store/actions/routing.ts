@@ -1,7 +1,9 @@
 // @ts-nocheck
 import { nativeBridge } from "../../services/NativeBridge";
 import { commandManager } from "../commands";
+import { getProjectEpoch } from "../../utils/projectLifetime";
 import { logBridgeError } from "../../utils/bridgeErrorHandler";
+import { recallFXChainPreset } from "./fxChainPreset";
 
 // @ts-nocheck
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -174,39 +176,11 @@ export const routingActions = (set: SetFn, get: GetFn) => ({
       if (!preset) return;
 
       try {
-        // First, remove all existing FX from the chain
-        let currentFx: Array<{ index: number }> = [];
-        if (chainType === "master") {
-          currentFx = await nativeBridge.getMasterFX();
-        } else if (chainType === "input") {
-          currentFx = await nativeBridge.getTrackInputFX(trackId);
-        } else {
-          currentFx = await nativeBridge.getTrackFX(trackId);
+        if (await recallFXChainPreset(set, get, trackId, preset, chainType)) {
+          showToast(`Loaded FX chain preset "${preset.name}"`, "success");
+        } else if (chainType === "master" || !commandManager.getError()) {
+          showToast(`Could not load FX chain preset "${preset.name}"`, "error");
         }
-
-        // Remove in reverse order so indices stay valid
-        for (let i = currentFx.length - 1; i >= 0; i--) {
-          if (chainType === "master") {
-            await nativeBridge.removeMasterFX(currentFx[i].index);
-          } else if (chainType === "input") {
-            await nativeBridge.removeTrackInputFX(trackId, currentFx[i].index);
-          } else {
-            await nativeBridge.removeTrackFX(trackId, currentFx[i].index);
-          }
-        }
-
-        // Add each plugin from the preset
-        for (const plugin of preset.plugins) {
-          if (chainType === "master") {
-            await nativeBridge.addMasterFX(plugin.pluginId);
-          } else if (chainType === "input") {
-            await nativeBridge.addTrackInputFX(trackId, plugin.pluginId);
-          } else {
-            await nativeBridge.addTrackFX(trackId, plugin.pluginId);
-          }
-        }
-
-        showToast(`Loaded FX chain preset "${preset.name}"`, "success");
       } catch (e) {
         console.error("[Store] Failed to load FX chain preset:", e);
         showToast("Failed to load FX chain preset", "error");
@@ -231,22 +205,18 @@ export const routingActions = (set: SetFn, get: GetFn) => ({
       set((s) => ({ showProjectTemplates: !s.showProjectTemplates })),
 
     archiveSession: async () => {
-      const { projectPath, showToast } = get();
-      if (!projectPath) {
-        showToast("Save the project first before archiving.", "info");
-        return;
-      }
+      const { showToast } = get(),epoch=getProjectEpoch();
+      if (get().transport.isRecording || get().isProjectLoading || commandManager.isBusy()) return;
       try {
-        const zipPath = projectPath.replace(/\.(osproj|openstudio)$/i, "") + "_archive.zip";
-        const success = await nativeBridge.archiveSession(projectPath, zipPath);
-        if (success) {
-          showToast(`Session archived to ${zipPath}`, "success");
-        } else {
-          showToast("Archive failed.", "error");
-        }
-      } catch {
-        showToast("Archive not available.", "error");
-      }
+        if (!await get().saveProject()) return;
+        if(epoch!==getProjectEpoch()||get().isModified)return;
+        const projectPath=get().projectPath;
+        const zipPath=await nativeBridge.showSaveDialog(projectPath.replace(/\.(osproj|openstudio)$/i, "")+"_archive.zip","Archive Session","*.zip");
+        if(!zipPath||epoch!==getProjectEpoch())return;
+        if(get().isModified) { showToast("Project changed while choosing the destination. Archive again to save the latest edits.","info"); return; }
+        const success=await nativeBridge.archiveSession(projectPath,zipPath);
+        showToast(success?`Archive created: ${zipPath}. Plugin-owned files may need separate transfer; see collection-report.json.`:"Archive failed. Relink missing files and choose a new ZIP filename.",success?"success":"error");
+      } catch(error) { showToast(`Archive failed: ${String(error)}`,"error"); }
     },
 
     // Sprint 21: Timeline Interaction

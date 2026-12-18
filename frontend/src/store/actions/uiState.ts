@@ -1,3 +1,4 @@
+import { normalizeAccessibility, writeAccessibilityPreferences, type MotionPreference } from "../../utils/accessibilityPreferences";
 /**
  * UI State actions — modal toggles, panel visibility, display settings.
  * These are pure state setters with no backend interaction.
@@ -9,6 +10,7 @@ import {
   type AiMusicModelId,
   getAIModelsForWorkflow,
   getDefaultWorkflowParams,
+  mergeWorkflowParams,
   resolveAiMusicModelId,
 } from "../../data/aiWorkflows";
 
@@ -57,6 +59,7 @@ export const uiStateActions = (set: SetFn) => ({
     set((state: any) => ({ showUndoHistory: !state.showUndoHistory })),
   toggleCommandPalette: () =>
     set((state: any) => ({ showCommandPalette: !state.showCommandPalette })),
+  toggleCustomActions: () => set((state: any) => ({ showCustomActions: !state.showCustomActions })),
   toggleRegionMarkerManager: () =>
     set((state: any) => ({ showRegionMarkerManager: !state.showRegionMarkerManager })),
   toggleClipProperties: () =>
@@ -75,12 +78,16 @@ export const uiStateActions = (set: SetFn) => ({
     set((state: any) => ({ showPreferences: !state.showPreferences })),
   toggleScriptConsole: () =>
     set((state: any) => ({ showScriptConsole: !state.showScriptConsole })),
-  openAiToolsSetup: (requestedFeature?: "stemSeparation" | "audioGeneration", modelId?: AiMusicModelId) =>
+  openAiToolsSetup: (requestedFeature?: "stemSeparation" | "audioGeneration", modelId?: AiMusicModelId, variant: "original" | "int8" = "original") =>
     set({ showAiToolsSetup: true, aiToolsSetupRequestedFeature: requestedFeature ?? null,
-      aiToolsSetupRequestedModelId: requestedFeature === "audioGeneration" && modelId ? resolveAiMusicModelId(modelId) : null }),
-  closeAiToolsSetup: () => set({ showAiToolsSetup: false, aiToolsSetupRequestedFeature: null, aiToolsSetupRequestedModelId: null }),
+      aiToolsSetupRequestedModelId: requestedFeature === "audioGeneration" && modelId ? resolveAiMusicModelId(modelId) : null,
+      aiToolsSetupRequestedModelVariant: variant }),
+  closeAiToolsSetup: () => set({ showAiToolsSetup: false, aiToolsSetupRequestedFeature: null, aiToolsSetupRequestedModelId: null, aiToolsSetupRequestedModelVariant: "original" }),
   openStemSeparation: (trackId: string, clipId: string, name: string, duration: number) =>
     set({ showStemSeparation: true, stemSepTrackId: trackId, stemSepClipId: clipId, stemSepClipName: name, stemSepClipDuration: duration }),
+  openInterchange: (mode: "import" | "export") => set({ showInterchange: true, interchangeMode: mode }),
+  closeInterchange: () => set({ showInterchange: false }),
+  openStemHistory: () => set({ showStemSeparation: true, stemSepTrackId: null, stemSepClipId: null, stemSepClipName: "", stemSepClipDuration: 0 }),
   closeStemSeparation: () =>
     set({ showStemSeparation: false, stemSepTrackId: null, stemSepClipId: null, stemSepClipName: "", stemSepClipDuration: 0 }),
   reopenStemSeparation: () =>
@@ -129,7 +136,8 @@ export const uiStateActions = (set: SetFn) => ({
       return {
         aiClipGenerationModelId: resolvedModelId,
         aiClipGenerationParams: workflowId
-          ? getDefaultWorkflowParams(workflowId, resolvedModelId)
+          ? mergeWorkflowParams(workflowId, { ...getDefaultWorkflowParams(workflowId, resolvedModelId),
+            useArrangementContext: state.aiClipGenerationParams.useArrangementContext }, resolvedModelId)
           : {},
         aiClipGenerationError: "",
       };
@@ -158,8 +166,6 @@ export const uiStateActions = (set: SetFn) => ({
     set((state: any) => ({ showToolbarEditor: !state.showToolbarEditor })),
   toggleDDPExport: () =>
     set((state: any) => ({ showDDPExport: !state.showDDPExport })),
-  toggleStepSequencer: () =>
-    set((state: any) => ({ showStepSequencer: !state.showStepSequencer })),
   toggleClipLauncher: () =>
     set((state: any) => ({ showClipLauncher: !state.showClipLauncher })),
   toggleTimecodeSettings: () =>
@@ -178,8 +184,6 @@ export const uiStateActions = (set: SetFn) => ({
     set((state: any) => ({ showProjectTemplates: !state.showProjectTemplates })),
   toggleRegionRenderMatrix: () =>
     set((state: any) => ({ showRegionRenderMatrix: !state.showRegionRenderMatrix })),
-  toggleDrumEditor: () =>
-    set((state: any) => ({ showDrumEditor: !state.showDrumEditor })),
   toggleMediaPool: () =>
     set((state: any) => ({ showMediaPool: !state.showMediaPool })),
   toggleLinked: () =>
@@ -190,6 +194,16 @@ export const uiStateActions = (set: SetFn) => ({
     set({ timecodeMode: mode }),
   setSmpteFrameRate: (fps: 24 | 25 | 29.97 | 30) =>
     set({ smpteFrameRate: fps }),
-  setUIFontScale: (scale: number) =>
-    set({ uiFontScale: Math.max(0.75, Math.min(1.5, scale)) }),
+  setUIFontScale: (scale: number) => set((state:any)=>{
+    const preferences=normalizeAccessibility({fontScale:scale,motion:state.motionPreference,comfortableControls:state.comfortableControls});
+    writeAccessibilityPreferences(preferences);return {uiFontScale:preferences.fontScale};
+  }),
+  setAccessibilityOptions: (updates:Partial<{motionPreference:MotionPreference;comfortableControls:boolean}>)=>set((state:any)=>{
+    const next={...state,...updates},preferences=normalizeAccessibility({fontScale:state.uiFontScale,motion:next.motionPreference,comfortableControls:next.comfortableControls});
+    writeAccessibilityPreferences(preferences);return {motionPreference:preferences.motion,comfortableControls:preferences.comfortableControls};
+  }),
+  toggleWorkspaceNavigator:()=>set((state:any)=>({showWorkspaceNavigator:!state.showWorkspaceNavigator})),
+  toggleAIHistory:()=>set((state:any)=>({showAIHistory:!state.showAIHistory})),
+  toggleLocalAssistant:()=>set((state:any)=>({showLocalAssistant:!state.showLocalAssistant})),
+  toggleStarterLibrary:()=>set((state:any)=>({showStarterLibrary:!state.showStarterLibrary})),
 });

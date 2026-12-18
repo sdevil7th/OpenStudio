@@ -1,5 +1,6 @@
 #include "ProjectFileStore.h"
 #include "JsonEnvelope.h"
+#include "ProductionDataRoot.h"
 #include "RecoveryJournal.h"
 #include <json.hpp>
 #include <cstdio>
@@ -16,6 +17,15 @@ std::set<juce::String> liveSessions;
 bool validRecoveryId(const juce::String& id)
 {
     return id.length() == 32 && id.containsOnly("0123456789abcdef");
+}
+
+juce::var parseProjectDocument(const juce::String& json)
+{
+    if (!hasBoundedJsonEnvelope(json, static_cast<size_t>(maximumProjectBytes))) return {};
+    const auto* utf8 = json.toRawUTF8();
+    if (!nlohmann::json::accept(utf8, utf8 + json.getNumBytesAsUTF8())) return {};
+    const auto data = juce::JSON::parse(json);
+    return data.isObject() && data.getProperty("tracks", {}).isArray() ? data : juce::var();
 }
 
 juce::Result checkedReplaceBytes(const juce::File& target, const void* bytes, size_t size)
@@ -93,8 +103,7 @@ juce::Result saveJsonDocument(const juce::File& target, const juce::String& json
 
 juce::File RecoverySession::defaultRoot()
 {
-    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-        .getChildFile("OpenStudio/Recovery");
+    return OpenStudioProductionData::directory("Recovery");
 }
 
 RecoverySession::RecoverySession(const juce::File& rootDirectory)
@@ -118,8 +127,8 @@ juce::Result RecoverySession::write(const juce::String& documentId, const juce::
     if (!lockHeld || !validRecoveryId(documentId)) return juce::Result::fail("Invalid recovery session identity.");
     if (!hasBoundedJsonEnvelope(json, static_cast<size_t>(maximumProjectBytes)))
         return juce::Result::fail("Recovery document exceeds the size limit.");
-    auto document = juce::JSON::parse(json);
-    if (!document.isObject() || !document.getProperty("tracks", {}).isArray())
+    auto document = parseProjectDocument(json);
+    if (!document.isObject())
         return juce::Result::fail("Invalid recovery document.");
     auto metadata = std::make_unique<juce::DynamicObject>();
     metadata->setProperty("sourcePath", sourcePath);
@@ -141,10 +150,11 @@ juce::Result RecoverySession::write(const juce::String& documentId, const juce::
 juce::var RecoverySession::discover() const
 {
     juce::Array<juce::var> candidates;
+    if (root.isSymbolicLink()) return candidates;
     for (const auto& session : root.findChildFiles(juce::File::findDirectories, false))
     {
         const auto id = session.getFileName();
-        if (!validRecoveryId(id) || session.getChildFile("clean").exists()) continue;
+        if (!validRecoveryId(id) || session.isSymbolicLink() || session.getChildFile("clean").exists()) continue;
         {
             const std::lock_guard<std::mutex> guard(recoveryMutex);
             if (liveSessions.count(id) != 0) continue;
@@ -153,15 +163,14 @@ juce::var RecoverySession::discover() const
         if (!probe.enter(0)) continue;
         for (const auto& document : session.findChildFiles(juce::File::findDirectories, false))
         {
-            if (!validRecoveryId(document.getFileName()) || document.getChildFile("dismissed").exists()) continue;
+            if (!validRecoveryId(document.getFileName()) || document.isSymbolicLink() || document.getChildFile("dismissed").exists()) continue;
             juce::File latest;
             juce::var latestData;
             for (const auto& file : recoveryFiles(document.getChildFile("snapshot.osproj"), 20))
             {
-                if (!file.existsAsFile() || file.getSize() > maximumProjectBytes) continue;
+                if (!file.existsAsFile() || file.isSymbolicLink() || file.getSize() > maximumProjectBytes) continue;
                 const auto json = file.loadFileAsString();
-                if (!hasBoundedJsonEnvelope(json)) continue;
-                const auto data = juce::JSON::parse(json);
+                const auto data = parseProjectDocument(json);
                 if (!data.isObject() || !data.getProperty("tracks", {}).isArray()
                     || !data.getProperty("_openStudioRecovery", {}).isObject()) continue;
                 if (latest == juce::File() || file.getLastModificationTime() >= latest.getLastModificationTime())
@@ -228,8 +237,8 @@ juce::Result save(const juce::File& target, const juce::String& json, bool recov
     const std::lock_guard<std::mutex> guard(publicationMutex);
     if (!hasBoundedJsonEnvelope(json, static_cast<size_t>(maximumProjectBytes)))
         return juce::Result::fail("Project exceeds the safe file-size limit.");
-    const auto document = juce::JSON::parse(json);
-    if (!document.isObject() || !document.getProperty("tracks", {}).isArray())
+    const auto document = parseProjectDocument(json);
+    if (!document.isObject())
         return juce::Result::fail("Invalid project document; no file was replaced.");
     if (!target.getParentDirectory().isDirectory() || target.isDirectory())
         return juce::Result::fail("Project destination is not a writable file location.");

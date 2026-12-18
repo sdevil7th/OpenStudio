@@ -1,3 +1,4 @@
+import { recordProjectFXHistory } from "../../utils/projectFXInstances";
 /**
  * Command Pattern for Undo/Redo System
  *
@@ -15,11 +16,14 @@ export interface Command {
   /** Timestamp when command was executed */
   timestamp: number;
 
+  /** Project replacement invalidates older closures and later redo resources. */
+  documentBoundary?: boolean;
+
   /** Execute the command (do) */
-  execute: () => void;
+  execute: () => void | boolean | Promise<void | boolean>;
 
   /** Undo the command */
-  undo: () => void;
+  undo: () => void | boolean | Promise<void | boolean>;
 }
 
 /**
@@ -49,6 +53,8 @@ export interface CommandBatchMetadata {
   afterExecute?: () => void;
   /** Restore ephemeral selection/focus after undoing the child commands. */
   afterUndo?: () => void;
+  /** Resource owners can retire a sequence before project teardown finishes. */
+  isCurrent?: () => boolean;
 }
 
 /**
@@ -57,226 +63,227 @@ export interface CommandBatchMetadata {
 export class CommandManager {
   private undoStack: Command[] = [];
   private redoStack: Command[] = [];
-  private maxHistory: number;
-  private onChangeCallback?: () => void;
+  private archived: SerializedUndoHistory = { version: 1, undoStack: [], redoStack: [] };
+  private listeners = new Set<() => void>();
+  private legacyListener?: () => void;
   private activeBatch: Command[] | null = null;
   private revision = 0;
+  private generation = 0;
+  private pending: Promise<boolean> | null = null;
+  private batchPending: Promise<boolean> | null = null;
+  private batchStepDepth = 0;
+  private error = "";
+  constructor(private maxHistory = 50) {}
 
-  constructor(maxHistory: number = 50) {
-    this.maxHistory = maxHistory;
+  isBusy(): boolean { return this.pending !== null || this.batchPending !== null; }
+  getError(): string { return this.error; }
+  whenIdle(): Promise<boolean> { return this.batchPending ?? this.pending ?? Promise.resolve(true); }
+  /** Only the batch coordinator may invoke a step while its UI is busy. */
+  withBatchStep<T>(operation: () => T): T {
+    if (!this.batchPending) throw new Error("No custom action is running");
+    ++this.batchStepDepth;
+    try { return operation(); } finally { --this.batchStepDepth; }
   }
-
-  /**
-   * Execute a command and add it to the undo stack
-   */
-  execute(command: Command): void {
-    command.execute();
-    this.push(command);
+  waitForBatchStep(): Promise<boolean> { return this.pending ?? Promise.resolve(true); }
+  isBatchStep(): boolean { return this.batchStepDepth > 0; }
+  private perform(operation: () => void | boolean | Promise<void | boolean>, commit: () => void): boolean | Promise<boolean> {
+    if (this.pending || (this.batchPending && !this.batchStepDepth)) return false;
+    this.error = "";
+    let result: ReturnType<Command["execute"]>;
+    try { result = operation(); }
+    catch (error) { this.error = String(error); this.notifyChange(); return false; }
+    if (!result || typeof (result as PromiseLike<unknown>).then !== "function") {
+      if (result === false) { this.error = "The command could not be completed. Its history position was retained."; this.notifyChange(); return false; }
+      commit(); return true;
+    }
+    const generation = this.generation;
+    const pending = Promise.resolve(result).then(value => {
+      if (generation !== this.generation) return false;
+      if (value === false) { this.error = "The command could not be completed. Its history position was retained."; return false; }
+      commit(); return true;
+    }).catch(error => {
+      if (generation === this.generation) this.error = String(error);
+      return false;
+    }).finally(() => {
+      if (this.pending === pending) { this.pending = null; this.notifyChange(); }
+    });
+    this.pending = pending;
+    this.notifyChange();
+    return pending;
   }
-
-  /**
-   * Add a command to the undo stack without executing it.
-   * Use when the action has already been performed and you only need undo tracking.
-   */
+  execute(command: Command): boolean | Promise<boolean> {
+    return this.perform(command.execute, () => {
+      if (command.documentBoundary) this.archiveLiveHistory();
+      this.push(command);
+    });
+  }
   push(command: Command): void {
-    if (this.activeBatch) {
-      this.activeBatch.push(command);
-      return;
-    }
-    this.undoStack.push(command);
-
-    // Clear redo stack when new command is executed
-    this.redoStack = [];
-
-    // Limit undo stack size
-    if (this.undoStack.length > this.maxHistory) {
-      this.undoStack.shift();
-    }
-
+    recordProjectFXHistory(command);
+    if (this.activeBatch) { this.activeBatch.push(command); return; }
+    this.undoStack.push(command); this.redoStack = [];
+    if (this.undoStack.length > this.maxHistory) this.undoStack.shift();
     this.notifyChange();
   }
-
-  /**
-   * Coalesce synchronous commands produced by one user gesture into one undo
-   * entry. This intentionally rejects Promise-returning work: resource-backed
-   * async mutations need their own snapshot/rollback contract.
-   */
   runBatch(metadata: CommandBatchMetadata, operation: () => void): boolean {
-    if (this.activeBatch) {
-      operation();
-      return false;
-    }
-
-    const commands: Command[] = [];
-    this.activeBatch = commands;
+    if (this.isBusy()) return false;
+    if (this.activeBatch) { operation(); return false; }
+    const commands: Command[] = []; this.activeBatch = commands;
     try {
       const result = operation() as unknown;
-      if (result && typeof (result as PromiseLike<unknown>).then === "function") {
-        throw new Error("CommandManager.runBatch only supports synchronous operations");
-      }
+      if (result && typeof (result as PromiseLike<unknown>).then === "function") throw new Error("CommandManager.runBatch only supports synchronous operations");
     } catch (error) {
       this.activeBatch = null;
       for (const command of [...commands].reverse()) command.undo();
       throw error;
     }
     this.activeBatch = null;
-
-    if (commands.length === 0) return false;
+    if (!commands.length) return false;
     metadata.afterExecute?.();
-    this.push({
-      type: metadata.type,
-      description: metadata.description,
-      timestamp: metadata.timestamp ?? Date.now(),
-      execute: () => {
-        for (const command of commands) command.execute();
-        metadata.afterExecute?.();
-      },
-      undo: () => {
-        for (const command of [...commands].reverse()) command.undo();
-        metadata.afterUndo?.();
-      },
+    this.push(this.compoundCommand(metadata, commands));
+    return true;
+  }
+  /** Bounded registry sequences collect ordinary undo-aware commands. */
+  runBatchAsync(metadata: CommandBatchMetadata, operation: () => Promise<void>): Promise<boolean> {
+    if (this.isBusy() || this.activeBatch) return Promise.resolve(false);
+    const generation = this.generation, commands: Command[] = [];
+    this.activeBatch = commands;
+    this.error = "";
+    const batch = Promise.resolve().then(operation).then(() => {
+      if (generation !== this.generation || metadata.isCurrent?.() === false) return false;
+      if (this.pending) throw new Error("A custom action step did not finish");
+      this.activeBatch = null;
+      if (commands.length) this.push(this.compoundCommand(metadata, commands));
+      return true;
+    }).catch(async error => {
+      if (generation !== this.generation || metadata.isCurrent?.() === false) return false;
+      try { await this.replayCommands(commands, "undo", undefined, metadata.isCurrent); }
+      catch (rollbackError) {
+        if (generation !== this.generation || metadata.isCurrent?.() === false) return false;
+        this.activeBatch = null;
+        if (commands.length) this.push(this.compoundCommand({ ...metadata, description: `Incomplete: ${metadata.description}` }, commands));
+        error = new Error(`${String(error)}. Rollback failed: ${String(rollbackError)}. Completed steps were retained in history.`);
+      }
+      this.error = String(error);
+      return false;
+    }).finally(() => {
+      if (this.batchPending === batch) {
+        this.batchPending = null; this.activeBatch = null; this.notifyChange();
+      }
     });
-    return true;
+    this.batchPending = batch; this.notifyChange();
+    return batch;
   }
-
-  /**
-   * Undo the last command
-   */
-  undo(): boolean {
-    const command = this.undoStack.pop();
-    if (!command) return false;
-
-    command.undo();
-    this.redoStack.push(command);
-    this.notifyChange();
-    return true;
+  private compoundCommand(metadata: CommandBatchMetadata, commands: Command[]): Command {
+    return { type: metadata.type, description: metadata.description, timestamp: metadata.timestamp ?? Date.now(),
+      execute: () => this.replayCommands(commands, "execute", metadata.afterExecute, metadata.isCurrent),
+      undo: () => this.replayCommands(commands, "undo", metadata.afterUndo, metadata.isCurrent) };
   }
-
-  /**
-   * Redo the last undone command
-   */
-  redo(): boolean {
-    const command = this.redoStack.pop();
-    if (!command) return false;
-
-    command.execute();
-    this.undoStack.push(command);
-    this.notifyChange();
-    return true;
-  }
-
-  /**
-   * Check if undo is available
-   */
-  canUndo(): boolean {
-    return this.undoStack.length > 0;
-  }
-
-  /**
-   * Check if redo is available
-   */
-  canRedo(): boolean {
-    return this.redoStack.length > 0;
-  }
-
-  /**
-   * Get the undo stack for history display
-   */
-  getUndoStack(): Command[] {
-    return [...this.undoStack];
-  }
-
-  /**
-   * Get the redo stack for history display
-   */
-  getRedoStack(): Command[] {
-    return [...this.redoStack];
-  }
-
-  /**
-   * Monotonic history boundary for cross-window gesture synchronization.
-   * Continuous previews leave this unchanged; commit/undo/redo/clear advance
-   * it, allowing another WebView to distinguish two quick edits of one target.
-   */
-  getRevision(): number {
-    return this.revision;
-  }
-
-  /**
-   * Clear all history
-   */
-  clear(): void {
-    this.undoStack = [];
-    this.redoStack = [];
-    this.activeBatch = null;
-    this.notifyChange();
-  }
-
-  /**
-   * Serialize the undo/redo history for project persistence.
-   *
-   * Since Command.execute and Command.undo are closures over Zustand state,
-   * they cannot be serialized. We persist only the metadata (type, description,
-   * timestamp). After deserialization the entries are "display-only" — the user
-   * can see what happened but cannot actually undo/redo pre-save commands.
-   */
-  serialize(): SerializedUndoHistory {
-    const toMeta = (cmd: Command): SerializedCommand => ({
-      type: cmd.type,
-      description: cmd.description,
-      timestamp: cmd.timestamp,
-    });
-
-    return {
-      version: 1,
-      undoStack: this.undoStack.map(toMeta),
-      redoStack: this.redoStack.map(toMeta),
+  /** Compensate completed children if replay fails, keeping the entry retryable. */
+  private replayCommands(commands: Command[], direction: "execute" | "undo", after?: () => void, isCurrent?: () => boolean): void | Promise<void> {
+    const generation = this.generation;
+    const ordered = direction === "undo" ? [...commands].reverse() : commands;
+    const completed: Command[] = [];
+    const compensate = (cause: unknown): never | Promise<never> => {
+      if (generation !== this.generation || isCurrent?.() === false) throw cause;
+      const opposite = direction === "undo" ? "execute" : "undo";
+      const rollback = (index: number): never | Promise<never> => {
+        if (generation !== this.generation || isCurrent?.() === false) throw cause;
+        if (index < 0) throw cause;
+        let result: ReturnType<Command["execute"]>;
+        try { result = completed[index][opposite](); }
+        catch (error) { throw new Error(`${String(cause)}. Rollback failed: ${String(error)}`); }
+        if (result && typeof (result as PromiseLike<unknown>).then === "function")
+          return Promise.resolve(result).then(value => {
+            if (value === false) throw new Error(`${String(cause)}. Rollback was rejected`);
+            return rollback(index - 1);
+          }, error => { throw new Error(`${String(cause)}. Rollback failed: ${String(error)}`); });
+        if (result === false) throw new Error(`${String(cause)}. Rollback was rejected`);
+        return rollback(index - 1);
+      };
+      return rollback(completed.length - 1);
     };
+    const next = (index: number): void | Promise<void> => {
+      if (generation !== this.generation || isCurrent?.() === false) throw new Error("The document changed during history replay");
+      if (index === ordered.length) {
+        try { after?.(); } catch (error) { return compensate(error); }
+        return;
+      }
+      let result: ReturnType<Command["execute"]>;
+      try { result = ordered[index][direction](); } catch (error) { return compensate(error); }
+      const accepted = (value: void | boolean): void | Promise<void> => {
+        if (generation !== this.generation || isCurrent?.() === false) throw new Error("The document changed during history replay");
+        if (value === false) return compensate(new Error(`History step failed: ${ordered[index].description}`));
+        completed.push(ordered[index]); return next(index + 1);
+      };
+      return result && typeof (result as PromiseLike<unknown>).then === "function"
+        ? Promise.resolve(result).then(accepted, compensate) : accepted(result as void | boolean);
+    };
+    return next(0);
   }
-
-  /**
-   * Restore undo/redo history from a previously serialized snapshot.
-   *
-   * Because execute/undo callbacks cannot be restored, the deserialized
-   * commands use no-op functions. `canUndo()` / `canRedo()` will return true
-   * so the UI reflects history, but calling `undo()` / `redo()` on these
-   * restored entries will be a no-op (safe, just does nothing).
-   *
-   * As soon as the user performs a new action, the redo stack is cleared and
-   * new fully-functional commands replace the stale ones over time.
-   */
-  deserialize(data: SerializedUndoHistory | undefined | null): void {
-    if (!data || data.version !== 1) {
-      return; // Unknown or missing format — keep current state
-    }
-
-    const noop = () => {};
-
-    const toCommand = (meta: SerializedCommand): Command => ({
-      type: meta.type,
-      description: meta.description,
-      timestamp: meta.timestamp,
-      execute: noop,
-      undo: noop,
+  undo(): boolean {
+    if (!this.canUndo()) return false;
+    const command = this.undoStack[this.undoStack.length - 1];
+    const result = this.perform(command.undo, () => {
+      this.undoStack.pop();
+      // A new document lifetime cannot revive queued resource edits from the
+      // replaced document. Retain just the replacement's full-snapshot Redo.
+      if (command.documentBoundary) this.redoStack = [];
+      this.redoStack.push(command); this.notifyChange();
     });
-
-    this.undoStack = (data.undoStack || []).map(toCommand);
-    this.redoStack = (data.redoStack || []).map(toCommand);
+    return typeof result === "boolean" ? result : true;
+  }
+  redo(): boolean {
+    if (!this.canRedo()) return false;
+    const command = this.redoStack[this.redoStack.length - 1];
+    const result = this.perform(command.execute, () => { this.redoStack.pop(); this.undoStack.push(command); this.notifyChange(); });
+    return typeof result === "boolean" ? result : true;
+  }
+  canUndo(): boolean { return !this.isBusy() && this.undoStack.length > 0; }
+  canRedo(): boolean { return !this.isBusy() && this.redoStack.length > 0; }
+  getUndoStack(): Command[] { return [...this.undoStack]; }
+  getRedoStack(): Command[] { return [...this.redoStack]; }
+  getArchivedHistory(): SerializedUndoHistory { return structuredClone(this.archived); }
+  getRevision(): number { return this.revision; }
+  clear(): void {
+    ++this.generation; this.pending = null; this.batchPending = null; this.undoStack = []; this.redoStack = []; this.activeBatch = null;
+    this.archived = {version:1,undoStack:[],redoStack:[]}; this.error = ""; this.notifyChange();
+  }
+  private metadata(command: SerializedCommand): SerializedCommand { return {type:command.type,description:command.description,timestamp:command.timestamp}; }
+  private archiveLiveHistory(): void {
+    this.archived = this.serialize(); this.undoStack = []; this.redoStack = [];
+  }
+  serialize(): SerializedUndoHistory {
+    return {version:1,undoStack:[...this.archived.undoStack,...this.undoStack.map(c=>this.metadata(c))].slice(-this.maxHistory),
+      redoStack:[...this.archived.redoStack,...this.redoStack.map(c=>this.metadata(c))].slice(-this.maxHistory)};
+  }
+  deserialize(data: SerializedUndoHistory | undefined | null): void {
+    if (!data || data.version !== 1) return;
+    const valid = (v: SerializedCommand) => v && typeof v.type === "string" && typeof v.description === "string" && Number.isFinite(v.timestamp);
+    this.undoStack = []; this.redoStack = [];
+    this.archived = {version:1,undoStack:(Array.isArray(data.undoStack)?data.undoStack:[]).filter(valid).slice(-this.maxHistory).map(c=>this.metadata(c)),
+      redoStack:(Array.isArray(data.redoStack)?data.redoStack:[]).filter(valid).slice(-this.maxHistory).map(c=>this.metadata(c))};
     this.notifyChange();
   }
-
-  /**
-   * Set callback for when stacks change
-   */
-  onChange(callback: () => void): void {
-    this.onChangeCallback = callback;
-  }
-
-  private notifyChange(): void {
-    this.revision += 1;
-    this.onChangeCallback?.();
-  }
+  subscribe(callback: () => void): () => void { this.listeners.add(callback); return () => this.listeners.delete(callback); }
+  onChange(callback: () => void): void { this.legacyListener = callback; }
+  private notifyChange(): void { this.revision += 1; this.legacyListener?.(); for (const listener of this.listeners) listener(); }
 }
 
-// Singleton instance
-export const commandManager = new CommandManager(50);
+// Stable facade for existing actions; each retained project owns a real manager.
+let activeManager = new CommandManager(50);
+const facadeListeners = new Set<() => void>();
+let facadeLegacyListener: (() => void) | undefined;
+const notifyFacade = () => { facadeLegacyListener?.(); for (const listener of facadeListeners) listener(); };
+let unsubscribeActive = activeManager.subscribe(notifyFacade);
+export const getActiveCommandManager = () => activeManager;
+export function activateCommandManager(manager: CommandManager) {
+  if (activeManager.isBusy() || manager.isBusy()) throw new Error("Finish the current history operation before switching projects.");
+  unsubscribeActive(); activeManager=manager; unsubscribeActive=manager.subscribe(notifyFacade); notifyFacade();
+}
+export const commandManager: CommandManager = new Proxy(activeManager, {
+  get(_target, key) {
+    if (key === "subscribe") return (listener: () => void) => { facadeListeners.add(listener); return () => { facadeListeners.delete(listener); }; };
+    if (key === "onChange") return (listener: () => void) => { facadeLegacyListener=listener; };
+    const value=Reflect.get(activeManager,key); return typeof value === "function" ? value.bind(activeManager) : value;
+  },
+});

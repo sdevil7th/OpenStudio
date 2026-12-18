@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <memory>
 #include <vector>
+#include "RealtimeProcessingTrace.h"
 
 // A same-block executor, not an audio graph. The caller owns every job/context
 // until isIdle() returns true, including after a missed deadline. Control-side
@@ -19,6 +20,22 @@ public:
         void* context = nullptr;
         void (*run)(void*) noexcept = nullptr;
         std::atomic<State> state { State::idle };
+        // Optional headless diagnostics, reset only before publication.
+        std::atomic<bool> ranOnWorker { false };
+        std::atomic<int> processor { -1 };
+        std::atomic<juce::int64> claimedAt { 0 }, startedAt { 0 }, finishedAt { 0 };
+        std::atomic<std::uint64_t> threadCycles { 0 };
+        // Optional caller-owned diagnostic storage; keep alive until isIdle().
+        RealtimeProcessingTrace* processingTrace = nullptr;
+    };
+    // The calling thread alone writes this optional probe. Helpers never
+    // retain its address, even if a job outlives the callback.
+    struct DispatchTrace
+    {
+        struct Wake { juce::int64 begin = 0, end = 0; bool signalled = false; };
+        std::array<Wake, 3> wakes {};
+        juce::int64 publishBegin = 0, published = 0, wakesDone = 0;
+        juce::int64 cutoff = 0, hardCutoff = 0;
     };
     struct Stats
     {
@@ -30,11 +47,13 @@ public:
         int workers = 0, mmcssRegisteredWorkers = 0, mmcssPriorityWorkers = 0;
         int workerSpinMicroseconds = 0;
         int claimCursor = 0, publishedJobCount = 0;
+        int lastMissRemainingJobs = 0, lastMissWorkerReaders = 0;
     };
 
     static constexpr int maximumWorkerCount = 127;
     static constexpr int maximumJobCount = 4096;
     static constexpr int maximumWorkerSpinMicroseconds = 2000;
+    static constexpr int maximumWorkerMonitorMicroseconds = 64;
     static constexpr int maximumLateCompletionMicroseconds = 2000;
     RealtimeTrackExecutor();
     ~RealtimeTrackExecutor();
@@ -42,7 +61,12 @@ public:
     RealtimeTrackExecutor& operator=(const RealtimeTrackExecutor&) = delete;
 
     static int recommendedWorkerCount() noexcept;
-    bool prepare(int workerCount = -1); // Control thread; zero selects serial execution.
+    // Control thread. Zero selects serial execution. For tiny ASIO openings,
+    // the published callback ID must outlive stop(), including its final join.
+    // Optional bounded hardware wait for the first three helpers. Unsupported
+    // CPUs use events. A configured active poll takes precedence at prepare.
+    bool prepare(int workerCount = -1, const std::atomic<std::uint32_t>* asioThreadId = nullptr,
+                 int monitorWindowUs = 0);
     void drain();                    // Control thread; host must stop dispatch first.
     void stop();                     // Control thread; drains, then joins workers.
     int getWorkerCount() const noexcept;
@@ -50,6 +74,8 @@ public:
     // Configure on the control thread; this setting survives prepare/stop.
     bool setWorkerSpinMicroseconds(int microseconds) noexcept;
     int getWorkerSpinMicroseconds() const noexcept;
+    // Control thread, with dispatch stopped. Disabled during ordinary audio.
+    void setJobTimingCapture(bool enabled) noexcept { captureJobTimings = enabled; }
 
     // cutoffTicks is an absolute juce::Time::getHighResolutionTicks() deadline,
     // with the caller's output/reduction reserve already subtracted. The wait
@@ -58,11 +84,16 @@ public:
     // Optional recovery may continue up to hardCutoffTicks (at most 2ms beyond
     // nominal). Zero uses cutoffTicks. Late completion still returns false and
     // records a nominal deadline miss; this never increases promised capacity.
+    // reserveFirstForCallback keeps jobs[0] off helpers for a caller-selected
+    // critical lane. Each helper tries a stable lane first, then shares
+    // the remaining queue with the callback.
     bool runBatch(Job* jobs, int count, juce::int64 cutoffTicks,
-                  juce::int64 hardCutoffTicks = 0) noexcept;
+                  juce::int64 hardCutoffTicks = 0, bool reserveFirstForCallback = false,
+                  DispatchTrace* trace = nullptr) noexcept;
     // Nonblocking acknowledgement. True also proves no worker is still
     // searching this batch or touching its job/context after run() returned.
     bool isIdle() noexcept;
+    int publishedJobCount() const noexcept { return publishedCount.load(std::memory_order_relaxed); }
     Stats snapshotStats() const noexcept;
     juce::var getDiagnosticState() const; // Allocates; control/UI thread only.
 
@@ -70,9 +101,16 @@ private:
     class Worker;
     void processPublishedBatch(int workerIndex) noexcept;
     bool executeNext(Job* jobs, bool worker) noexcept;
+    bool executeJob(Job& job, bool worker) noexcept;
     void cancelUnclaimed(Job* jobs, int count) noexcept;
 
     std::vector<std::unique_ptr<Worker>> workers;
+   #if JUCE_WINDOWS
+    std::atomic<int> asioCallbackCpu { -1 }, placedHelpers { 0 }, flexibleHelpers { 0 };
+    std::atomic<int> criticalHelpers { 0 };
+    std::array<std::atomic<int>, 3> asioHelperCpus { -1, -1, -1 };
+    std::unique_ptr<class WindowsAsioPlacement> placement;
+   #endif
     std::atomic<int> configuredWorkers { 0 };
     std::atomic<bool> accepting { false };
     // Separate independently written groups by at least a common cache line,
@@ -81,7 +119,9 @@ private:
     std::atomic<Job*> publishedJobs { nullptr };
     std::atomic<std::uint64_t> publishedGeneration { 0 };
     std::atomic<int> publishedActiveWorkers { 0 };
+    std::atomic<bool> preferWorkerLanes { false };
     std::atomic<int> workerSpinMicroseconds { 0 };
+    std::atomic<int> workerMonitorMicroseconds { 0 };
     std::atomic<int> publishedCount { 0 };
     std::atomic<juce::int64> deadline { 0 };
     std::array<std::byte, 64> publicationPadding {};
@@ -98,5 +138,8 @@ private:
     std::atomic<std::uint64_t> rejectedBatches { 0 }, callbackJobs { 0 }, workerJobs { 0 };
     std::atomic<std::uint64_t> cancelledJobs { 0 }, workerWakeups { 0 };
     std::atomic<std::uint64_t> workerSpinBatches { 0 }, workerEventSignals { 0 };
+    std::atomic<std::uint64_t> workerMonitorBatches { 0 };
     std::atomic<int> mmcssRegisteredWorkers { 0 }, mmcssPriorityWorkers { 0 };
+    std::atomic<int> lastMissRemainingJobs { 0 }, lastMissWorkerReaders { 0 };
+    bool captureJobTimings = false;
 };

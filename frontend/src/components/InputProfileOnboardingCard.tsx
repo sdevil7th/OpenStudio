@@ -49,17 +49,18 @@ export function InputProfileOnboardingCard() {
       </div>
 
       <div className="space-y-3 px-4 py-3">
-        <div className="flex gap-2 text-[11px] text-neutral-500">
+        <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-daw-text/75">
           <span className="inline-flex items-center gap-1"><Keyboard size={12} aria-hidden="true" /> Hotkeys</span>
           <span className="inline-flex items-center gap-1"><MousePointer2 size={12} aria-hidden="true" /> Scroll & pointer modifiers</span>
         </div>
         <InputProfileSelectors compact showDescriptions={false} />
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-[11px] leading-relaxed text-neutral-500">
-            Custom bindings, including intentionally unassigned commands, override the selected profile. Most built-in profiles keep OpenStudio defaults for unmapped commands; strict profiles say so in their description and leave unsourced keys unassigned.
+        <div className="flex flex-col gap-3">
+          <p className="text-xs leading-relaxed text-daw-text/75">
+            Custom bindings take priority, including shortcuts you clear. Most profiles use OpenStudio defaults for unmapped commands. Strict profiles leave those keys unassigned.
           </p>
-          <div className="flex flex-wrap justify-end gap-2 sm:shrink-0">
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-daw-border-light pt-3">
             <Button variant="ghost" size="sm" onClick={openFullEditor}>Review shortcuts</Button>
+            <Button size="sm" onClick={()=>{markInputProfileOnboardingSeen();useDAWStore.getState().toggleGettingStarted();}}>Choose a first-session task</Button>
             <Button variant="primary" size="sm" onClick={markInputProfileOnboardingSeen}>Use these profiles</Button>
           </div>
         </div>

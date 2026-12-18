@@ -4,10 +4,111 @@
 #if JUCE_WINDOWS
  #include <windows.h>
  #include <avrt.h>
+ #include "WindowsAsioPlacement.h"
+#elif JUCE_LINUX
+ #include <linux/futex.h>
+ #include <pthread.h>
+ #include <sched.h>
+ #include <sys/syscall.h>
+ #include <unistd.h>
+#endif
+
+#if JUCE_WINDOWS && defined(_MSC_VER) && defined(_M_X64) && !defined(_M_ARM64EC)
+ #include <intrin.h>
+ #include <ammintrin.h>
+ #define OPENSTUDIO_HAS_MONITORX_INTRINSICS 1
+#else
+ #define OPENSTUDIO_HAS_MONITORX_INTRINSICS 0
 #endif
 
 namespace
 {
+bool supportsMonitoredWait() noexcept
+{
+   #if OPENSTUDIO_HAS_MONITORX_INTRINSICS
+    int features[4] {};
+    __cpuid(features, static_cast<int>(0x80000000u));
+    if (static_cast<unsigned>(features[0]) < 0x80000001u) return false;
+    __cpuid(features, static_cast<int>(0x80000001u));
+    return (features[2] & (1 << 29)) != 0;
+   #else
+    return false;
+   #endif
+}
+
+#if JUCE_WINDOWS
+// JUCE WaitableEvent::signal acquires the same std::mutex as wait().
+// A descheduled helper can therefore block the audio callback. Use an
+// auto-reset kernel event, created before publication and closed after join.
+class WorkerWakeEvent final
+{
+public:
+    WorkerWakeEvent() = default;
+    ~WorkerWakeEvent() { if (event != nullptr) CloseHandle(event); }
+    WorkerWakeEvent(const WorkerWakeEvent&) = delete;
+    WorkerWakeEvent& operator=(const WorkerWakeEvent&) = delete;
+    bool valid() const noexcept { return event != nullptr; }
+    void signal() const noexcept { SetEvent(event); }
+    void wait() const noexcept { WaitForSingleObject(event, INFINITE); }
+
+private:
+    HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+};
+#elif JUCE_LINUX
+// One producer, one sleeper. Keep the auto-reset token even when the signal
+// beats FUTEX_WAIT. The kernel checks the value atomically before sleeping.
+class WorkerWakeEvent final
+{
+public:
+    void signal() noexcept
+    {
+        if (pending.exchange(1, std::memory_order_release) == 0)
+            ::syscall(SYS_futex, &pending, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+    }
+
+    void wait() noexcept
+    {
+        while (pending.exchange(0, std::memory_order_acquire) == 0)
+            ::syscall(SYS_futex, &pending, FUTEX_WAIT_PRIVATE, 0, nullptr, nullptr, 0);
+    }
+
+private:
+    alignas(4) std::atomic<int> pending { 0 };
+    static_assert(sizeof(pending) == 4 && std::atomic<int>::is_always_lock_free);
+};
+
+// Explicit, process-local helper placement. Never expand the inherited mask,
+// move a driver-owned thread, or infer physical core topology from CPU IDs.
+std::vector<int> linuxHelperCpus(int count)
+{
+    const auto setting = juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_LINUX_HELPER_CPUS", {});
+    if (setting.isEmpty() || count == 0) return {};
+    const auto invalid = []()
+    {
+        juce::Logger::writeToLog("Ignoring invalid or unavailable OPENSTUDIO_LINUX_HELPER_CPUS");
+        return std::vector<int> {};
+    };
+    cpu_set_t allowed;
+    if (setting.length() > 1024 || !setting.containsOnly("0123456789,")
+        || setting.startsWithChar(',') || setting.endsWithChar(',') || setting.contains(",,")
+        || ::sched_getaffinity(0, sizeof(allowed), &allowed) != 0)
+        return invalid();
+    std::vector<int> result;
+    for (const auto& entry : juce::StringArray::fromTokens(setting, ",", ""))
+    {
+        if (entry.isEmpty() || entry.length() > 4 || static_cast<int>(result.size()) >= count)
+            return invalid();
+        const int cpu = entry.getIntValue();
+        if (cpu >= CPU_SETSIZE || !CPU_ISSET(cpu, &allowed)) return invalid();
+        CPU_CLR(cpu, &allowed);
+        result.push_back(cpu);
+    }
+    return result;
+}
+#else
+using WorkerWakeEvent = juce::WaitableEvent;
+#endif
+
 void relaxExecutorPoll() noexcept
 {
    #if JUCE_INTEL && JUCE_WINDOWS
@@ -31,13 +132,44 @@ public:
        #if JUCE_WINDOWS
         DWORD taskIndex = 0;
         const HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
-        const bool prioritySet = mmcss != nullptr && AvSetMmThreadPriority(mmcss, AVRT_PRIORITY_HIGH) != FALSE;
+        bool placed = false;
+        if (owner.placement)
+        {
+            int primary = -1;
+            const auto mode = owner.placement->placeHelper(workerIndex, primary);
+            if (mode != WindowsAsioPlacement::HelperPlacement::unbound)
+            {
+                owner.asioHelperCpus[static_cast<size_t>(workerIndex)].store(primary, std::memory_order_relaxed);
+                owner.placedHelpers.fetch_add(1, std::memory_order_relaxed);
+                placed = true;
+            }
+            if (mode == WindowsAsioPlacement::HelperPlacement::flexible)
+                owner.flexibleHelpers.fetch_add(1, std::memory_order_relaxed);
+        }
+        // A ready helper can be starved by another multimedia client on
+        // its assigned CPU. Test just the placed Pro Audio helpers, never
+        // the driver thread, process priority or unrelated pool workers.
+        const bool elevated = placed && mmcss != nullptr
+            && juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_ASIO_HELPER_PRIORITY", {}) == "critical"
+            && AvSetMmThreadPriority(mmcss, AVRT_PRIORITY_CRITICAL) != FALSE;
+        if (elevated) owner.criticalHelpers.fetch_add(1, std::memory_order_relaxed);
+        const bool prioritySet = elevated || (mmcss != nullptr && AvSetMmThreadPriority(mmcss, AVRT_PRIORITY_HIGH) != FALSE);
         if (mmcss != nullptr) owner.mmcssRegisteredWorkers.fetch_add(1, std::memory_order_relaxed);
         if (prioritySet) owner.mmcssPriorityWorkers.fetch_add(1, std::memory_order_relaxed);
+       #elif JUCE_LINUX
+        if (requestedCpu >= 0)
+        {
+            cpu_set_t mask;
+            CPU_ZERO(&mask);
+            CPU_SET(requestedCpu, &mask);
+            placementAccepted = ::pthread_setaffinity_np(::pthread_self(), sizeof(mask), &mask) == 0;
+        }
        #endif
         juce::ScopedNoDenormals noDenormals;
+        const int monitorUs = workerIndex < 3 ? owner.workerMonitorMicroseconds.load(std::memory_order_relaxed) : 0;
         auto observedGeneration = owner.publishedGeneration.load(std::memory_order_seq_cst);
-        juce::int64 spinUntil = 0;
+        juce::int64 waitUntil = 0;
+        bool monitored = false;
         bool wokeFromEvent = false;
         awake.store(true, std::memory_order_seq_cst);
         started.signal();
@@ -51,22 +183,42 @@ public:
                 {
                     // A smaller next batch must put surplus helpers back to
                     // sleep, not keep every previously active core polling.
-                    spinUntil = 0;
+                    waitUntil = 0;
+                    monitored = false;
                     continue;
                 }
-                if (!wokeFromEvent) owner.workerSpinBatches.fetch_add(1, std::memory_order_relaxed);
+                if (monitored) owner.workerMonitorBatches.fetch_add(1, std::memory_order_relaxed);
+                else if (!wokeFromEvent) owner.workerSpinBatches.fetch_add(1, std::memory_order_relaxed);
+                monitored = false;
                 wokeFromEvent = false;
                 owner.processPublishedBatch(workerIndex);
-                const int spinMicroseconds = owner.getWorkerSpinMicroseconds();
-                spinUntil = spinMicroseconds > 0
+                const int windowUs = monitorUs > 0 ? monitorUs : owner.getWorkerSpinMicroseconds();
+                waitUntil = windowUs > 0
                     ? juce::Time::getHighResolutionTicks()
-                        + static_cast<juce::int64>(spinMicroseconds)
+                        + static_cast<juce::int64>(windowUs)
                             * juce::Time::getHighResolutionTicksPerSecond() / 1000000
                     : 0;
                 continue;
             }
-            if (spinUntil != 0 && juce::Time::getHighResolutionTicks() < spinUntil)
+            if (waitUntil != 0 && juce::Time::getHighResolutionTicks() < waitUntil)
             {
+               #if OPENSTUDIO_HAS_MONITORX_INTRINSICS
+                if (monitorUs > 0)
+                {
+                    // Arm first, then recheck to cover publication during
+                    // arming. The timer bounds each wait even on stop or a
+                    // spurious return. Only a changed generation admits work.
+                    monitored = true;
+                    _mm_monitorx(&owner.publishedGeneration, 0, 0);
+                    if (owner.publishedGeneration.load(std::memory_order_seq_cst) == observedGeneration)
+                    {
+                        constexpr unsigned timerEnabled = 1u << 1;
+                        constexpr unsigned timeoutTicks = 32768;
+                        _mm_mwaitx(timerEnabled, 0, timeoutTicks);
+                    }
+                    continue;
+                }
+               #endif
                 relaxExecutorPoll();
                 continue;
             }
@@ -85,10 +237,12 @@ public:
             if (threadShouldExit()) break;
             owner.workerWakeups.fetch_add(1, std::memory_order_relaxed);
             wokeFromEvent = true;
-            spinUntil = 0;
+            monitored = false;
+            waitUntil = 0;
         }
         awake.store(false, std::memory_order_seq_cst);
        #if JUCE_WINDOWS
+        if (elevated) owner.criticalHelpers.fetch_sub(1, std::memory_order_relaxed);
         if (prioritySet) owner.mmcssPriorityWorkers.fetch_sub(1, std::memory_order_relaxed);
         if (mmcss != nullptr)
         {
@@ -105,7 +259,12 @@ public:
         return true;
     }
 
-    juce::WaitableEvent wake, started;
+    WorkerWakeEvent wake;
+    juce::WaitableEvent started;
+   #if JUCE_LINUX
+    int requestedCpu = -1;
+    bool placementAccepted = false; // Published to prepare() through started.
+   #endif
 private:
     RealtimeTrackExecutor& owner;
     const int workerIndex;
@@ -123,15 +282,41 @@ int RealtimeTrackExecutor::recommendedWorkerCount() noexcept
     return juce::jlimit(0, maximumWorkerCount, juce::SystemStats::getNumPhysicalCpus() - 1);
 }
 
-bool RealtimeTrackExecutor::prepare(int count)
+bool RealtimeTrackExecutor::prepare(int count, const std::atomic<std::uint32_t>* asioThreadId,
+                                    int monitorWindowUs)
 {
     stop();
     if (count < 0) count = recommendedWorkerCount();
     if (count > maximumWorkerCount) return false;
+    if (count > 0 && monitorWindowUs > 0 && monitorWindowUs <= maximumWorkerMonitorMicroseconds
+        && getWorkerSpinMicroseconds() == 0 && supportsMonitoredWait())
+        workerMonitorMicroseconds.store(monitorWindowUs, std::memory_order_relaxed);
+   #if JUCE_WINDOWS
+    if (asioThreadId != nullptr && count >= 3)
+    {
+        auto candidate = std::make_unique<WindowsAsioPlacement>(*asioThreadId, asioCallbackCpu);
+        if (candidate->configure()) placement = std::move(candidate);
+    }
+   #else
+    juce::ignoreUnused(asioThreadId);
+   #endif
     workers.reserve(static_cast<size_t>(count));
+   #if JUCE_LINUX
+    const auto cpus = linuxHelperCpus(count);
+   #endif
     for (int index = 0; index < count; ++index)
     {
         auto worker = std::make_unique<Worker>(*this, index);
+       #if JUCE_LINUX
+        if (static_cast<size_t>(index) < cpus.size()) worker->requestedCpu = cpus[static_cast<size_t>(index)];
+       #endif
+       #if JUCE_WINDOWS
+        if (!worker->wake.valid())
+        {
+            stop();
+            return false;
+        }
+       #endif
         if (!worker->startThread(juce::Thread::Priority::highest))
         {
             stop();
@@ -143,6 +328,13 @@ bool RealtimeTrackExecutor::prepare(int count)
             stop();
             return false;
         }
+       #if JUCE_LINUX
+        const auto& helper = *workers.back();
+        if (helper.requestedCpu >= 0)
+            juce::Logger::writeToLog("Track audio worker " + juce::String(index)
+                + (helper.placementAccepted ? " bound to CPU " : " could not bind to CPU ")
+                + juce::String(helper.requestedCpu));
+       #endif
     }
     configuredWorkers.store(count, std::memory_order_release);
     accepting.store(true, std::memory_order_release);
@@ -167,6 +359,14 @@ void RealtimeTrackExecutor::stop()
     // bounded; any fault-injection latch must be released before destruction.
     for (auto& worker : workers) worker->waitForThreadToExit(-1);
     workers.clear();
+    workerMonitorMicroseconds.store(0, std::memory_order_relaxed);
+   #if JUCE_WINDOWS
+    placement.reset();
+    asioCallbackCpu.store(-1, std::memory_order_relaxed);
+    for (auto& cpu : asioHelperCpus) cpu.store(-1, std::memory_order_relaxed);
+    placedHelpers.store(0, std::memory_order_relaxed);
+    flexibleHelpers.store(0, std::memory_order_relaxed);
+   #endif
     configuredWorkers.store(0, std::memory_order_release);
 }
 
@@ -190,6 +390,9 @@ int RealtimeTrackExecutor::getWorkerSpinMicroseconds() const noexcept
 bool RealtimeTrackExecutor::isIdle() noexcept
 {
     if (remainingJobs.load(std::memory_order_acquire) != 0) return false;
+    // Only the serialized owner can reopen admission. Avoid a second
+    // write to the gate when the preceding batch is already retired.
+    if (workerReaderGate.load(std::memory_order_acquire) == 0) return true;
     // Close admission before withdrawal. A worker delayed before entry cannot
     // create a fresh empty reader epoch after retirement was acknowledged.
     workerReaderGate.fetch_and(~1u, std::memory_order_acq_rel);
@@ -204,14 +407,54 @@ bool RealtimeTrackExecutor::executeNext(Job* jobs, bool worker) noexcept
     // Repeated fetch_add here used to contend with finishing workers for the
     // entire remaining deadline while no further job could possibly run.
     if (nextJob.load(std::memory_order_relaxed) >= count) return false;
-    if (juce::Time::getHighResolutionTicks() >= deadline.load(std::memory_order_relaxed)) return false;
     const int index = nextJob.fetch_add(1, std::memory_order_relaxed);
     // A concurrent claimant can consume the last job after the fast check.
     if (index >= count) return false;
-    auto& job = jobs[index];
+    if (jobs[index].state.load(std::memory_order_relaxed) != State::ready) return true;
+    return executeJob(jobs[index], worker);
+}
+
+bool RealtimeTrackExecutor::executeJob(Job& job, bool worker) noexcept
+{
+    if (juce::Time::getHighResolutionTicks() >= deadline.load(std::memory_order_relaxed)) return false;
     auto expected = State::ready;
     if (!job.state.compare_exchange_strong(expected, State::running, std::memory_order_acq_rel)) return true;
-    job.run(job.context);
+    if (captureJobTimings)
+        job.claimedAt.store(juce::Time::getHighResolutionTicks(), std::memory_order_release);
+   #if JUCE_WINDOWS
+    ULONG64 cyclesBefore = 0;
+    if (captureJobTimings) QueryThreadCycleTime(GetCurrentThread(), &cyclesBefore);
+   #endif
+    if (captureJobTimings) {
+       #if JUCE_WINDOWS
+        job.processor.store(static_cast<int>(GetCurrentProcessorNumber()), std::memory_order_relaxed);
+       #elif JUCE_LINUX
+        job.processor.store(::sched_getcpu(), std::memory_order_relaxed);
+       #endif
+        job.ranOnWorker.store(worker, std::memory_order_relaxed);
+        job.startedAt.store(juce::Time::getHighResolutionTicks(), std::memory_order_release);
+    }
+    {
+        const ScopedRealtimeProcessingTrace processingTrace(captureJobTimings ? job.processingTrace : nullptr);
+        job.run(job.context);
+        if (captureJobTimings) markRealtimeProcessingStage("job.end");
+    }
+    if (captureJobTimings) job.finishedAt.store(juce::Time::getHighResolutionTicks(), std::memory_order_relaxed);
+   #if JUCE_WINDOWS
+    if (captureJobTimings) {
+        ULONG64 cyclesAfter = 0;
+        if (cyclesBefore != 0 && QueryThreadCycleTime(GetCurrentThread(), &cyclesAfter) && cyclesAfter >= cyclesBefore)
+            job.threadCycles.store(cyclesAfter - cyclesBefore, std::memory_order_relaxed);
+       #if OPENSTUDIO_ENABLE_CALLBACK_DIAGNOSTICS
+        if (auto* trace = job.processingTrace)
+        {
+            trace->jobCycles = job.threadCycles.load(std::memory_order_relaxed);
+            trace->threadId = GetCurrentThreadId();
+            trace->startCpu = job.processor.load(std::memory_order_relaxed);
+        }
+       #endif
+    }
+   #endif
     // run() has returned, so all job-scoped guards/destructors have completed.
     // No subsequent code dereferences context or invokes the processor.
     job.state.store(State::done, std::memory_order_release);
@@ -234,7 +477,15 @@ void RealtimeTrackExecutor::processPublishedBatch(int workerIndex) noexcept
     // while pinned, so surplus helpers cannot claim a smaller batch's jobs.
     if (workerIndex < publishedActiveWorkers.load(std::memory_order_relaxed))
         if (auto* jobs = publishedJobs.load(std::memory_order_acquire))
+        {
+            // Keep the same model weights, delay lines and IR history hot on
+            // the same helper across blocks. The shared cursor still starts
+            // at 1 so a delayed helper cannot strand a ready job. The CAS
+            // in executeJob arbitrates both paths, including cancellation.
+            if (preferWorkerLanes.load(std::memory_order_relaxed))
+                executeJob(jobs[workerIndex + 1], true);
             while (executeNext(jobs, true)) {}
+        }
     // This is terminal with respect to batch storage, including Ready scans.
     workerReaderGate.fetch_sub(2u, std::memory_order_release);
 }
@@ -253,9 +504,16 @@ void RealtimeTrackExecutor::cancelUnclaimed(Job* jobs, int count) noexcept
 }
 
 bool RealtimeTrackExecutor::runBatch(Job* jobs, int count, juce::int64 cutoffTicks,
-                                    juce::int64 hardCutoffTicks) noexcept
+                                    juce::int64 hardCutoffTicks, bool reserveFirstForCallback,
+                                    DispatchTrace* trace) noexcept
 {
     if (hardCutoffTicks == 0) hardCutoffTicks = cutoffTicks;
+    if (trace != nullptr)
+    {
+        *trace = {};
+        trace->cutoff = cutoffTicks;
+        trace->hardCutoff = hardCutoffTicks;
+    }
     const auto maximumGraceTicks = juce::Time::getHighResolutionTicksPerSecond()
         * maximumLateCompletionMicroseconds / 1000000;
     const auto maximumTick = (std::numeric_limits<juce::int64>::max)();
@@ -275,21 +533,74 @@ bool RealtimeTrackExecutor::runBatch(Job* jobs, int count, juce::int64 cutoffTic
             return false;
         }
     if (count == 0) return true;
-    for (int index = 0; index < count; ++index) jobs[index].state.store(State::ready, std::memory_order_relaxed);
+    for (int index = 0; index < count; ++index) {
+        jobs[index].state.store(State::ready, std::memory_order_relaxed);
+        if (captureJobTimings) {
+            jobs[index].claimedAt.store(0, std::memory_order_relaxed);
+            jobs[index].startedAt.store(0, std::memory_order_relaxed);
+            jobs[index].finishedAt.store(0, std::memory_order_relaxed);
+            jobs[index].threadCycles.store(0, std::memory_order_relaxed);
+            jobs[index].ranOnWorker.store(false, std::memory_order_relaxed);
+            jobs[index].processor.store(-1, std::memory_order_relaxed);
+            if (jobs[index].processingTrace) {
+                jobs[index].processingTrace->count = 0;
+                jobs[index].processingTrace->truncated = false;
+            }
+        }
+    }
     publishedCount.store(count, std::memory_order_relaxed);
-    nextJob.store(0, std::memory_order_relaxed);
+    nextJob.store(reserveFirstForCallback ? 1 : 0, std::memory_order_relaxed);
     deadline.store(hardCutoffTicks, std::memory_order_relaxed);
     const int wakeCount = juce::jmin(getWorkerCount(), count - 1);
     publishedActiveWorkers.store(wakeCount, std::memory_order_relaxed);
+    preferWorkerLanes.store(reserveFirstForCallback && wakeCount == count - 1, std::memory_order_relaxed);
     remainingJobs.store(count, std::memory_order_release);
+    if (trace != nullptr) trace->publishBegin = juce::Time::getHighResolutionTicks();
     publishedJobs.store(jobs, std::memory_order_release);
     workerReaderGate.store(1u, std::memory_order_release);
     publishedGeneration.fetch_add(1, std::memory_order_seq_cst);
-    batches.fetch_add(1, std::memory_order_relaxed);
+    if (trace != nullptr) trace->published = juce::Time::getHighResolutionTicks();
+    int signals = 0;
+   #if JUCE_LINUX
+    int dispatchCpu = -1;
+   #endif
     for (int index = 0; index < wakeCount; ++index)
-        if (workers[static_cast<size_t>(index)]->wakeIfSleeping())
-            workerEventSignals.fetch_add(1, std::memory_order_relaxed);
+    {
+        // A signal can itself span an interruption. Once the hard cutoff
+        // passes no helper can start a job, so do not enter the kernel again.
+        // The ordinary miss/cancellation path below still owns this batch.
+        const auto begin = juce::Time::getHighResolutionTicks();
+        if (begin >= hardCutoffTicks) break;
+        const auto i = static_cast<size_t>(index);
+        auto* wake = trace != nullptr && i < trace->wakes.size() ? &trace->wakes[i] : nullptr;
+        auto& worker = *workers[i];
+       #if JUCE_LINUX
+        // Waking a thread bound to this logical CPU can preempt the
+        // callback inside futex wake, before it runs its reserved job.
+        // Its lane stays on the shared cursor for any running thread.
+        if (worker.placementAccepted && dispatchCpu < 0) dispatchCpu = ::sched_getcpu();
+        const bool sharesCpu = worker.placementAccepted && worker.requestedCpu == dispatchCpu;
+        const bool signalled = !sharesCpu && worker.wakeIfSleeping();
+       #else
+        const bool signalled = worker.wakeIfSleeping();
+       #endif
+        if (wake != nullptr)
+        {
+            wake->begin = begin;
+            wake->end = juce::Time::getHighResolutionTicks();
+            wake->signalled = signalled;
+        }
+        if (signalled) ++signals;
+    }
+    if (trace != nullptr) trace->wakesDone = juce::Time::getHighResolutionTicks();
     juce::ScopedNoDenormals noDenormals;
+    // Reserve before publication so an awakened helper cannot take the host's
+    // critical lane. Other jobs start concurrently; expired work stays unrun.
+    if (reserveFirstForCallback) (void) executeJob(jobs[0], false);
+    // Keep statistics writes out of the gap between wakeups and the first
+    // job. Helpers update adjacent counters as soon as they wake.
+    batches.fetch_add(1, std::memory_order_relaxed);
+    if (signals != 0) workerEventSignals.fetch_add(signals, std::memory_order_relaxed);
     bool nominalMissRecorded = false;
     const auto recordNominalMiss = [&] (juce::int64 time) noexcept
     {
@@ -318,6 +629,8 @@ bool RealtimeTrackExecutor::runBatch(Job* jobs, int count, juce::int64 cutoffTic
         }
         if (!executeNext(jobs, false)) relaxExecutorPoll();
     }
+    lastMissRemainingJobs.store(remainingJobs.load(std::memory_order_acquire), std::memory_order_relaxed);
+    lastMissWorkerReaders.store(static_cast<int>(workerReaderGate.load(std::memory_order_acquire) >> 1), std::memory_order_relaxed);
     cancelUnclaimed(jobs, count);
     hardDeadlineMisses.fetch_add(1, std::memory_order_relaxed);
     // Withdraw completed batches now, but never imply ownership of running jobs.
@@ -343,6 +656,8 @@ RealtimeTrackExecutor::Stats RealtimeTrackExecutor::snapshotStats() const noexce
     result.workerSpinMicroseconds = getWorkerSpinMicroseconds();
     result.claimCursor = nextJob.load(std::memory_order_relaxed);
     result.publishedJobCount = publishedCount.load(std::memory_order_relaxed);
+    result.lastMissRemainingJobs = lastMissRemainingJobs.load(std::memory_order_relaxed);
+    result.lastMissWorkerReaders = lastMissWorkerReaders.load(std::memory_order_relaxed);
     result.workers = getWorkerCount();
     result.mmcssRegisteredWorkers = mmcssRegisteredWorkers.load(std::memory_order_relaxed);
     result.mmcssPriorityWorkers = mmcssPriorityWorkers.load(std::memory_order_relaxed);
@@ -354,6 +669,15 @@ juce::var RealtimeTrackExecutor::getDiagnosticState() const
     const auto stats = snapshotStats();
     auto* result = new juce::DynamicObject();
     result->setProperty("workers", stats.workers);
+   #if JUCE_WINDOWS
+    result->setProperty("asioCallbackCpu", asioCallbackCpu.load(std::memory_order_acquire));
+    result->setProperty("asioPlacedHelpers", placedHelpers.load(std::memory_order_relaxed));
+    juce::Array<juce::var> primaries;
+    for (const auto& cpu : asioHelperCpus) primaries.add(cpu.load(std::memory_order_relaxed));
+    result->setProperty("asioHelperPrimaryCpus", primaries);
+    result->setProperty("asioFlexibleHelpers", flexibleHelpers.load(std::memory_order_relaxed));
+    result->setProperty("asioCriticalHelpers", criticalHelpers.load(std::memory_order_relaxed));
+   #endif
     result->setProperty("mmcssRegisteredWorkers", stats.mmcssRegisteredWorkers);
     result->setProperty("mmcssPriorityWorkers", stats.mmcssPriorityWorkers);
     result->setProperty("batches", static_cast<juce::int64>(stats.batches));
@@ -369,9 +693,22 @@ juce::var RealtimeTrackExecutor::getDiagnosticState() const
     result->setProperty("workerSpinBatches", static_cast<juce::int64>(stats.workerSpinBatches));
     result->setProperty("workerEventSignals", static_cast<juce::int64>(stats.workerEventSignals));
     result->setProperty("workerSpinMicroseconds", stats.workerSpinMicroseconds);
+    const auto monitorUs = workerMonitorMicroseconds.load(std::memory_order_relaxed);
+    result->setProperty("workerMonitorMicroseconds", monitorUs);
+    result->setProperty("workerMonitorBatches", static_cast<juce::int64>(workerMonitorBatches.load(std::memory_order_relaxed)));
     result->setProperty("claimCursor", stats.claimCursor);
     result->setProperty("publishedJobCount", stats.publishedJobCount);
-    result->setProperty("wakeStrategy", stats.workerSpinMicroseconds > 0
-        ? "bounded-active-poll-then-event" : "persistent-auto-reset-event");
+    result->setProperty("lastMissRemainingJobs", stats.lastMissRemainingJobs);
+    result->setProperty("lastMissWorkerReaders", stats.lastMissWorkerReaders);
+   #if JUCE_LINUX
+    const auto* strategy = stats.workerSpinMicroseconds > 0
+        ? "bounded-active-poll-then-futex" : "private-futex";
+   #else
+    const auto* strategy = stats.workerSpinMicroseconds > 0
+        ? "bounded-active-poll-then-event" : "persistent-auto-reset-event";
+   #endif
+    result->setProperty("wakeStrategy", monitorUs > 0 ? "bounded-monitorx-then-event" : strategy);
     return result;
 }
+
+#undef OPENSTUDIO_HAS_MONITORX_INTRINSICS

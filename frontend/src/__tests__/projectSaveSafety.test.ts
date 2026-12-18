@@ -1,3 +1,10 @@
+import { createRack,createRackNode,encodeRack,decodeRack } from "../utils/fxRack";
+import { createLauncherDocument, emptyLauncherRuntime, launcherAudioSnapshot, resizeLauncher } from "../utils/clipLauncher";
+import { createChordTrack, createHarmonyClip, diatonicProgression, harmonyClipIsCurrent } from "../utils/compositionHarmony";
+import { createGuitarArticulationMap } from "../utils/midiArticulations";
+import { bakeNoteExpression, midiSourceNoteKey } from "../utils/midiNoteExpression";
+import { parseMIDINotePairs } from "../utils/midiNotes";
+import { createDrumMIDIClip, createStepSequencer, drumClipIsCurrent, patternFromSequencer } from "../utils/drumPatterns";
 import type { FXStageSlotState } from "../services/fxStageState";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nativeBridge } from "../services/NativeBridge";
@@ -6,6 +13,7 @@ import { createDefaultTrack, useDAWStore } from "../store/useDAWStore";
 import { advanceProjectEpoch } from "../utils/projectLifetime";
 import { sendAutomationParamId } from "../store/automationParams";
 import { interpolateClipGain } from "../utils/clipCrossfades";
+import { captureTimingGroove, musicalWarpClock } from "../utils/audioWarp";
 
 const initial = useDAWStore.getState();
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
@@ -37,6 +45,135 @@ describe("project save concurrency and recovery", () => {
     useDAWStore.setState(initial);
   });
 
+  it("saves metadata opt-in and text, restores them, and keeps legacy text disabled", async () => {
+    const metadata = { enabled: true, title: "Song বাংলা 🎸", artist: "Artist", album: "Album",
+      genre: "Rock", year: "2026", description: "Line one\nLine two", isrc: "GB-AAA-26-12345" };
+    useDAWStore.setState({ isModified: false });
+    useDAWStore.getState().setRenderMetadata(metadata);
+    expect(useDAWStore.getState().isModified).toBe(true);
+    expect(await useDAWStore.getState().saveProject()).toBe(true);
+    const saved = JSON.parse(vi.mocked(nativeBridge.saveProjectToFile).mock.calls[0][1]);
+    expect(saved.renderMetadata).toEqual(metadata);
+    vi.spyOn(nativeBridge, "loadProjectFromFile").mockResolvedValue(JSON.stringify(saved));
+    expect(await useDAWStore.getState().loadProject("C:/metadata.osproj")).toBe(true);
+    expect(useDAWStore.getState().renderMetadata).toEqual(metadata);
+    delete saved.renderMetadata.enabled;
+    vi.mocked(nativeBridge.loadProjectFromFile).mockResolvedValue(JSON.stringify(saved));
+    expect(await useDAWStore.getState().loadProject("C:/legacy.osproj")).toBe(true);
+    expect(useDAWStore.getState().renderMetadata).toEqual({ ...metadata, enabled: false });
+    vi.mocked(nativeBridge.loadProjectFromFile).mockResolvedValue('{"tracks":[]}');
+    expect(await useDAWStore.getState().loadProject("C:/empty.osproj")).toBe(true);
+    expect(useDAWStore.getState().renderMetadata).toMatchObject({ enabled: false, title: "", isrc: "" });
+  });
+
+  it("omits project-scoped articulation references from layout templates without changing the project", async () => {
+    const map = createGuitarArticulationMap(), track = { ...createDefaultTrack("mapped", "Mapped", "#fff", "instrument"), articulationMapId: map.id };
+    vi.stubGlobal("localStorage", { setItem: vi.fn(), getItem: vi.fn() });
+    try {
+      useDAWStore.setState({ tracks: [track], articulationMaps: [map], projectTemplates: [] });
+      expect(await useDAWStore.getState().saveAsTemplate("MIDI layout")).toBe(true);
+      expect(useDAWStore.getState().projectTemplates[0].tracks[0].articulationMapId).toBeUndefined();
+      expect(useDAWStore.getState().tracks[0].articulationMapId).toBe(map.id); expect(useDAWStore.getState().articulationMaps).toEqual([map]);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("recalls only explicitly versioned post-insert freeze files in the new playback mode", async () => {
+    const modern = createDefaultTrack("modern", "Modern freeze", "#fff", "audio");
+    const legacy = createDefaultTrack("legacy", "Legacy freeze", "#fff", "audio");
+    const freezeFilePath = "C:/renders/post-insert.wav";
+    const legacyFilePath = "C:/renders/legacy.wav";
+    const makeFrozenClip = (id: string, filePath: string) => ({
+      id, filePath, name: id, startTime: 2, duration: 1, offset: 0,
+      color: "#fff", volumeDB: 0, fadeIn: 0, fadeOut: 0, sampleRate: 48_000,
+    });
+    useDAWStore.setState({ tracks: [
+      { ...modern, frozen: true, freezeFilePath, freezeCaptureStage: "postInsert", clips: [makeFrozenClip("modern_freeze", freezeFilePath)] },
+      { ...legacy, frozen: true, freezeFilePath: legacyFilePath, clips: [makeFrozenClip("legacy_freeze", legacyFilePath)] },
+    ] });
+    const setFreezePlayback = vi.spyOn(nativeBridge, "setTrackFreezePlayback").mockResolvedValue(true);
+    expect(await useDAWStore.getState().saveProject()).toBe(true);
+    const saved = JSON.parse(vi.mocked(nativeBridge.saveProjectToFile).mock.calls[0][1]);
+    expect(saved.tracks[0].freezeCaptureStage).toBe("postInsert");
+    expect(saved.tracks[1].freezeCaptureStage).toBeUndefined();
+    saved.tracks.push({ ...createDefaultTrack("live", "Live", "#fff", "audio"), freezeCaptureStage: "postInsert" });
+    vi.spyOn(nativeBridge, "loadProjectFromFile").mockResolvedValue(JSON.stringify(saved));
+    expect(await useDAWStore.getState().loadProject("C:/freeze.osproj")).toBe(true);
+
+    const tracks = useDAWStore.getState().tracks;
+    expect(tracks.map(track => track.freezeCaptureStage)).toEqual(["postInsert", undefined, undefined]);
+    expect(tracks.map(track => track.clips[0]?.filePath)).toEqual([freezeFilePath, legacyFilePath, undefined]);
+    expect(setFreezePlayback.mock.calls).toEqual([["modern", true]]);
+  });
+
+  it("round-trips rack topology, splits, assignments and macro values through ordinary FX state", async () => {
+    const rack=createRack(),layer=createRackNode("device","OpenStudio Piano");layer.keyLow=48;layer.velocityHigh=90;rack.root.children=[layer];rack.macros[0].value=.75;rack.mappings=[{macro:0,nodeId:layer.id,control:"tone",min:0,max:1,curve:1}];const encoded=encodeRack(rack);
+    const track={...createDefaultTrack("track","Rack","#fff","instrument"),trackFxCount:1};useDAWStore.setState({tracks:[track]});
+    vi.mocked(nativeBridge.getTrackFX).mockResolvedValue([{index:0,name:"OpenStudio FX Rack",pluginPath:"OpenStudio FX Rack",type:"builtin",instanceId:"rack"}]);vi.spyOn(nativeBridge,"getPluginState").mockResolvedValue(encoded);vi.spyOn(nativeBridge,"setPluginState").mockResolvedValue(true);
+    vi.spyOn(nativeBridge,"addTrackBuiltInFX").mockResolvedValue(true);
+    const externalLoader = vi.spyOn(nativeBridge,"addTrackFX");
+    expect(await useDAWStore.getState().saveProject()).toBe(true);const saved=JSON.parse(vi.mocked(nativeBridge.saveProjectToFile).mock.calls[0][1]);expect(saved.version).toBe("1.2.0");expect(saved.tracks[0].trackFXPaths).toEqual(["OpenStudio FX Rack"]);expect(decodeRack(saved.tracks[0].trackFXStates[0])).toEqual(rack);
+    vi.spyOn(nativeBridge,"loadProjectFromFile").mockResolvedValue(JSON.stringify(saved));expect(await useDAWStore.getState().loadProject("C:/rack.osproj")).toBe(true);expect(nativeBridge.setPluginState).toHaveBeenCalledWith("track",0,false,encoded);expect(useDAWStore.getState().tracks[0].trackFxCount).toBe(1);
+    expect(nativeBridge.addTrackBuiltInFX).toHaveBeenCalledWith("track", "OpenStudio FX Rack", false);
+    expect(externalLoader).not.toHaveBeenCalled();
+  });
+
+  it("round-trips launcher sources and routes without restoring playback or uncommitted capture", async () => {
+    const launcher = resizeLauncher(createLauncherDocument(), 1, 2); launcher.trackIds = ["track"]; launcher.sceneNames[0] = "Verse";
+    launcher.slots[0][0] = {id:"slot",mode:"toggle",follow:"next",followBeats:8,clip:launcherAudioSnapshot({id:"source",name:"Loop",filePath:"C:/retained.wav",startTime:2,duration:1,offset:.25,sampleRate:44100,color:"#fff",volumeDB:-3,fadeIn:.1,fadeOut:.2})};
+    useDAWStore.setState({clipLauncher:launcher,launcherRuntime:{...emptyLauncherRuntime(),ready:true,capturing:true,captureId:"unsaved",slots:[{trackIndex:0,slotIndex:0,clipId:"slot",state:"playing",position:.5,error:""}]}});
+    expect(await useDAWStore.getState().saveProject()).toBe(true);
+    const saved = JSON.parse(vi.mocked(nativeBridge.saveProjectToFile).mock.calls[0][1]);
+    expect(saved.version).toBe("1.2.0"); expect(saved.clipLauncher).toEqual(launcher); expect(saved.launcherRuntime).toBeUndefined();
+    vi.spyOn(nativeBridge,"resetClipLauncher").mockResolvedValue(true);
+    vi.spyOn(nativeBridge,"loadProjectFromFile").mockResolvedValue(JSON.stringify(saved));
+    expect(await useDAWStore.getState().loadProject("C:/launcher.osproj")).toBe(true);
+    expect(useDAWStore.getState().clipLauncher).toEqual(launcher); expect(useDAWStore.getState().launcherRuntime).toEqual(emptyLauncherRuntime());
+    expect(nativeBridge.resetClipLauncher).toHaveBeenCalled();
+    vi.mocked(nativeBridge.loadProjectFromFile).mockResolvedValue('{"tracks":[],"clipLauncher":{"numTracks":1,"numSlots":1,"quantize":"1bar","slots":[[{"filePath":"C:/legacy.wav","name":"Legacy","duration":1,"isPlaying":true}]]}}');
+    expect(await useDAWStore.getState().loadProject("C:/legacy.osproj")).toBe(true);
+    expect(useDAWStore.getState().clipLauncher.trackIds).toEqual([null]); expect(JSON.stringify(useDAWStore.getState().clipLauncher)).not.toContain("isPlaying");
+    vi.mocked(nativeBridge.loadProjectFromFile).mockResolvedValue('{"tracks":[]}'); expect(await useDAWStore.getState().loadProject("C:/empty.osproj")).toBe(true);
+    expect(useDAWStore.getState().clipLauncher).toEqual(createLauncherDocument());
+  });
+
+  it("round-trips harmony, articulation assignments and baked expression without changing the schema", async () => {
+    const harmony = createChordTrack(); harmony.regions = diatonicProgression(harmony, 0);
+    const map = createGuitarArticulationMap(), track = createDefaultTrack("composition", "Composer", "#fff", "instrument");
+    const harmonyClip = createHarmonyClip(harmony, "#fff", 120, []);
+    const pair = parseMIDINotePairs(harmonyClip.events, harmonyClip.id)[0];
+    const expressed = bakeNoteExpression(harmonyClip, midiSourceNoteKey(pair), { channel: 2, bendRange: 12, sendBendRange: true,
+      pitch: [{position:0,value:0},{position:1,value:3}], pressure: [{position:0,value:.1},{position:1,value:.8}], slide: [{position:0,value:.5},{position:1,value:1}] });
+    expressed.id = "expressed-copy"; track.midiClips = [harmonyClip, expressed]; track.articulationMapId = map.id;
+    useDAWStore.setState({ tracks: [track], chordTrack: harmony, articulationMaps: [map], showChordTrack: false });
+    expect(await useDAWStore.getState().saveProject()).toBe(true);
+    const saved = JSON.parse(vi.mocked(nativeBridge.saveProjectToFile).mock.calls[0][1]); expect(saved.version).toBe("1.2.0");
+    vi.spyOn(nativeBridge,"loadProjectFromFile").mockResolvedValue(JSON.stringify(saved));
+    expect(await useDAWStore.getState().loadProject("C:/composition.osproj")).toBe(true);
+    const loaded = useDAWStore.getState(); expect(loaded.chordTrack).toEqual(harmony); expect(loaded.articulationMaps).toEqual([map]); expect(loaded.showChordTrack).toBe(false);
+    expect(loaded.tracks[0].articulationMapId).toBe(map.id); expect(harmonyClipIsCurrent(loaded.tracks[0].midiClips[0])).toBe(true);
+    expect(loaded.tracks[0].midiClips[1].events).toEqual(expressed.events); expect(harmonyClipIsCurrent(loaded.tracks[0].midiClips[1])).toBe(false);
+    vi.mocked(nativeBridge.loadProjectFromFile).mockResolvedValue('{"tracks":[]}'); expect(await useDAWStore.getState().loadProject("C:/older.osproj")).toBe(true);
+    expect(useDAWStore.getState()).toMatchObject({ chordTrack: createChordTrack(), articulationMaps: [], compositionEditor: null });
+  });
+
+  it("round-trips working drum patterns, project library and clip snapshots, and resets old projects", async () => {
+    const pattern = createStepSequencer(); pattern.steps[0][0] = true; pattern.steps[1][3] = true; pattern.swing = 31; pattern.probabilities[1][3] = 40;
+    const track = createDefaultTrack("drums", "Drums", "#fff", "instrument");
+    track.midiClips = [createDrumMIDIClip(pattern, "#fff", 2, 120, [], 2)];
+    useDAWStore.setState({ tracks: [track], stepSequencer: pattern, drumPatterns: [patternFromSequencer(pattern)] });
+    expect(await useDAWStore.getState().saveProject()).toBe(true);
+    const saved = JSON.parse(vi.mocked(nativeBridge.saveProjectToFile).mock.calls[0][1]);
+    expect(saved.version).toBe("1.2.0"); expect(saved.stepSequencer).toEqual(pattern);
+    vi.spyOn(nativeBridge, "loadProjectFromFile").mockResolvedValue(JSON.stringify(saved));
+    expect(await useDAWStore.getState().loadProject("C:/patterns.osproj")).toBe(true);
+    expect(useDAWStore.getState().stepSequencer).toEqual(pattern); expect(useDAWStore.getState().drumPatterns).toEqual([patternFromSequencer(pattern)]);
+    const restored = useDAWStore.getState().tracks[0].midiClips![0];
+    expect(restored.drumPattern).toEqual(track.midiClips[0].drumPattern); expect(drumClipIsCurrent(restored)).toBe(true);
+    vi.mocked(nativeBridge.loadProjectFromFile).mockResolvedValue('{"tracks":[]}');
+    expect(await useDAWStore.getState().loadProject("C:/old.osproj")).toBe(true);
+    expect(useDAWStore.getState().drumPatterns).toEqual([]); expect(useDAWStore.getState().stepSequencer.steps.flat().some(Boolean)).toBe(false);
+  });
+
   it("round-trips optional crossfade layers/import policy and loads older projects with preserve-source defaults", async () => {
     const track = createDefaultTrack("track", "Track", "#fff", "audio");
     const base = { name: "Source", filePath: "C:/source.wav", offset: 0, sampleRate: 48000, color: "#fff", volumeDB: 0, fadeIn: 0, fadeOut: 0 };
@@ -65,6 +202,56 @@ describe("project save concurrency and recovery", () => {
     expect(await useDAWStore.getState().loadProject("C:/older.osproj")).toBe(true);
     expect(useDAWStore.getState().projectAudioImportPolicy).toBe("preserve");
     expect(useDAWStore.getState().tracks[0].clips[0].crossfadeLayers).toBeUndefined();
+  });
+
+  it("round trips warp sources/maps and project timing grooves without changing the schema", async () => {
+    const track = createDefaultTrack("track", "Warp", "#38bdf8", "audio");
+    const source = { id: "source", name: "Source", filePath: "C:/source.wav", startTime: 3, duration: 4, offset: 10, sampleRate: 48000, color: "#38bdf8", volumeDB: 0, fadeIn: 0, fadeOut: 0 };
+    track.clips = [source];
+    const markers = [{ id: "a", source: 0, target: 0 }, { id: "b", source: 2, target: 1.9 }, { id: "c", source: 4, target: 4 }];
+    vi.spyOn(nativeBridge, "processAudioWarp").mockResolvedValue({ success: true, filePath: "C:/warped.wav", duration: 4, sampleRate: 48000 });
+    useDAWStore.setState({ tracks: [track], selectedClipId: source.id, selectedClipIds: [source.id], timingGrooves: [], syncClipsWithBackend: vi.fn(async () => undefined) });
+    const state = useDAWStore.getState(); state.openAudioWarpEditor(); await state.applyAudioWarp(markers);
+    state.saveTimingGroove({ ...captureTimingGroove("Captured", markers, 3, musicalWarpClock(120, []), .25, 16),
+      velocities: Array.from({ length: 16 }, (_, i) => i === 1 ? 111 : null) });
+    const warp = useDAWStore.getState().tracks[0].clips[0].warp, grooves = useDAWStore.getState().timingGrooves;
+    expect(await state.saveProject()).toBe(true);
+    const json = vi.mocked(nativeBridge.saveProjectToFile).mock.calls[0][1];
+    expect(JSON.parse(json).version).toBe("1.2.0");
+    expect(JSON.parse(json).timingGrooves).toEqual(grooves);
+    vi.spyOn(nativeBridge, "loadProjectFromFile").mockResolvedValue(json);
+    expect(await useDAWStore.getState().loadProject("C:/warp-roundtrip.osproj")).toBe(true);
+    expect(useDAWStore.getState().tracks[0].clips[0].warp).toEqual(warp);
+    expect(useDAWStore.getState().timingGrooves).toEqual(grooves);
+    useDAWStore.getState().openAudioWarpEditor(source.id); useDAWStore.getState().restoreAudioWarp();
+    expect(useDAWStore.getState().tracks[0].clips[0].filePath).toBe(source.filePath);
+    expect(await useDAWStore.getState().newProject()).toBe(true);
+    expect(useDAWStore.getState().timingGrooves).toEqual([]);
+    expect(useDAWStore.getState().audioWarpTarget).toBeNull();
+  });
+
+  it("round trips a swipe comp with its original takes and shared playback envelopes", async () => {
+    const track = createDefaultTrack("track", "Vocal", "#38bdf8", "audio");
+    const clip = { id: "recording", name: "Recording", filePath: "C:/pass-last.wav", startTime: 5, duration: 4, offset: 2, color: "#38bdf8", volumeDB: 0, fadeIn: 0, fadeOut: 0 };
+    track.clips = [{ ...clip, takes: [{ ...clip, id: "first", name: "First pass", filePath: "C:/pass-first.wav", offset: 10 }] }];
+    useDAWStore.setState({ tracks: [track], selectedClipId: clip.id, selectedClipIds: [clip.id], syncClipsWithBackend: vi.fn(async () => undefined) });
+    useDAWStore.getState().openTakeCompEditor();
+    useDAWStore.getState().swipeTakeComp(1, 1, 3);
+    useDAWStore.getState().saveTakeCompPlaylist("Vocal version A");
+    useDAWStore.getState().toggleTakeCompLanes(track.id, useDAWStore.getState().selectedClipId!);
+    const expected = JSON.parse(JSON.stringify(useDAWStore.getState().tracks[0].takeComps));
+    expect(await useDAWStore.getState().saveProject()).toBe(true);
+    const json = vi.mocked(nativeBridge.saveProjectToFile).mock.calls[0][1];
+    expect(JSON.parse(json).version).toBe("1.2.0");
+    expect(JSON.parse(json).tracks[0].takeComps).toEqual(expected);
+    vi.spyOn(nativeBridge, "loadProjectFromFile").mockResolvedValue(json);
+    expect(await useDAWStore.getState().loadProject("C:/comp.osproj")).toBe(true);
+    expect(useDAWStore.getState().tracks[0].takeComps).toEqual(expected);
+    expect(useDAWStore.getState().tracks[0].takeLaneClipId).toBe(clip.id);
+    const comp = useDAWStore.getState().tracks[0].takeComps![0];
+    useDAWStore.getState().openTakeCompEditor(comp.clipIds[0]);
+    useDAWStore.getState().restoreTakeCompOriginal();
+    expect(useDAWStore.getState().tracks[0].clips[0]).toEqual(track.clips[0]);
   });
 
   it.each(["master", "monitor"] as const)("round trips a Safe-only %s control and blocks changed parameter meaning", async chain => {

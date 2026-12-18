@@ -21,13 +21,17 @@ describe("native editor host bypass history", () => {
   it("records detached edits and resolves the same instance after reordering for queued undo/redo", async () => {
     setup()(); await flush();
     expect(useDAWStore.getState().isModified).toBe(true);
-    commandManager.undo(); commandManager.redo(); await flush();
+    commandManager.undo(); expect(commandManager.redo()).toBe(false); await commandManager.whenIdle();commandManager.redo();await commandManager.whenIdle();await flush();
     expect(vi.mocked(nativeBridge.setBuiltInPluginState).mock.calls.map(([address, state]) => [address.fxIndex, address.instanceId, state.hostBypassed, state.hostBypassHistoryReplay]))
       .toEqual([[3, "processor-1", false, true], [3, "processor-1", true, true]]);
   });
   it("does not replay old edits into a replacement project", async () => {
     setup()(); await flush(); advanceProjectEpoch(); commandManager.undo(); await flush();
     expect(nativeBridge.setBuiltInPluginState).not.toHaveBeenCalled();
+  });
+  it("retains a rejected native replay in history instead of reporting a completed Undo",async()=>{
+    setup()();await flush();vi.mocked(nativeBridge.setBuiltInPluginState).mockResolvedValue(false);
+    expect(commandManager.undo()).toBe(true);expect(await commandManager.whenIdle()).toBe(false);expect(commandManager.canUndo()).toBe(true);expect(commandManager.canRedo()).toBe(false);
   });
   it("marks replayed native changes without creating another history command", async () => {
     setup();
@@ -53,5 +57,8 @@ describe("native editor host bypass history", () => {
     setup()(); advanceProjectEpoch(); await flush();
     expect(useDAWStore.getState().isModified).toBe(false);
     expect(commandManager.canUndo()).toBe(false);
+  });
+  it("does not record native graph-restoration notifications as user edits",async()=>{
+    const fire=setup();useDAWStore.setState({isProjectLoading:true,projectTabBusy:true,projectTabRestoring:true});fire();await flush();expect(commandManager.canUndo()).toBe(false);expect(useDAWStore.getState().isModified).toBe(false);
   });
 });

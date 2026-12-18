@@ -1,6 +1,6 @@
 import { nativeBridge } from "../services/NativeBridge";
 import type { MIDIClip, MIDICCEvent, MIDIEvent, MIDITrackEffect } from "../store/useDAWStore";
-import { parseMIDINotePairs, sortMIDIEvents } from "./midiNotes";
+import { matchMIDINotePairs, MIDI_NOTE_MIN_DURATION, parseMIDINotePairs, sortMIDIEvents } from "./midiNotes";
 
 function clipOffset(clip: MIDIClip): number {
   return Math.max(0, clip.offset || 0);
@@ -16,15 +16,19 @@ function visibleWindow(clip: MIDIClip) {
   };
 }
 
-function sourceLoopLength(clip: MIDIClip): number | null {
+function sourceLoopLength(clip: MIDIClip, matches?: Int32Array): number | null {
   if (clip.loopEnabled === false) return null;
-  const loopLength = getMIDIClipSourceLoopLength(clip);
+  const loopLength = resolveMIDIClipSourceLoopLength(clip, matches);
   return loopLength > 0 && loopLength < Math.max(0, clip.duration || 0) - 0.000001
     ? loopLength
     : null;
 }
 
 export function getMIDIClipSourceLoopLength(clip: MIDIClip): number {
+  return resolveMIDIClipSourceLoopLength(clip);
+}
+
+function resolveMIDIClipSourceLoopLength(clip: MIDIClip, matches?: Int32Array): number {
   const sourceLength = Number(clip.sourceLength);
   if (Number.isFinite(sourceLength) && sourceLength > 0) return sourceLength;
 
@@ -33,8 +37,12 @@ export function getMIDIClipSourceLoopLength(clip: MIDIClip): number {
 
   const duration = Math.max(0, clip.duration || 0);
   let contentEnd = 0;
-  for (const pair of parseMIDINotePairs(clip.events || [], clip.id)) {
-    contentEnd = Math.max(contentEnd, pair.startTime + pair.duration);
+  const events = clip.events || [];
+  const paired = matches ?? matchMIDINotePairs(events);
+  for (let on = 0; on < paired.length; on++) {
+    const off = paired[on];
+    if (off >= 0) contentEnd = Math.max(contentEnd, events[on].timestamp
+      + Math.max(MIDI_NOTE_MIN_DURATION, events[off].timestamp - events[on].timestamp));
   }
   for (const event of clip.events || []) {
     if (event.timestamp !== undefined) contentEnd = Math.max(contentEnd, event.timestamp);
@@ -267,96 +275,87 @@ export function applyMIDITrackEffects(events: MIDIEvent[], effects: MIDITrackEff
     }, events.map(cloneMIDIEvent));
 }
 
-export function getVisibleMIDIEventsForClip(clip: MIDIClip, options: { includeMuted?: boolean; preserveNoteIdentity?: boolean } = {}): MIDIEvent[] {
+interface MIDIProjectionSink {
+  note(source: MIDIEvent, order: number, timestamp: number, note: number, channel: number | undefined,
+    velocity: number, muted: boolean, onIndex: number, loopIndex: number): void;
+  event(source: MIDIEvent, order: number, timestamp: number): void;
+}
+
+/** One timing/chance/trim policy for full playback/export events and thumbnails.
+ * Sinks receive source references only during this call; no document cache. */
+export function visitVisibleMIDIEventsForClip(clip: MIDIClip, sink: MIDIProjectionSink,
+  options: { includeMuted?: boolean } = {}): void {
   const { offset, end } = visibleWindow(clip);
   const duration = Math.max(0, clip.duration || 0);
-  const loopLength = sourceLoopLength(clip);
-  const events: MIDIEvent[] = [];
-  const consumed = new Set<number>();
-  const sourceOrder = new WeakMap<MIDIEvent, number>();
-  const pushEvent = (event: MIDIEvent, order: number) => { sourceOrder.set(event, order); events.push(event); };
-
-  for (const pair of parseMIDINotePairs(clip.events || [], clip.id)) {
-    consumed.add(pair.onIndex);
-    consumed.add(pair.offIndex);
-    const pairStart = pair.startTime;
-    const pairEnd = pair.startTime + pair.duration;
-    if (pair.muted && !options.includeMuted) continue;
-
+  const sources = clip.events || [];
+  const matches = matchMIDINotePairs(sources);
+  const loopLength = sourceLoopLength(clip, matches);
+  for (let onIndex = 0; onIndex < matches.length; onIndex++) {
+    const offIndex = matches[onIndex];
+    if (offIndex < 0) continue;
+    const noteOn = sources[onIndex], noteOff = sources[offIndex];
+    const pairStart = noteOn.timestamp;
+    const pairEnd = pairStart + Math.max(clip.preserveExactTiming ? 0 : MIDI_NOTE_MIN_DURATION, noteOff.timestamp - pairStart);
+    const muted = Boolean(noteOn.muted || noteOff.muted);
+    if (muted && !options.includeMuted) continue;
+    const note = noteOn.note!, channel = noteOn.channel ?? noteOff.channel;
+    const probability = normalizeProbability(noteOn);
+    const needsSeed = probability > 0 && probability < 1 || Math.abs(Number(noteOn.velocityVariance) || 0) > 0;
     const firstLoop = loopLength ? loopRangeStart(offset, pairEnd, loopLength) : 0;
     const lastLoop = loopLength ? loopRangeEnd(end, pairStart, loopLength) : 0;
-
-    for (let loopIndex = firstLoop; loopIndex <= lastLoop; loopIndex += 1) {
+    for (let loopIndex = firstLoop; loopIndex <= lastLoop; loopIndex++) {
       const loopOffset = loopLength ? loopIndex * loopLength : 0;
-      const renderedStart = pairStart + loopOffset;
-      const renderedEnd = pairEnd + loopOffset;
-      if (renderedEnd <= offset || renderedStart >= end) continue;
+      const renderedStart = pairStart + loopOffset, renderedEnd = pairEnd + loopOffset;
+      if ((clip.preserveExactTiming ? renderedEnd < offset : renderedEnd <= offset) || renderedStart >= end) continue;
       const visibleLoopIndex = loopLength ? Math.max(0, loopIndex) : 0;
-      const seed = `${clip.id}:note:${pair.startTime}:${pair.noteNumber}:${pair.channel ?? ""}:${visibleLoopIndex}`;
-      if (!shouldRenderEvent(pair.noteOn, seed, visibleLoopIndex)) continue;
-
-      const start = Math.max(0, renderedStart - offset);
-      const noteEnd = Math.min(duration, renderedEnd - offset);
-      if (noteEnd <= start) continue;
-      const velocity = applyVelocityVariance(pair.velocity, pair.noteOn, seed);
-      // Namespace each source pair and loop occurrence before flattening clips.
-      // Derive from source indices rather than recursively extending prior IDs.
-      const identity = options.preserveNoteIdentity || pair.noteOn.notePairId !== undefined
-        ? { notePairId: JSON.stringify([clip.id, pair.onIndex, loopIndex]) } : {};
-      const releaseVelocity = clampMIDIReleaseVelocity(
-        pair.releaseVelocity ?? pair.noteOff.releaseVelocity ?? pair.noteOff.velocity ?? 0,
-      );
-
-      const noteOffEvent: MIDIEvent = {
-          ...pair.noteOff,
-          ...identity,
-          timestamp: noteEnd,
-          type: "noteOff",
-          note: pair.noteNumber,
-          channel: pair.channel,
-          velocity: releaseVelocity,
-          muted: pair.muted,
-        };
-      if (pair.releaseVelocity !== undefined || pair.noteOff.releaseVelocity !== undefined) {
-        noteOffEvent.releaseVelocity = releaseVelocity;
-      }
-
-      pushEvent(
-        {
-          ...pair.noteOn,
-          ...identity,
-          timestamp: start,
-          type: "noteOn",
-          note: pair.noteNumber,
-          channel: pair.channel,
-          velocity,
-          muted: pair.muted,
-        },
-        pair.onIndex,
-      );
-      pushEvent(noteOffEvent, pair.offIndex);
+      const seed = needsSeed ? `${clip.id}:note:${pairStart}:${note}:${channel ?? ""}:${visibleLoopIndex}` : "";
+      if (!shouldRenderEvent(noteOn, seed, visibleLoopIndex)) continue;
+      const start = Math.max(0, renderedStart - offset), noteEnd = Math.min(duration, renderedEnd - offset);
+      if (clip.preserveExactTiming ? noteEnd < start : noteEnd <= start) continue;
+      sink.note(noteOn, onIndex, start, note, channel,
+        applyVelocityVariance(noteOn.velocity || 80, noteOn, seed), muted, onIndex, loopIndex);
+      sink.note(noteOff, offIndex, noteEnd, note, channel,
+        clampMIDIReleaseVelocity(noteOff.releaseVelocity ?? noteOff.velocity ?? 0), muted, onIndex, loopIndex);
     }
   }
-
-  for (let index = 0; index < (clip.events || []).length; index += 1) {
-    const event = clip.events[index];
-    if (consumed.has(index) || (event.muted && !options.includeMuted)) continue;
+  for (let index = 0; index < sources.length; index++) {
+    const event = sources[index];
+    if (matches[index] !== -1 || (event.muted && !options.includeMuted)) continue;
     const eventTime = Number(event.timestamp);
     if (!Number.isFinite(eventTime)) continue;
-
     const firstLoop = loopLength ? loopPointRangeStart(offset, eventTime, loopLength) : 0;
     const lastLoop = loopLength ? loopRangeEnd(end, eventTime, loopLength) : 0;
-    for (let loopIndex = firstLoop; loopIndex <= lastLoop; loopIndex += 1) {
+    const probability = normalizeProbability(event);
+    for (let loopIndex = firstLoop; loopIndex <= lastLoop; loopIndex++) {
       const renderedTime = eventTime + (loopLength ? loopIndex * loopLength : 0);
       if (renderedTime < offset || renderedTime >= end) continue;
       const visibleLoopIndex = loopLength ? Math.max(0, loopIndex) : 0;
-      const seed = `${clip.id}:${event.type}:${eventTime}:${event.note ?? ""}:${event.controller ?? ""}:${visibleLoopIndex}`;
+      const seed = probability > 0 && probability < 1
+        ? `${clip.id}:${event.type}:${eventTime}:${event.note ?? ""}:${event.controller ?? ""}:${visibleLoopIndex}` : "";
       if (!shouldRenderEvent(event, seed, visibleLoopIndex)) continue;
-      pushEvent({ ...event, timestamp: Math.max(0, renderedTime - offset) }, index);
+      sink.event(event, index, Math.max(0, renderedTime - offset));
     }
   }
+}
 
-  return events.sort((a, b) => a.timestamp - b.timestamp || (sourceOrder.get(a) ?? 0) - (sourceOrder.get(b) ?? 0));
+export function getVisibleMIDIEventsForClip(clip: MIDIClip, options: { includeMuted?: boolean; preserveNoteIdentity?: boolean } = {}): MIDIEvent[] {
+  const events: MIDIEvent[] = [];
+  const sourceOrder = new WeakMap<MIDIEvent, number>();
+  const push = (event: MIDIEvent, order: number) => { sourceOrder.set(event, order); events.push(event); };
+  visitVisibleMIDIEventsForClip(clip, {
+    note(source, order, timestamp, note, channel, velocity, muted, onIndex, loopIndex) {
+      const event = { ...source, timestamp, note, channel, velocity, muted };
+      if (options.preserveNoteIdentity || clip.events[onIndex].notePairId !== undefined) {
+        event.notePairId = JSON.stringify([clip.id, onIndex, loopIndex]);
+      }
+      if (source.type === "noteOff" && (source.releaseVelocity !== undefined || (source.velocity ?? 0) > 0)) {
+        event.releaseVelocity = velocity;
+      }
+      push(event, order);
+    },
+    event(source, order, timestamp) { push({ ...source, timestamp }, order); },
+  }, options);
+  return events.sort((a, b) => a.timestamp - b.timestamp || sourceOrder.get(a)! - sourceOrder.get(b)!);
 }
 
 export function getVisibleMIDICCEventsForClip(clip: MIDIClip): MIDICCEvent[] {

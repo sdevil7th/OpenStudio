@@ -3,6 +3,11 @@
 
 #include <algorithm>
 
+struct AudioRecorder::PendingRecordings
+{
+    std::map<juce::String, ActiveRecording> takes;
+};
+
 namespace
 {
 #ifndef OPENSTUDIO_AUDIO_RECORD_DEBUG
@@ -80,8 +85,11 @@ AudioRecorder::AudioRecorder(const juce::File& recoveryRoot) : recoveryJournal(r
 AudioRecorder::~AudioRecorder()
 {
     stopAllRecordings(44100.0);
+    preparedRecordings.clear(); // Retire unpublished writers while their disk thread still exists.
     writerThread.stopThread(-1); // All clients drained above; never forcibly kill an allocator/disk thread.
-    recoveryJournal.markClean();
+    // Failed final publication must remain discoverable from its last durable
+    // checkpoint. A clean marker would otherwise hide healthy-looking stale data.
+    if (recoveryWriter.finish()) recoveryJournal.markClean();
 }
 
 bool AudioRecorder::startRecording(const juce::String& trackId, const juce::File& file, double sampleRate, int numChannels)
@@ -105,32 +113,21 @@ bool AudioRecorder::rolloverRecording(const juce::String& trackId,
                                   &completedPreviousTake);
 }
 
-bool AudioRecorder::startRecordingInternal(const juce::String& trackId,
-                                           const juce::File& file,
-                                           double sampleRate,
-                                           int numChannels,
-                                           double initialStartTime,
-                                           CompletedRecording* replacedTake)
+std::unique_ptr<AudioRecorder::PendingRecordings> AudioRecorder::prepareSingleRecording(const StartRequest& request,
+    RecordingBufferPolicy::Reserve reserve, std::shared_ptr<void> reservation)
 {
-    const juce::ScopedLock control(controlLock);
+    const auto& trackId = request.trackId;
+    const auto& file = request.file;
+    const auto sampleRate = request.sampleRate;
+    const auto numChannels = request.channels;
+    const auto initialStartTime = request.startTime;
     // Reject before opening a file or touching an existing take. A corrupt
     // device/configuration report must not become an enormous peak allocation.
     if (trackId.isEmpty() || !std::isfinite(sampleRate)
         || sampleRate < 8000.0 || sampleRate > 384000.0
         || numChannels < 1 || numChannels > 64
-        || !std::isfinite(initialStartTime))
-        return false;
-    OPENSTUDIO_LOG_AUDIO_RECORD("startRecording track=" + trackId
-        + " file=" + file.getFullPathName()
-        + " sampleRate=" + juce::String(sampleRate, 2)
-        + " channels=" + juce::String(numChannels));
-    std::unique_ptr<RecordingDiskWriter> previousWriter;
-    std::shared_ptr<RecordingWriteStatus> previousWriteStatus;
-    double previousSampleRate = sampleRate;
-    // Construct the replacement completely before unpublishing any current
-    // take. During loop preparation the callback can continue writing the old
-    // writer, so file creation cannot open a no-writer gap.
-
+        || !std::isfinite(initialStartTime) || initialStartTime < 0.0)
+        return {};
     // Create parent directory if needed
     auto parentDir = file.getParentDirectory();
     if (!parentDir.exists())
@@ -140,13 +137,13 @@ bool AudioRecorder::startRecordingInternal(const juce::String& trackId,
 
     // Recording destinations are unique takes, never append to or overwrite an
     // existing user's file when a caller accidentally reuses a path.
-    if (file.exists()) return false;
+    if (file.exists()) return {};
     // Create WAV file writer
     std::unique_ptr<juce::OutputStream> fileOutputStream = std::make_unique<juce::FileOutputStream>(file);
     if (static_cast<juce::FileOutputStream&>(*fileOutputStream).failedToOpen())
     {
         juce::Logger::writeToLog("AudioRecorder: Failed to create output file: " + file.getFullPathName());
-        return false;
+        return {};
     }
 
     auto writeStatus = std::make_shared<RecordingWriteStatus>();
@@ -165,7 +162,7 @@ bool AudioRecorder::startRecordingInternal(const juce::String& trackId,
     if (!writer || writeStatus->fault.load() != RecordingWriteStatus::none)
     {
         juce::Logger::writeToLog("AudioRecorder: Failed to create WAV writer");
-        return false;
+        return {};
     }
 
     auto journal = std::make_unique<juce::DynamicObject>();
@@ -185,91 +182,189 @@ bool AudioRecorder::startRecordingInternal(const juce::String& trackId,
     if (journalId.isEmpty())
     {
         juce::Logger::writeToLog("AudioRecorder: Could not create the take recovery journal; recording was not started");
-        return false;
+        return {};
     }
     metadata.getDynamicObject()->setProperty("id", journalId);
     writeStatus->journalMetadata = metadata;
     writeStatus->journalFile = recoveryJournal.entryFile(journalId);
     writeStatus->journalStartTime = initialStartTime;
     // Ensure a parseable zero-length header exists before accepting live input.
-    if (!writer->flush()) return false;
+    if (!writer->flush()) return {};
     checkedStream->flush();
-    if (writeStatus->fault.load() != RecordingWriteStatus::none) return false;
+    if (writeStatus->fault.load() != RecordingWriteStatus::none) return {};
+    if (!recoveryWriter.add(writeStatus))
+    {
+        juce::Logger::writeToLog("AudioRecorder: Could not start the recovery writer; recording was not started");
+        return {};
+    }
 
     // Prepare all FIFO storage and register the disk client before publication.
     auto checkedWriter = std::make_unique<CheckedRecordingWriter>(std::move(writer), writeStatus, checkedStream);
     // Periodic header publication and checked flush, exclusively on disk thread.
     auto threadedWriter = std::make_unique<RecordingDiskWriter>(
-        std::move(checkedWriter), writerThread, 65536, static_cast<int>(sampleRate * 5.0));
+        std::move(checkedWriter), writerThread, RecordingBufferPolicy::capacity(sampleRate, numChannels, reserve),
+        static_cast<int>(sampleRate * 5.0), std::move(reservation));
 
     auto preview = std::make_shared<RecordingPreview>(sampleRate, numChannels);
 
-    // Brief lock: insert into map
+    auto prepared = std::make_unique<PendingRecordings>();
+    ActiveRecording& state = prepared->takes[trackId];
+    state.trackId = trackId;
+    state.threadedWriter = std::move(threadedWriter);
+    state.writeStatus = writeStatus;
+    state.outputFile = file;
+    state.isActive = true;
+    state.startTime = initialStartTime;
+    state.samplesWritten = 0;
+    state.numChannels = numChannels;
+    state.sampleRate = sampleRate;
+    state.captureStartOnFirstWrite = true;
+    state.hasStartTimeFallback = true;
+    state.preview = preview;
+    state.accumMin[0] = state.accumMin[1] = 0.0f;
+    state.accumMax[0] = state.accumMax[1] = 0.0f;
+    state.accumCount = 0;
+    return prepared;
+}
+
+uint64 AudioRecorder::prepareRecordingBatch(const std::vector<StartRequest>& requests)
+{
+    // Admit the entire batch before creating any files. A loop replacement
+    // cannot consume an unbounded second reserve while old takes are draining.
+    std::vector<std::shared_ptr<void>> reservations;
+    reservations.reserve(requests.size());
+    using Reserve = RecordingBufferPolicy::Reserve;
+    const auto admit = [&](Reserve reserve)
     {
-        const juce::ScopedLock sl(writerLock);
-        auto previous = activeRecordings.find(trackId);
-        if (previous != activeRecordings.end())
+        size_t remaining = RecordingBufferPolicy::extendedBatchLimit;
+        for (const auto& request : requests)
         {
-            previous->second.isActive = false;
-            previous->second.preview->active.store(false, std::memory_order_release);
-            if (replacedTake != nullptr && previous->second.threadedWriter)
+            const auto bytes = RecordingBufferPolicy::bytes(request.sampleRate, request.channels, reserve);
+            if (reserve == Reserve::extended)
             {
-                replacedTake->trackId = trackId;
-                replacedTake->file = previous->second.outputFile;
-                replacedTake->startTime = previous->second.startTime;
-                replacedTake->duration = previous->second.samplesWritten.load(std::memory_order_relaxed)
-                    / juce::jmax(1.0, previous->second.sampleRate);
+                if (bytes > remaining) return false;
+                remaining -= bytes;
             }
-            previousWriter = std::move(previous->second.threadedWriter);
-            previousWriteStatus = previous->second.writeStatus;
-            previousSampleRate = previous->second.sampleRate;
-            activeRecordings.erase(previous);
+            auto reservation = bufferPolicy.reserve(bytes);
+            if (!reservation) return false;
+            reservations.push_back(std::move(reservation));
         }
+        return true;
+    };
+    auto reserve = Reserve::extended;
+    if (!admit(reserve))
+    {
+        reservations.clear();
+        reserve = Reserve::standard;
+        if (!admit(reserve))
+        {
+            juce::Logger::writeToLog("Recording preparation rejected: invalid input or recording buffer budget exhausted.");
+            return 0;
+        }
+    }
+    auto prepared = std::make_shared<PendingRecordings>();
+    size_t index = 0;
+    for (const auto& request : requests)
+    {
+        if (prepared->takes.count(request.trackId) != 0) return 0;
+        auto single = prepareSingleRecording(request, reserve, std::move(reservations[index++]));
+        if (!single) return 0; // Partial preparations retire on this disk worker.
+        prepared->takes.merge(single->takes);
+    }
+    const auto id = nextPreparedRecordingId.fetch_add(1, std::memory_order_relaxed);
+    const juce::ScopedLock lock(preparedLock);
+    preparedRecordings.emplace(id, std::move(prepared));
+    return id;
+}
 
-        ActiveRecording& state = activeRecordings[trackId];
-        state.trackId = trackId;
-        state.threadedWriter = std::move(threadedWriter);
-        state.writeStatus = writeStatus;
-        state.outputFile = file;
-        state.isActive = true;
-        state.startTime = initialStartTime;
-        state.samplesWritten = 0;
-        state.numChannels = numChannels;
-        state.sampleRate = sampleRate;
-        state.captureStartOnFirstWrite = true;
-        state.hasStartTimeFallback = replacedTake != nullptr;
-        state.preview = preview;
-        state.accumMin[0] = state.accumMin[1] = 0.0f;
-        state.accumMax[0] = state.accumMax[1] = 0.0f;
-        state.accumCount = 0;
+void AudioRecorder::discardPreparedBatch(uint64 id)
+{
+    Pending discarded;
+    {
+        const juce::ScopedLock lock(preparedLock);
+        const auto found = preparedRecordings.find(id);
+        if (found == preparedRecordings.end()) return;
+        discarded = std::move(found->second);
+        preparedRecordings.erase(found);
+    }
+    // Writers drain outside the registry lock; publishing another ready batch
+    // must never wait for a cancelled preparation's header flush.
+}
+
+AudioRecorder::Pending AudioRecorder::publishPreparedBatch(uint64 id, bool& published, double startTime, bool hasStartTimeFallback,
+                                                          uint64 captureGeneration)
+{
+    published = false;
+    if (!std::isfinite(startTime) || startTime < 0.0) return {};
+    Pending prepared;
+    {
+        const juce::ScopedLock lock(preparedLock);
+        const auto found = preparedRecordings.find(id);
+        if (found == preparedRecordings.end()) return {};
+        prepared = std::move(found->second);
+        preparedRecordings.erase(found);
+    }
+    const juce::ScopedLock control(controlLock);
+    auto retired = std::make_shared<PendingRecordings>();
+    for (auto& [trackId, state] : prepared->takes)
+    {
+        state.startTime = startTime;
+        state.hasStartTimeFallback = hasStartTimeFallback;
+        state.captureGeneration = captureGeneration;
+        state.writeStatus->journalStartTime.store(startTime, std::memory_order_relaxed);
+        state.writeStatus->requestRecoveryPublication();
+        {
+            const juce::ScopedLock lock(previewRegistryLock);
+            recordingPreviews[trackId] = state.preview;
+        }
+        {
+            const juce::ScopedLock lock(statusLock);
+            pendingWriteStatuses.push_back(state.writeStatus);
+        }
     }
     {
-        const juce::ScopedLock lock(previewRegistryLock);
-        recordingPreviews[trackId] = std::move(preview);
+        const juce::ScopedLock lock(writerLock);
+        // Transfer prepared map nodes; no disk operations or FIFO allocation.
+        for (const auto& [trackId, state] : prepared->takes)
+        {
+            juce::ignoreUnused(state);
+            const auto old = activeRecordings.find(trackId);
+            if (old != activeRecordings.end())
+            {
+                old->second.isActive = false;
+                old->second.preview->active.store(false, std::memory_order_release);
+                retired->takes.insert(activeRecordings.extract(old));
+            }
+        }
+        activeRecordings.merge(prepared->takes);
     }
-    {
-        const juce::ScopedLock lock(statusLock);
-        pendingWriteStatuses.push_back(writeStatus);
-    }
-    previousWriter.reset();
-    if (replacedTake != nullptr && previousWriteStatus)
-        replacedTake->duration = previousWriteStatus->writtenSamples.load() / juce::jmax(1.0, previousSampleRate);
+    published = true;
+    return retired->takes.empty() ? Pending() : retired;
+}
 
-    juce::Logger::writeToLog("AudioRecorder: Started recording track " + trackId +
-                           " to " + file.getFullPathName());
-    OPENSTUDIO_LOG_AUDIO_RECORD("startRecording success track=" + trackId
-        + " file=" + file.getFullPathName());
-    return true;
+bool AudioRecorder::startRecordingInternal(const juce::String& trackId, const juce::File& file,
+                                           double sampleRate, int numChannels, double initialStartTime,
+                                           CompletedRecording* replacedTake)
+{
+    const auto id = prepareRecordingBatch({ { trackId, file, sampleRate, numChannels, initialStartTime } });
+    if (id == 0) return false;
+    bool published = false;
+    auto completed = finalizeRecordings(publishPreparedBatch(id, published, initialStartTime, replacedTake != nullptr));
+    if (replacedTake != nullptr && !completed.empty()) *replacedTake = std::move(completed.front());
+    return published;
 }
 
 void AudioRecorder::writeBlock(const juce::String& trackId,
                                const juce::AudioBuffer<float>& buffer,
                                int numSamples,
-                               double compensatedBlockStartTimeSeconds)
+                               double compensatedBlockStartTimeSeconds,
+                               juce::int64 captureStartSample, uint64 captureGeneration, juce::int64 timelineStartSample)
 {
     // Use TryLock to avoid blocking the audio thread
-    // If control publication holds the lock, the file loses this block. Keep
-    // the window short and expose a counter rather than hiding the gap.
+    // If control publication holds the lock, never wait on the audio thread.
+    // A later input-clock discontinuity quarantines the take before appending
+    // any post-gap audio. Loss before its first/after its last block remains
+    // visible in this counter and the shorter captured interval.
     const juce::ScopedTryLock sl(writerLock);
     if (!sl.isLocked())
     {
@@ -289,6 +384,9 @@ void AudioRecorder::writeBlock(const juce::String& trackId,
         return;
 
     auto& state = it->second;
+    // A callback that began before a loop/start publication belongs to its old
+    // take, even if it reaches this map after the prepared replacement appears.
+    if (state.captureGeneration != 0 && state.captureGeneration != captureGeneration) return;
     if (state.writeStatus->fault.load(std::memory_order_relaxed) != RecordingWriteStatus::none)
         return; // Quarantine this take; monitoring and other writers continue.
     if (numSamples < 0 || numSamples > buffer.getNumSamples()
@@ -300,6 +398,28 @@ void AudioRecorder::writeBlock(const juce::String& trackId,
     }
     if (numSamples == 0)
         return;
+    // Once input was lost, preserve one contiguous accepted prefix. Resuming
+    // after the disk consumer catches up would silently splice later audio
+    // into an earlier timeline position. Already queued PCM must still drain;
+    // droppedSamples is separate from the disk writer's fatal I/O fault.
+    if (state.writeStatus->droppedSamples.load(std::memory_order_acquire) > 0)
+    {
+        state.writeStatus->droppedSamples.fetch_add(numSamples, std::memory_order_relaxed);
+        return;
+    }
+    if (captureStartSample >= 0 && ((state.nextCaptureSample >= 0 && captureStartSample != state.nextCaptureSample)
+        || captureStartSample > std::numeric_limits<juce::int64>::max() - numSamples))
+    {
+        // Use the uncompensated integer clock: clamped latency compensation at
+        // timeline zero must not look like repeated/missing input. Loop takes
+        // get fresh writers; an unsegmented forward/backward seek cannot splice.
+        state.writeStatus->inputDiscontinuity.store(true, std::memory_order_release);
+        if (state.nextCaptureSample >= 0 && captureStartSample > state.nextCaptureSample)
+            state.writeStatus->inputGapSamples.store(captureStartSample - state.nextCaptureSample, std::memory_order_relaxed);
+        state.writeStatus->droppedSamples.fetch_add(numSamples, std::memory_order_relaxed);
+        state.writeStatus->requestRecoveryPublication();
+        return;
+    }
     const double captureToleranceSeconds = juce::jmax(
         0.25,
         4.0 * static_cast<double>(numSamples) / juce::jmax(1.0, state.sampleRate));
@@ -313,6 +433,9 @@ void AudioRecorder::writeBlock(const juce::String& trackId,
     {
         state.startTime = compensatedBlockStartTimeSeconds;
         state.writeStatus->journalStartTime.store(state.startTime, std::memory_order_relaxed);
+        // Publish the actual first-input origin without waiting for the five-
+        // second header flush. Atomic request only: no audio-thread IO/wake-up.
+        state.writeStatus->requestRecoveryPublication();
         state.captureStartOnFirstWrite = false;
     }
 #if OPENSTUDIO_AUDIO_RECORD_DEBUG
@@ -327,7 +450,10 @@ void AudioRecorder::writeBlock(const juce::String& trackId,
         OpenStudioCrashDiagnostics::recordRealtimeFault(OpenStudioCrashDiagnostics::RealtimeFault::recordingOverflow);
         return;
     }
+    if (state.firstTimelineSample < 0)
+        state.firstTimelineSample = timelineStartSample >= 0 ? timelineStartSample : captureStartSample;
     state.samplesWritten.fetch_add(numSamples, std::memory_order_relaxed);
+    state.nextCaptureSample = captureStartSample >= 0 ? captureStartSample + numSamples : -1;
 #if OPENSTUDIO_AUDIO_RECORD_DEBUG
     if (state.debugLoggedBlocks < 5)
     {
@@ -446,14 +572,14 @@ void AudioRecorder::setRecordingStartTime(const juce::String& trackId, double st
             status->journalStartTime = startTime;
         }
     }
-    if (status) status->persistRecovery(); // Never perform journal IO under writerLock.
+    if (status) status->publishRecovery(); // Coalesce metadata; never wait for journal disk IO.
 }
 
-std::vector<AudioRecorder::CompletedRecording> AudioRecorder::stopAllRecordings(double currentSampleRate)
+AudioRecorder::Pending AudioRecorder::detachRecordings()
 {
-    juce::ignoreUnused(currentSampleRate);
     const juce::ScopedLock control(controlLock);
-    std::map<juce::String, ActiveRecording> recordingsToFinalize;
+    auto detached = std::make_shared<PendingRecordings>();
+    auto& recordingsToFinalize = detached->takes;
     {
         const juce::ScopedLock lock(writerLock);
         for (auto& [trackId, state] : activeRecordings)
@@ -470,6 +596,13 @@ std::vector<AudioRecorder::CompletedRecording> AudioRecorder::stopAllRecordings(
         recordingPreviews.clear();
     }
 
+    return detached->takes.empty() ? Pending() : detached;
+}
+
+std::vector<AudioRecorder::CompletedRecording> AudioRecorder::finalizeRecordings(Pending recordings)
+{
+    if (!recordings) return {};
+    auto& recordingsToFinalize = recordings->takes;
     std::vector<CompletedRecording> finalizedClips;
     finalizedClips.reserve(recordingsToFinalize.size());
 
@@ -485,6 +618,7 @@ std::vector<AudioRecorder::CompletedRecording> AudioRecorder::stopAllRecordings(
         CompletedRecording clip;
         clip.trackId = trackId;
         clip.file = state.outputFile;
+        clip.firstTimelineSample = state.firstTimelineSample;
         clip.startTime = state.startTime;
         clip.duration = state.writeStatus->writtenSamples.load(std::memory_order_relaxed)
             / juce::jmax(1.0, state.sampleRate);
@@ -505,13 +639,19 @@ std::vector<AudioRecorder::CompletedRecording> AudioRecorder::stopAllRecordings(
 
 }
 
+std::vector<AudioRecorder::CompletedRecording> AudioRecorder::stopAllRecordings(double currentSampleRate)
+{
+    juce::ignoreUnused(currentSampleRate);
+    return finalizeRecordings(detachRecordings());
+}
+
 juce::var AudioRecorder::takeWriteFailures()
 {
     juce::Array<juce::var> failures;
     const juce::ScopedLock lock(statusLock);
     for (const auto& state : pendingWriteStatuses)
     {
-        const auto fault = state->fault.load(std::memory_order_acquire);
+        const auto fault = state->failureReason();
         if (fault == RecordingWriteStatus::none || state->reported) continue;
         state->reported = true;
         auto item = std::make_unique<juce::DynamicObject>();
@@ -522,7 +662,7 @@ juce::var AudioRecorder::takeWriteFailures()
     }
     pendingWriteStatuses.erase(std::remove_if(pendingWriteStatuses.begin(), pendingWriteStatuses.end(), [](const auto& state) {
         return state->finished.load(std::memory_order_acquire)
-            && (state->reported || state->fault.load() == RecordingWriteStatus::none);
+            && (state->reported || state->failureReason() == RecordingWriteStatus::none);
     }), pendingWriteStatuses.end());
     return failures;
 }

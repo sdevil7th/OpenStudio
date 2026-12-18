@@ -20,7 +20,15 @@
       "id": "frontend/src/components/AIClipGenerationModal.tsx",
       "kind": "component",
       "source": "frontend/src/components/AIClipGenerationModal.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "AIClipGeneration outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0041.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/AIExecutionOptions.tsx",
@@ -41,10 +49,44 @@
       "coverage": []
     },
     {
+      "id": "frontend/src/components/AIHistory.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/AIHistory.tsx",
+      "coverage": [
+        {
+          "scenario": "AIHistory outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0018.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
       "id": "frontend/src/components/AIModelVariantSelector.tsx",
       "kind": "component",
       "source": "frontend/src/components/AIModelVariantSelector.tsx",
       "coverage": []
+    },
+    {
+      "id": "frontend/src/components/AIReadinessPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/AIReadinessPanel.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/AIStorageEstimate.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/AIStorageEstimate.tsx",
+      "coverage": [
+        {
+          "scenario": "Four storage roots returned paths and available space. No large download requested.",
+          "environment": "Windows WebView2, native Debug at 150% scale",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/repairs-dec14/lua2/responses.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/AITrackHeader.tsx",
@@ -65,27 +107,118 @@
       "coverage": []
     },
     {
+      "id": "frontend/src/components/AccessibilitySettings.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/AccessibilitySettings.tsx",
+      "coverage": []
+    },
+    {
       "id": "frontend/src/components/AddMultipleTracksModal.tsx",
       "kind": "component",
       "source": "frontend/src/components/AddMultipleTracksModal.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Track list context menu, labeled inputs, invalid count and fractional count disabled, prefix default changes and custom override, two named audio tracks.",
+          "environment": "Windows packaged Chromium and WebKit with synthetic projects",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/batch/results.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a"
+        },
+        {
+          "scenario": "Insert menu opened the shared form. Added three MIDI tracks, undid the batch once and restored all three original IDs with Redo.",
+          "environment": "Windows packaged Debug, JUCE and WebView2, 150% desktop",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/host-ready/responses.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/AiToolsSetupModal.tsx",
       "kind": "component",
       "source": "frontend/src/components/AiToolsSetupModal.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Expanded Windows storage estimates using 150% text at 800 x 540.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0036.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "AiToolsSetup outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0035.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/AppDialogHost.tsx",
       "kind": "component",
       "source": "frontend/src/components/AppDialogHost.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Light theme on white. Confirmation, prompt and alert body text measured 1.26 to 1.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "fail",
+          "evidence": "output/playwright/visual-qualification-dec14/contrast/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Confirm, prompt, alert and About sampled opaque theme colors. Composited contrast and screen reader behavior remain separate.",
+          "environment": "Windows packaged Chromium, synthetic fixtures",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/repairs-dec14/contrast/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Selected defaults, prompt dismissal and focus return, About license, notices and mock diagnostic text.",
+          "environment": "Windows packaged Chromium and WebKit with synthetic projects",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/batch/results.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a"
+        },
+        {
+          "scenario": "Selected marker, region, mixer and quantize defaults. Nested keyboard profile and render library confirmations.",
+          "environment": "Windows packaged Chromium and WebKit with synthetic projects",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/tools-done/results.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a"
+        },
+        {
+          "scenario": "Nested prompt full selection, Escape and focus return, script workspace bounds and closure at five isolated scale factors.",
+          "environment": "Windows JUCE WebView2, physical 150%, isolated DPR 1 through 2",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/host-ready/responses.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Toolbar name prompt in a synthetic native session. View pixels only.",
+          "environment": "macOS arm64, QA-linked JUCE WKWebView snapshot",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/p2-dec14/mac-ready-studio/main-11.jpg",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/AppUpdatePanel.tsx",
       "kind": "component",
       "source": "frontend/src/components/AppUpdatePanel.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/ArrangementAnnouncement.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/ArrangementAnnouncement.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/ArrangementGenerationControls.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/ArrangementGenerationControls.tsx",
       "coverage": []
     },
     {
@@ -107,6 +240,20 @@
       "kind": "component",
       "source": "frontend/src/components/AudioDeviceStatus.tsx",
       "coverage": []
+    },
+    {
+      "id": "frontend/src/components/AudioWarpEditor.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/AudioWarpEditor.tsx",
+      "coverage": [
+        {
+          "scenario": "Audio warp and grooves capture. No assertion about all controls or edits.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/extra/024.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/AutomationPreviewControls.tsx",
@@ -143,6 +290,13 @@
           "status": "pass",
           "evidence": "docs/synthetic-audio-verification-2026-10-01.md; output/synthetic-audio-qa/",
           "sourceRevision": "9b8f219d52faebe0c26699a9ac2848523ad01575 + uncommitted candidate 8 changes"
+        },
+        {
+          "scenario": "BatchConverter outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0026.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
         }
       ]
     },
@@ -156,7 +310,15 @@
       "id": "frontend/src/components/BuiltInPluginPanel.tsx",
       "kind": "component",
       "source": "frontend/src/components/BuiltInPluginPanel.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Accessibility tree across 17 initial plugin views with the underlying shell. No empty names in the sampled control roles.",
+          "environment": "Windows Chromium, native schema fixture, browser accessibility and forced-color emulation",
+          "status": "pass",
+          "evidence": "output/playwright/followup-dec14/ax-final/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/ChannelStrip.tsx",
@@ -168,12 +330,46 @@
       "id": "frontend/src/components/ChannelStripEQModal.tsx",
       "kind": "component",
       "source": "frontend/src/components/ChannelStripEQModal.tsx",
+      "coverage": [
+        {
+          "scenario": "ChannelStripEQ outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0042.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/CharacterVoicePanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/CharacterVoicePanel.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/ChordTrackLane.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/ChordTrackLane.tsx",
       "coverage": []
     },
     {
       "id": "frontend/src/components/CleanProjectModal.tsx",
       "kind": "component",
       "source": "frontend/src/components/CleanProjectModal.tsx",
+      "coverage": [
+        {
+          "scenario": "CleanProject outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0025.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/ClipLauncherSync.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/ClipLauncherSync.tsx",
       "coverage": []
     },
     {
@@ -186,6 +382,40 @@
       "id": "frontend/src/components/ClipPropertiesPanel.tsx",
       "kind": "component",
       "source": "frontend/src/components/ClipPropertiesPanel.tsx",
+      "coverage": [
+        {
+          "scenario": "Close button center missed on all seven layouts. At 800 x 540 with enlarged type the panel extended to y=1093.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "fail",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Seven sizes. Scroll to Lock, hit test and click Close, retaining Snap. Includes two 100-track synthetic sessions.",
+          "environment": "Windows packaged Chromium, synthetic fixtures",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/final-ui/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Reach Lock and close with Snap unchanged at 150% text.",
+          "environment": "Chromium and WebKit on Windows, local development server",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/new-regression.log",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/CloneEngineSetup.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/CloneEngineSetup.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/CollaborationPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/CollaborationPanel.tsx",
       "coverage": []
     },
     {
@@ -198,13 +428,50 @@
       "id": "frontend/src/components/CommandPalette.tsx",
       "kind": "component",
       "source": "frontend/src/components/CommandPalette.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "CommandPalette outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0048.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/CompositionEditor.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/CompositionEditor.tsx",
+      "coverage": [
+        {
+          "scenario": "Composition and expression capture. No assertion about all controls or edits.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/extra/021.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/ContextMenu.tsx",
       "kind": "component",
       "source": "frontend/src/components/ContextMenu.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Clip context menu capture. No assertion about all controls or edits.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/extra/018.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Open the track list menu at a known pointer location, click Add Multiple Tracks and reach the dialog.",
+          "environment": "Windows packaged Chromium and WebKit with synthetic projects",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/batch/results.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/CorrectPitchModal.tsx",
@@ -216,13 +483,57 @@
       "id": "frontend/src/components/CrossfadeEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/CrossfadeEditor.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "CrossfadeEditor outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0027.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/CueTranslationPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/CueTranslationPanel.tsx",
+      "coverage": [
+        {
+          "scenario": "Manual French translation retains speaker without inheriting English performance",
+          "environment": "Native Windows packaged WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/dub-r4/initial-checks.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/CustomActionsEditor.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/CustomActionsEditor.tsx",
+      "coverage": [
+        {
+          "scenario": "CustomActions outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0030.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/CustomKeyboardProfileManager.tsx",
       "kind": "component",
       "source": "frontend/src/components/CustomKeyboardProfileManager.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Create Performance, cancel removal, then confirm removal in an ephemeral browser profile.",
+          "environment": "Windows packaged Chromium and WebKit with synthetic projects",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/tools-done/results.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/DDPExportModal.tsx",
@@ -235,6 +546,27 @@
           "status": "pass",
           "evidence": "docs/synthetic-audio-verification-2026-10-01.md; output/synthetic-audio-qa/",
           "sourceRevision": "9b8f219d52faebe0c26699a9ac2848523ad01575 + uncommitted candidate 8 changes"
+        },
+        {
+          "scenario": "DDPExport outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0032.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/DeliveryPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/DeliveryPanel.tsx",
+      "coverage": [
+        {
+          "scenario": "Picture preview, trim, thumbnail updates and Undo",
+          "environment": "Native Windows packaged WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/editors-r3/result.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
         }
       ]
     },
@@ -245,16 +577,118 @@
       "coverage": []
     },
     {
+      "id": "frontend/src/components/DialogueCsvImport.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/DialogueCsvImport.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/DialoguePanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/DialoguePanel.tsx",
+      "coverage": [
+        {
+          "scenario": "Cue selection, focus, help and compact layouts",
+          "environment": "Native Windows packaged WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/editors-r3/result.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/DialogueRecordingPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/DialogueRecordingPanel.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/DialogueTimingReview.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/DialogueTimingReview.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/DialogueWordTiming.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/DialogueWordTiming.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/DrumPatternEditor.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/DrumPatternEditor.tsx",
+      "coverage": [
+        {
+          "scenario": "DrumEditor outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0059.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "StepSequencer outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0060.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/DubMixPreview.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/DubMixPreview.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/DubbingPreparationPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/DubbingPreparationPanel.tsx",
+      "coverage": [
+        {
+          "scenario": "Dictionary, timed phrases, translation speaker and batch creation",
+          "environment": "Native Windows packaged WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/dub-r4/initial-checks.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Block stale batch and resume after Undo with one output per queued request",
+          "environment": "Native Windows packaged WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/dub-r4/recall-checks.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
       "id": "frontend/src/components/DynamicSplitModal.tsx",
       "kind": "component",
       "source": "frontend/src/components/DynamicSplitModal.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "DynamicSplit outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0049.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/EnvelopeManagerModal.tsx",
       "kind": "component",
       "source": "frontend/src/components/EnvelopeManagerModal.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "EnvelopeManager outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0034.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/ErrorBoundary.tsx",
@@ -266,7 +700,22 @@
       "id": "frontend/src/components/EssentialControlsCard.tsx",
       "kind": "component",
       "source": "frontend/src/components/EssentialControlsCard.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "The guide intercepted Mixer detach at 1280 x 800. Hiding it restored the original target and a pointer click opened the populated mixer.",
+          "environment": "Windows Debug, packaged WebView2, offline JUCE, 144 DPI",
+          "status": "fail",
+          "evidence": "output/playwright/visual-qualification-dec14/tip/responses.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Onboarding present with a populated mixer. Detach Mixer by mouse.",
+          "environment": "Windows WebView2, native Debug at 150% scale",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/mixer-final/responses.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/FXChainPanel.tsx",
@@ -275,16 +724,64 @@
       "coverage": []
     },
     {
+      "id": "frontend/src/components/FXRackEditor.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/FXRackEditor.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/FirstSessionGuide.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/FirstSessionGuide.tsx",
+      "coverage": []
+    },
+    {
       "id": "frontend/src/components/GettingStartedGuide.tsx",
       "kind": "component",
       "source": "frontend/src/components/GettingStartedGuide.tsx",
+      "coverage": [
+        {
+          "scenario": "GettingStarted outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0047.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/GrooveExchange.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/GrooveExchange.tsx",
+      "coverage": [
+        {
+          "scenario": "GrooveExchange outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0054.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/GrooveFileControls.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/GrooveFileControls.tsx",
       "coverage": []
     },
     {
       "id": "frontend/src/components/HelpOverlay.tsx",
       "kind": "component",
       "source": "frontend/src/components/HelpOverlay.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "ContextualHelp outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0046.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/HorizontalScrollbar.tsx",
@@ -314,7 +811,75 @@
       "id": "frontend/src/components/KeyboardShortcutsModal.tsx",
       "kind": "component",
       "source": "frontend/src/components/KeyboardShortcutsModal.tsx",
+      "coverage": [
+        {
+          "scenario": "KeyboardShortcuts outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0009.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/LinkedFootageRepair.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/LinkedFootageRepair.tsx",
       "coverage": []
+    },
+    {
+      "id": "frontend/src/components/LinkedVideoPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/LinkedVideoPanel.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/LinkedVideoPlayback.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/LinkedVideoPlayback.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/LinkedVideoTimelineClip.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/LinkedVideoTimelineClip.tsx",
+      "coverage": [
+        {
+          "scenario": "Head and tail at seven zoom levels with trimmed source and Undo",
+          "environment": "Native Windows packaged WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/editors-r3/result.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/LocalAssistant.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/LocalAssistant.tsx",
+      "coverage": [
+        {
+          "scenario": "LocalAssistant outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0019.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/LyricsPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/LyricsPanel.tsx",
+      "coverage": [
+        {
+          "scenario": "Source selection and cue switching in the advanced editor",
+          "environment": "Native Windows packaged WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/editors-r3/result.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/MIDIDeviceSelector.tsx",
@@ -345,6 +910,27 @@
           "status": "pass",
           "evidence": "frontend/e2e/ui-audit-regressions.spec.ts; output/ui-fixes/affected-final.json",
           "sourceRevision": "9b8f219d52faebe0c26699a9ac2848523ad01575 + working-tree changes recorded in output/ui-fixes/manifest.json"
+        },
+        {
+          "scenario": "Wrapped Grid menu. Resize while open. Center hit tests for Apply and Save. Save preset, open rename, cancel removal and return focus via Escape.",
+          "environment": "Windows packaged Chromium and WebKit with synthetic projects",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/tools-done/results.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a"
+        },
+        {
+          "scenario": "Grid options in a synthetic native session. View pixels only.",
+          "environment": "macOS arm64, QA-linked JUCE WKWebView snapshot",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/p2-dec14/mac-ready-studio/main-05.jpg",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Prior Grid panel left edge off screen. Save could not be reached after wrapping.",
+          "environment": "Windows Chromium 900 x 640 with 150% text, prior package 2eb0fc47b063",
+          "status": "fail",
+          "evidence": "output/playwright/p2-dec14/inner/contrast-fail-quantize.png",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input 2eb0fc47b063"
         }
       ]
     },
@@ -364,6 +950,12 @@
       "id": "frontend/src/components/MediaExplorer.tsx",
       "kind": "component",
       "source": "frontend/src/components/MediaExplorer.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/MediaPreviewControls.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/MediaPreviewControls.tsx",
       "coverage": []
     },
     {
@@ -390,13 +982,29 @@
       "id": "frontend/src/components/MetronomeSettings.tsx",
       "kind": "component",
       "source": "frontend/src/components/MetronomeSettings.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Metronome settings capture. No assertion about all controls or edits.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/extra/016.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/MissingMediaResolver.tsx",
       "kind": "component",
       "source": "frontend/src/components/MissingMediaResolver.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "MissingMedia outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0061.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/MixerLevelInput.tsx",
@@ -416,13 +1024,36 @@
       "id": "frontend/src/components/MixerPanel.tsx",
       "kind": "component",
       "source": "frontend/src/components/MixerPanel.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Detached the populated mixer by mouse while onboarding was present.",
+          "environment": "Windows Debug native WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/mixer-final/010.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Open the snapshot name prompt, verify the selected default and cancel.",
+          "environment": "Windows packaged Chromium and WebKit with synthetic projects",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/tools-done/results.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/NAMCompactChain.tsx",
       "kind": "component",
       "source": "frontend/src/components/NAMCompactChain.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "All 17 stage selectors at 1280 x 800 and 720 x 540, Escape, focus return and equal parameter snapshots. Loaded mock rig. No power or reorder edits.",
+          "environment": "Windows Chromium and WebKit, development UI with mock bridge",
+          "status": "pass",
+          "evidence": "output/playwright/followup-dec14/chain1.log",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/NAMExplorer.tsx",
@@ -434,7 +1065,15 @@
       "id": "frontend/src/components/NAMPresetManagerModal.tsx",
       "kind": "component",
       "source": "frontend/src/components/NAMPresetManagerModal.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "NAM preset library capture. No assertion about all controls or edits.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/rack/017.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/NAMRackChainModule.tsx",
@@ -452,7 +1091,36 @@
       "id": "frontend/src/components/NAMRackDesignPort.tsx",
       "kind": "component",
       "source": "frontend/src/components/NAMRackDesignPort.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "At 720 x 540 the tuner, chain and calibration triggers started at y=657. Scrolling exposed them.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/rail/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Bottom-row tuner, calibration and chain at 720 x 540. Absent and disabled host actions listed separately.",
+          "environment": "Windows packaged Chromium, synthetic fixtures",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/repairs-dec14/rail/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Selected 4x oversampling dot, active Amp section, guitar profile, visible Signal chain and opaque toolbar against the cabinet art.",
+          "environment": "Windows Chromium, native schema fixture, browser accessibility and forced-color emulation",
+          "status": "pass",
+          "evidence": "output/playwright/followup-dec14/ax-rack/nam.png",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "App Audio in the main window role, its absence in the detached role, permanent or compact Amp and Cab source drawers and contextual Device controls. Two viewport widths.",
+          "environment": "Windows Chromium, development UI with mock bridge",
+          "status": "pass",
+          "evidence": "output/playwright/followup-dec14/drawer2/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/NAMRackDiagnostics.tsx",
@@ -464,19 +1132,50 @@
       "id": "frontend/src/components/NAMRackKnob.tsx",
       "kind": "component",
       "source": "frontend/src/components/NAMRackKnob.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Modulation inspector shows three controls and the Auto mode explanation at 720 x 540. Rendered layout only.",
+          "environment": "Windows Chromium, development UI with mock bridge",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/followup-dec14/drawer2/720-mod-controls.png",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/NAMRackMixer.tsx",
       "kind": "component",
       "source": "frontend/src/components/NAMRackMixer.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Gate, pedal capture, Room, modulation and delay open from the chain. Check stage identity, Escape and focus return.",
+          "environment": "Windows Chromium and WebKit, development UI with mock bridge",
+          "status": "pass",
+          "evidence": "output/playwright/followup-dec14/chain1.log",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/NAMRackPanel.tsx",
       "kind": "component",
       "source": "frontend/src/components/NAMRackPanel.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Capture alignment capture. No assertion about all controls or edits.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/rail/008.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Signal chain opens the faceplate and focuses the intended parameter for all 12 direct routes, including PRE EQ and Doubler. Check focus, visibility and state preservation.",
+          "environment": "Windows Chromium and WebKit, development UI with mock bridge",
+          "status": "pass",
+          "evidence": "output/playwright/followup-dec14/chain1.log",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/NAMToneCapturePicker.tsx",
@@ -494,6 +1193,12 @@
       "id": "frontend/src/components/NoteInspector.tsx",
       "kind": "component",
       "source": "frontend/src/components/NoteInspector.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/OverlappingDialoguePanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/OverlappingDialoguePanel.tsx",
       "coverage": []
     },
     {
@@ -634,6 +1339,12 @@
       "coverage": []
     },
     {
+      "id": "frontend/src/components/PictureDialogueDraft.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/PictureDialogueDraft.tsx",
+      "coverage": []
+    },
+    {
       "id": "frontend/src/components/PitchCorrectorPanel.tsx",
       "kind": "component",
       "source": "frontend/src/components/PitchCorrectorPanel.tsx",
@@ -649,6 +1360,12 @@
       "id": "frontend/src/components/PitchFXEditorEntry.tsx",
       "kind": "component",
       "source": "frontend/src/components/PitchFXEditorEntry.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/PitchSessionControls.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/PitchSessionControls.tsx",
       "coverage": []
     },
     {
@@ -674,6 +1391,55 @@
           "status": "pass",
           "evidence": "frontend/e2e/ui-audit-regressions.spec.ts; output/ui-fixes/affected-final.json",
           "sourceRevision": "9b8f219d52faebe0c26699a9ac2848523ad01575 + working-tree changes recorded in output/ui-fixes/manifest.json"
+        },
+        {
+          "scenario": "Expanded Folders at 800 x 540 with 150% text. The result viewport started at y=560 in all three themes.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "fail",
+          "evidence": "output/playwright/visual-qualification-dec14/contrast/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Progress, partial success, details, retry rejection and failed scan using injected responses. No native scanner invoked here.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/scan-ui/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "PluginBrowser outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0044.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Folders open while the result list remains inside seven viewports, including 800 x 540 with 150% text.",
+          "environment": "Windows packaged Chromium, synthetic fixtures",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/final-ui/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Progress, partial, skip details, failed rescan, blacklist and rejected retry at two widths. Synthetic scanner responses.",
+          "environment": "Windows packaged Chromium, synthetic fixtures",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/repairs-dec14/scan-ui/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "CLAP ProM did not load. Its diagnostic names libprojectM.so.2. No plugin UI asserted.",
+          "environment": "Linux virtual X11, native scanner",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/linux-native/virtualr3/missing.xml",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Open Folders at 150% text and scroll a plugin result into view.",
+          "environment": "Chromium and WebKit on Windows, local development server",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/new-regression.log",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
         }
       ]
     },
@@ -687,30 +1453,117 @@
       "id": "frontend/src/components/PreferencesModal.tsx",
       "kind": "component",
       "source": "frontend/src/components/PreferencesModal.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Preferences outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0003.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/ProductionToolsModal.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/ProductionToolsModal.tsx",
+      "coverage": [
+        {
+          "scenario": "dialogue outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0070.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "delivery outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0073.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "versions outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0074.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "score outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0075.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/ProjectCompareModal.tsx",
       "kind": "component",
       "source": "frontend/src/components/ProjectCompareModal.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "ProjectCompare outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0013.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/ProjectManager.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/ProjectManager.tsx",
+      "coverage": [
+        {
+          "scenario": "MediaPool outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0020.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/ProjectRecoveryDialog.tsx",
       "kind": "component",
       "source": "frontend/src/components/ProjectRecoveryDialog.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Injected 12 recovery copies, bypass and a rejected dismissal in two layouts.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/extra/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/ProjectSettingsModal.tsx",
       "kind": "component",
       "source": "frontend/src/components/ProjectSettingsModal.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "ProjectSettings outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0002.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/ProjectTabBar.tsx",
       "kind": "component",
       "source": "frontend/src/components/ProjectTabBar.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/QuickNarration.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/QuickNarration.tsx",
       "coverage": []
     },
     {
@@ -720,15 +1573,43 @@
       "coverage": []
     },
     {
+      "id": "frontend/src/components/ReferenceTranscriptEditor.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/ReferenceTranscriptEditor.tsx",
+      "coverage": []
+    },
+    {
       "id": "frontend/src/components/RegionMarkerManager.tsx",
       "kind": "component",
       "source": "frontend/src/components/RegionMarkerManager.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Rename marker and region, then open the nested tempo map.",
+          "environment": "Windows packaged Chromium and WebKit with synthetic projects",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/tools-done/results.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/RegionRenderMatrix.tsx",
       "kind": "component",
       "source": "frontend/src/components/RegionRenderMatrix.tsx",
+      "coverage": [
+        {
+          "scenario": "RegionRenderMatrix outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0015.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/RenderMetadataControls.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/RenderMetadataControls.tsx",
       "coverage": []
     },
     {
@@ -742,6 +1623,34 @@
           "status": "pass",
           "evidence": "docs/synthetic-audio-verification-2026-10-01.md; output/synthetic-audio-qa/",
           "sourceRevision": "9b8f219d52faebe0c26699a9ac2848523ad01575 + uncommitted candidate 8 changes"
+        },
+        {
+          "scenario": "RenderModal outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0012.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/RenderPresetControls.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/RenderPresetControls.tsx",
+      "coverage": [
+        {
+          "scenario": "Save, reopen with selected name, cancel overwrite and cancel deletion of a mixed-script name.",
+          "environment": "Windows packaged Chromium and WebKit with synthetic projects",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/batch/results.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a"
+        },
+        {
+          "scenario": "Malformed library recovery. Cancel preserves the reset affordance and confirmed reset re-enables Save.",
+          "environment": "Windows packaged Chromium and WebKit with synthetic projects",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/tools-done/results.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a"
         }
       ]
     },
@@ -749,19 +1658,84 @@
       "id": "frontend/src/components/RenderQueuePanel.tsx",
       "kind": "component",
       "source": "frontend/src/components/RenderQueuePanel.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Keyboard access to saved paths, cancellation, missing dependencies and retry",
+          "environment": "Native Windows packaged WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/durable-r1/initial.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Interrupted job recovery and explicit retry after restart",
+          "environment": "Native Windows packaged WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/durable-r1/recall.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/RoutingMatrix.tsx",
       "kind": "component",
       "source": "frontend/src/components/RoutingMatrix.tsx",
+      "coverage": [
+        {
+          "scenario": "RoutingMatrix outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0014.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/ScorePanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/ScorePanel.tsx",
       "coverage": []
     },
     {
       "id": "frontend/src/components/ScriptEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/ScriptEditor.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Named save, script list, cancel and confirm removal, switch to Lua Files. Narrow and wide layouts with code and console.",
+          "environment": "Windows packaged Chromium and WebKit with synthetic projects",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/batch/results.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a"
+        },
+        {
+          "scenario": "Nested prompt full selection, Escape and focus return, script workspace bounds and closure at five isolated scale factors.",
+          "environment": "Windows JUCE WebView2, physical 150%, isolated DPR 1 through 2",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/host-ready/responses.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Lua workspace in a synthetic native session. View pixels only.",
+          "environment": "macOS arm64, QA-linked JUCE WKWebView snapshot",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/p2-dec14/mac-ready-studio/main-17.jpg",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/SessionInterchangeModal.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/SessionInterchangeModal.tsx",
+      "coverage": [
+        {
+          "scenario": "Interchange outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0039.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/SettingsModal.tsx",
@@ -781,6 +1755,20 @@
           "status": "pass",
           "evidence": "docs/linux-native-followup-2026-10-01.md",
           "sourceRevision": "9b8f219 + uncommitted candidate 0.1.04-7; artifact SHA256 19f9d9602bc1edadb9efa864dd1f24f4282f652431293981b6db0fe584164c98"
+        },
+        {
+          "scenario": "Settings outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0001.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Open Audio Settings from the App Audio button in the NAM main window role. Device values are synthetic. No apply or live device changes.",
+          "environment": "Windows Chromium, development UI with mock bridge",
+          "status": "pass",
+          "evidence": "output/playwright/followup-dec14/drawer2/720-app-audio.png",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
         }
       ]
     },
@@ -797,6 +1785,34 @@
       "coverage": []
     },
     {
+      "id": "frontend/src/components/SpeechSynthesisPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/SpeechSynthesisPanel.tsx",
+      "coverage": [
+        {
+          "scenario": "Installed voice and reference controls in timed speech history",
+          "environment": "Native Windows packaged WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/editors-r3/result.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/StarterLibrary.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/StarterLibrary.tsx",
+      "coverage": [
+        {
+          "scenario": "StarterLibrary outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0017.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
       "id": "frontend/src/components/StartupRecoveryApp.tsx",
       "kind": "component",
       "source": "frontend/src/components/StartupRecoveryApp.tsx",
@@ -806,12 +1822,58 @@
       "id": "frontend/src/components/StemSeparationModal.tsx",
       "kind": "component",
       "source": "frontend/src/components/StemSeparationModal.tsx",
+      "coverage": [
+        {
+          "scenario": "StemSeparation outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0040.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/StereoDialogueTakesPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/StereoDialogueTakesPanel.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/StockWordControls.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/StockWordControls.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/StreamingCapacityBanner.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/StreamingCapacityBanner.tsx",
       "coverage": []
     },
     {
       "id": "frontend/src/components/TONE3000Branding.tsx",
       "kind": "component",
       "source": "frontend/src/components/TONE3000Branding.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/TakeCompEditor.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/TakeCompEditor.tsx",
+      "coverage": [
+        {
+          "scenario": "Take lanes and comping capture. No assertion about all controls or edits.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/extra/025.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/TakeCompWaveform.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/TakeCompWaveform.tsx",
       "coverage": []
     },
     {
@@ -825,20 +1887,49 @@
           "status": "pass",
           "evidence": "frontend/e2e/tempo-detection.spec.ts",
           "sourceRevision": "d64ea6ae80273133bd17b7e9a30af9a464c714e5"
+        },
+        {
+          "scenario": "Tempo detection capture. No assertion about all controls or edits.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/extra/026.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
         }
       ]
+    },
+    {
+      "id": "frontend/src/components/TempoMapPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/TempoMapPanel.tsx",
+      "coverage": []
     },
     {
       "id": "frontend/src/components/ThemeEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/ThemeEditor.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "ThemeEditor outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0028.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/TimecodeSettingsPanel.tsx",
       "kind": "component",
       "source": "frontend/src/components/TimecodeSettingsPanel.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "TimecodeSettings outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0033.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/Timeline.tsx",
@@ -851,8 +1942,53 @@
           "status": "pass",
           "evidence": "docs/synthetic-audio-verification-2026-10-01.md; output/synthetic-audio-qa/",
           "sourceRevision": "9b8f219d52faebe0c26699a9ac2848523ad01575 + uncommitted candidate 8 changes"
+        },
+        {
+          "scenario": "Saved synthetic 31-track session with real peak sidecars. Trim and Undo, join and Undo retaining the MIDI content.",
+          "environment": "Windows Chromium with simulated bridge mutations",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/project3-data/report.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Simulated recording frame times with preloaded waveforms. No device timing asserted.",
+          "environment": "Windows Chromium with simulated bridge mutations",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/repairs-dec14/project3-data/recording-performance.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "256 tracks, cache and retirement checks including large recording previews",
+          "environment": "Native Windows packaged WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/memory-r1/result.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
         }
       ]
+    },
+    {
+      "id": "frontend/src/components/TimelineClipDecoration.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/TimelineClipDecoration.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/TimelineGridLines.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/TimelineGridLines.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/TimelineMIDIClipPreview.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/TimelineMIDIClipPreview.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/TimelineMIDIThumbnail.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/TimelineMIDIThumbnail.tsx",
+      "coverage": []
     },
     {
       "id": "frontend/src/components/TimelineRuler.tsx",
@@ -861,10 +1997,57 @@
       "coverage": []
     },
     {
+      "id": "frontend/src/components/TimelineTakeLanes.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/TimelineTakeLanes.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/TimelineVideoThumbnail.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/TimelineVideoThumbnail.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/TimelineWaveform.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/TimelineWaveform.tsx",
+      "coverage": []
+    },
+    {
       "id": "frontend/src/components/ToolbarEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/ToolbarEditor.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "ToolbarEditor outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0031.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Create and select toolbar, cancel and confirm deletion, add action, remove by keyboard, retain a long mixed-script label.",
+          "environment": "Windows packaged Chromium and WebKit with synthetic projects",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/batch/results.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a"
+        },
+        {
+          "scenario": "Nested prompt full selection, Escape and focus return, script workspace bounds and closure at five isolated scale factors.",
+          "environment": "Windows JUCE WebView2, physical 150%, isolated DPR 1 through 2",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/host-ready/responses.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Original fixed inner width exceeded the dialog by 138 CSS pixels.",
+          "environment": "Windows Chromium 480 x 540 with 150% text before this pass",
+          "status": "fail",
+          "evidence": "output/playwright/p2-dec14/before/small-toolbar.png",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, Vite baseline before these repairs"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/TrackHeader.tsx",
@@ -877,8 +2060,27 @@
           "status": "pass",
           "evidence": "frontend/e2e/ui-audit-regressions.spec.ts; output/ui-fixes/affected-final.json",
           "sourceRevision": "9b8f219d52faebe0c26699a9ac2848523ad01575 + working-tree changes recorded in output/ui-fixes/manifest.json"
+        },
+        {
+          "scenario": "Track type, input mode and audio input include the track name.",
+          "environment": "Windows Chromium, native schema fixture, browser accessibility and forced-color emulation",
+          "status": "pass",
+          "evidence": "output/playwright/followup-dec14/full.log",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
         }
       ]
+    },
+    {
+      "id": "frontend/src/components/TrackHeaderControls.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/TrackHeaderControls.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/TrackMeters.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/TrackMeters.tsx",
+      "coverage": []
     },
     {
       "id": "frontend/src/components/TrackNameEditor.tsx",
@@ -897,6 +2099,13 @@
           "status": "pass",
           "evidence": "docs/linux-native-followup-2026-10-01.md",
           "sourceRevision": "9b8f219 + uncommitted candidate 0.1.04-7; artifact SHA256 19f9d9602bc1edadb9efa864dd1f24f4282f652431293981b6db0fe584164c98"
+        },
+        {
+          "scenario": "TrackRouting outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0043.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
         }
       ]
     },
@@ -918,6 +2127,13 @@
           "status": "pass",
           "evidence": "docs/synthetic-audio-verification-2026-10-01.md; output/synthetic-audio-qa/",
           "sourceRevision": "9b8f219d52faebe0c26699a9ac2848523ad01575 + uncommitted candidate 8 changes"
+        },
+        {
+          "scenario": "Tempo textbox has an accessible name independent of the BPM value.",
+          "environment": "Windows Chromium, native schema fixture, browser accessibility and forced-color emulation",
+          "status": "pass",
+          "evidence": "output/playwright/followup-dec14/full.log",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
         }
       ]
     },
@@ -925,12 +2141,58 @@
       "id": "frontend/src/components/UndoHistoryPanel.tsx",
       "kind": "component",
       "source": "frontend/src/components/UndoHistoryPanel.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Undo history in a synthetic 100-track project capture. No assertion about all controls or edits.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0084.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/UnsavedChangesDialog.tsx",
       "kind": "component",
       "source": "frontend/src/components/UnsavedChangesDialog.tsx",
+      "coverage": [
+        {
+          "scenario": "UnsavedChangesDialog outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0066.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/UserLibraryBrowser.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/UserLibraryBrowser.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/VersionsPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/VersionsPanel.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/VideoExportPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/VideoExportPanel.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/VideoReferencePreview.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/VideoReferencePreview.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/VideoTrackHeader.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/VideoTrackHeader.tsx",
       "coverage": []
     },
     {
@@ -944,6 +2206,13 @@
           "status": "pass",
           "evidence": "docs/synthetic-audio-verification-2026-10-01.md; output/synthetic-audio-qa/",
           "sourceRevision": "9b8f219d52faebe0c26699a9ac2848523ad01575 + uncommitted candidate 8 changes"
+        },
+        {
+          "scenario": "Video reference without a linked video capture. No assertion about all controls or edits.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/settled/0065.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
         }
       ]
     },
@@ -954,16 +2223,88 @@
       "coverage": []
     },
     {
+      "id": "frontend/src/components/VoiceCloningPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/VoiceCloningPanel.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/VoiceDesignPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/VoiceDesignPanel.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/VoiceReferenceEnrollment.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/VoiceReferenceEnrollment.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/VoiceReferenceMicrophone.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/VoiceReferenceMicrophone.tsx",
+      "coverage": []
+    },
+    {
       "id": "frontend/src/components/WorkRecoveryItems.tsx",
       "kind": "component",
       "source": "frontend/src/components/WorkRecoveryItems.tsx",
       "coverage": []
     },
     {
+      "id": "frontend/src/components/WorkflowCueSidebar.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/WorkflowCueSidebar.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/WorkflowHelp.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/WorkflowHelp.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/WorkspaceNavigator.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/WorkspaceNavigator.tsx",
+      "coverage": [
+        {
+          "scenario": "WorkspaceNavigator outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0016.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
       "id": "frontend/src/components/builtin/AnalyzerDisplayControls.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/AnalyzerDisplayControls.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Open Display at 640 x 480. The lower controls extended behind and below the footer.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "fail",
+          "evidence": "output/playwright/visual-qualification-dec14/tools/0003.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Initial viewport rectangles and focus only. A later intersection check found clipping from the output strip.",
+          "environment": "Windows Chromium, built-in editor fixture",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/repairs-dec14/eq-final/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "100% intersection at 640, 940 and 1280 px wide before and after shrinking. Escape restored focus.",
+          "environment": "Windows Chromium with real editor schema and browser fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/eq-verified/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/ApprovedEffectEditor.tsx",
@@ -975,25 +2316,57 @@
       "id": "frontend/src/components/builtin/BasicSynthEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/BasicSynthEditor.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Initial synth editor layout at 940 x 660 using a native-exported schema. See editors/results.json for attempted controls.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/editors/0102.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/ChorusEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/ChorusEditor.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Initial chorus editor layout at 940 x 660 using a native-exported schema. See editors/results.json for attempted controls.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/editors/0079.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/CleanGuitarEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/CleanGuitarEditor.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Initial guitar editor layout at 940 x 660 using a native-exported schema. See editors/results.json for attempted controls.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/editors/0124.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/CompressorEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/CompressorEditor.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Initial compressor editor layout at 940 x 660 using a native-exported schema. See editors/results.json for attempted controls.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/editors/0016.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/CoreEffectVisuals.tsx",
@@ -1005,7 +2378,15 @@
       "id": "frontend/src/components/builtin/DelayEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/DelayEditor.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Initial delay editor layout at 940 x 660 using a native-exported schema. See editors/results.json for attempted controls.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/editors/0066.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/DrumMapEditor.tsx",
@@ -1023,13 +2404,43 @@
       "id": "frontend/src/components/builtin/DrumsEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/DrumsEditor.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Initial drums editor layout at 940 x 660 using a native-exported schema. See editors/results.json for attempted controls.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/editors/0133.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/EQAnalyzerReferences.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/EQAnalyzerReferences.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Open References at 940 x 660. The left edge was 54 px outside the editor.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "fail",
+          "evidence": "output/playwright/visual-qualification-dec14/tools/0005.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Initial viewport rectangles and focus only. A later intersection check found clipping from the output strip.",
+          "environment": "Windows Chromium, built-in editor fixture",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/repairs-dec14/eq-final/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "100% intersection at 640, 940 and 1280 px wide before and after shrinking. Escape restored focus.",
+          "environment": "Windows Chromium with real editor schema and browser fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/eq-verified/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/EQBandActions.tsx",
@@ -1047,19 +2458,57 @@
       "id": "frontend/src/components/builtin/EQEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/EQEditor.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Initial eq editor layout at 940 x 660 using a native-exported schema. See editors/results.json for attempted controls.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/editors/0000.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/EQFrequencyView.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/EQFrequencyView.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Open View at 640 x 480. The left edge was 157 px outside the editor.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "fail",
+          "evidence": "output/playwright/visual-qualification-dec14/tools/0000.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Initial viewport rectangles and focus only. A later intersection check found clipping from the output strip.",
+          "environment": "Windows Chromium, built-in editor fixture",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/repairs-dec14/eq-final/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "100% intersection at 640, 940 and 1280 px wide before and after shrinking. Escape restored focus.",
+          "environment": "Windows Chromium with real editor schema and browser fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/eq-verified/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/EQInstanceBrowser.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/EQInstanceBrowser.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "EQ instance browser capture. No assertion about all controls or edits.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/details/0004.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/EQInstanceOverview.tsx",
@@ -1083,13 +2532,43 @@
       "id": "frontend/src/components/builtin/EQPeakPicker.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/EQPeakPicker.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "EQ peak picker capture. No assertion about all controls or edits.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/tools/0002.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Initial viewport rectangles and focus only. A later intersection check found clipping from the output strip.",
+          "environment": "Windows Chromium, built-in editor fixture",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/repairs-dec14/eq-final/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "100% intersection at 640, 940 and 1280 px wide before and after shrinking. Escape restored focus.",
+          "environment": "Windows Chromium with real editor schema and browser fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/eq-verified/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/EQPresetBrowser.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/EQPresetBrowser.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "EQ preset browser capture. No assertion about all controls or edits.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/details/0003.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/EQSketchPanel.tsx",
@@ -1107,7 +2586,15 @@
       "id": "frontend/src/components/builtin/EQToolbar.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/EQToolbar.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "EQ plugin options capture. No assertion about all controls or edits.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/details/0000.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/EffectDetailIndicator.tsx",
@@ -1125,19 +2612,43 @@
       "id": "frontend/src/components/builtin/GainPhaseEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/GainPhaseEditor.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Initial utility editor layout at 940 x 660 using a native-exported schema. See editors/results.json for attempted controls.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/editors/0089.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/GateEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/GateEditor.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Initial gate editor layout at 940 x 660 using a native-exported schema. See editors/results.json for attempted controls.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/editors/0030.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/GraphicEQEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/GraphicEQEditor.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Initial geq editor layout at 940 x 660 using a native-exported schema. See editors/results.json for attempted controls.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/editors/0011.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/GuitarArticulationGuide.tsx",
@@ -1173,7 +2684,15 @@
       "id": "frontend/src/components/builtin/ImpulseResponseEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/ImpulseResponseEditor.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Opened nine IR sections, including Sources and Position with a simulated four-channel response.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/details/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/InstrumentEditorParts.tsx",
@@ -1185,7 +2704,22 @@
       "id": "frontend/src/components/builtin/LimiterEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/LimiterEditor.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Initial limiter editor layout at 940 x 660 using a native-exported schema. See editors/results.json for attempted controls.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/editors/0037.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Threshold and ceiling rails and fader positions under system palette emulation.",
+          "environment": "Windows Chromium, native schema fixture, browser accessibility and forced-color emulation",
+          "status": "pass",
+          "evidence": "output/playwright/followup-dec14/ax-final/limiter.png",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/LoudnessPanel.tsx",
@@ -1197,7 +2731,15 @@
       "id": "frontend/src/components/builtin/PianoEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/PianoEditor.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Initial piano editor layout at 940 x 660 using a native-exported schema. See editors/results.json for attempted controls.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/editors/0115.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/PluginFeatureFinder.tsx",
@@ -1209,13 +2751,43 @@
       "id": "frontend/src/components/builtin/PreampEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/PreampEditor.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Initial preamp editor layout at 940 x 660 using a native-exported schema. See editors/results.json for attempted controls.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/editors/0043.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/ReverbEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/ReverbEditor.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Opened 41 machine layouts using exported native schemas and a simulated bridge.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/editors/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Initial reverb editor layout at 940 x 660 using a native-exported schema. See editors/results.json for attempted controls.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/editors/0056.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Keyboard navigation through active tabs, system palette pointer and selected machine indicators.",
+          "environment": "Windows Chromium, native schema fixture, browser accessibility and forced-color emulation",
+          "status": "pass",
+          "evidence": "output/playwright/followup-dec14/ax-final/reverb.png",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/ReverbPeakReadouts.tsx",
@@ -1233,7 +2805,15 @@
       "id": "frontend/src/components/builtin/SaturatorEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/SaturatorEditor.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Initial saturator editor layout at 940 x 660 using a native-exported schema. See editors/results.json for attempted controls.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/editors/0047.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/SpectralPhaseGuide.tsx",
@@ -1251,7 +2831,15 @@
       "id": "frontend/src/components/builtin/SuiteParameter.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/SuiteParameter.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Knob pointer and limiter fader track remain visible in forced colors. End and Home move the indicators.",
+          "environment": "Windows Chromium, native schema fixture, browser accessibility and forced-color emulation",
+          "status": "pass",
+          "evidence": "output/playwright/followup-dec14/full.log",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/builtin/SynthMacroLearn.tsx",
@@ -1281,7 +2869,81 @@
       "id": "frontend/src/components/menus/MenuDropdown.tsx",
       "kind": "component",
       "source": "frontend/src/components/menus/MenuDropdown.tsx",
+      "coverage": [
+        {
+          "scenario": "ArrowDown then Escape at two sizes. Eight of nine top-level triggers lost focus to the document body at each size.",
+          "environment": "Windows Chromium, development UI, synthetic state",
+          "status": "fail",
+          "evidence": "output/playwright/visual-qualification-dec14/extra.log",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "ArrowDown and Escape return focus on nine main menu triggers at each of two widths.",
+          "environment": "Windows packaged Chromium, synthetic fixtures",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/extra2.log",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "ArrowLeft and Escape close one level at a time and return to the invoking button.",
+          "environment": "Chromium and WebKit on Windows, local development server",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/new-regression.log",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "frontend/src/components/speech/CueLane.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/speech/CueLane.tsx",
       "coverage": []
+    },
+    {
+      "id": "frontend/src/components/speech/SentenceRepair.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/speech/SentenceRepair.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/speech/SpeechDialogs.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/speech/SpeechDialogs.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/speech/SpeechPlayer.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/speech/SpeechPlayer.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/speech/SpeechWorkspace.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/speech/SpeechWorkspace.tsx",
+      "coverage": [
+        {
+          "scenario": "narrate outer dialog bounds at 1280 x 800 and 800 x 540 with enlarged text. Inner actions and nested variants require separate checks. Compare matching filenames in settled and compact.",
+          "environment": "Windows Chromium, packaged UI, synthetic state",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/visual-qualification-dec14/compact/0072.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Generate, preview, insert, Undo, Redo, recall, synthetic reference voices, picture and approved Bengali replacement export.",
+          "environment": "Windows packaged WebView2 with native bridge and live digital output",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/speech-native-a.log",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Final package with 24-track playback at 128 samples. Generation, placement, replacement, subtitles and fresh-process recall.",
+          "environment": "Windows WebView2 native Debug, synthetic inputs",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/speech-native-b.log",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/components/ui/Button/Button.tsx",
@@ -1371,7 +3033,120 @@
       "id": "frontend/src/App.tsx",
       "kind": "window-shell",
       "source": "frontend/src/App.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Native main window movement and size change failed on the host X11 session reporting zero monitors.",
+          "environment": "Linux Debug, X11 via Xwayland, offline JUCE",
+          "status": "fail",
+          "evidence": "output/playwright/visual-qualification-dec14/linux/x11.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Main and secondary window lifecycle in normal startup. No desktop pixel review.",
+          "environment": "macOS ARM64 Debug, isolated compiler flags, offline JUCE",
+          "status": "pass",
+          "evidence": "output/playwright/visual-qualification-dec14/mac-normal.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Main and secondary window lifecycle in safe startup. No desktop pixel review.",
+          "environment": "macOS ARM64 Debug, isolated compiler flags, offline JUCE",
+          "status": "pass",
+          "evidence": "output/playwright/visual-qualification-dec14/mac-safe.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Main and secondary window lifecycle in normal startup on a virtual display.",
+          "environment": "Linux Debug, isolated compiler flags, Xvfb, offline JUCE",
+          "status": "pass",
+          "evidence": "output/playwright/visual-qualification-dec14/linux/windows.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Main and secondary window lifecycle in safe startup on a virtual display.",
+          "environment": "Linux Debug, isolated compiler flags, Xvfb, offline JUCE",
+          "status": "pass",
+          "evidence": "output/playwright/visual-qualification-dec14/linux/virtual-safe.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Native offline window lifecycle, 101 checks.",
+          "environment": "Windows 150% Debug",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/physical-final/result.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Native offline window lifecycle, safe mode 92 checks.",
+          "environment": "Windows 150% Debug",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/safe-final/result.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Native offline window lifecycle, 88 checks, no pixels.",
+          "environment": "macOS arm64 Debug",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/mac-native/normalr3/result.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Native offline window lifecycle, safe mode 79 checks, no pixels.",
+          "environment": "macOS arm64 Debug",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/mac-native/safer3/result.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Native offline window lifecycle, 85/87, move/resize and plugin restoration failed.",
+          "environment": "Linux Xwayland zero monitors Debug",
+          "status": "fail",
+          "evidence": "output/playwright/repairs-dec14/linux-native/x11r3/result.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Native offline window lifecycle, safe mode 76/78, move/resize and plugin restoration failed.",
+          "environment": "Linux Xwayland zero monitors Debug",
+          "status": "fail",
+          "evidence": "output/playwright/repairs-dec14/linux-native/x11-safer3/result.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Native offline window lifecycle, display unavailable during startup.",
+          "environment": "Linux forced Wayland Debug",
+          "status": "fail",
+          "evidence": "output/playwright/repairs-dec14/linux-native/waylandr3/run.log",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Native offline window lifecycle, 88 checks.",
+          "environment": "Linux Xvfb Debug",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/linux-native/virtualr3/windows.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Native offline window lifecycle, safe mode 79 checks.",
+          "environment": "Linux Xvfb Debug",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/linux-native/safevirtualr3/windows.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Normal mode after the final EQ clipping correction.",
+          "environment": "Windows native packaged Debug, 150% scale",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/physical-verified/result.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Safe mode after the final EQ clipping correction.",
+          "environment": "Windows native packaged Debug, 150% scale",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/safe-verified/result.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "frontend/src/MidiEditorWindowApp.tsx",
@@ -1384,6 +3159,62 @@
           "status": "pass",
           "evidence": "docs/linux-native-followup-2026-10-01.md",
           "sourceRevision": "9b8f219 + uncommitted candidate 0.1.04-7; artifact SHA256 19f9d9602bc1edadb9efa864dd1f24f4282f652431293981b6db0fe584164c98"
+        },
+        {
+          "scenario": "Detached session showed notes and velocity for a 28-note synthetic clip.",
+          "environment": "Windows Debug, packaged WebView2, offline JUCE, 144 DPI",
+          "status": "pass",
+          "evidence": "output/playwright/visual-qualification-dec14/tip/012.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Detached MIDI window alongside mixer.",
+          "environment": "Windows WebView2, native Debug at 150% scale",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/mixer-final/responses.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "28-note MIDI clip in a synthetic native session. View pixels only.",
+          "environment": "macOS arm64, QA-linked JUCE WKWebView snapshot",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/p2-dec14/mac-ready-studio/midiEditor-09.jpg",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Offline native window lifecycle, frontend ready, movement and resizing. See the named checks for that editor.",
+          "environment": "Windows WebView2 at 144 DPI",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/win-ready/result.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Offline native window lifecycle, frontend ready, movement and resizing. See the named checks for that editor.",
+          "environment": "macOS arm64 WebKit",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/mac-ready/result.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Offline native window lifecycle, frontend ready, movement and resizing. See the named checks for that editor.",
+          "environment": "Linux X11 with two virtual displays",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/ready/normal.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Offline native window lifecycle, frontend ready, movement and resizing. See the named checks for that editor.",
+          "environment": "Linux XWayland under isolated Weston",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/xready/normal.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Reopen with saved coordinates for absent virtual head 2, constrain to head 1. Cold start only.",
+          "environment": "Linux isolated native test variant, prior package 2eb0fc47b063",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/returned/normal.log",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input 2eb0fc47b063"
         }
       ]
     },
@@ -1391,19 +3222,190 @@
       "id": "frontend/src/MixerWindowApp.tsx",
       "kind": "window-shell",
       "source": "frontend/src/MixerWindowApp.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Detached populated mixer loaded after the guide was dismissed. Ten synthetic tracks.",
+          "environment": "Windows Debug, packaged WebView2, offline JUCE, 144 DPI",
+          "status": "pass",
+          "evidence": "output/playwright/visual-qualification-dec14/tip/011.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Populated detached mixer and MIDI windows after clicking Detach.",
+          "environment": "Windows WebView2, native Debug at 150% scale",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/mixer-final/responses.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Six-track mixer in a synthetic native session. View pixels only.",
+          "environment": "macOS arm64, QA-linked JUCE WKWebView snapshot",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/p2-dec14/mac-ready-studio/mixer-05.jpg",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Offline native window lifecycle, frontend ready, movement and resizing. See the named checks for that editor.",
+          "environment": "Windows WebView2 at 144 DPI",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/win-ready/result.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Offline native window lifecycle, frontend ready, movement and resizing. See the named checks for that editor.",
+          "environment": "macOS arm64 WebKit",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/mac-ready/result.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Offline native window lifecycle, frontend ready, movement and resizing. See the named checks for that editor.",
+          "environment": "Linux X11 with two virtual displays",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/ready/normal.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Offline native window lifecycle, frontend ready, movement and resizing. See the named checks for that editor.",
+          "environment": "Linux XWayland under isolated Weston",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/xready/normal.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Reopen with saved coordinates for absent virtual head 2, constrain to head 1. Cold start only.",
+          "environment": "Linux isolated native test variant, prior package 2eb0fc47b063",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/returned/normal.log",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input 2eb0fc47b063"
+        }
+      ]
     },
     {
       "id": "frontend/src/PitchEditorWindowApp.tsx",
       "kind": "window-shell",
       "source": "frontend/src/PitchEditorWindowApp.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Synthetic pitch fixture hydrated, edited, undone and reopened in the window lifecycle harness.",
+          "environment": "Windows Debug, packaged WebView2, offline JUCE, 144 DPI",
+          "status": "pass",
+          "evidence": "output/playwright/visual-qualification-dec14/physical/result.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Native editor contents in an offline synthetic session.",
+          "environment": "macOS arm64, QA-linked JUCE WKWebView snapshot",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/p2-dec14/mac-ready-views/pitchEditor-05.jpg",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Offline native window lifecycle, frontend ready, movement and resizing. See the named checks for that editor.",
+          "environment": "Windows WebView2 at 144 DPI",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/win-ready/result.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Offline native window lifecycle, frontend ready, movement and resizing. See the named checks for that editor.",
+          "environment": "macOS arm64 WebKit",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/mac-ready/result.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Offline native window lifecycle, frontend ready, movement and resizing. See the named checks for that editor.",
+          "environment": "Linux X11 with two virtual displays",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/ready/normal.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Offline native window lifecycle, frontend ready, movement and resizing. See the named checks for that editor.",
+          "environment": "Linux XWayland under isolated Weston",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/xready/normal.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Pitch editor to second virtual display and back with an extended review hold.",
+          "environment": "Linux isolated native test variant, prior package 2eb0fc47b063",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/twin/summary.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input 2eb0fc47b063"
+        }
+      ]
     },
     {
       "id": "frontend/src/PluginEditorWindowApp.tsx",
       "kind": "window-shell",
       "source": "frontend/src/PluginEditorWindowApp.tsx",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Built-in plugin editor opened and restored its bounds in the native window lifecycle harness.",
+          "environment": "Windows Debug, packaged WebView2, offline JUCE, 144 DPI",
+          "status": "pass",
+          "evidence": "output/playwright/visual-qualification-dec14/physical/result.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Preferred plugin bounds failed to restore on a host X11 session reporting zero monitors. Isolated Xvfb succeeded.",
+          "environment": "Linux Debug, X11 via Xwayland, offline JUCE",
+          "status": "fail",
+          "evidence": "output/playwright/visual-qualification-dec14/linux/x11.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Native editor contents in an offline synthetic session.",
+          "environment": "macOS arm64, QA-linked JUCE WKWebView snapshot",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/p2-dec14/mac-ready-views/pluginEditor-02.jpg",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Offline native window lifecycle, frontend ready, movement and resizing. See the named checks for that editor.",
+          "environment": "Windows WebView2 at 144 DPI",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/win-ready/result.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Offline native window lifecycle, frontend ready, movement and resizing. See the named checks for that editor.",
+          "environment": "macOS arm64 WebKit",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/mac-ready/result.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Offline native window lifecycle, frontend ready, movement and resizing. See the named checks for that editor.",
+          "environment": "Linux X11 with two virtual displays",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/ready/normal.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Offline native window lifecycle, frontend ready, movement and resizing. See the named checks for that editor.",
+          "environment": "Linux XWayland under isolated Weston",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/xready/normal.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "EQ window to second virtual display and back during normal and safe startup.",
+          "environment": "Linux X11, Xephyr Xinerama",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/ready/summary.json",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input c5d29058bc7a, MainComponent 8e153ecf9912"
+        },
+        {
+          "scenario": "Reopen with saved coordinates for absent virtual head 2, constrain to head 1. Cold start only.",
+          "environment": "Linux isolated native test variant, prior package 2eb0fc47b063",
+          "status": "pass",
+          "evidence": "output/playwright/p2-dec14/returned/normal.log",
+          "sourceRevision": "e989f7af + local development, 2026-12-14, input 2eb0fc47b063"
+        }
+      ]
     },
     {
       "id": "feature:b6271dc951c7ec55",
@@ -1411,7 +3413,15 @@
       "section": "Core Engine / Transport",
       "description": "JUCE audio engine with React/WebView2 frontend bridge",
       "source": "docs/implemented_features.md",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Generated, previewed, inserted and recalled a stock take with matched export PCM. No acoustic judgment.",
+          "environment": "Windows Debug native WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/speech-native-a.log",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "feature:ee5c74f66bafc65f",
@@ -1434,6 +3444,14 @@
       "kind": "feature",
       "section": "Core Engine / Transport",
       "description": "Audio device setup: driver, I/O, sample rate, buffer, channels",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:6251a8c39e9fbc81",
+      "kind": "feature",
+      "section": "Core Engine / Transport",
+      "description": "Cached hot-plug/status refresh, retained pending settings, driver latency readback, input-only capture and interrupted-take finalization; simulated coverage, hardware qualification open ([development review](audio-device-review.md))",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -1590,6 +3608,22 @@
       "coverage": []
     },
     {
+      "id": "feature:2f8beb7301764499",
+      "kind": "feature",
+      "section": "Arrangement / Editing",
+      "description": "Audio warp editor: bounded transient analysis, source/target markers, musical tempo-map quantise with strength/swing, project timing grooves and cancellable native rendering with retained source/undo/restore (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:24fce8d7a0ae8e27",
+      "kind": "feature",
+      "section": "Arrangement / Editing",
+      "description": "Groove Exchange: versioned timing/velocity files, UTF-8/size validation, visual pattern/MIDI preview, one-pass MIDI capture/application with native-confirmed Undo/Redo and shared audio-anchor timing; legacy timing-only project recall (development; hardware/listening acceptance open)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
       "id": "feature:6d995f237f7c1ce4",
       "kind": "feature",
       "section": "Arrangement / Editing",
@@ -1630,6 +3664,14 @@
       "coverage": []
     },
     {
+      "id": "feature:7ff165619f188d32",
+      "kind": "feature",
+      "section": "Arrangement / Editing",
+      "description": "Take-lane editor and inline waveform lanes, swipe/numeric ranges, 16 named comp playlists, bounded source audition, linear handoffs, native-confirmed dry single-file bounce, Undo/Redo, flatten/restore and retained project source banks (development; listening/hardware acceptance open)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
       "id": "feature:e4959dcb6f971c43",
       "kind": "feature",
       "section": "Arrangement / Editing",
@@ -1638,10 +3680,18 @@
       "coverage": []
     },
     {
-      "id": "feature:21ff8b7f0b3b162f",
+      "id": "feature:c57ed1d2aa448173",
       "kind": "feature",
       "section": "Arrangement / Editing",
-      "description": "Track spacers, empty audio/MIDI items, and clip launcher",
+      "description": "Track spacers and empty audio/MIDI items",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:c934242df7e848d7",
+      "kind": "feature",
+      "section": "Arrangement / Editing",
+      "description": "Audio/MIDI clip launcher: immutable MIDI beat snapshots, loop/one-shot instrument routing, scoped key/pedal cleanup, native-confirmed additive MIDI capture, stable track routing, native queued/playing/error feedback, quantized scenes, modes/follow actions, undoable slot editing and one-step arrangement capture (development)",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -1675,7 +3725,15 @@
       "section": "Mixing / Routing / Metering",
       "description": "Mixer panel, channel strips, master strip, detached mixer",
       "source": "docs/implemented_features.md",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Detached the populated mixer by mouse while onboarding was present.",
+          "environment": "Windows Debug native WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/mixer-final/010.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "feature:a254c0ca31949297",
@@ -1819,7 +3877,43 @@
       "section": "Plugins / FX / Scripting",
       "description": "Plugin scanning/loading for hosted FX formats, primarily VST3 with CLAP/LV2 code paths",
       "source": "docs/implemented_features.md",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "VST3 scan completed with 19 candidates and 20 classes. No installed CLAP or LV2 candidates on this host.",
+          "environment": "Windows Debug, packaged WebView2, offline JUCE, 144 DPI",
+          "status": "pass",
+          "evidence": "output/playwright/visual-qualification-dec14/scan.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "3 Band EQ CLAP. Two editor opens and native qualification checks.",
+          "environment": "Linux Xvfb, DPF fixture",
+          "status": "pass",
+          "evidence": "output/playwright/visual-qualification-dec14/linux/clap.xml",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "MDA Delay LV2. Generic parameter editor and native qualification checks.",
+          "environment": "Linux Xvfb, MDA fixture",
+          "status": "pass",
+          "evidence": "output/playwright/visual-qualification-dec14/linux/lv2.xml",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Found one LV2 MDA Delay plugin. Other vendors and missing dependencies are separate.",
+          "environment": "Linux virtual X11, native scan",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/linux-native/virtualr3/lv2.xml",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Found one 3 Band EQ CLAP plugin.",
+          "environment": "Linux virtual X11, native scan",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/linux-native/virtualr3/clap.xml",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "feature:94d5638aee5341ff",
@@ -1827,7 +3921,22 @@
       "section": "Plugins / FX / Scripting",
       "description": "Native plugin editor window management",
       "source": "docs/implemented_features.md",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Offline lifecycle including plugin resize, stability and preferred bounds.",
+          "environment": "Windows Debug native WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/physical-final/result.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Desktop fallback gave a 640 by 443 client area, below the test minimum. The client matched the constrained bounds.",
+          "environment": "Xwayland without active monitors",
+          "status": "fail",
+          "evidence": "output/playwright/repairs-dec14/linux-native/x11r3/result.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "feature:6f8ce531a96bc073",
@@ -1866,6 +3975,14 @@
       "kind": "feature",
       "section": "Plugins / FX / Scripting",
       "description": "Track, input, and master FX-chain presets",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:587cbc3fcb8cbaea",
+      "kind": "feature",
+      "section": "Plugins / FX / Scripting",
+      "description": "Stock FX Rack with nested serial/parallel containers, branch latency alignment, MIDI note/velocity/channel layers, eight host-automatable macros, undoable draft apply and portable presets (development)",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -1955,7 +4072,15 @@
       "section": "Plugins / FX / Scripting",
       "description": "NAM Rack Guitar/Bass voicing, native pedalboard, cabinet IR/Cabinet Space, Graphic EQ, modulation, delay, reverb/shimmer, tuner, calibration, presets, A/B, and project recall",
       "source": "docs/implemented_features.md",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Compact utility row including tuner, calibration and chain. Conditional actions listed separately.",
+          "environment": "Windows Chromium, editor fixture",
+          "status": "diagnostic_only",
+          "evidence": "output/playwright/repairs-dec14/rail/results.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "feature:5b76dccefe7ef9de",
@@ -1971,7 +4096,15 @@
       "section": "Plugins / FX / Scripting",
       "description": "JSFX / JSFX-style script effects with sliders and reload",
       "source": "docs/implemented_features.md",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Synthetic JSFX editor rendered its level bar and text.",
+          "environment": "Windows Debug, packaged WebView2, offline JUCE, 144 DPI",
+          "status": "pass",
+          "evidence": "output/playwright/visual-qualification-dec14/loop/006.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "feature:46575a76d16948b3",
@@ -1987,7 +4120,22 @@
       "section": "Plugins / FX / Scripting",
       "description": "Lua script execution, script listing/editor, console output, and app-facing API reference",
       "source": "docs/implemented_features.md",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "A 420 x 240 script window stayed black during a 32-frame draw loop and a second direct drawing request.",
+          "environment": "Windows Debug, packaged WebView2, offline JUCE, 144 DPI",
+          "status": "fail",
+          "evidence": "output/playwright/visual-qualification-dec14/checklua/visible-5865.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        },
+        {
+          "scenario": "Lua text and bar after deferred updates followed by a direct rectangle draw.",
+          "environment": "Windows Debug native WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/lua2/007.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "feature:2feaeabfe7d74a9c",
@@ -2035,7 +4183,15 @@
       "section": "MIDI / Instruments",
       "description": "Docked/detached piano-roll sessions with note, velocity, CC, pitch-bend, and range editing",
       "source": "docs/implemented_features.md",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Separate MIDI window alongside mixer. No external hardware.",
+          "environment": "Windows Debug native WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/mixer-final/012.jpg",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "feature:c6069abbb5f866a6",
@@ -2078,6 +4234,30 @@
       "coverage": []
     },
     {
+      "id": "feature:c05b3e79ae33c6cc",
+      "kind": "feature",
+      "section": "MIDI / Instruments",
+      "description": "Project chord track with key/scale, diatonic progressions, qualities/inversions, ruler lane, tempo-map-aware MIDI insertion and guarded updates (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:7d89f8398528d59e",
+      "kind": "feature",
+      "section": "MIDI / Instruments",
+      "description": "Project articulation maps and track assignments; explicit keyswitch/CC/program baking with undo and MIDI export (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:8d36c7d2409bc8ef",
+      "kind": "feature",
+      "section": "MIDI / Instruments",
+      "description": "Per-note curve editor baking channel pitch/pressure/CC74, optional RPN range, conflict checks and neutral release resets (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
       "id": "feature:dcec2f22a6063024",
       "kind": "feature",
       "section": "MIDI / Instruments",
@@ -2091,7 +4271,15 @@
       "section": "MIDI / Instruments",
       "description": "Join same-track MIDI clips with finite loop/source-window materialization and one Undo (development)",
       "source": "docs/implemented_features.md",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "One join, 644 events, exact restoration in one Undo on a synthetic project.",
+          "environment": "Windows Chromium, browser-only saved project",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/project3-data/report.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "feature:2ba0f78535c9ba6d",
@@ -2126,6 +4314,22 @@
       "coverage": []
     },
     {
+      "id": "feature:3d0600c1792872c3",
+      "kind": "feature",
+      "section": "MIDI / Instruments",
+      "description": "Starter Library with twelve complete-state factory instrument sounds, three original editable MIDI sessions, sound sketches, saved learning steps and recovery/document Undo (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:b7955d0878e76334",
+      "kind": "feature",
+      "section": "MIDI / Instruments",
+      "description": "Local user-audio catalog with chosen roots, bounded worker scans, search/tags/favourites, missing/changed paths, rescan/cancel, atomic restart persistence; starter insertion on new tracks with optional tempo-map-aware MIDI and native-confirmed Undo/Redo (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
       "id": "feature:a3f1fe27e2e6fc0e",
       "kind": "feature",
       "section": "MIDI / Instruments",
@@ -2147,7 +4351,15 @@
       "section": "Pitch / Audio Analysis",
       "description": "Single-owner docked/detached pitch editor shared by clip and Pitch FX entry, with checkpoint recovery",
       "source": "docs/implemented_features.md",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Detached pitch editor lifecycle, offline harness. Audio quality excluded.",
+          "environment": "Windows Debug native WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/physical-final/result.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "feature:495ae7af42ed0608",
@@ -2198,10 +4410,26 @@
       "coverage": []
     },
     {
-      "id": "feature:6612747a6f4f7b07",
+      "id": "feature:e9eb7e344843f45b",
       "kind": "feature",
       "section": "Pitch / Audio Analysis",
-      "description": "Pitch editor undo/redo and A/B style comparison state",
+      "description": "Per-clip accepted pitch sessions, project recall, portable-media rebasing and explicit render retry (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:627fda8d6b6a3473",
+      "kind": "feature",
+      "section": "Pitch / Audio Analysis",
+      "description": "Native-confirmed, undoable restoration of original pitch source/trim (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:0f872fc2ff8d2eab",
+      "kind": "feature",
+      "section": "Pitch / Audio Analysis",
+      "description": "Pitch editor shared project undo/redo and actual original/corrected A/B source switching (development)",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -2286,12 +4514,20 @@
       "coverage": []
     },
     {
-      "id": "feature:a3f0a22f248c07dc",
+      "id": "feature:2febd350fef6e002",
       "kind": "feature",
       "section": "Rendering / Export / Interchange",
-      "description": "Render queue",
+      "description": "Durable render queue: captured project/FX/known media, checked restart/retry/cancel, no-overwrite publication and shared-master secondary encoding (development; bounded local scope)",
       "source": "docs/implemented_features.md",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Restart, interrupted render recovery and retry on missing or restored files.",
+          "environment": "Windows native packaged Debug, 150% scale",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/durable-r1/recall.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "feature:80b1f9d284c12c3a",
@@ -2342,10 +4578,10 @@
       "coverage": []
     },
     {
-      "id": "feature:10f90e74e6a5bbd3",
+      "id": "feature:bf7d04b34ed857ee",
       "kind": "feature",
       "section": "Rendering / Export / Interchange",
-      "description": "RPP import and RPP/EDL export",
+      "description": "Reviewed audio AAF import/export with consolidated media and explicit compatibility report (development; bounded subset)",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -2382,12 +4618,20 @@
       "coverage": []
     },
     {
-      "id": "feature:c9a5b9621bb45000",
+      "id": "feature:c9c4a18ffa55a767",
       "kind": "feature",
       "section": "Project / Media Management",
-      "description": "Project tabs",
+      "description": "Independent retained project tabs (development): one active native graph, per-document project history/path/dirty/view/recovery, stopped transactional switching and checked session recall; eight documents / 64 MiB serialized snapshots",
       "source": "docs/implemented_features.md",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Closed and reopened two project graphs with independent routes and Undo.",
+          "environment": "Windows native packaged Debug, 150% scale",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/tabs-r1/recall.json",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "feature:e09cb7705b0483cf",
@@ -2398,10 +4642,10 @@
       "coverage": []
     },
     {
-      "id": "feature:790afa158d4bda81",
+      "id": "feature:8aee9ff28ef9f847",
       "kind": "feature",
       "section": "Project / Media Management",
-      "description": "Project templates and save-from-template flow",
+      "description": "Project layout templates with captured instruments/FX, routing-ID remapping, retained recovery, awaited document Undo/Redo and apply rollback (development)",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -2422,6 +4666,30 @@
       "coverage": []
     },
     {
+      "id": "feature:9320c7601fdadde4",
+      "kind": "feature",
+      "section": "Project / Media Management",
+      "description": "Project Manager / Media Pool: mounted track/media/group/FX search, bulk rename/color/delete, folder/group navigation (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:1d10351603f2d537",
+      "kind": "feature",
+      "section": "Project / Media Management",
+      "description": "Collected audio copies and archives: relative paths, retained sources, exact path identities, relocation and comp/warp status; opaque plugin assets excluded (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:aef8d921866aa67f",
+      "kind": "feature",
+      "section": "Project / Media Management",
+      "description": "Floating native/built-in plugin editor inventory with stable-window Focus/Close (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
       "id": "feature:067c4324f264c1ee",
       "kind": "feature",
       "section": "Project / Media Management",
@@ -2430,10 +4698,10 @@
       "coverage": []
     },
     {
-      "id": "feature:9f02680685b31cb5",
+      "id": "feature:de1f7db9e7ae1972",
       "kind": "feature",
       "section": "Project / Media Management",
-      "description": "Missing media resolver",
+      "description": "Missing media resolver and awaited, undoable project-wide relinking with readable-source/window checks and rollback (development)",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -2446,10 +4714,10 @@
       "coverage": []
     },
     {
-      "id": "feature:5a0e4675db903c41",
+      "id": "feature:146722c0f30674be",
       "kind": "feature",
       "section": "Project / Media Management",
-      "description": "Clean project directory tool",
+      "description": "Guarded project cleanup: shared retained-source/NAM/IR references, peak protection, no live history, explicit permanent deletion (development)",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -2494,10 +4762,26 @@
       "coverage": []
     },
     {
-      "id": "feature:a2f4a76389c91217",
+      "id": "feature:4625ff57459b93c5",
       "kind": "feature",
       "section": "AI / Assisted Audio",
-      "description": "Stem separation result import into new tracks/clips",
+      "description": "Project-linked stem request/results history, owned background jobs, confirmed cancellation/recheck and durable recovery (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:1414e3c28ef00e8a",
+      "kind": "feature",
+      "section": "AI / Assisted Audio",
+      "description": "Captured-interval source/stem audition and native-confirmed selected-set insertion, source-only clip muting and grouping (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:458ae1279df07d1e",
+      "kind": "feature",
+      "section": "AI / Assisted Audio",
+      "description": "Stable-ID selected-stem replacement, scoped Undo/Redo and portable uninserted result/source assets (development)",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -2558,6 +4842,38 @@
       "coverage": []
     },
     {
+      "id": "feature:9005d133e4a831ec",
+      "kind": "feature",
+      "section": "AI / Assisted Audio",
+      "description": "Optional local project organizer: bounded context and validated proposals, explicit review, ordinary metadata commands in one Undo batch, owned cancellation and local recovery receipts (development; real-model qualification unasserted)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:a1c0837a9ec5c6b3",
+      "kind": "feature",
+      "section": "AI / Assisted Audio",
+      "description": "Model/version-specific local readiness, bounded serialized rechecks, stale-reply protection, preserved setup handoff, explicit cached/local-import retry and failure/memory recovery guidance (development; real download/model/hardware acceptance unasserted)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:a5d2eb35ab0c9760",
+      "kind": "feature",
+      "section": "AI / Assisted Audio",
+      "description": "Arrangement-aware cursor/selection/section requests, target-time musical context, bounded replacement alternatives/continuations, captured history/recovery scope and native-confirmed Undo/Redo (development; model adherence and listening unasserted)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:63eacf72b021d1d6",
+      "kind": "feature",
+      "section": "AI / Assisted Audio",
+      "description": "Project-linked AI attempts/candidates with saved seeds and reported provenance, A/B output audition, names/notes/favorites, reusable cursor insertion, alternate takes, awaited native Undo/Redo and journal recovery (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
       "id": "feature:b32fbc48246ce9bb",
       "kind": "feature",
       "section": "AI / Assisted Audio",
@@ -2566,10 +4882,10 @@
       "coverage": []
     },
     {
-      "id": "feature:f5bae6dd14e2e44e",
+      "id": "feature:fa950b14a96feec9",
       "kind": "feature",
       "section": "Workflow / UI Customization",
-      "description": "Central action registry powering menus, shortcuts, command palette",
+      "description": "Central action registry powering fixed menu commands, shortcuts and palette with shared availability and originating-editor context (development)",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -2606,10 +4922,18 @@
       "coverage": []
     },
     {
-      "id": "feature:db6233fc3fff1609",
+      "id": "feature:1af1a647d756df19",
       "kind": "feature",
       "section": "Workflow / UI Customization",
-      "description": "Command palette",
+      "description": "Command palette: description/keyword search, disabled reasons, effective bindings and consistent keyboard row order (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:b30aaebdf69d933e",
+      "kind": "feature",
+      "section": "Workflow / UI Customization",
+      "description": "Awaited asynchronous history, ordered history jumps and display-only saved metadata; template replacement retires earlier executable history (development)",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -2638,10 +4962,10 @@
       "coverage": []
     },
     {
-      "id": "feature:cb90f1c99289a09c",
+      "id": "feature:c301eff6d9d3cf32",
       "kind": "feature",
       "section": "Workflow / UI Customization",
-      "description": "Custom actions/macros",
+      "description": "Custom actions editor: 1–32 guarded arrangement steps, preference recall, stable registry/key/toolbar identity and one compound Undo with failure compensation (development, main window)",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -2662,10 +4986,42 @@
       "coverage": []
     },
     {
-      "id": "feature:f6b1f2bb0bc58fb4",
+      "id": "feature:461b6ac0d701f03a",
       "kind": "feature",
       "section": "Workflow / UI Customization",
-      "description": "Help overlay and getting started guide",
+      "description": "Resumable, locally retained first-session recording/import/MIDI checklists with real guarded commands, explicit user progress, reminders and retained profile-aware feature tour (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:6554fc206577450b",
+      "kind": "feature",
+      "section": "Workflow / UI Customization",
+      "description": "Workspace/arrangement navigator: keyboard focus handoff, active audio/MIDI clip reveal, folder Undo, MIDI editor entry and selection announcements (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:76e826680e45149c",
+      "kind": "feature",
+      "section": "Workflow / UI Customization",
+      "description": "Keyboard and pointer resizing for track width, docked MIDI height and Mixer; viewport-bounded shared modals/form semantics (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:067045f0b46e3d91",
+      "kind": "feature",
+      "section": "Workflow / UI Customization",
+      "description": "Retained text-scale, system/explicit motion and comfortable shell-control preferences; dialog controls retain native Space activation (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:7611a665686daf5e",
+      "kind": "feature",
+      "section": "Workflow / UI Customization",
+      "description": "Help Reference and contextual help; broader assistive-technology/native-window acceptance remains open",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -2682,6 +5038,94 @@
       "kind": "feature",
       "section": "Workflow / UI Customization",
       "description": "Crash diagnostics source/module present",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:fc53c79678031bc4",
+      "kind": "feature",
+      "section": "Production workflows (development)",
+      "description": "Timed lyric/speech cues, SRT/LRC import/SRT export, playhead stamping/follow and supported AI lyrics handoff with Undo",
+      "source": "docs/implemented_features.md",
+      "coverage": [
+        {
+          "scenario": "Verified selected Bengali caption after approved replacement export.",
+          "environment": "Windows Debug native WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/speech-native-a.log",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "feature:4a089d7c0516c45e",
+      "kind": "feature",
+      "section": "Production workflows (development)",
+      "description": "Vocal recording rights/provenance, portable source assets and native-confirmed cue insertion",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:aafc5b9f4596582e",
+      "kind": "feature",
+      "section": "Production workflows (development)",
+      "description": "Local Windows installed stock-voice speech generation, persistent request history/recovery, explicit synthetic-source adoption/provenance and existing cue insertion/Undo/recall (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": [
+        {
+          "scenario": "Generated, previewed, inserted and recalled a stock take with matched export PCM. No acoustic judgment.",
+          "environment": "Windows Debug native WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/speech-native-a.log",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
+    },
+    {
+      "id": "feature:e7f4171c55a5a82a",
+      "kind": "feature",
+      "section": "Production workflows (development)",
+      "description": "Experimental local Qwen3-TTS voice cloning: one pinned CPU model, explicit synthesis permission, Windows-encrypted owned references/deletion, shared speech history/adoption/insertion/Undo/recall (development; listening acceptance pending)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:3d930a506bf8289c",
+      "kind": "feature",
+      "section": "Production workflows (development)",
+      "description": "Media-inclusive named versions, document/track/clip comparison, recovery-first complete Undo/Redo restore and portable copies",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:64a3316a51d17645",
+      "kind": "feature",
+      "section": "Production workflows (development)",
+      "description": "Project/base-scoped review comments, .osreview handoff, explicit conflicts and undoable resolution",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:7eb242e423b7b41a",
+      "kind": "feature",
+      "section": "Production workflows (development)",
+      "description": "Local two-member TLS marker/audio-placement board, durable conflict/reconnect/author Undo, membership/media controls and explicit native-confirmed local application (prototype; production co-editing held)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:3e1b79f094903e75",
+      "kind": "feature",
+      "section": "Production workflows (development)",
+      "description": "Concert-pitch MusicXML import/export, pitch/timing preview, MIDI insertion and optional tempo/meter adoption",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:11a1bef8c6df4656",
+      "kind": "feature",
+      "section": "Production workflows (development)",
+      "description": "Full-file loudness/true-peak inspection, source identity, reviewed channel-count/layout checks and advisory delivery reports",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -2726,12 +5170,108 @@
       "coverage": []
     },
     {
-      "id": "feature:243dd84b308a690c",
+      "id": "feature:471e05b683d91d1d",
       "kind": "feature",
       "section": "Sync / Control / Video / Pro Tools",
-      "description": "Video window, video metadata/frame extraction, audio extraction path",
+      "description": "Asynchronous video reference with saved offset, stale-reply protection and portable assets (development; four silent reference frames/second maximum)",
       "source": "docs/implemented_features.md",
       "coverage": []
+    },
+    {
+      "id": "feature:3d25e61170ab7949",
+      "kind": "feature",
+      "section": "Sync / Control / Video / Pro Tools",
+      "description": "Speech controls/timing fit (development): installed-language filtering, stock rate/pitch, measured duration/rate estimate and explicit retained 80–125% timing alternatives with provenance, cancellation, recovery and Undoable adoption; broader speech controls/phrase alignment and listening remain open",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:2d98a394b271bbae",
+      "kind": "feature",
+      "section": "Sync / Control / Video / Pro Tools",
+      "description": "Character voice bindings (development): one exact stock voice/control set or protected cloning-reference identity per project character; explicit check/load/generate, Undoable save/replace/clear, accepted-take retention and save/collection recall; missing/changed identities reject without substitution, private reference audio is not bundled",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:6023aa81477689da",
+      "kind": "feature",
+      "section": "Sync / Control / Video / Pro Tools",
+      "description": "Protected editable reference transcripts (development): reviewed English words for an existing permitted interval, encrypted save/clear, stale-revision and active-generation protection, Qwen reference-text conditioning and metadata-only project/provenance recall",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:9f362948d87ef610",
+      "kind": "feature",
+      "section": "Sync / Control / Video / Pro Tools",
+      "description": "Task-named project editors and linked-video start/end timeline thumbnails (development): responsive cue/script layout, on-demand Help, explicit speech-provider views, cached source/crop previews with trim/Undo and shared, cancellable decoding for nearby endpoints. [Dense-edit measurements](video-workflow-review.md#dense-linked-picture-edits-on-november-18-2026)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:dd9ad386758739c1",
+      "kind": "feature",
+      "section": "Sync / Control / Video / Pro Tools",
+      "description": "Optional original voice design (development): explicit pinned 1.7B setup, short English described samples, reviewed protected references and reusable character speech; encrypted private descriptions, metadata-only portable provenance, explicit preview/reference deletion and restart/collection checks; sound/attribute acceptance remains open",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:072c2c0c9b4c3c1a",
+      "kind": "feature",
+      "section": "Sync / Control / Video / Pro Tools",
+      "description": "Reviewed dubbing extensions (development): cue and translation drafts, conversational word suggestions for single takes and overlapping characters, editable gaps with source and suggestion history, separate recordings or assigned stereo microphones, Windows stock onsets and en-US word-specific IPA/pauses, ten-language VoiceDesign direction and Qwen batch reuse. [Workflow](speech-synthesis.md#align-two-speakers-against-picture) · [Measured coverage](speech-synthesis.md#conversational-timing-results)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:95f18e4611ee5d80",
+      "kind": "feature",
+      "section": "Sync / Control / Video / Pro Tools",
+      "description": "Dubbing preparation (development): catalogue stock-voice suggestions, project spoken-spelling dictionary, escaped stock SSML emphasis/line pauses in character bindings, reviewed phrase cues/translation alternatives and local durable sequential batches with stale-snapshot protection, explicit retry and Undoable adoption; broader model capabilities remain open",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:c60b387972551f4b",
+      "kind": "feature",
+      "section": "Sync / Control / Video / Pro Tools",
+      "description": "Explicit cloning output languages (development): ten pinned Qwen Base languages, matching cue/character labels, language-bound history/provenance, character reuse and timing fit; English reference transcripts remain separate and native-speaker acceptance is pending",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:a7be184eb60d4263",
+      "kind": "feature",
+      "section": "Sync / Control / Video / Pro Tools",
+      "description": "Optional local English reference transcription (development): explicit pinned Whisper tiny.en setup, offline recognition of the owned 3–15 second interval into an editable draft, encrypted task result, review/save/discard/cancel and stale-reference protection; no automatic save, translation or accuracy claim",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:6fd35b7fc2593a3e",
+      "kind": "feature",
+      "section": "Sync / Control / Video / Pro Tools",
+      "description": "Dialogue & Rehearsal (development): speech cue sheet/SRT offset import, character/language labels, notes/status, retained recording/generated takes, explicit acceptance, no-truncation insertion/Undo, project collection and one-pass pre/post-roll rehearsal with picture and cue-driven ADR punch/count-in with automatic finalized take attachment; physical sync remains unqualified",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:f11aafa4b612c7ba",
+      "kind": "feature",
+      "section": "Sync / Control / Video / Pro Tools",
+      "description": "Linked video (development): paired video/audio headers, shared timing, linked timeline move/trim/split and audio-only Delete, retained transport-clock preview, frame stepping, crop, Undo/Redo and project/media recall; bundled FFprobe and Windows software H.264 in the published pinned runtime; bounded DAW-mix MP4/Matroska export, stems/SRT and compatible picture copy; physical/broader-platform qualification pending",
+      "source": "docs/implemented_features.md",
+      "coverage": [
+        {
+          "scenario": "Linked picture, approved Bengali dub at 2.50 seconds, independent decode of mix and film.",
+          "environment": "Windows Debug native WebView2, synthetic fixture",
+          "status": "pass",
+          "evidence": "output/playwright/repairs-dec14/speech-native-a.log",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "feature:6d3caa8530276246",
@@ -2798,10 +5338,18 @@
       "coverage": []
     },
     {
-      "id": "feature:0369b83e343fce0a",
+      "id": "feature:b2b0f0fc093e1a6c",
       "kind": "feature",
       "section": "Implemented But Partial / Caveated",
-      "description": "AAF import",
+      "description": "Audio AAF interchange (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:82c02b2c9256fd51",
+      "kind": "feature",
+      "section": "Implemented But Partial / Caveated",
+      "description": "RPP import and RPP/EDL export",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -2822,26 +5370,42 @@
       "coverage": []
     },
     {
-      "id": "feature:0ed4bb44b5bef01b",
+      "id": "feature:ccd438d9746512bd",
       "kind": "feature",
       "section": "Implemented But Partial / Caveated",
-      "description": "Media Explorer audio preview",
+      "description": "Media Explorer audio preview (development)",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
     {
-      "id": "feature:530fcda520c7a636",
+      "id": "feature:1acbf158f4608916",
       "kind": "feature",
       "section": "Implemented But Partial / Caveated",
-      "description": "Drum editor / media pool",
+      "description": "Drum editor / step sequencer (development)",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
     {
-      "id": "feature:b43e7f4765a44beb",
+      "id": "feature:49490605d33fad6a",
       "kind": "feature",
       "section": "Implemented But Partial / Caveated",
-      "description": "Step sequencer",
+      "description": "FX Rack (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:171519d343afb198",
+      "kind": "feature",
+      "section": "Implemented But Partial / Caveated",
+      "description": "Clip launcher (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:27aae8d6eda5ac40",
+      "kind": "feature",
+      "section": "Implemented But Partial / Caveated",
+      "description": "Media pool",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -2875,7 +5439,15 @@
       "section": "Implemented But Partial / Caveated",
       "description": "NAM Rack sonic/noise acceptance",
       "source": "docs/implemented_features.md",
-      "coverage": []
+      "coverage": [
+        {
+          "scenario": "Synthetic deadline trials do not establish subjective absence of noise or tonal approval.",
+          "environment": "Windows ASIO, 48 kHz and 16 frames",
+          "status": "not_asserted",
+          "evidence": "output/playwright/repairs-dec14/nam-auto.log",
+          "sourceRevision": "e989f7af + local development changes, 2026-12-14"
+        }
+      ]
     },
     {
       "id": "feature:05e232d9ea4683fb",
@@ -2886,10 +5458,10 @@
       "coverage": []
     },
     {
-      "id": "feature:2bec59f6e64306ac",
+      "id": "feature:e48db2b507a50d81",
       "kind": "feature",
       "section": "Implemented But Partial / Caveated",
-      "description": "Render metadata",
+      "description": "Render metadata (development)",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -2918,10 +5490,10 @@
       "coverage": []
     },
     {
-      "id": "feature:34e86b2a0544988f",
+      "id": "feature:c24fb1f4fb5fa4b2",
       "kind": "feature",
       "section": "Implemented But Partial / Caveated",
-      "description": "Video",
+      "description": "Video reference / delivery inspection (development)",
       "source": "docs/implemented_features.md",
       "coverage": []
     },

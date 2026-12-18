@@ -1,3 +1,4 @@
+#include "FXRack.h"
 #include "MixerGain.h"
 #include "PluginAutomationDelivery.h"
 #include "PreparedMIDINoteLifetimes.h"
@@ -5,6 +6,7 @@
 #include "MIDIOutputNotePolicy.h"
 #include "AppPaths.h"
 #include "TrackProcessor.h"
+#include "RealtimeProcessingTrace.h"
 #include "IsolatedPlugin.h"
 #include "CLAPPluginFormat.h"
 #include "PluginParameterIdentity.h"
@@ -18,6 +20,23 @@
 #include <cstring>
 #include <limits>
 #include <thread>
+#if JUCE_WINDOWS && JUCE_DEBUG
+#include <crtdbg.h>
+namespace TrackCallbackHeapProbe
+{
+thread_local bool active = false;
+thread_local int allocations = 0, frees = 0;
+_CRT_ALLOC_HOOK previous = nullptr;
+int hook(int kind, void* data, size_t size, int blockType, long request, const unsigned char* file, int line)
+{
+    if (active) {
+        if (kind == _HOOK_ALLOC || kind == _HOOK_REALLOC) ++allocations;
+        if (kind == _HOOK_FREE) ++frees;
+    }
+    return previous != nullptr ? previous(kind, data, size, blockType, request, file, line) : 1;
+}
+}
+#endif
 
 // Maximum channel count for the pre-allocated FX processing buffer.
 // Must be large enough for multi-output instruments (e.g. Komplete Kontrol = 32 out).
@@ -33,6 +52,26 @@ static constexpr juce::uint32 kMIDIActivityDecayMilliseconds = 360;
 
 namespace
 {
+// Keep the inaudible bypass history identical to the sample-wise path without
+// walking every channel on every frame. A host may supply more than one ring's
+// worth of samples, so split at each wrap rather than assuming two spans.
+int copyBypassHistory(juce::AudioBuffer<float>& ring,
+                      const juce::AudioBuffer<float>& input,
+                      int channels, int writePosition) noexcept
+{
+    const int capacity = ring.getNumSamples();
+    for (int source = 0; source < input.getNumSamples();)
+    {
+        const int count = juce::jmin(capacity - writePosition, input.getNumSamples() - source);
+        for (int channel = 0; channel < channels; ++channel)
+            ring.copyFrom(channel, writePosition, input, channel, source, count);
+        source += count;
+        writePosition += count;
+        if (writePosition == capacity) writePosition = 0;
+    }
+    return writePosition;
+}
+
 float decayMIDIActivity(float level, juce::uint32 ageMilliseconds) noexcept
 {
     if (ageMilliseconds <= kMIDIActivityHoldMilliseconds)
@@ -477,11 +516,13 @@ static bool isBuiltInInstrumentProcessor(const juce::AudioProcessor* processor)
     if (processor == nullptr)
         return false;
 
-    const auto name = processor->getName();
-    return name == "OpenStudio Piano"
-        || name == "OpenStudio Drums"
-        || name == "OpenStudio Basic Synth"
-        || name == "OpenStudio Clean Guitar";
+    if (const auto* rack = dynamic_cast<const OpenStudioFXRack*>(processor)) return rack->containsInstrument();
+    // Display names allocate JUCE strings and can take the process heap lock.
+    // This predicate also runs on audio workers, so use native identity only.
+    return dynamic_cast<const OpenStudioPianoInstrument*>(processor) != nullptr
+        || dynamic_cast<const OpenStudioDrumInstrument*>(processor) != nullptr
+        || dynamic_cast<const OpenStudioBasicSynthInstrument*>(processor) != nullptr
+        || dynamic_cast<const OpenStudioCleanGuitarInstrument*>(processor) != nullptr;
 }
 
 static bool hasInternalAuditionSourceActive(
@@ -1782,6 +1823,8 @@ void TrackProcessor::publishRealtimeStateSnapshots()
             published->inputFX.empty() && published->trackFX.empty() && published->instrument == nullptr
                 && published->sends.empty() && published->sidechainSources.empty(),
             std::memory_order_release);
+        parallelNAMChainLength.store(static_cast<int>(published->inputFX.size() + published->trackFX.size()),
+                                     std::memory_order_relaxed);
         parallelNAMGraphCandidateGeneration.store(
             published->containsOnlyNativeNAM ? published->generation : 0,
             std::memory_order_release);
@@ -2015,7 +2058,7 @@ double TrackProcessor::getTailLengthSeconds() const
             return;
 
         const double processorTail = processor->getTailLengthSeconds();
-        if (std::isfinite(processorTail) && processorTail > 0.0)
+        if (!std::isnan(processorTail) && processorTail > 0.0)
             serialTailSeconds += processorTail;
     };
 
@@ -2040,6 +2083,8 @@ double TrackProcessor::getTailLengthSeconds() const
 
 double TrackProcessor::getOfflineRenderTailLengthSeconds() const
 {
+    if (isFreezePlayback()) return 0.0;
+
     double serialTailSeconds = 0.0;
     const auto automationSnapshot = std::atomic_load_explicit(
         &pluginAutomationSnapshot, std::memory_order_acquire);
@@ -2125,7 +2170,7 @@ double TrackProcessor::getOfflineRenderTailLengthSeconds() const
         double processorTail = instrumentTailForRoute(processor, isInputFX, fxIndex);
         if (const auto* rack = dynamic_cast<const OpenStudioNAMRack*>(processor))
             processorTail = rack->getAutomatedTailLengthSeconds(getTailAutomationMask(isInputFX, fxIndex));
-        if (std::isfinite(processorTail) && processorTail > 0.0) serialTailSeconds += processorTail;
+        if (!std::isnan(processorTail) && processorTail > 0.0) serialTailSeconds += processorTail;
     };
 
     for (int index = 0; index < static_cast<int>(inputFXPlugins.size()); ++index)
@@ -2138,7 +2183,7 @@ double TrackProcessor::getOfflineRenderTailLengthSeconds() const
     if (instrumentPlugin)
     {
         const double instrumentTail = instrumentTailForRoute(instrumentPlugin.get(), false, -1);
-        if (std::isfinite(instrumentTail) && instrumentTail > 0.0)
+        if (!std::isnan(instrumentTail) && instrumentTail > 0.0)
             serialTailSeconds += instrumentTail;
     }
     for (int index = 0; index < static_cast<int>(trackFXPlugins.size()); ++index)
@@ -2206,7 +2251,7 @@ void TrackProcessor::setPan(float newPan)
 void TrackProcessor::setMute(bool shouldMute)
 {
     if (muteAutomation.hasWrittenValue()) muteAutomation.setWrittenValue(shouldMute ? 1.0f : 0.0f);
-    isMuted.store(shouldMute);
+    if (isMuted.exchange(shouldMute) != shouldMute) queueAllNotesOff();
 }
 
 void TrackProcessor::setStereoWidth(float widthPercent)
@@ -2285,6 +2330,8 @@ static ProcessingPrecisionMode resolvePluginPrecisionMode(ProcessingPrecisionMod
 
 void TrackProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+    if (auto* owner = launcherMIDIMergerForAudio.load(std::memory_order_acquire)) owner->reset();
+    launcherMIDIHasOwnership.store(false, std::memory_order_release);
     preparedRealtimeBlockCapacity = 0;
     if (!std::isfinite(sampleRate) || sampleRate <= 0.0
         || samplesPerBlock <= 0 || samplesPerBlock > 65536)
@@ -2564,6 +2611,18 @@ int TrackProcessor::getProcessorFault(bool input, int index) const
     return static_cast<int>(states[static_cast<size_t>(index)]->failure.load(std::memory_order_acquire));
 }
 
+bool TrackProcessor::hasLatchedProcessorFault() const
+{
+    const auto graph = std::atomic_load(&realtimeGraphSnapshot);
+    if (!graph) return false;
+    const auto failed = [](const auto& state) {
+        return state && state->failure.load(std::memory_order_acquire) != ProcessorSafety::Failure::none;
+    };
+    return failed(graph->instrumentSafety)
+        || std::any_of(graph->inputSafety.begin(), graph->inputSafety.end(), failed)
+        || std::any_of(graph->trackSafety.begin(), graph->trackSafety.end(), failed);
+}
+
 bool TrackProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     juce::ignoreUnused (layouts);
@@ -2576,6 +2635,17 @@ void TrackProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
 }
 
 bool TrackProcessor::tryProcessBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
+{
+    return tryProcessTrackBlock(buffer, midiMessages, false);
+}
+
+bool TrackProcessor::processFreezeCaptureBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
+{
+    return tryProcessTrackBlock(buffer, midiMessages, true);
+}
+
+bool TrackProcessor::tryProcessTrackBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages,
+                                          bool freezeCapture)
 {
     // Main-pair PDC and multichannel processor storage are prepared off-thread.
     // Reject before any DSP, pointer access or send tap can observe a malformed
@@ -2603,7 +2673,29 @@ bool TrackProcessor::tryProcessBlock(juce::AudioBuffer<float>& buffer, juce::Mid
             OpenStudioCrashDiagnostics::RealtimeFault::trackBufferContract);
         return false;
     }
-    if (!tryProcessTinyEmptyGraph(buffer, midiMessages))
+    if (freezeCapture)
+        processBlockInternal(buffer, midiMessages, nullptr, true);
+    else if (isFreezePlayback())
+    {
+        juce::ScopedNoDenormals noDenormals;
+        midiMessages.clear();
+        const bool muteAutomationCanUnmute = muteAutomation.hasPlaybackData() && shouldApplyAutomation(muteAutomation);
+        if (isMuted.load() && !ignoreStaticMuteDuringProcessing.load(std::memory_order_relaxed) && !muteAutomationCanUnmute)
+        {
+            buffer.clear();
+            preFaderBuffer.clear();
+            currentRMS = 0.0f;
+        }
+        else
+        {
+            const ScopedTrackRealtimeReader graphReadGuard(realtimeGraphAudioReaders);
+            const auto* graph = realtimeGraphSnapshotForAudio.load(std::memory_order_seq_cst);
+            processTrackPDC(buffer);
+            (void) processTrackOutput(buffer, graph != nullptr && !graph->sends.empty(),
+                blockStartTimeSeconds, juce::jmax(1.0, getSampleRate()), panLaw.load(std::memory_order_acquire));
+        }
+    }
+    else if (!tryProcessTinyEmptyGraph(buffer, midiMessages))
         processBlockInternal(buffer, midiMessages);
     return true;
 }
@@ -2611,6 +2703,7 @@ bool TrackProcessor::tryProcessBlock(juce::AudioBuffer<float>& buffer, juce::Mid
 bool TrackProcessor::isParallelNAMGraphEligible(const RealtimeGraphSnapshot* graph) const noexcept
 {
     return graph != nullptr && graph->generation != 0 && graph->containsOnlyNativeNAM
+        && !isFreezePlayback()
         && trackType.load(std::memory_order_acquire) == TrackType::Audio
         && araFXIndexForRealtime.load(std::memory_order_acquire) < 0;
 }
@@ -2619,6 +2712,7 @@ uint64 TrackProcessor::getParallelNAMGraphGeneration() const noexcept
 {
     const auto candidate = parallelNAMGraphCandidateGeneration.load(std::memory_order_acquire);
     return candidate != 0
+        && !isFreezePlayback()
         && trackType.load(std::memory_order_acquire) == TrackType::Audio
         && araFXIndexForRealtime.load(std::memory_order_acquire) < 0
             ? candidate : 0;
@@ -2655,6 +2749,46 @@ bool TrackProcessor::tryProcessBlockParallel(juce::AudioBuffer<float>& buffer,
 
 juce::var TrackProcessor::runParallelNAMEligibilityRegression()
 {
+    const auto bypassHistoryRegression = []
+    {
+        bool exact = true;
+        int blocks = 0;
+        for (const int ringSize : { 1, 7, 64, 4096 })
+        for (const int channels : { 1, 2, 6 })
+        {
+            juce::AudioBuffer<float> expected(channels + 1, ringSize), actual(channels + 1, ringSize);
+            for (int channel = 0; channel <= channels; ++channel)
+                for (int frame = 0; frame < ringSize; ++frame)
+                    expected.setSample(channel, frame, static_cast<float>(channel * 10000 + frame));
+            actual.makeCopyOf(expected);
+            int referencePosition = ringSize - 1, actualPosition = referencePosition;
+            for (const int count : { 0, 1, 8, 16, 63, 128, 8193, 16 })
+            {
+                juce::AudioBuffer<float> input(channels, count);
+                for (int channel = 0; channel < channels; ++channel)
+                    for (int frame = 0; frame < count; ++frame)
+                        input.setSample(channel, frame, static_cast<float>(blocks * 1000 + channel * 100 + frame) * 0.001f);
+                // Frozen sample-wise history update, independent of span sizes.
+                for (int frame = 0; frame < count; ++frame)
+                {
+                    for (int channel = 0; channel < channels; ++channel)
+                        expected.setSample(channel, referencePosition, input.getSample(channel, frame));
+                    if (++referencePosition == ringSize) referencePosition = 0;
+                }
+                actualPosition = copyBypassHistory(actual, input, channels, actualPosition);
+                exact = exact && referencePosition == actualPosition;
+                for (int channel = 0; channel <= channels; ++channel)
+                    exact = exact && std::memcmp(expected.getReadPointer(channel), actual.getReadPointer(channel),
+                        static_cast<size_t>(ringSize) * sizeof(float)) == 0;
+                ++blocks;
+            }
+        }
+        auto* evidence = new juce::DynamicObject();
+        evidence->setProperty("pass", exact);
+        evidence->setProperty("blocks", blocks);
+        evidence->setProperty("scope", "Exact ring contents and cursor versus sample-wise history, including empty/tiny/oversize blocks, repeated wraps, 1/2/6 channels and untouched auxiliary storage. Audible latency/bypass transitions retain their existing path.");
+        return juce::var(evidence);
+    }();
     constexpr double sampleRate = 48000.0;
     constexpr int capacity = 16;
     auto serial = std::make_unique<TrackProcessor>();
@@ -2942,13 +3076,28 @@ juce::var TrackProcessor::runParallelNAMEligibilityRegression()
         evidence->setProperty("scope", "1/8/16-sample stereo input; static/automated/preview/written/forced gains, spatial controls, mute, PDC changes, strip EQ power ramps; pre-FX/send/MIDI/instrument/ARA fallbacks. No hardware timing or listening claim.");
         return juce::var(evidence);
     }();
-    bool configured = serial->addTrackFX(std::make_unique<OpenStudioNAMRack>(), sampleRate, capacity)
-        && parallel->addTrackFX(std::make_unique<OpenStudioNAMRack>(), sampleRate, capacity);
+    struct NameProbeRack final : OpenStudioNAMRack
+    {
+        mutable int nameReads = 0;
+        const juce::String getName() const override { ++nameReads; return OpenStudioNAMRack::getName(); }
+    };
+    bool configured = serial->addTrackFX(std::make_unique<NameProbeRack>(), sampleRate, capacity)
+        && parallel->addTrackFX(std::make_unique<NameProbeRack>(), sampleRate, capacity)
+        && serial->addInputFX(std::make_unique<OpenStudioEQ>(), sampleRate, capacity);
+    // A bypassed, zero-latency non-NAM input slot preserves the signal but
+    // forces the serial reference through general CLAP/instrument discovery.
+    // Compare that path with the native-only classification shortcut.
+    if (configured) serial->bypassInputFX(0, true);
     serial->prepareToPlay(sampleRate, capacity);
     parallel->prepareToPlay(sampleRate, capacity);
-    auto* serialRack = dynamic_cast<OpenStudioNAMRack*>(serial->getTrackFXProcessor(0));
-    auto* parallelRack = dynamic_cast<OpenStudioNAMRack*>(parallel->getTrackFXProcessor(0));
+    auto* serialRack = dynamic_cast<NameProbeRack*>(serial->getTrackFXProcessor(0));
+    auto* parallelRack = dynamic_cast<NameProbeRack*>(parallel->getTrackFXProcessor(0));
     configured = configured && serialRack != nullptr && parallelRack != nullptr;
+    if (configured) { serialRack->nameReads = 0; parallelRack->nameReads = 0; }
+#if JUCE_WINDOWS && JUCE_DEBUG
+    TrackCallbackHeapProbe::allocations = TrackCallbackHeapProbe::frees = 0;
+    TrackCallbackHeapProbe::previous = _CrtSetAllocHook(TrackCallbackHeapProbe::hook);
+#endif
     const auto processedBlocks = [] (const OpenStudioNAMRack* rack)
     {
         return rack != nullptr ? static_cast<juce::int64>(
@@ -2964,7 +3113,8 @@ juce::var TrackProcessor::runParallelNAMEligibilityRegression()
                     return false;
         return true;
     };
-    bool parity = configured;
+    bool parity = configured && serial->getParallelNAMGraphGeneration() == 0
+        && parallel->getParallelNAMGraphGeneration() != 0;
     juce::int64 blockCount = 0;
     for (int iteration = 0; iteration < 32 && configured; ++iteration)
     {
@@ -2979,12 +3129,24 @@ juce::var TrackProcessor::runParallelNAMEligibilityRegression()
             serial->setCurrentBlockPosition(static_cast<double>(iteration) * capacity / sampleRate);
             parallel->setCurrentBlockPosition(static_cast<double>(iteration) * capacity / sampleRate);
             const auto generation = parallel->getParallelNAMGraphGeneration();
+#if JUCE_WINDOWS && JUCE_DEBUG
+            TrackCallbackHeapProbe::active = true;
+#endif
             parity = serial->tryProcessBlock(reference, referenceMidi)
                 && parallel->tryProcessBlockParallel(candidate, candidateMidi, generation)
                 && sameAudio(reference, candidate) && parity;
+#if JUCE_WINDOWS && JUCE_DEBUG
+            TrackCallbackHeapProbe::active = false;
+#endif
             ++blockCount;
         }
     }
+    bool callbackHeapQuiet = true;
+#if JUCE_WINDOWS && JUCE_DEBUG
+    _CrtSetAllocHook(TrackCallbackHeapProbe::previous);
+    callbackHeapQuiet = TrackCallbackHeapProbe::allocations == 0 && TrackCallbackHeapProbe::frees == 0;
+#endif
+    const bool noCallbackNameReads = configured && serialRack->nameReads == 0 && parallelRack->nameReads == 0;
     parity = parity && processedBlocks(serialRack) == blockCount && processedBlocks(parallelRack) == blockCount;
 
     juce::AudioBuffer<float> input(2, capacity);
@@ -3152,10 +3314,19 @@ juce::var TrackProcessor::runParallelNAMEligibilityRegression()
         return juce::var(evidence);
     }();
     auto* result = new juce::DynamicObject();
-    result->setProperty("pass", static_cast<bool>(nativePreparation["pass"]) && static_cast<bool>(tinyRegression["pass"]) && automationOrderParity && static_cast<bool>(probeRegression["pass"]) && emptyRejected && zeroRejected && parity && staleRejected && midiRejected
+    result->setProperty("pass", static_cast<bool>(bypassHistoryRegression["pass"]) && noCallbackNameReads && callbackHeapQuiet && static_cast<bool>(nativePreparation["pass"]) && static_cast<bool>(tinyRegression["pass"]) && automationOrderParity && static_cast<bool>(probeRegression["pass"]) && emptyRejected && zeroRejected && parity && staleRejected && midiRejected
         && instrumentRejected && araRejected && busyRejected && nonNAMRejected && bypassedNonNAMRejected
         && eligibilityRecovered && releasedRejected && emptyPublicationCleared);
     result->setProperty("emptyAndZeroRejected", emptyRejected && zeroRejected);
+    result->setProperty("bypassHistoryBlockCopy", bypassHistoryRegression);
+    result->setProperty("nativeNAMCallbackDoesNotReadDisplayNames", noCallbackNameReads);
+#if JUCE_WINDOWS && JUCE_DEBUG
+    result->setProperty("nativeNAMCallbackHeapQuiet", callbackHeapQuiet);
+    result->setProperty("nativeNAMCallbackAllocations", TrackCallbackHeapProbe::allocations);
+    result->setProperty("nativeNAMCallbackFrees", TrackCallbackHeapProbe::frees);
+#else
+    result->setProperty("nativeNAMCallbackHeapProbe", "not_asserted: requires Windows Debug CRT");
+#endif
     result->setProperty("nativeNAMBlockPreparation", nativePreparation);
     result->setProperty("eightSampleDiscovery", probeRegression);
     result->setProperty("automationDataFirstExactParity", automationOrderParity);
@@ -3621,23 +3792,32 @@ bool TrackProcessor::tryProcessTinyEmptyGraph(juce::AudioBuffer<float>& buffer, 
     ++tinyEmptyGraphProcessedBlocks;
     resetEmptyGraphTailState();
     const bool muteCanUnmute = muteAutomation.hasPlaybackData() && shouldApplyAutomation(muteAutomation);
-    if (isMuted.load() && !ignoreStaticMuteDuringProcessing.load(std::memory_order_relaxed) && !muteCanUnmute)
+    const bool staticMuted = isMuted.load() && !ignoreStaticMuteDuringProcessing.load(std::memory_order_relaxed) && !muteCanUnmute;
+    if (staticMuted)
     {
         buffer.clear(); preFaderBuffer.clear(); currentRMS = 0.0f;
-        return true;
+        // Match the general path's MIDI cleanup block: its silent input still
+        // advances PDC and strip EQ, but must not reach output gains or meters.
+        if (midi.isEmpty()) return true;
     }
     processTrackPDC(buffer);
     const double rate = juce::jmax(1.0, getSampleRate());
     const auto law = panLaw.load(std::memory_order_acquire);
     juce::AudioBuffer<float> stripBuffer(buffer.getArrayOfWritePointers(), 2, buffer.getNumSamples());
     channelStripEQ.processBlock(stripBuffer, midi);
+    if (staticMuted)
+    {
+        buffer.clear(); preFaderBuffer.clear(); currentRMS = 0.0f;
+        return true;
+    }
     (void) processTrackOutput(buffer, false, blockStartTimeSeconds, rate, law);
     return true;
 }
 
 void TrackProcessor::processBlockInternal (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages,
-                                           const RealtimeGraphSnapshot* workerGraph)
+                                           const RealtimeGraphSnapshot* workerGraph, bool freezeCapture)
 {
+    markRealtimeDSPStage("track.enter");
  #if OPENSTUDIO_ENABLE_CALLBACK_DIAGNOSTICS
     const int activeARAFXIndexForBlock =
         workerGraph != nullptr ? -1
@@ -3672,7 +3852,11 @@ void TrackProcessor::processBlockInternal (juce::AudioBuffer<float>& buffer, juc
         graphSnapshot != nullptr ? &graphSnapshot->inputFX : nullptr;
     const auto* const trackFXSnapshot =
         graphSnapshot != nullptr ? &graphSnapshot->trackFX : nullptr;
-    if (graphSnapshot)
+    // This immutable control-side classification already proves that these
+    // slots cannot contain CLAP processors or built-in instrument generators.
+    // Avoid repeated RTTI walks on every native-only tiny callback/worker job.
+    const bool nativeNAMOnly = graphSnapshot && graphSnapshot->containsOnlyNativeNAM;
+    if (graphSnapshot && !nativeNAMOnly)
     {
         for (size_t index = 0; index < graphSnapshot->inputFX.size(); ++index)
             flushOpenStudioCLAPParameterEvents(graphSnapshot->inputFX[index].get(), graphSnapshot->inputSafety[index].get());
@@ -3869,7 +4053,7 @@ void TrackProcessor::processBlockInternal (juce::AudioBuffer<float>& buffer, juc
     bool hasTrackBuiltInInstrument = false;
     // Detect built-in generators without allocating a plugin name on the callback.
     // Their intentional stereo output must survive the mono-source fallback below.
-    if (trackFXSnapshot)
+    if (trackFXSnapshot && !nativeNAMOnly)
     {
         for (const auto& plugin : *trackFXSnapshot)
         {
@@ -3881,6 +4065,7 @@ void TrackProcessor::processBlockInternal (juce::AudioBuffer<float>& buffer, juc
         }
     }
 
+    markRealtimeDSPStage("track.classified");
 #if OPENSTUDIO_ENABLE_CALLBACK_DIAGNOSTICS
     if (activeARAControllerForBlock != nullptr)
         activeARAControllerForBlock->updateTransportDebugState(
@@ -3896,15 +4081,18 @@ void TrackProcessor::processBlockInternal (juce::AudioBuffer<float>& buffer, juc
 
     const bool muteAutomationCanUnmute = muteAutomation.hasPlaybackData() && shouldApplyAutomation(muteAutomation);
     // Static mute may only short-circuit if no mute automation can unmute this block.
-    if (isMuted.load()
+    const bool staticMuted = isMuted.load()
         && !ignoreStaticMuteDuringProcessing.load(std::memory_order_relaxed)
-        && !muteAutomationCanUnmute)
+        && !muteAutomationCanUnmute;
+    if (staticMuted)
     {
         buffer.clear();
         preFaderBuffer.clear();
         currentRMS = 0.0f;
         finishRealtimeFXTailDrain(0.0f);
-        return;
+        // A pending cleanup block still has to reach hosted instruments. Its
+        // audio stays silent, and the muted scheduler admits no new notes.
+        if (midiMessages.isEmpty()) return;
     }
 
     processTrackPDC(buffer);
@@ -4057,8 +4245,9 @@ void TrackProcessor::processBlockInternal (juce::AudioBuffer<float>& buffer, juc
             return false;
         }
 
-        if (auto* const rack =
-                dynamic_cast<OpenStudioNAMRack*>(proc))
+        if (auto* const rack = nativeNAMOnly
+                ? static_cast<OpenStudioNAMRack*>(proc)
+                : dynamic_cast<OpenStudioNAMRack*>(proc))
         {
             rack->setRoutedInputChannelCount(
                 inputChannelCount.load(
@@ -4414,6 +4603,13 @@ void TrackProcessor::processBlockInternal (juce::AudioBuffer<float>& buffer, juc
                 storage->targetLatency;
             storage->latencyRampRemaining = 0;
             storage->latencyRampLength = 0;
+        }
+
+        if (!writeDryOutput && advanceHistory)
+        {
+            storage->writePosition = copyBypassHistory(
+                storage->ring, buffer, channels, storage->writePosition);
+            return true;
         }
 
         auto writePosition = storage->writePosition;
@@ -5111,9 +5307,18 @@ void TrackProcessor::processBlockInternal (juce::AudioBuffer<float>& buffer, juc
     }
 
 #endif
+    // A freeze print ends at the inserts. The replayed signal still goes through
+    // this track's output controls and pre/post-fader routing exactly once.
+    if (freezeCapture) return;
+    if (staticMuted) {
+        buffer.clear(); preFaderBuffer.clear(); currentRMS = 0.0f;
+        finishRealtimeFXTailDrain(0.0f); return;
+    }
+    markRealtimeDSPStage("track.strip");
     const float peak = processTrackOutput(buffer, sendSnapshot && !sendSnapshot->empty(),
         blockTimeSeconds, processingSampleRate, blockPanLaw);
     finishRealtimeFXTailDrain(peak);
+    markRealtimeDSPStage("track.output");
 
 }
 
@@ -5152,8 +5357,13 @@ void TrackProcessor::setInputChannels(int startChannel, int numChannels)
 // This gives us full control over the plugin lifecycle and avoids any graph
 // interference (bus layout changes, re-preparation, etc.).
 
-void TrackProcessor::drainPluginParameterEdits(const juce::String& trackId, juce::Array<juce::var>& events, bool finishing)
+bool TrackProcessor::drainPluginParameterEdits(const juce::String& trackId, juce::Array<juce::var>& events, bool finishing)
 {
+    unsigned timingChanges = 0;
+    const auto captureTiming = [&] (juce::AudioProcessor* processor) {
+        if (auto it = pluginParameterCaptures.find(processor); it != pluginParameterCaptures.end())
+            timingChanges |= it->second->takeTimingChanges();
+    };
     const auto drain = [&] (const auto& plugins, bool input) {
         for (size_t index = 0; index < plugins.size(); ++index)
             if (auto it = pluginParameterCaptures.find(plugins[index].get()); it != pluginParameterCaptures.end())
@@ -5163,6 +5373,11 @@ void TrackProcessor::drainPluginParameterEdits(const juce::String& trackId, juce
     drain(trackFXPlugins, false);
     if (auto it = pluginParameterCaptures.find(instrumentPlugin.get()); it != pluginParameterCaptures.end())
         if (it->second->drain(trackId, false, -1, events, {}, finishing)) refreshPluginAutomationMetadata(instrumentPlugin.get());
+    for (const auto& processor : inputFXPlugins) captureTiming(processor.get());
+    for (const auto& processor : trackFXPlugins) captureTiming(processor.get());
+    captureTiming(instrumentPlugin.get());
+    if (timingChanges) refreshRealtimeFXTailBudgetOnControlThread();
+    return (timingChanges & 1u) != 0;
 }
 
 void TrackProcessor::refreshPluginAutomationMetadata(juce::AudioProcessor* processor)
@@ -6753,11 +6968,14 @@ bool TrackProcessor::enqueueMidiMessage(const juce::MidiMessage& message, int sa
     if (nextIndex == readIndex)
     {
         midiQueueOverflowCount.fetch_add(1, std::memory_order_relaxed);
+        midiInputRecoveryRequested.store(true, std::memory_order_release);
+        allNotesOffRequested.store(true, std::memory_order_release);
         return false;
     }
 
     pendingMidiQueue[static_cast<size_t>(writeIndex)].message = message;
     pendingMidiQueue[static_cast<size_t>(writeIndex)].sampleOffset = sampleOffset;
+    pendingMidiQueue[static_cast<size_t>(writeIndex)].epoch = midiInputEpoch.load(std::memory_order_acquire);
     midiQueueWriteIndex.store(nextIndex, std::memory_order_release);
     return true;
 }
@@ -6887,17 +7105,20 @@ void TrackProcessor::appendScheduledMIDIToBuffer(juce::MidiBuffer& destination,
     if (clips == nullptr || clips->empty() || sampleRate <= 0.0)
         return;
 
-    const double blockEndTimeSeconds = blockTimeSeconds + (static_cast<double>(numSamples) / sampleRate);
-
-    const auto first=std::lower_bound(clips->chronological.begin(),clips->chronological.end(),blockTimeSeconds,[](const auto& event,double time){return event.time<time;});
-    for(auto current=first;current!=clips->chronological.end()&&current->time<blockEndTimeSeconds;++current)
+    // Quantize absolute times once to the sample clock. Flooring a relative
+    // double delta could move an event one sample early depending on block size.
+    const double firstSample = std::round(blockTimeSeconds * sampleRate);
+    const double endSample = firstSample + numSamples;
+    const auto first = std::lower_bound(clips->chronological.begin(), clips->chronological.end(), firstSample,
+        [sampleRate](const auto& event, double sample) { return std::round(event.time * sampleRate) < sample; });
+    for (auto current = first; current != clips->chronological.end()
+         && std::round(current->time * sampleRate) < endSample; ++current)
     {
         const auto& clip=clips->clips[current->clip];
         // The immutable schedule already clips event lifetimes. In particular,
         // a Note Off at the clip end must play even at a block boundary.
         const auto& event=clip.events[current->event];
-        int sampleOffset=static_cast<int>(std::floor((current->time-blockTimeSeconds)*sampleRate));
-        sampleOffset=juce::jlimit(0,juce::jmax(0,numSamples-1),sampleOffset);
+        const int sampleOffset = static_cast<int>(std::round(current->time * sampleRate) - firstSample);
         destination.addEvent(event.message,sampleOffset);
     }
 }
@@ -6905,7 +7126,7 @@ void TrackProcessor::appendScheduledMIDIToBuffer(juce::MidiBuffer& destination,
 void TrackProcessor::appendScheduledMIDIChaseToBuffer(juce::MidiBuffer& destination,
                                                       const ScheduledMIDISnapshot* const clips,
                                                       double blockTimeSeconds,
-                                                      double sampleRate) const
+                                                      double sampleRate)
 {
     if (clips == nullptr || clips->empty() || sampleRate <= 0.0)
         return;
@@ -6920,19 +7141,21 @@ void TrackProcessor::appendScheduledMIDIChaseToBuffer(juce::MidiBuffer& destinat
     std::array<const ScheduledMIDIEvent*, 16> programChase {};
     std::array<std::array<const ScheduledMIDIEvent*, 2>, 16> programBankChase {};
     std::array<bool,16> sostenutoDown {};
+    const double seekSample = std::round(blockTimeSeconds * sampleRate);
+    const auto sampleOf = [sampleRate](double time) { return std::round(time * sampleRate); };
 
     for(const auto& ordered:clips->chronological)
     {
-        if(ordered.time>=blockTimeSeconds)break;
+        if(sampleOf(ordered.time)>=seekSample)break;
         const auto& clip=clips->clips[ordered.clip];
-        if (clip.startTime > blockTimeSeconds) continue;
+        if (sampleOf(clip.startTime) > seekSample) continue;
         const size_t eventIndex=ordered.event;
         const auto& event=clip.events[eventIndex];
         const auto& message=event.message;
         // Channel state persists beyond the clip that emitted it. Notes and
         // per-note pressure retain the existing containing-clip lifetime: an
         // ended clip must never resurrect a voice, including a pedal-held one.
-        const bool clipContainsSeek = clip.startTime + clip.duration > blockTimeSeconds;
+        const bool clipContainsSeek = sampleOf(clip.startTime + clip.duration) > seekSample;
         if (!clipContainsSeek && (message.isNoteOnOrOff() || message.isAftertouch())) continue;
         const double absoluteEventTime=ordered.time;
         const int channelIndex = juce::jlimit(0, 15, message.getChannel() - 1);
@@ -7019,8 +7242,8 @@ void TrackProcessor::appendScheduledMIDIChaseToBuffer(juce::MidiBuffer& destinat
     const auto eligible = [&](const ScheduledMIDISnapshot::Entry& entry)
     {
         const auto& clip=clips->clips[entry.clip];const auto& message=clip.events[entry.event].message;
-        return message.isNoteOn()&&entry.time<blockTimeSeconds&&clip.startTime+clip.duration>blockTimeSeconds
-            &&std::isfinite(entry.noteOffTime)&&entry.soundingEndTime>=blockTimeSeconds;
+        return message.isNoteOn()&&sampleOf(entry.time)<seekSample&&sampleOf(clip.startTime+clip.duration)>seekSample
+            &&std::isfinite(entry.noteOffTime)&&sampleOf(entry.soundingEndTime)>=seekSample;
     };
     const auto captured = [&](const ScheduledMIDISnapshot::Entry& entry,size_t channel)
     {
@@ -7030,7 +7253,7 @@ void TrackProcessor::appendScheduledMIDIChaseToBuffer(juce::MidiBuffer& destinat
     };
     const auto release = [&](const ScheduledMIDISnapshot::Entry& entry)
     {
-        if(entry.noteOffTime>=blockTimeSeconds)return;
+        if(sampleOf(entry.noteOffTime)>=seekSample)return;
         const auto& original=clips->clips[entry.clip].events[entry.event].message;
         if(entry.noteOffEvent<clips->chronological.size())
         {
@@ -7046,7 +7269,7 @@ void TrackProcessor::appendScheduledMIDIChaseToBuffer(juce::MidiBuffer& destinat
     {
         for(const auto& entry:clips->chronological)
         {
-            if(entry.time>=blockTimeSeconds)break;
+            if(sampleOf(entry.time)>=seekSample)break;
             if(!eligible(entry))continue;
             const auto& message=clips->clips[entry.clip].events[entry.event].message;const auto channel=static_cast<size_t>(message.getChannel()-1);
             const bool heldBySostenuto=captured(entry,channel);
@@ -7062,7 +7285,7 @@ void TrackProcessor::appendScheduledMIDIChaseToBuffer(juce::MidiBuffer& destinat
                 if(sostenutoDown[channel]&&ccChase[channel][66]!=nullptr)destination.addEvent(ccChase[channel][66]->message,0);
             for(const auto& entry:clips->chronological)
             {
-                if(entry.time>=blockTimeSeconds)break;
+                if(sampleOf(entry.time)>=seekSample)break;
                 if(eligible(entry)&&captured(entry,static_cast<size_t>(clips->clips[entry.clip].events[entry.event].message.getChannel()-1)))release(entry);
             }
         }
@@ -7084,7 +7307,8 @@ void TrackProcessor::appendQueuedMIDIToBuffer(juce::MidiBuffer& destination, int
     {
         auto& queuedEvent = pendingMidiQueue[static_cast<size_t>(readIndex)];
         int sampleOffset = juce::jlimit(0, juce::jmax(0, numSamples - 1), queuedEvent.sampleOffset);
-        destination.addEvent(queuedEvent.message, sampleOffset);
+        if (queuedEvent.epoch == midiInputEpoch.load(std::memory_order_acquire))
+            destination.addEvent(queuedEvent.message, sampleOffset);
 
         readIndex = (readIndex + 1) % MIDI_QUEUE_CAPACITY;
         midiQueueReadIndex.store(readIndex, std::memory_order_release);
@@ -7240,14 +7464,37 @@ bool TrackProcessor::hasScheduledMIDIInBlock(
     return first != clips->chronological.end() && first->time < blockEndTimeSeconds;
 }
 
+void TrackProcessor::prepareLauncherMIDI()
+{
+    if (launcherMIDIMerger) return;
+    auto owner = std::make_unique<LauncherMIDIMerger>();
+    owner->transformLauncher = [this](const juce::MidiMessage& message, int sample) {
+        if (!midiVelocityScaleAutomation.hasPlaybackData() || !shouldApplyAutomation(midiVelocityScaleAutomation)) return message;
+        const float scale = juce::jlimit(0.0f, 2.0f, midiVelocityScaleAutomation.eval(launcherBlockSeconds + sample / launcherBlockRate));
+        return juce::MidiMessage::noteOn(message.getChannel(), message.getNoteNumber(), static_cast<juce::uint8>(juce::jlimit(1,127,static_cast<int>(std::round(message.getVelocity()*scale)))));
+    };
+    launcherMIDIMerger = std::move(owner);
+    launcherMIDIMergerForAudio.store(launcherMIDIMerger.get(), std::memory_order_release);
+}
+
 void TrackProcessor::buildMidiBuffer(juce::MidiBuffer& destination, double blockTimeSeconds,
-                                     int numSamples, double sampleRate, bool playing)
+                                     int numSamples, double sampleRate, bool playing, bool suppressNotes, bool includeLiveInput,
+                                     const juce::MidiBuffer* launcherMIDI, juce::uint64 launcherEpoch)
 {
     destination.clear();
-
-    appendQueuedMIDIToBuffer(destination, numSamples);
-    if (allNotesOffRequested.exchange(
-            false, std::memory_order_acq_rel))
+    if (numSamples <= 0 || !std::isfinite(sampleRate) || sampleRate <= 0 || !std::isfinite(blockTimeSeconds)) return;
+    suppressNotes = suppressNotes || (isMuted.load(std::memory_order_acquire)
+        && !ignoreStaticMuteDuringProcessing.load(std::memory_order_relaxed)
+        && !(muteAutomation.hasPlaybackData() && shouldApplyAutomation(muteAutomation)));
+    const bool recoverInput = midiInputRecoveryRequested.exchange(false, std::memory_order_acq_rel);
+    if (recoverInput || suppressNotes) {
+        // Consumer-side retirement of a compromised/muted burst. The producer
+        // may append after this snapshot; those events remain for the next call.
+        midiQueueReadIndex.store(midiQueueWriteIndex.load(std::memory_order_acquire), std::memory_order_release);
+        if (recoverInput) allNotesOffRequested.store(true, std::memory_order_release);
+    }
+    const bool requestedReset = allNotesOffRequested.exchange(false, std::memory_order_acq_rel);
+    if (requestedReset)
     {
         for (size_t channel = 0;
              channel < activeMIDINotes.size();
@@ -7279,6 +7526,7 @@ void TrackProcessor::buildMidiBuffer(juce::MidiBuffer& destination, double block
                 juce::MidiMessage::controllerEvent(
                     midiChannelNumber, 64, 0),
                 0);
+            destination.addEvent(juce::MidiMessage::controllerEvent(midiChannelNumber, 66, 0), 0);
             destination.addEvent(
                 juce::MidiMessage::controllerEvent(
                     midiChannelNumber, 120, 0),
@@ -7298,7 +7546,10 @@ void TrackProcessor::buildMidiBuffer(juce::MidiBuffer& destination, double block
         }
     }
 
-    if (playing
+    // Cleanup precedes fresh same-sample input; pre-reset queued events cannot
+    // resurrect a stopped/soloed note when the route becomes audible again.
+    if (includeLiveInput && !recoverInput && !suppressNotes) appendQueuedMIDIToBuffer(destination, numSamples);
+    if (playing && !suppressNotes
         && hasScheduledMIDIClipsForAudio.load(
             std::memory_order_acquire))
     {
@@ -7334,13 +7585,34 @@ void TrackProcessor::buildMidiBuffer(juce::MidiBuffer& destination, double block
             ? midiCCAutomationSnapshotForAudio.load(
                 std::memory_order_seq_cst)
             : nullptr;
-    applyMIDIAutomationToBuffer(
+    if (!suppressNotes) applyMIDIAutomationToBuffer(
         destination,
         blockTimeSeconds,
         numSamples,
         sampleRate,
         midiAutomationRoutesForBlock);
 
+    auto* launcherOwner = launcherMIDIMergerForAudio.load(std::memory_order_acquire);
+    if (launcherOwner && !launcherOwner->initialise(activeMIDINotes, observedOrdinaryPedals)) { launcherMIDIOverflow.store(true); launcherOwner = nullptr; }
+    if (launcherOwner)
+    {
+        launcherBlockSeconds = blockTimeSeconds; launcherBlockRate = sampleRate;
+        launcherOwner->merge(destination, includeLiveInput ? launcherMIDI : nullptr, launcherEpoch,
+            suppressNotes || recoverInput || (requestedReset && launcherOwner->hasLauncher()));
+        launcherMIDIHasOwnership.store(launcherOwner->hasLauncher(), std::memory_order_release);
+        if (launcherOwner->didOverflow()) { launcherMIDIOverflow.store(true); midiQueueOverflowCount.fetch_add(1); }
+    }
+    else for (const auto metadata : destination)
+    {
+        if (metadata.numBytes == 0 || (metadata.data[0] & 0xf0) != 0xb0) continue;
+        const auto message = metadata.getMessage(); const int channel = message.getChannel() - 1;
+        if (channel >= 0 && message.isController())
+        {
+            if (message.getControllerNumber() == 64 || message.getControllerNumber() == 66)
+                observedOrdinaryPedals[static_cast<size_t>(channel)][message.getControllerNumber() == 64 ? 0 : 1] = message.getControllerValue();
+            if (message.getControllerNumber() == 121) observedOrdinaryPedals[static_cast<size_t>(channel)] = {};
+        }
+    }
     lastBuiltMidiEventCount.store(destination.getNumEvents(), std::memory_order_relaxed);
     int prevMax = maxBuiltMidiEventCount.load(std::memory_order_relaxed);
     while (destination.getNumEvents() > prevMax
@@ -7350,7 +7622,14 @@ void TrackProcessor::buildMidiBuffer(juce::MidiBuffer& destination, double block
     }
 
     for (const auto metadata : destination)
-        markActiveMIDINoteState(metadata.getMessage());
+        if (metadata.numBytes > 0 && metadata.data[0] < 0xf0) markActiveMIDINoteState(metadata.getMessage());
+    if (launcherOwner) for (int i = 0; i < launcherOwner->changedSize(); ++i)
+    {
+        const int key = launcherOwner->changedKey(i), channel = key / 128, note = key % 128;
+        const auto count = launcherOwner->total(channel, note);
+        activeMIDINotes[static_cast<size_t>(channel)][static_cast<size_t>(note)] = count;
+        midiNoteCurrentlyActive[static_cast<size_t>(channel)][static_cast<size_t>(note)].store(count > 0, std::memory_order_relaxed);
+    }
 }
 
 bool TrackProcessor::needsProcessing(double blockTimeSeconds, int numSamples,
@@ -7434,6 +7713,7 @@ bool TrackProcessor::needsProcessing(double blockTimeSeconds, int numSamples,
 
 void TrackProcessor::queueAllNotesOff(bool requestChase)
 {
+    midiInputEpoch.fetch_add(1, std::memory_order_acq_rel);
     if (requestChase)
         requestMIDIChase();
     fallbackInstrumentResetRequested.store(true, std::memory_order_release);
@@ -7599,6 +7879,8 @@ void TrackProcessor::setProcessingPrecisionMode(ProcessingPrecisionMode mode)
 
 int TrackProcessor::getChainLatency() const
 {
+    if (isFreezePlayback()) return 0;
+
     juce::int64 totalLatency = 0;
     const auto addProcessorLatency = [&totalLatency] (const juce::AudioProcessor* processor)
     {

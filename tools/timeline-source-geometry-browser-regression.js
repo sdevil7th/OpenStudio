@@ -13,6 +13,22 @@ async (page) => {
   await page.waitForFunction(() => Boolean(window.__issuesAudit));
   await page.evaluate(() => {
     const qa = window.__issuesAudit;
+    // Inspect the exact draw commands of the Y-only waveform renderer.
+    // Reconstruct no coordinates from the viewport or expected geometry.
+    qa.measure = shape => {
+      let firstX = Infinity, lastTopX = -Infinity, pointCount = 0;
+      const transform = shape.getAbsoluteTransform();
+      const point = (localX, localY) => {
+        const { x, y } = transform.point({ x: localX, y: localY });
+        if (!Number.isFinite(x) || !Number.isFinite(y)) throw Error("Invalid waveform geometry");
+        if (pointCount === 0) firstX = x;
+        lastTopX = Math.max(x, lastTopX);
+        pointCount += 2;
+      };
+      shape.sceneFunc()({ beginPath() {}, moveTo: point, lineTo: point, closePath() {}, fillStrokeShape() {} }, shape);
+      if (pointCount < 4) throw Error("Empty waveform");
+      return { firstX, lastTopX, pointCount };
+    };
     qa.nativeBridge.getWaveformPeaks = async (file, spp, start, count, rangeStart = 0, rangeEnd = -1) => {
       qa.requests.push({ spp, start, count, rangeStart, rangeEnd });
       return Array.from({ length: count }, () => ({ channels: [{ min: -0.5, max: 0.5 }] }));
@@ -36,25 +52,25 @@ async (page) => {
   const longSource = await page.evaluate(() => {
     const qa = window.__issuesAudit;
     const stage = window.Konva.stages.find(s => s.height() > 50 && s.container().closest('.timeline-container'));
-    const waves = stage?.find('Line').filter(n => n.closed() && n.opacity() === 0.6) || [];
+    const waves = stage?.find('.clip-waveform').filter(n => n.isVisible() && n.opacity() === 0.6) || [];
     return { requests: qa.requests, stageWidth: stage?.width(), zoom: qa.store.getState().pixelsPerSecond,
       scrollX: qa.store.getState().scrollX,
-      waveforms: waves.map(n => ({ firstX: n.points()[0], lastTopX: n.points()[n.points().length / 2 - 2], pointCount: n.points().length })) };
+      waveforms: waves.map(qa.measure) };
   });
   await page.screenshot({ path: 'output/playwright/long-source-waveform-corrected.png' });
   await page.setViewportSize({ width: 2400, height: 900 });
   await page.waitForFunction(beforeWidth => {
     const stage = window.Konva.stages.find(s => s.height() > 50 && s.container().closest('.timeline-container'));
-    const wave = stage?.find('Line').find(n => n.closed() && n.opacity() === 0.6);
-    return stage?.width() > beforeWidth && wave && wave.points()[wave.points().length / 2 - 2] >= stage.width() - 2;
+    const wave = stage?.findOne('.clip-waveform');
+    return stage?.width() > beforeWidth && wave && window.__issuesAudit.measure(wave).lastTopX >= stage.width() - 2;
   }, longSource.stageWidth);
   const expandedViewport = await page.evaluate(() => {
     const qa = window.__issuesAudit;
     const stage = window.Konva.stages.find(s => s.height() > 50 && s.container().closest('.timeline-container'));
-    const wave = stage?.find('Line').find(n => n.closed() && n.opacity() === 0.6);
+    const wave = stage?.findOne('.clip-waveform');
     const state = qa.store.getState();
     return { requests: qa.requests, stageWidth: stage?.width(), zoom: state.pixelsPerSecond,
-      scrollX: state.scrollX, firstX: wave?.points()[0], lastTopX: wave?.points()[wave.points().length / 2 - 2] };
+      scrollX: state.scrollX, ...qa.measure(wave) };
   });
   // The old implementation enlarged and retransferred a source prefix. A
   // complete canonical tile can already cover the wider viewport, so qualify

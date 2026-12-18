@@ -1,10 +1,9 @@
+import { createStateKeySelector } from "../utils/stateKeySelector";
 import React, { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import classNames from "classnames";
 import { ChevronDown, Power } from "lucide-react";
-import { PeakMeter } from "./PeakMeter";
-import { MasterPeakMeterCluster } from "./MasterPeakMeterCluster";
+import { ChannelMeter } from "./TrackMeters";
 import { MixerLevelInput } from "./MixerLevelInput";
-import { resolveTrackMeterPresentation } from "../utils/trackMeterPresentation";
 import {
   useDAWStore,
   Track,
@@ -16,7 +15,6 @@ import { FXChainPanel } from "./FXChainPanel";
 import { Button, Slider } from "./ui";
 import { useContextMenu, MenuItem } from "./ContextMenu";
 import { automationToBackend } from "../store/automationParams";
-import { nativeBridge } from "../services/NativeBridge";
 import { registerScopedActionExecutor } from "../store/actionRegistry";
 import {
   getParameterWheelValue,
@@ -27,6 +25,49 @@ import {
   CHANNEL_STRIP_DB_LABEL_WIDTH_CLASS,
   normalizeDbToMeter,
 } from "./meterConfig";
+
+const selectChannelStripState = createStateKeySelector<ReturnType<typeof useDAWStore.getState>>()([
+  "toggleTrackMute",
+  "toggleTrackSolo",
+  "toggleTrackSoloSafe",
+  "toggleMasterMute",
+  "toggleTrackArmed",
+  "toggleTrackFXBypass",
+  "setTrackVolume",
+  "setTrackPan",
+  "setMasterVolume",
+  "setMasterPan",
+  "beginTrackVolumeEdit",
+  "commitTrackVolumeEdit",
+  "beginTrackVolumeBatchEdit",
+  "adjustTrackVolumeBatch",
+  "commitTrackVolumeBatchEdit",
+  "beginTrackPanEdit",
+  "commitTrackPanEdit",
+  "beginMasterVolumeEdit",
+  "commitMasterVolumeEdit",
+  "beginMasterPanEdit",
+  "commitMasterPanEdit",
+  "selectedTrackIds",
+  "trackGroups",
+  "addTrackGroup",
+  "removeTrackGroup",
+  "updateTrackGroup",
+  "openTrackRouting",
+  "isMasterMuted",
+  "masterVolume",
+  "masterAutomationLanes",
+  "showMasterAutomation",
+  "masterAutomationReadEnabled",
+  "masterAutomationWriteEnabled",
+  "masterAutomationEnabled",
+  "openChannelStripEQ",
+  "masterMono",
+  "toggleMasterMono",
+  "toggleMasterAutomationRead",
+  "toggleMasterAutomationWrite",
+  "openEnvelopeManager",
+]);
 
 interface ChannelStripProps {
   track: Track;
@@ -63,19 +104,7 @@ export const ChannelStrip = React.memo(function ChannelStrip({
   isSelected = false,
   onSelect,
 }: ChannelStripProps) {
-  // Subscribe to this track's meter level directly from the dedicated slice.
-  // This component re-renders at 10Hz for metering; keeping it isolated from
-  // the tracks array means Timeline/App never see those re-renders.
-  const meterLevel = useDAWStore((s) => s.meterLevels[track.id] ?? 0);
-  const midiInputLevel = useDAWStore((s) => s.midiInputLevels[track.id] ?? 0);
-  const clipping = useDAWStore((s) => s.clippingStates[track.id] ?? false);
-  const autoValues = useDAWStore((s) => s.automatedParamValues[track.id]);
-  const meterPresentation = resolveTrackMeterPresentation(
-    meterLevel,
-    midiInputLevel,
-    track.armed,
-    track.type,
-  );
+  const autoValues = useDAWStore(useShallow((s) => s.automatedParamValues[track.id]));
 
   const {
     toggleTrackMute,
@@ -119,57 +148,10 @@ export const ChannelStrip = React.memo(function ChannelStrip({
     toggleMasterAutomationWrite,
     openEnvelopeManager,
   } = useDAWStore(
-    useShallow((s) => ({
-      toggleTrackMute: s.toggleTrackMute,
-      toggleTrackSolo: s.toggleTrackSolo,
-      toggleTrackSoloSafe: s.toggleTrackSoloSafe,
-      toggleMasterMute: s.toggleMasterMute,
-      toggleTrackArmed: s.toggleTrackArmed,
-      toggleTrackFXBypass: s.toggleTrackFXBypass,
-      setTrackVolume: s.setTrackVolume,
-      setTrackPan: s.setTrackPan,
-      setMasterVolume: s.setMasterVolume,
-      setMasterPan: s.setMasterPan,
-      beginTrackVolumeEdit: s.beginTrackVolumeEdit,
-      commitTrackVolumeEdit: s.commitTrackVolumeEdit,
-      beginTrackVolumeBatchEdit: s.beginTrackVolumeBatchEdit,
-      adjustTrackVolumeBatch: s.adjustTrackVolumeBatch,
-      commitTrackVolumeBatchEdit: s.commitTrackVolumeBatchEdit,
-      beginTrackPanEdit: s.beginTrackPanEdit,
-      commitTrackPanEdit: s.commitTrackPanEdit,
-      beginMasterVolumeEdit: s.beginMasterVolumeEdit,
-      commitMasterVolumeEdit: s.commitMasterVolumeEdit,
-      beginMasterPanEdit: s.beginMasterPanEdit,
-      commitMasterPanEdit: s.commitMasterPanEdit,
-      selectedTrackIds: s.selectedTrackIds,
-      trackGroups: s.trackGroups,
-      addTrackGroup: s.addTrackGroup,
-      removeTrackGroup: s.removeTrackGroup,
-      updateTrackGroup: s.updateTrackGroup,
-      openTrackRouting: s.openTrackRouting,
-      isMasterMuted: s.isMasterMuted,
-      // NOTE: currentTime intentionally NOT selected here — it updates at 60fps
-      // and would cause every ChannelStrip to re-render 60x/sec during playback.
-      masterVolume: s.masterVolume,
-      masterAutomationLanes: s.masterAutomationLanes,
-      showMasterAutomation: s.showMasterAutomation,
-      masterAutomationReadEnabled: s.masterAutomationReadEnabled,
-      masterAutomationWriteEnabled: s.masterAutomationWriteEnabled,
-      masterAutomationEnabled: s.masterAutomationEnabled,
-      openChannelStripEQ: s.openChannelStripEQ,
-      masterMono: s.masterMono,
-      toggleMasterMono: s.toggleMasterMono,
-      toggleMasterAutomationRead: s.toggleMasterAutomationRead,
-      toggleMasterAutomationWrite: s.toggleMasterAutomationWrite,
-      openEnvelopeManager: s.openEnvelopeManager,
-    })),
+    useShallow(selectChannelStripState),
   );
 
   const { showContextMenu, ContextMenuComponent } = useContextMenu();
-
-  const handleResetMeterClip = useCallback(() => {
-    void nativeBridge.resetMeterClip(track.id);
-  }, [track.id]);
 
   const [showFXChain, setShowFXChain] = useState(false);
   useEffect(() => {
@@ -750,27 +732,7 @@ export const ChannelStrip = React.memo(function ChannelStrip({
         {/* Meter + Fader Section - Main area */}
         <div className="flex-1 flex gap-0.5 px-1 py-0.5 min-h-0 overflow-hidden">
           {/* VU Meter */}
-          <div className="shrink-0 h-full">
-            {isMaster ? (
-              <MasterPeakMeterCluster
-                level={meterLevel}
-                clipping={clipping}
-                onReset={handleResetMeterClip}
-              />
-            ) : (
-              <PeakMeter
-                level={meterLevel}
-                midiInputLevel={meterPresentation.normalizedLevel}
-                meterSource={meterPresentation.source}
-                ariaLabel={`${track.name} meter: ${meterPresentation.source === "midi_input" ? "MIDI input activity" : "audio output"}`}
-                stereo={true}
-                clipping={clipping}
-                onReset={handleResetMeterClip}
-                scaleMode="extended"
-                showThresholdLine={true}
-              />
-            )}
-          </div>
+          <ChannelMeter track={track} isMaster={isMaster} />
 
           {/* dB Scale - inset to match fader thumb padding (5px = half of 10px thumb) */}
           <div
@@ -877,9 +839,10 @@ export const ChannelStrip = React.memo(function ChannelStrip({
               variant="danger"
               size="xs"
               active={track.armed}
+              disabled={!!track.linkedVideoOwner}
               activeStyle={track.armed ? "glow" : "solid"}
               onClick={() => toggleTrackArmed(track.id)}
-              title="Record Arm"
+              title={track.linkedVideoOwner ? "Record dialogue on a separate audio track" : "Record Arm"}
               aria-label={
                 track.armed
                   ? `Disarm recording on track ${track.name}`

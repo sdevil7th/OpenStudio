@@ -1,6 +1,8 @@
 // Included by AudioEngine.cpp so the fixture can inspect the host's private
 // ownership and scratch-capacity invariants without adding production APIs.
 #include "AudioDeviceConfigurationRegression.h"
+#include "ReverbSampleSafety.h"
+#include "WindowsAsioPlacement.h"
 
 juce::var AudioEngine::runParallelTrackRegression()
 {
@@ -51,6 +53,656 @@ juce::var AudioEngine::runParallelTrackRegression()
         checks.add(result);
         passed = passed && success;
     };
+   #if JUCE_WINDOWS
+    {
+        // Siblings need not be adjacent. Simulate a single processor group
+        // with two independent last-level caches and six cores on each.
+        std::vector<SYSTEM_CPU_SET_INFORMATION> topology(24);
+        for (size_t i = 0; i < topology.size(); ++i)
+        {
+            auto& row = topology[i];
+            row.Size = sizeof(row);
+            row.Type = CpuSetInformation;
+            row.CpuSet.LogicalProcessorIndex = static_cast<BYTE>(i);
+            row.CpuSet.CoreIndex = static_cast<BYTE>(i % 12);
+            row.CpuSet.LastLevelCacheIndex = i % 12 < 6 ? 0 : 1;
+        }
+        WindowsAsioPlacement::Lanes lanes {};
+        const bool distinct = WindowsAsioPlacement::selectLanes(topology, lanes)
+            && lanes == WindowsAsioPlacement::Lanes { 8, 9, 10, 11 };
+        DWORD_PTR spares = 0;
+        auto exact = topology;
+        exact.resize(10);
+        const bool spareCores = WindowsAsioPlacement::selectLanes(topology, lanes, &spares)
+            && lanes == WindowsAsioPlacement::Lanes { 8, 9, 10, 11 }
+            && spares == ((DWORD_PTR{1} << 6) | (DWORD_PTR{1} << 7))
+            && WindowsAsioPlacement::selectLanes(exact, lanes, &spares)
+            && lanes == WindowsAsioPlacement::Lanes { 6, 7, 8, 9 } && spares == 0;
+        check("asio_placement_spares", spareCores,
+              "Only spare physical cores on the selected cache can cover a busy helper. Four cores leave no fallback.");
+        {
+            using Policy = WindowsAsioPlacement;
+            Policy::Lanes selected {};
+            DWORD_PTR unused = 0;
+            const bool found = Policy::selectLanes(topology, selected, &unused);
+            Policy::replaceHelper(selected, unused, Policy::helperToAvoid("avoid-helper-11"));
+            const bool moved = selected == Policy::Lanes { 8, 9, 10, 6 };
+            Policy::replaceHelper(selected, unused, 8);
+            Policy::replaceHelper(selected, unused, 20);
+            Policy::replaceHelper(selected, 0, 9);
+            check("asio_single_helper_comparison", found && moved && selected == Policy::Lanes { 8, 9, 10, 6 }
+                  && Policy::helperToAvoid("auto") == -1 && Policy::helperToAvoid("flex") == -1
+                  && Policy::helperToAvoid("avoid-helper-") == -1 && Policy::helperToAvoid("avoid-helper--1") == -1
+                  && Policy::helperToAvoid("avoid-helper-64") == -1 && Policy::helperToAvoid("avoid-helper-1x") == -1,
+                  "A named helper alone moves to a spare core. The callback, unknown CPUs and no-spare case stay unchanged.");
+        }
+        bool skipped = !WindowsAsioPlacement::selectLanes({}, lanes);
+        for (int scenario = 0; scenario < 6; ++scenario)
+        {
+            auto unsupported = topology;
+            if (scenario == 0) unsupported[6].CpuSet.EfficiencyClass = 1;
+            if (scenario == 1) unsupported[12].CpuSet.Group = 1;
+            if (scenario == 2) unsupported[4].CpuSet.Allocated = 1;
+            if (scenario == 3) unsupported[4].CpuSet.Parked = 1;
+            if (scenario == 4) unsupported.resize(9);
+            if (scenario == 5)
+                for (auto& row : unsupported) row.CpuSet.LastLevelCacheIndex = 0;
+            spares = 1;
+            skipped = skipped && !WindowsAsioPlacement::selectLanes(unsupported, lanes, &spares) && spares == 0;
+        }
+        check("asio_placement_topology", distinct && skipped,
+              "Use distinct physical cores away from the boot cache. Leave unsupported and reserved topologies alone.");
+    }
+   #endif
+    {
+        // A silent head isolates the delayed engine. The single-call reference
+        // does every older spectrum at once. Repeat after a partial reset with
+        // uneven input slices that cross multiple ring and IR boundaries.
+        using Convolution = juce::dsp::Convolution;
+        constexpr int partition = 256, length = 20003, frames = 2 * length + 19;
+        juce::AudioBuffer<float> impulse(2, length);
+        impulse.clear();
+        for (int channel = 0; channel < 2; ++channel)
+            for (int i = partition; i < length; ++i)
+                impulse.setSample(channel, i, static_cast<float>((i * (37 + channel)) % 41 - 20) * 0.001f);
+        Convolution engine(Convolution::NonUniform { partition });
+        engine.loadImpulseResponse(std::move(impulse), 48000, Convolution::Stereo::yes,
+                                   Convolution::Trim::no, Convolution::Normalise::no);
+        engine.prepare({ 48000, partition, 2 });
+        const auto render = [&](const std::array<int, 6>& pattern)
+        {
+            juce::AudioBuffer<float> output(2, frames);
+            output.clear();
+            for (int i = 0; i < length; i += 73)
+            {
+                output.setSample(0, i, 0.5f);
+                output.setSample(1, i, -0.125f);
+            }
+            engine.reset();
+            size_t step = 0;
+            for (int start = 0; start < frames;)
+            {
+                const auto n = juce::jmin(frames - start, pattern[step++ % pattern.size()]);
+                auto block = juce::dsp::AudioBlock<float>(output).getSubBlock(static_cast<size_t>(start), static_cast<size_t>(n));
+                engine.process(juce::dsp::ProcessContextReplacing<float>(block));
+                start += n;
+            }
+            return output;
+        };
+        const auto reference = render({256, 256, 256, 256, 256, 256});
+        const auto tiny = render({16, 16, 16, 16, 16, 16});
+        const auto split = render({1, 7, 127, 31, 3, 255});
+        bool exact = engine.getLatency() == 0 && engine.getCurrentIRSize() == length;
+        for (int c = 0; c < 2; ++c)
+        {
+            const auto* samples = reference.getReadPointer(c);
+            exact = exact && std::abs(samples[partition]) > 0.00001f
+                && std::memcmp(samples, tiny.getReadPointer(c), frames * sizeof(float)) == 0
+                && std::memcmp(samples, split.getReadPointer(c), frames * sizeof(float)) == 0;
+        }
+        check("cab_delayed_convolution_partition_order", exact,
+              "Full partitions, 16-frame and split windows have identical stereo tails after resets and zero added latency.");
+    }
+    {
+        // Each reference processes the matching lane plus a deliberately
+        // different neighbour. Require every stage to preserve its own
+        // unequal tails when the input lanes rejoin after a single sample.
+        enum class Stage { precision, preDiode, diode, distortion };
+        juce::MidiBuffer midi;
+        bool drivePassed = true;
+        for (const auto stage : { Stage::precision, Stage::preDiode, Stage::diode, Stage::distortion })
+        for (const int factor : { 2, 4, 8 })
+        {
+            bool exact = true, distinctTail = false, excited = false;
+            const int size = 16 * factor;
+            std::array<std::unique_ptr<OpenStudioNAMRack>, 3> racks;
+            for (auto& rack : racks)
+            {
+                rack = std::make_unique<OpenStudioNAMRack>();
+                rack->setEmbeddedDriveOversamplingFactor(factor);
+                rack->precisionDriveEnabled.store(1);
+                rack->chaosEnabled.store(1);
+                rack->chaosMix.store(1);
+                rack->prepareToPlay(48000.0, 16);
+            }
+            juce::AudioBuffer<float> input(2, size);
+            juce::AudioBuffer<float> outputs(4, size);
+            for (int block = 0; block < 24; ++block)
+            {
+                for (int run = 0; run < 3; ++run)
+                {
+                    for (int ch = 0; ch < 2; ++ch)
+                    for (int frame = 0; frame < size; ++frame)
+                    {
+                        float x = 0.18f * std::sin(0.037f * static_cast<float>(block * size + frame));
+                        if (block == 12 && ch == 1 && frame == size - 1) x += 0.25f;
+                        if (run != 0 && ch != run - 1) x -= 0.1f;
+                        input.setSample(ch, frame, x);
+                    }
+                    auto& rack = *racks[static_cast<size_t>(run)];
+                    if (block == 6) rack.chaosTone.store(0.83f);
+                    if (stage == Stage::precision)
+                    {
+                        if (block == 6) rack.precisionDriveVoice.store(1);
+                        rack.processPrecisionDriveStage(input, midi);
+                    }
+                    else if (stage == Stage::diode)
+                    {
+                        if (block == 6)
+                        {
+                            rack.rackChaos.toneFreq.store(4000.0f);
+                            rack.rackChaos.asymmetry.store(-0.23f);
+                            rack.rackChaos.drive.store(14.0f);
+                        }
+                        rack.rackChaos.processBlock(input, midi);
+                    }
+                    else rack.processChaosStage(input, midi);
+                    const auto& result = stage == Stage::preDiode ? rack.chaosPreDiodeBuffer : input;
+                    if (run == 0)
+                    {
+                        outputs.copyFrom(0, 0, result, 0, 0, size);
+                        outputs.copyFrom(1, 0, result, 1, 0, size);
+                    }
+                    else outputs.copyFrom(run + 1, 0, result, run - 1, 0, size);
+                }
+                const auto& actual = outputs;
+                const auto bytes = sizeof(float) * static_cast<size_t>(size);
+                for (int ch = 0; ch < 2; ++ch)
+                    exact = exact && std::memcmp(actual.getReadPointer(ch),
+                        outputs.getReadPointer(ch + 2), bytes) == 0;
+                excited = excited || actual.getMagnitude(0, size) > 0.001f;
+                if (block == 13)
+                    distinctTail = distinctTail || std::memcmp(actual.getReadPointer(0), actual.getReadPointer(1), bytes) != 0;
+            }
+            drivePassed = drivePassed && exact && excited && distinctTail;
+        }
+        check("drive_matching_cell_histories", drivePassed,
+            "Precision, Screamer, pre-diode, diode and full Distortion preserve independent histories through automation, one-channel impulse and rejoining at 2x/4x/8x.");
+    }
+    {
+        // Two mono instances cannot use the stereo shortcut. Check all warm
+        // voices, including the gate counters, across splits and resets.
+        bool exact = true, splitTail = false, opened = false;
+        for (const bool bass : { false, true })
+        {
+            NAMFuzz stereo, left, right;
+            NAMFuzz::Parameters settings;
+            settings.enabled = true;
+            settings.bass = bass;
+            for (auto* pedal : { &stereo, &left, &right }) pedal->prepare(48000.0, settings);
+            const std::array<int, 5> sizes { 16, 1, 7, 128, 31 };
+            for (int block = 0; block < 360; ++block)
+            {
+                const int size = sizes[static_cast<size_t>(block) % sizes.size()];
+                juce::AudioBuffer<float> input(2, size);
+                std::array<float, 128> excitation {};
+                for (int sample = 0; sample < size; ++sample)
+                {
+                    const float x = block < 220 ? 0.17f * std::sin(0.037f * (block + sample)) : 0.0f;
+                    input.setSample(0, sample, x);
+                    input.setSample(1, sample, block == 75 && sample == size - 1 ? x - 0.3f : x);
+                    excitation[static_cast<size_t>(sample)] = 0.5f + 0.003f * sample;
+                }
+                settings.voice = (block / 55) % 3;
+                settings.tone = block < 70 ? 0.2f : 0.8f;
+                settings.enabled = block < 120 || block >= 170;
+                for (auto* pedal : { &stereo, &left, &right }) pedal->setParameters(settings);
+                juce::AudioBuffer<float> reference;
+                reference.makeCopyOf(input);
+                stereo.processBlock(input, excitation.data());
+                const auto gate = stereo.getGateDiagnostics();
+                const auto bytes = sizeof(float) * static_cast<size_t>(size);
+                for (size_t ch = 0; ch < 2; ++ch)
+                {
+                    auto& pedal = ch == 0 ? left : right;
+                    auto* lane = reference.getWritePointer(static_cast<int>(ch));
+                    juce::AudioBuffer<float> mono(&lane, 1, size);
+                    pedal.processBlock(mono, excitation.data());
+                    const auto expected = pedal.getGateDiagnostics();
+                    exact = exact && std::memcmp(lane, input.getReadPointer(static_cast<int>(ch)), bytes) == 0
+                        && gate.open[ch] == expected.open[0] && gate.opens[ch] == expected.opens[0]
+                        && gate.closes[ch] == expected.closes[0] && gate.envelope[ch] == expected.envelope[0]
+                        && gate.gain[ch] == expected.gain[0];
+                    opened = opened || gate.open[ch];
+                }
+                if (block == 76) splitTail = splitTail || std::memcmp(input.getReadPointer(0), input.getReadPointer(1), bytes) != 0;
+            }
+        }
+        check("fuzz_matching_channel_histories", exact && splitTail && opened,
+            "Stereo Fuzz matches two mono pedals through voice, tone, excitation, isolated impulse, tail, bypass and reactivation for guitar and bass.");
+    }
+    {
+        // Split during a profile morph on each possible phase of the 6:1
+        // resampler. A single changed input must survive in the wet tail.
+        bool exact = true;
+        for (int phase = 0; phase < NAMPolyOctaver::resampleFactor; ++phase)
+        {
+            NAMPolyOctaver stereo, left, right;
+            for (auto* pedal : { &stereo, &left, &right })
+            {
+                pedal->setLevels(0.45f, 0.75f, 0.55f);
+                pedal->prepare(48000.0, 128);
+            }
+            int offset = 0;
+            bool splitTail = false;
+            std::array<float, 128> gains {}, referenceGains {};
+            for (int block = 0; block < 90; ++block)
+            {
+                const int size = block < 3 ? 64 : block == 3 ? 48 + phase : block == 4 ? 1 : 31;
+                juce::AudioBuffer<float> input(2, size);
+                for (int frame = 0; frame < size; ++frame)
+                {
+                    const float x = offset + frame == 74 ? std::numeric_limits<float>::quiet_NaN()
+                        : 0.2f * std::sin(0.028f * static_cast<float>(offset + frame));
+                    input.setSample(0, frame, x);
+                    input.setSample(1, frame, block == 4 ? x + 0.4f : x);
+                }
+                for (auto* pedal : { &stereo, &left, &right })
+                {
+                    if (block == 2) pedal->setInstrumentProfile(1);
+                    if (block == 9) pedal->setLevels(0.2f, 0.0f, 0.7f);
+                    if (block == 51) pedal->setLevels(0.5f, 0.8f, 0.4f);
+                }
+                juce::AudioBuffer<float> reference;
+                reference.makeCopyOf(input);
+                stereo.processBlock(input, gains.data());
+                const auto bytes = sizeof(float) * static_cast<size_t>(size);
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    auto* lane = reference.getWritePointer(ch);
+                    juce::AudioBuffer<float> mono(&lane, 1, size);
+                    (ch == 0 ? left : right).processBlock(mono, referenceGains.data());
+                    exact = exact && std::memcmp(lane, input.getReadPointer(ch), bytes) == 0
+                        && std::memcmp(gains.data(), referenceGains.data(), bytes) == 0;
+                }
+                if (block > 4 && std::memcmp(input.getReadPointer(0), input.getReadPointer(1), bytes) != 0)
+                    splitTail = true;
+                offset += size;
+            }
+            exact = exact && splitTail && stereo.getDiagnostics().nonFiniteRecoveries == 2;
+        }
+        check("octaver_matching_channel_histories", exact,
+            "Stereo Octaver matches two mono pedals at every split phase across profile ramps, recovery, differing tails, wet voice retirement and excitation metadata.");
+    }
+    {
+        bool exact = true, recovered = false;
+        int samplesCompared = 0;
+        const std::array<std::array<float, 5>, 3> targets {{
+            {{ 1.0f, 0.0f, 0.0f, 0.0f, 0.0f }},
+            {{ 0.8f, 0.1f, 0.05f, -0.3f, 0.1f }},
+            {{ 0.4f, 0.2f, 0.1f, -0.6f, 0.15f }}
+        }};
+        for (const int block : { 1, 8, 16, 64 })
+        for (const bool stereo : { false, true })
+        {
+            OpenStudioNAMRack::StableStereoBiquad optimized, reference;
+            for (const double rate : { 44100.0, 48000.0, 96000.0, 44100.0 })
+            {
+                const juce::dsp::ProcessSpec spec { rate, 64, 1 };
+                optimized.prepare(spec, 0.001); reference.prepare(spec, 0.001);
+                for (int phase = 0; phase < 10; ++phase)
+                {
+                    // Settle an unchanged target after a completed bank swap,
+                    // then re-engage with a different target in phase 9.
+                    const auto& target = targets[static_cast<size_t>((phase == 8 ? 7 : phase) % 3)];
+                    optimized.requestTarget(target); reference.requestTarget(target);
+                    const bool bypassed = phase == 0 || phase == 3 || phase == 4 || phase == 8;
+                    // Phase 2 is interrupted mid-transition by bypass. Longer
+                    // live phases complete and swap banks before settling.
+                    const int length = phase == 2 ? 16 : 512;
+                    for (int start = 0; start < length; start += block)
+                    {
+                        if (bypassed) {
+                            optimized.settleRequested();
+                            reference.setImmediate(target); // Frozen pre-optimization behavior.
+                            // Repeated idle callbacks must keep the already
+                            // cleared banks silent without touching their storage.
+                            optimized.resetState();
+                            optimized.resetState();
+                        }
+                        if (phase == 6 && start == 0) {
+                            optimized.resetState(); reference.resetState();
+                        }
+                        optimized.beginBlock(); reference.beginBlock();
+                        for (int sample = start; sample < juce::jmin(length, start + block); ++sample)
+                        {
+                            float left = static_cast<float>((sample * 7 + phase) % 19 - 9) * 0.01f;
+                            float right = static_cast<float>((sample * 3 + phase) % 13 - 6) * 0.02f;
+                            float oldLeft = left, oldRight = right;
+                            optimized.processFrame(left, right, stereo, recovered);
+                            reference.processFrame(oldLeft, oldRight, stereo, recovered);
+                            exact = exact && left == oldLeft && right == oldRight
+                                && std::isfinite(left) && std::isfinite(right);
+                            ++samplesCompared;
+                        }
+                        optimized.endBlock(); reference.endBlock();
+                        exact = exact && optimized.hasTransitionOrPending() == reference.hasTransitionOrPending();
+                    }
+                }
+            }
+        }
+        check("nam_bypassed_biquad_settle_exact_parity", exact && !recovered && samplesCompared == 147968,
+            "Compare bypass settling with forced coefficient reinstallation through off-state edits, mid-transition bypass, bank swaps, reset and 44.1/48/96/44.1 kHz reprepare at 1/8/16/64 samples in mono/stereo.");
+    }
+    {
+        // Independent reference for the fixed-order implementation. Keep
+        // both JUCE histories live across the exact end of the crossfade.
+        bool exact = true;
+        for (const double rate : { 44100.0, 48000.0, 96000.0 })
+        for (const bool stereo : { false, true })
+        {
+            const juce::dsp::ProcessSpec spec { rate, 16, 1 };
+            const std::array<float, 5> first { 0.8f, -0.6f, 0.17f, -1.4f, 0.61f };
+            const std::array<float, 5> next { 1.1f, 0.31f, -0.1f, 0.23f, -0.39f };
+            OpenStudioNAMRack::StableStereoBiquad band;
+            band.prepare(spec, 0.001);
+            band.setImmediate(first);
+            juce::dsp::IIR::Filter<float> oldFilters[2], newFilters[2];
+            const auto prepare = [&] (auto& filters, const auto& target)
+            {
+                for (auto& filter : filters)
+                {
+                    *filter.coefficients = std::array<float, 6> {
+                        target[0], target[1], target[2], 1.0f, target[3], target[4] };
+                    filter.prepare(spec);
+                }
+            };
+            prepare(oldFilters, first);
+            prepare(newFilters, next);
+            juce::SmoothedValue<float> blend;
+            blend.reset(rate, 0.001);
+            blend.setCurrentAndTargetValue(0.0f);
+            bool recovered = false;
+            for (int frame = 0; frame < 512; ++frame)
+            {
+                if (frame == 32)
+                {
+                    band.requestTarget(next);
+                    blend.setTargetValue(1.0f);
+                }
+                if (frame % 16 == 0) band.beginBlock();
+                float left = static_cast<float>((frame * 13) % 47 - 23) * 0.03f;
+                float right = static_cast<float>((frame * 7) % 19 - 9) * 0.04f;
+                const bool transitioning = blend.isSmoothing();
+                const float mix = blend.getNextValue();
+                const auto reference = [&] (int channel, float x)
+                {
+                    if (frame < 32) return oldFilters[channel].processSample(x);
+                    const float b = newFilters[channel].processSample(x);
+                    if (!transitioning) return b;
+                    const float a = oldFilters[channel].processSample(x);
+                    return a + (b - a) * mix;
+                };
+                const float expectedL = reference(0, left);
+                const float expectedR = stereo ? reference(1, right) : right;
+                band.processFrame(left, right, stereo, recovered);
+                exact = exact && left == expectedL && right == expectedR && !recovered;
+                if (frame % 16 == 15) band.endBlock();
+            }
+            // Send only the left channel past the protection bound. The
+            // right channel's delay must survive and the left must clear.
+            band.setImmediate({ 1.0f, 128.0f, 0.5f, 0.0f, 0.0f });
+            float left = 1.0f, right = 0.125f;
+            band.processFrame(left, right, true, recovered);
+            left = right = 0.0f;
+            band.processFrame(left, right, true, recovered);
+            exact = exact && recovered && left == 0.0f && right == 16.0f;
+            recovered = false;
+            left = right = 0.0f;
+            band.processFrame(left, right, true, recovered);
+            exact = exact && !recovered && left == 0.0f && right == 0.0625f;
+        }
+        check("nam_fixed_biquad_juce_parity", exact,
+            "Fixed-order rack filters match JUCE sample by sample in mono and stereo through bank transitions at 44.1/48/96 kHz and recover only the affected channel.");
+    }
+    {
+        bool exact = true, finite = true, primed = true, noFirstRedesign = true, scratchInitialised = true;
+        bool bypassPrimed = true, noFirstBypassRedesign = true, bypassEditsRedesigned = true;
+        bool idleEQBanksPrepared = true;
+        // Formerly uninitialised scratch: poison it before reprepare, and on
+        // the reference after prepare. Every consumed sample must be overwritten
+        // by processing, so touching these pages early cannot change the signal.
+        const std::array scratchMembers {
+            &OpenStudioNAMRack::workBuffer, &OpenStudioNAMRack::octaverExcitationGainBuffer,
+            &OpenStudioNAMRack::namInputBuffer, &OpenStudioNAMRack::namOutputBuffer,
+            &OpenStudioNAMRack::namResampledInputBuffer, &OpenStudioNAMRack::namResampledOutputBuffer,
+            &OpenStudioNAMRack::namTransitionBuffer, &OpenStudioNAMRack::cabStereoBuffer,
+            &OpenStudioNAMRack::cabStereoTransitionBuffer, &OpenStudioNAMRack::dualNAMStagingBuffer,
+            &OpenStudioNAMRack::dualNAMDelayedDryBuffer, &OpenStudioNAMRack::ampBypassBuffer,
+            &OpenStudioNAMRack::cabDirectBuffer, &OpenStudioNAMRack::liveTransitionBuffer,
+            &OpenStudioNAMRack::globalGateGainBuffer, &OpenStudioNAMRack::preEqDryBuffer,
+            &OpenStudioNAMRack::graphicEqDryBuffer, &OpenStudioNAMRack::postCabDryBuffer
+        };
+        const auto poisonScratch = [&scratchMembers](OpenStudioNAMRack& rack) {
+            for (const auto member : scratchMembers) {
+                auto& scratch = rack.*member;
+                for (int channel = 0; channel < scratch.getNumChannels(); ++channel)
+                    juce::FloatVectorOperations::fill(scratch.getWritePointer(channel), 0.125f, scratch.getNumSamples());
+            }
+        };
+        int framesCompared = 0;
+        for (const int factor : { 2, 4, 8 })
+        for (const int profile : { 0, 1 })
+        for (const int channels : { 1, 2 })
+        {
+            auto optimized = std::make_unique<OpenStudioNAMRack>();
+            auto reference = std::make_unique<OpenStudioNAMRack>();
+            for (const double rate : { 44100.0, 96000.0, 48000.0 })
+            {
+                for (auto* rack : { optimized.get(), reference.get() })
+                {
+                    rack->setEmbeddedDriveOversamplingFactor(factor);
+                    rack->instrumentProfile.store(static_cast<float>(profile));
+                    rack->ampEnabled.store(0); rack->cabEnabled.store(0);
+                    rack->precisionDriveEnabled.store(1); rack->precisionDriveDrive.store(0.2f);
+                    rack->chaosEnabled.store(0); rack->chaosMix.store(1);
+                    rack->setPlayConfigDetails(channels, channels, rate, 64);
+                    poisonScratch(*rack);
+                    rack->prepareToPlay(rate, 64);
+                    idleEQBanksPrepared = idleEQBanksPrepared
+                        && !rack->preEqBankNeedsSettle && !rack->graphicEqBankNeedsSettle;
+                    for (const auto member : scratchMembers) {
+                        const auto& scratch = *rack.*member;
+                        for (int channel = 0; channel < scratch.getNumChannels(); ++channel)
+                            scratchInitialised = scratchInitialised
+                                && scratch.getMagnitude(channel, 0, scratch.getNumSamples()) == 0.0f;
+                    }
+                }
+                poisonScratch(*reference);
+                juce::AudioBuffer<float> actual(channels, 64), expected(channels, 64);
+                juce::MidiBuffer midi;
+                constexpr std::array<int, 4> sizes { 1, 8, 16, 64 };
+                for (int block = 0; block < 768; ++block)
+                {
+                    for (auto* rack : { optimized.get(), reference.get() })
+                    {
+                        if (block == 1) {
+                            rack->precisionDriveDrive.store(0.7f);
+                            // An edit after prepare must invalidate the primed
+                            // bypass targets before the first audible enable.
+                            rack->chaosDrive.store(rack->chaosDrive.load() < 0.5f ? 0.8f : 0.2f);
+                        }
+                        // Wait beyond the 60 ms release at 96 kHz before
+                        // asserting a bypass-only redesign for each edit.
+                        if (block == 360) rack->chaosMode.store(rack->chaosMode.load() < 1 ? 2.0f : 0.0f);
+                        if (block == 361) rack->chaosDrive.store(rack->chaosDrive.load() < 0.5f ? 0.9f : 0.1f);
+                        if (block == 362) rack->chaosTone.store(rack->chaosTone.load() < 0.5f ? 0.9f : 0.1f);
+                        if (block == 363) rack->chaosWeight.store(rack->chaosWeight.load() < 0.5f ? 0.9f : 0.1f);
+                        if (block == 364) rack->instrumentProfile.store(1.0f - rack->instrumentProfile.load());
+                        if (block == 2 || block == 500) rack->chaosEnabled.store(1);
+                        if (block == 96) rack->chaosEnabled.store(0);
+                        if (block == 10 || block == 500) {
+                            rack->preEqEnabled.store(1); rack->eqEnabled.store(1);
+                            rack->preEq250Db.store(1.5f); rack->eq500Db.store(-1.5f);
+                        }
+                        if (block == 20) { rack->preEqHPFHz.store(80); rack->eqLPFHz.store(10000); }
+                        if (block == 21) { rack->preEqHPFHz.store(0); rack->eqLPFHz.store(24000); }
+                        if (block == 100) { rack->preEqEnabled.store(0); rack->eqEnabled.store(0); }
+                        if (block == 400) { rack->preEq250Db.store(-2); rack->eq500Db.store(2); }
+                        if (block == 400) { rack->chaosMode.store(2); rack->chaosTone.store(0.9f); }
+                        if (block == 650) rack->reset();
+                    }
+                    const auto designsBefore = optimized->diagnosticPrecisionDriveCoefficientDesignCount.load();
+                    const auto bypassDesignsBefore = optimized->diagnosticChaosBypassDesignCount.load();
+                    if (block == 0 || block == 650)
+                        bypassPrimed = bypassPrimed && optimized->chaosBypassCoefficientCache.valid;
+                    if (block == 0 || block == 650)
+                        primed = primed && optimized->precisionDriveCoefficientCache.valid;
+                    // Reference uses the former first-block full redesign. It
+                    // also repeats the former bypass-history clears, independent
+                    // of the optimized dirty-state decision.
+                    reference->invalidateEmbeddedDriveCoefficientCaches();
+                    // Frozen traversal behavior: the reference still visits
+                    // every EQ band at each inaudible bypass boundary.
+                    reference->preEqBankNeedsSettle = true;
+                    reference->graphicEqBankNeedsSettle = true;
+                    if (reference->chaosEnabled.load() < 0.5f
+                        && ! reference->smoothedChaosPower.isSmoothing()
+                        && reference->smoothedChaosPower.getCurrentValue() == 0.0f)
+                    {
+                        reference->chaosPreLowState.fill(0.0f);
+                        reference->chaosWeightLowState.fill(0.0f);
+                        reference->chaosCell1LowState.fill(0.0f);
+                        reference->chaosCell2LowState.fill(0.0f);
+                        reference->chaosPrimaryADAAInputState.fill(0.0f);
+                        reference->chaosFirmADAAInputState.fill(0.0f);
+                        reference->chaosCompressionADAAInputState.fill(0.0f);
+                        reference->chaosPrimaryADAAStatePrimed.fill(false);
+                        reference->chaosFirmADAAStatePrimed.fill(false);
+                        reference->chaosCompressionADAAStatePrimed.fill(false);
+                        reference->chaosPresenceLowState.fill(0.0f);
+                        reference->chaosBodyLowState.fill(0.0f);
+                        reference->chaosBodyHighState.fill(0.0f);
+                        reference->chaosAttackLowState.fill(0.0f);
+                        reference->chaosAttackHighState.fill(0.0f);
+                        reference->chaosHarshLowState.fill(0.0f);
+                        reference->chaosHarshHighState.fill(0.0f);
+                        reference->chaosPostLowState.fill(0.0f);
+                        reference->chaosBassDryLowState.fill(0.0f);
+                        reference->chaosBassWetLowState.fill(0.0f);
+                        reference->chaosDcInputState.fill(0.0f);
+                        reference->chaosDcOutputState.fill(0.0f);
+                    }
+                    const int count = sizes[static_cast<size_t>(block % 4)];
+                    actual.setSize(channels, count, false, false, true);
+                    expected.setSize(channels, count, false, false, true);
+                    for (int channel = 0; channel < channels; ++channel)
+                    for (int frame = 0; frame < count; ++frame)
+                    {
+                        const float input = 0.07f * std::sin(static_cast<float>(block * 64 + frame + channel * 17) * 0.09f);
+                        actual.setSample(channel, frame, input); expected.setSample(channel, frame, input);
+                    }
+                    optimized->processBlock(actual, midi); reference->processBlock(expected, midi);
+                    if (block == 0 || block == 650)
+                        noFirstRedesign = noFirstRedesign
+                            && optimized->diagnosticPrecisionDriveCoefficientDesignCount.load() == designsBefore;
+                    if (block == 0 || block == 650)
+                        noFirstBypassRedesign = noFirstBypassRedesign
+                            && optimized->diagnosticChaosBypassDesignCount.load() == bypassDesignsBefore;
+                    if (block == 1 || (block >= 360 && block <= 364))
+                        bypassEditsRedesigned = bypassEditsRedesigned
+                            && optimized->diagnosticChaosBypassDesignCount.load() == bypassDesignsBefore + 1;
+                    for (int channel = 0; channel < channels; ++channel)
+                    {
+                        exact = exact && std::memcmp(actual.getReadPointer(channel), expected.getReadPointer(channel),
+                            static_cast<size_t>(count) * sizeof(float)) == 0;
+                        for (int frame = 0; frame < count; ++frame)
+                            finite = finite && std::isfinite(actual.getSample(channel, frame));
+                    }
+                    framesCompared += count;
+                }
+            }
+        }
+        auto* evidence = new juce::DynamicObject();
+        evidence->setProperty("framesCompared", framesCompared);
+        evidence->setProperty("exactOutput", exact); evidence->setProperty("finiteOutput", finite);
+        evidence->setProperty("cachePrimed", primed); evidence->setProperty("noFirstRedesign", noFirstRedesign);
+        evidence->setProperty("idleEQBanksPrepared", idleEQBanksPrepared);
+        evidence->setProperty("bypassCachePrimed", bypassPrimed);
+        evidence->setProperty("noFirstBypassRedesign", noFirstBypassRedesign);
+        evidence->setProperty("bypassEditsRedesigned", bypassEditsRedesigned);
+        evidence->setProperty("preparedScratchInitialised", scratchInitialised);
+        evidence->setProperty("poisonedReferenceScratchBuffers", static_cast<int>(scratchMembers.size()));
+        check("nam_prepared_scratch_initialisation", scratchInitialised,
+            "All eighteen formerly uninitialised scratch buffers are zero across their full reserved channel spans after fresh preparation and poisoned reprepare.");
+        check("nam_first_use_and_bypass_exact_parity", exact && finite && primed && noFirstRedesign
+            && bypassPrimed && noFirstBypassRedesign && bypassEditsRedesigned && idleEQBanksPrepared,
+            "Exact first samples, Drive edits, Distortion engage/retire/each bypass-cache key edited separately/re-engage/reset and 44.1/96/48 kHz reprepare at 2/4/8x in mono/stereo with both profiles; EQ engage, mid-transition bypass, off edits, edge-filter warmth and re-engage versus forced per-band traversal; poisoned reference scratch versus prepared zero scratch, no silent pre-roll.", evidence);
+    }
+    {
+        auto host = std::make_unique<AudioEngine>(DeviceStartup::offline);
+        host->masterVolume.store(0.71f);
+        host->masterTrimGain.store(1.17f);
+        host->cachedMasterPanL.store(0.36f);
+        host->cachedMasterPanR.store(0.94f);
+        bool exact = true;
+        for (const bool hybrid : { false, true })
+        for (const bool mono : { false, true })
+        for (const int channels : { 1, 2, 4 })
+        for (const int frames : { 1, 16, 37 })
+        {
+            host->masterMono.store(mono);
+            juce::AudioBuffer<float> output(channels, frames);
+            host->reusableMasterBufferDouble.setSize(channels, frames);
+            double expected[4][37] {};
+            for (int ch = 0; ch < channels; ++ch)
+            {
+                const float pan = channels == 1 ? 1.0f : ch == 0 ? 0.36f : ch == 1 ? 0.94f : 1.0f;
+                const float gain = 0.71f * 1.17f * pan;
+                for (int i = 0; i < frames; ++i)
+                {
+                    const double value = (i - 19 + ch) / 31.0;
+                    host->reusableMasterBufferDouble.setSample(ch, i, value);
+                    output.setSample(ch, i, static_cast<float>(value));
+                    expected[ch][i] = hybrid ? value * gain : static_cast<float>(value) * gain;
+                }
+            }
+            host->applyMasterGainPanMono(output.getArrayOfWritePointers(), channels, frames, 0.0, hybrid);
+            for (int i = 0; i < frames; ++i)
+            {
+                if (mono && channels >= 2)
+                    expected[0][i] = expected[1][i] = (expected[0][i] + expected[1][i]) * 0.5;
+                for (int ch = 0; ch < channels; ++ch)
+                    exact = exact && output.getSample(ch, i) == static_cast<float>(expected[ch][i]);
+            }
+        }
+        check("constant_master_gain_matches_scalar", exact,
+              "Manual volume, trim and pan with mono and multichannel output match scalar Float32 and Hybrid64 mixing at 1, 16 and 37 samples.");
+    }
+    {
+        bool exact = true;
+        for (const auto sign : { 0u, 0x80000000u })
+        for (std::uint32_t exponent = 0; exponent < 256; ++exponent)
+        for (const auto mantissa : { 0u, 1u, 0x3fffffu, 0x400000u, 0x7fffffu })
+        {
+            const std::uint32_t bits = sign | (exponent << 23) | mantissa;
+            float sample;
+            std::memcpy(&sample, &bits, sizeof(sample));
+            exact = exact && ReverbSampleSafety::isFinite(sample) == std::isfinite(sample);
+        }
+        check("reverb_finite_classification", exact,
+              "Both signs and all exponents agree with isfinite, including signed zero, subnormals, infinities and NaN payloads.");
+    }
     for (const int blockSize : { 8, 64 })
     {
         FixtureDevice tinyDevice(blockSize);
@@ -381,6 +1033,7 @@ juce::var AudioEngine::runParallelTrackRegression()
     struct PartialContext
     {
         std::atomic<int> workerLane { -1 }, callbackLane { -1 };
+        std::atomic<int> callbackBlocks { 0 };
         std::atomic<bool> release { false };
         juce::int64 coordinationDeadline = 0;
     };
@@ -412,7 +1065,8 @@ juce::var AudioEngine::runParallelTrackRegression()
                 coordination->workerLane.store(lane);
                 while (!coordination->release.load()) juce::Thread::sleep(1);
             }
-            const float value = lane == 0 ? 0.125f : 0.25f;
+            const int block = onCallback ? ++coordination->callbackBlocks : 1;
+            const float value = (lane == 0 ? 0.125f : 0.25f) * static_cast<float>(block);
             for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
                 juce::FloatVectorOperations::fill(buffer.getWritePointer(channel), value, buffer.getNumSamples());
         }
@@ -610,10 +1264,27 @@ juce::var AudioEngine::runParallelTrackRegression()
         for (int channel = 0; channel < 2; ++channel)
             for (int sample = 0; sample < capacity; ++sample)
                 partialPass = parallelOutput.getSample(channel, sample) == completeValue && partialPass;
+        const auto batches = engine->realtimeTrackExecutor.snapshotStats().batches;
+        bool continued = partialPass;
+        for (int block = 2; block <= 3; ++block)
+        {
+            fillInput(block);
+            engine->audioDeviceIOCallbackWithContext(input.getArrayOfReadPointers(), input.getNumChannels(),
+                parallelOutput.getArrayOfWritePointers(), 2, capacity, {});
+            continued = continued && partial.callbackBlocks.load() == block
+                && partial.callbackLane.load() == completeLane && engine->pendingParallelSnapshot != nullptr
+                && engine->realtimeTrackExecutor.snapshotStats().batches == batches;
+            for (int channel = 0; channel < 2; ++channel)
+                for (int sample = 0; sample < capacity; ++sample)
+                    continued = continued && parallelOutput.getSample(channel, sample)
+                        == completeValue * static_cast<float>(block);
+        }
         // Release only after inspecting the partial mix. A later callback may
         // not replay the late lane's old block as fresh output.
         partial.release.store(true);
         engine->drainRealtimeTrackExecution();
+        check("reserved_lane_continues_during_worker_quarantine", continued,
+            "Two following callbacks deliver distinct fresh output from the reserved lane without dispatching a batch or touching the held worker lane.");
         engine->setTrackRecordArm(trackId(0), false);
         engine->setTrackRecordArm(trackId(1), false);
         engine->setTrackInputMonitoring(trackId(0), false);
@@ -625,6 +1296,64 @@ juce::var AudioEngine::runParallelTrackRegression()
             && engine->pendingParallelSnapshot == nullptr && partialPass;
         check("partial_completed_lane_is_reduced_once", partialPass,
             "A real host callback mixes the exact completed-lane signal while another native-type fixture remains Running. After drain and mute, no late output is replayed in the following callback.");
+        engine->audioDeviceStopped();
+    }
+
+    {
+        // Hold lane 1 past collection. Lanes 2 and 3 must use fresh input
+        // while the worker's old scratch and the publication remain pinned.
+        PartialContext partial;
+        auto engine = std::make_unique<AudioEngine>(DeviceStartup::offline);
+        engine->requestedRealtimeWorkers = 3;
+        engine->audioDeviceAboutToStart(&device);
+        engine->setPanLaw("linear");
+        engine->setMasterVolume(1.0f);
+        bool fresh = true;
+        for (int lane = 0; lane < 4; ++lane)
+        {
+            const auto id = trackId(lane);
+            fresh = engine->addTrack(id, "audio") == id && fresh;
+            auto* track = engine->trackMap.at(id);
+            configureUnityTrack(*track);
+            engine->setTrackInputChannels(id, lane, 1);
+            fresh = track->addTrackFX(std::make_unique<FixtureNAM>(lane, lane < 2 ? &partial : nullptr),
+                                      48000.0, capacity) && fresh;
+        }
+        partial.coordinationDeadline = juce::Time::getHighResolutionTicks()
+            + juce::Time::getHighResolutionTicksPerSecond() / 4;
+        const auto before = engine->realtimeTrackExecutor.snapshotStats().batches;
+        for (int block = 0; block < 3; ++block)
+        {
+            fillInput(block);
+            const int frames = block == 0 ? capacity : 16;
+           #if OPENSTUDIO_ENABLE_CALLBACK_DIAGNOSTICS
+            NAMMonitorCapture::Block captured;
+            LiveTrackTiming timing;
+            timing.monitor = &captured;
+            if (block != 0) LiveTrackTiming::current = &timing;
+           #endif
+            engine->audioDeviceIOCallbackWithContext(input.getArrayOfReadPointers(), input.getNumChannels(),
+                parallelOutput.getArrayOfWritePointers(), 2, frames, {});
+           #if OPENSTUDIO_ENABLE_CALLBACK_DIAGNOSTICS
+            LiveTrackTiming::current = nullptr;
+            if (block != 0)
+                fresh = fresh && captured.mixed == 0b1101 && captured.wet[1] == NAMMonitorCapture::Stereo{};
+           #endif
+            fresh = fresh && partial.workerLane.load() == 1 && partial.callbackLane.load() == 0
+                && engine->pendingParallelSnapshot != nullptr
+                && engine->realtimeTrackExecutor.snapshotStats().batches == before + 1;
+            for (int i = 0; i < frames; ++i)
+            {
+                const float expected = 0.125f * static_cast<float>(block + 1)
+                    + input.getSample(2, i) + input.getSample(3, i);
+                for (int ch = 0; ch < 2; ++ch)
+                    fresh = fresh && std::abs(parallelOutput.getSample(ch, i) - expected) < 2.0e-7f;
+            }
+        }
+        partial.release.store(true);
+        engine->drainRealtimeTrackExecution();
+        check("small_batch_retired_lanes_continue", fresh,
+            "One held worker leaves the other three tracks live on fresh input for two 16-frame callbacks without republishing jobs.");
         engine->audioDeviceStopped();
     }
 

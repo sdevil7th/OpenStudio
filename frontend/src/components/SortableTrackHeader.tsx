@@ -1,3 +1,4 @@
+import { createStateKeySelector } from "../utils/stateKeySelector";
 import { appDialogs } from "../services/appDialogs";
 import React from "react";
 import { useSortable } from "@dnd-kit/sortable";
@@ -6,6 +7,7 @@ import { ChevronRight, ChevronDown } from "lucide-react";
 import { Track, useDAWStore } from "../store/useDAWStore";
 import { useShallow } from "zustand/react/shallow";
 import { TrackHeader } from "./TrackHeader";
+import { VideoTrackHeader } from "./VideoTrackHeader";
 import { AITrackHeader } from "./AITrackHeader";
 import { TRACK_COLORS } from "./ColorPicker";
 import { useContextMenu, MenuItem } from "./ContextMenu";
@@ -19,6 +21,29 @@ import {
   type MouseModifierOverrideMap,
 } from "../utils/mouseModifierResolver";
 import { getDisplayEffectiveShortcut } from "../store/actionRegistry";
+
+const selectSortableTrackHeaderState = createStateKeySelector<ReturnType<typeof useDAWStore.getState>>()([
+  "selectedTrackIds",
+  "selectTrack",
+  "removeTrack",
+  "deleteSelectedTracks",
+  "updateTrack",
+  "duplicateTrack",
+  "toggleTrackMute",
+  "toggleTrackSolo",
+  "toggleTrackSoloSafe",
+  "toggleTrackArmed",
+  "trackGroups",
+  "addTrackGroup",
+  "removeTrackGroup",
+  "updateTrackGroup",
+  "tracks",
+  "toggleFolderCollapsed",
+  "moveTracksToFolder",
+  "removeTrackFromFolder",
+  "keyboardShortcutProfileId",
+  "customShortcuts",
+]);
 
 interface SortableTrackHeaderProps {
   track: Track;
@@ -70,28 +95,7 @@ export function SortableTrackHeader({ track, copying = false }: SortableTrackHea
     removeTrackFromFolder,
     keyboardShortcutProfileId,
     customShortcuts,
-  } = useDAWStore(useShallow((s) => ({
-    selectedTrackIds: s.selectedTrackIds,
-    selectTrack: s.selectTrack,
-    removeTrack: s.removeTrack,
-    deleteSelectedTracks: s.deleteSelectedTracks,
-    updateTrack: s.updateTrack,
-    duplicateTrack: s.duplicateTrack,
-    toggleTrackMute: s.toggleTrackMute,
-    toggleTrackSolo: s.toggleTrackSolo,
-      toggleTrackSoloSafe: s.toggleTrackSoloSafe,
-    toggleTrackArmed: s.toggleTrackArmed,
-    trackGroups: s.trackGroups,
-    addTrackGroup: s.addTrackGroup,
-    removeTrackGroup: s.removeTrackGroup,
-    updateTrackGroup: s.updateTrackGroup,
-    tracks: s.tracks,
-    toggleFolderCollapsed: s.toggleFolderCollapsed,
-    moveTracksToFolder: s.moveTracksToFolder,
-    removeTrackFromFolder: s.removeTrackFromFolder,
-    keyboardShortcutProfileId: s.keyboardShortcutProfileId,
-    customShortcuts: s.customShortcuts,
-  })));
+  } = useDAWStore(useShallow(selectSortableTrackHeaderState));
   const shortcut = React.useCallback(
     (actionId: string, fallback: string) => getDisplayEffectiveShortcut(actionId) ?? fallback,
     [customShortcuts, keyboardShortcutProfileId],
@@ -131,7 +135,10 @@ export function SortableTrackHeader({ track, copying = false }: SortableTrackHea
       overrides: state.mouseModifiers as MouseModifierOverrideMap,
     });
 
-    if (action === "select") selectTrack(track.id);
+    if (action === "select" && track.linkedVideoOwner) {
+      selectTrack(track.id, { linkedVideoPart: target.closest("[data-video-audio-header]") ? "audio" : "picture" });
+    }
+    else if (action === "select") selectTrack(track.id);
     else if (action === "toggle_select") selectTrack(track.id, { ctrl: true });
     else if (action === "range_select") selectTrack(track.id, { shift: true });
     else if (action === "solo") void toggleTrackSolo(track.id);
@@ -144,7 +151,9 @@ export function SortableTrackHeader({ track, copying = false }: SortableTrackHea
     const isMulti = isSelected && selectedTrackIds.length > 1;
     const count = selectedTrackIds.length;
 
-    if (!isSelected) {
+    if (track.linkedVideoOwner && !isMulti) {
+      selectTrack(track.id, { linkedVideoPart: (e.target as Element).closest("[data-video-audio-header]") ? "audio" : "picture" });
+    } else if (!isSelected) {
       // Right-click on unselected track → select it first (single select)
       selectTrack(track.id);
     }
@@ -202,12 +211,13 @@ export function SortableTrackHeader({ track, copying = false }: SortableTrackHea
           {
             label: `Arm ${count} Tracks`,
             shortcut: shortcut("track.toggleSelectedArm", ""),
-            onClick: () => selectedTrackIds.forEach((id) => toggleTrackArmed(id)),
+            onClick: () => { void useDAWStore.getState().toggleSelectedTracksArmed(); },
           },
           { divider: true, label: "" },
           {
             label: "Track Color",
             submenu: TRACK_COLORS.map((c) => ({
+              swatchColor: c.value,
               label: c.value === track.color ? `● ${c.name}` : c.name,
               onClick: () =>
                 selectedTrackIds.forEach((id) => updateTrack(id, { color: c.value })),
@@ -258,6 +268,7 @@ export function SortableTrackHeader({ track, copying = false }: SortableTrackHea
           {
             label: "Track Color",
             submenu: TRACK_COLORS.map((c) => ({
+              swatchColor: c.value,
               label: c.value === track.color ? `● ${c.name}` : c.name,
               onClick: () => updateTrack(track.id, { color: c.value }),
             })),
@@ -426,7 +437,7 @@ export function SortableTrackHeader({ track, copying = false }: SortableTrackHea
             </button>
           )}
           <div className="flex-1 min-w-0">
-            {track.type === "ai" ? (
+            {track.linkedVideoOwner ? <VideoTrackHeader track={track} /> : track.type === "ai" ? (
               <AITrackHeader track={track} isSelected={isSelected} />
             ) : (
               <TrackHeader track={track} isSelected={isSelected} />

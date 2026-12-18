@@ -7,11 +7,17 @@
 import { nativeBridge } from "../../services/NativeBridge";
 import type { StoreApi } from "zustand";
 import type { DAWState, DAWActions, AudioClip, RecordingClip, MIDIClip, MIDIEvent, Track } from "../useDAWStore";
+import { useDialogueRecording } from "../dialogueRecordingStore";
 import { commandManager } from "../commands";
 import type { Command } from "../commands";
 import { logBridgeError } from "../../utils/bridgeErrorHandler";
+import { trimForReplaceRecording } from "./clipEditing";
 import { resetSyncCache } from "./clips";
-import { getProjectEpoch } from "../../utils/projectLifetime";
+import { getProjectActivation, getProjectEpoch } from "../../utils/projectLifetime";
+import { beginRecordingStop, currentRecordingStop, type SubscribeToRecordingStore } from "../../utils/recordingStop";
+import { activateShortcutContext, getActiveShortcutContext, isEditableShortcutTarget } from "../../utils/shortcutContext";
+import { isTimelineClipGestureLocked } from "../../utils/clipEditLock";
+import { isRenderBatchActive } from "../../utils/renderBatch";
 
 const AUDIO_TRANSPORT_LOG_PREFIX = "[audio.transport]";
 const AUDIO_RECORD_LOG_PREFIX = "[audio.record]";
@@ -30,9 +36,9 @@ function quantizeRecordedMIDIEvents(events: MIDIEvent[], gridSeconds: number, st
 
   const nextEvents = events.map((event) => ({ ...event })).sort((a, b) => a.timestamp - b.timestamp);
   const noteOnStacks = new Map<string, number[]>();
-  const moveRanges: Array<{ start: number; end: number; delta: number }> = [];
+  const moveRanges: Array<{ start: number; end: number; delta: number; channel: number; note?: number }> = [];
 
-  const noteKey = (event: MIDIEvent) => `${event.note ?? -1}`;
+  const noteKey = (event: MIDIEvent) => `${event.channel ?? 1}:${event.note ?? -1}`;
   nextEvents.forEach((event, index) => {
     if (event.note === undefined) return;
     const key = noteKey(event);
@@ -56,12 +62,14 @@ function quantizeRecordedMIDIEvents(events: MIDIEvent[], gridSeconds: number, st
     const delta = nextStart - originalStart;
     noteOn.timestamp = nextStart;
     event.timestamp = Math.max(nextStart + 0.001, originalEnd + delta);
-    moveRanges.push({ start: originalStart, end: originalEnd, delta });
+    moveRanges.push({ start: originalStart, end: originalEnd, delta, channel: noteOn.channel ?? 1, note: noteOn.note });
   });
 
-  const controllerDeltaAt = (time: number) => {
+  const controllerDeltaAt = (event: MIDIEvent) => {
+    const time = event.timestamp;
     const candidates = moveRanges.filter((range) =>
-      Math.abs(range.delta) > 0.000001 && time >= range.start && time <= range.end,
+      range.channel === (event.channel ?? 1) && (event.type !== "polyPressure" || range.note === event.note)
+      && time >= range.start && time <= range.end,
     );
     if (candidates.length === 0) return 0;
     candidates.sort((a, b) => Math.abs(time - a.start) - Math.abs(time - b.start));
@@ -70,7 +78,7 @@ function quantizeRecordedMIDIEvents(events: MIDIEvent[], gridSeconds: number, st
 
   return nextEvents.map((event) => {
     if (event.type === "noteOn" || event.type === "noteOff") return event;
-    const delta = controllerDeltaAt(event.timestamp || 0);
+    const delta = controllerDeltaAt(event);
     return delta === 0 ? event : { ...event, timestamp: Math.max(0, (event.timestamp || 0) + delta) };
   }).sort((a, b) => a.timestamp - b.timestamp);
 }
@@ -81,26 +89,44 @@ function asArray<T>(value: ArrayLike<T> | null | undefined): T[] {
   return [];
 }
 
-async function syncArmedTracksBeforeRecording(armedTracks: Array<{ track: Track }>) {
+class RecordingRouteError extends Error {}
+
+async function syncArmedTracksBeforeRecording(armedTracks: Array<{ track: Track }>, isCurrent: () => boolean) {
+  // A newly created native track starts on the default stereo pair. Finish
+  // mapping the whole take before reasserting any live input switches.
   for (const { track } of armedTracks) {
-    await nativeBridge.addTrack(track.id, track.type).catch(logBridgeError("sync"));
-    if (track.type !== "bus")
-      await nativeBridge.setTrackType(track.id, track.type).catch(logBridgeError("sync"));
-    await nativeBridge.setTrackRecordArm(track.id, track.armed).catch(logBridgeError("sync"));
-    await nativeBridge.setTrackInputMonitoring(track.id, track.monitorEnabled).catch(logBridgeError("sync"));
-    await nativeBridge.setTrackInputChannels(
+    if (!isCurrent()) return;
+    if (!await nativeBridge.addTrack(track.id, track.type))
+      throw new RecordingRouteError(`Could not prepare recording on ${track.name}.`);
+    if (!isCurrent()) return;
+    if (track.type !== "bus" && !await nativeBridge.setTrackType(track.id, track.type) && nativeBridge.hasNativeBackend())
+      throw new RecordingRouteError(`Could not prepare the track type on ${track.name}.`);
+    if (!isCurrent()) return;
+    if (!await nativeBridge.setTrackInputChannels(
       track.id,
       track.inputStartChannel ?? 0,
       track.inputChannelCount ?? 2,
-    ).catch(logBridgeError("sync"));
+    )) throw new RecordingRouteError(`Could not set recording inputs on ${track.name}.`);
 
     if (track.type === "midi" || track.type === "instrument" || track.inputType === "midi") {
-      await nativeBridge.setTrackMIDIInput(
+      if (!isCurrent()) return;
+      if (!await nativeBridge.setTrackMIDIInput(
         track.id,
         track.midiInputDevice || "",
         track.midiChannel ?? 0,
-      ).catch(logBridgeError("sync"));
+      ) && nativeBridge.hasNativeBackend()) throw new RecordingRouteError(`Could not set the MIDI input on ${track.name}.`);
     }
+  }
+  for (const { track } of armedTracks) {
+    if (!isCurrent()) return;
+    const restored = track.monitorAutoOff
+      ? await nativeBridge.setTrackInputMonitoring(track.id, track.monitorEnabled, true)
+      : await nativeBridge.setTrackInputMonitoring(track.id, track.monitorEnabled);
+    if (!restored)
+      throw new RecordingRouteError(`Could not restore monitoring on ${track.name}.`);
+    if (!isCurrent()) return;
+    if (!await nativeBridge.setTrackRecordArm(track.id, track.armed))
+      throw new RecordingRouteError(`Could not arm ${track.name}.`);
   }
 }
 
@@ -108,75 +134,77 @@ function isMidiInputTrack(track: Track) {
   return track.type === "midi" || track.type === "instrument" || track.inputType === "midi";
 }
 
-async function ensureMIDIInputsReadyForRecording(armedMidiTracks: Track[], get: GetFn) {
+async function missingRecordingInputHint(armedTracks: Array<{ track: Track }>) {
+  const audioTracks = armedTracks.filter(({ track }) => track.type === "audio" && !isMidiInputTrack(track));
+  if (!audioTracks.length) return;
+
+  // Only diagnose a rejected start from the running device's actual input mask.
+  // Device capabilities and channel counts alone cannot identify holes in a route.
+  const setup = await nativeBridge.getAudioDeviceSetup().catch(() => undefined);
+  const device = setup?.current;
+  if (setup?.error || !device?.audioDeviceRunning || device.audioDeviceStatus !== "running"
+    || !device.inputDevice || device.microphonePermissionRequired || device.microphonePermissionGranted === false) return;
+  const { activeInputChannelIndices: indices, numInputChannels: total } = device;
+  if (!Array.isArray(indices) || total == null || !Number.isInteger(total) || total <= 0
+    || indices.some(i => !Number.isInteger(i) || i < 0 || i >= total)) return;
+  const active = new Set(indices);
+  if (active.size !== indices.length || active.size !== device.numActiveInputChannels) return;
+
+  const affected: string[] = [];
+  for (const { track } of audioTracks) {
+    const start = track.inputStartChannel ?? 0;
+    const width = track.inputChannelCount ?? 2;
+    if (!Number.isSafeInteger(start) || start < 0 || (width !== 1 && width !== 2)) continue;
+    const missing = (width === 1 ? [start] : [start, start + 1]).filter(i => !active.has(i));
+    if (missing.length) affected.push(`${track.name} (${missing.map(i => i + 1).join(", ")})`);
+  }
+  if (affected.length) return `Recording failed. Inactive inputs on ${affected.join(", ")}. Choose active inputs or disarm those tracks.`;
+}
+
+async function ensureMIDIInputsReadyForRecording(armedMidiTracks: Track[], get: GetFn, isCurrent: () => boolean) {
   if (armedMidiTracks.length === 0) return;
 
-  let availableDevices: string[] = [];
-  let openDevices: string[] = [];
+  let available: Set<string> | undefined;
   try {
     const devices = await nativeBridge.getMIDIInputDevices();
-    availableDevices = Array.isArray(devices) ? devices : [];
+    if (Array.isArray(devices) && devices.every(device => typeof device === "string")) {
+      available = new Set(devices);
+    }
   } catch (error) {
     console.warn(`${AUDIO_RECORD_LOG_PREFIX} record:getMIDIInputDevices failed`, error);
   }
 
-  try {
-    const devices = await nativeBridge.getOpenMIDIDevices();
-    openDevices = Array.isArray(devices) ? devices : [];
-  } catch (error) {
-    console.warn(`${AUDIO_RECORD_LOG_PREFIX} record:getOpenMIDIDevices failed`, error);
-  }
-
-  const missingInputTracks: string[] = [];
-  const failedDeviceTracks: string[] = [];
-
+  // A cached open name can outlive the USB endpoint. Let native open
+  // validate each distinct device once, without changing any saved route.
+  const opened = new Map<string, boolean>();
+  const unavailable: string[] = [];
+  const noDevices: string[] = [];
   for (const track of armedMidiTracks) {
+    if (!isCurrent()) return;
     const deviceName = track.midiInputDevice?.trim();
-    if (!deviceName) {
-      if (availableDevices.length === 0) {
-        missingInputTracks.push(track.name);
-        continue;
-      }
-
-      for (const availableDevice of availableDevices) {
-        if (openDevices.includes(availableDevice)) {
-          continue;
-        }
-
-        const opened = await nativeBridge.openMIDIDevice(availableDevice).catch(() => false);
-        if (opened) {
-          openDevices.push(availableDevice);
-        } else {
-          failedDeviceTracks.push(`${track.name} (${availableDevice})`);
-        }
-      }
+    if (deviceName && available && !available.has(deviceName)) {
+      unavailable.push(`${track.name} (${deviceName})`);
       continue;
     }
-
-    if (openDevices.includes(deviceName)) {
+    if (!deviceName && !available?.size) {
+      noDevices.push(track.name);
       continue;
     }
-
-    const opened = await nativeBridge.openMIDIDevice(deviceName).catch(() => false);
-    if (opened) {
-      openDevices.push(deviceName);
-    } else {
-      failedDeviceTracks.push(`${track.name} (${deviceName})`);
+    for (const input of deviceName ? [deviceName] : available ?? []) {
+      if (!opened.has(input)) {
+        opened.set(input, await nativeBridge.openMIDIDevice(input).catch(() => false));
+        if (!isCurrent()) return;
+      }
+      if (!opened.get(input)) unavailable.push(`${track.name} (${input})`);
     }
   }
 
-  if (missingInputTracks.length > 0) {
-    get().showToast(
-      `Armed MIDI tracks have no available MIDI input device: ${missingInputTracks.join(", ")}. Hardware MIDI recording will be empty until a MIDI device is connected or selected. Virtual keyboard still works.`,
-      "info",
-    );
-  }
-
-  if (failedDeviceTracks.length > 0) {
-    get().showToast(
-      `Failed to open MIDI input device for: ${failedDeviceTracks.join(", ")}.`,
-      "error",
-    );
+  // Other inputs and the virtual keyboard can still record.
+  if (unavailable.length) {
+    get().showToast(`MIDI input unavailable for ${unavailable.join(", ")}. Reconnect the device or choose another input.`, "error");
+  } else if (noDevices.length) {
+    const reason = available ? "No MIDI devices found" : "Could not check MIDI devices";
+    get().showToast(`${reason} for ${noDevices.join(", ")}. The virtual keyboard still works.`, "info");
   }
 }
 
@@ -194,8 +222,23 @@ async function clearPitchRoutesForCorrectedSourcesBeforePlayback(reason: string)
 type SetFn = StoreApi<DAWState & DAWActions>["setState"];
 type GetFn = StoreApi<DAWState & DAWActions>["getState"];
 
-export const transportActions = (set: SetFn, get: GetFn) => ({
+function finishingRecording(get: GetFn) {
+  if (!currentRecordingStop()) return false;
+  get().showToast("Finishing recording. Try again when the take is ready.", "info");
+  return true;
+}
+
+function focusRecordedSelection() {
+  const { kind } = getActiveShortcutContext();
+  if (kind !== "application" && kind !== "track_control_panel" && kind !== "mixer" && kind !== "timeline_ruler") return;
+  if (typeof document !== "undefined" && isEditableShortcutTarget(document.activeElement)) return;
+  activateShortcutContext({ kind: "timeline" });
+}
+
+export const transportActions = (set: SetFn, get: GetFn, subscribe: SubscribeToRecordingStore) => ({
     play: async () => {
+      if(get().projectTabBusy||get().isProjectLoading||get().projectRestoreError)return;
+      if (finishingRecording(get)) return;
       const requestToken = ++playRequestToken;
       const projectEpoch = getProjectEpoch();
       const isCurrentPlayRequest = () => requestToken === playRequestToken && projectEpoch === getProjectEpoch();
@@ -314,7 +357,13 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
       await state.record();
     },
 
-    record: async () => {
+    record: async (dialoguePunch) => {
+      if(get().projectTabBusy||get().isProjectLoading||get().projectRestoreError)return;
+      if (finishingRecording(get)) return;
+      if (isRenderBatchActive()) {
+        get().showToast("Wait for the render to finish before recording.", "info");
+        return;
+      }
       if (recordStartInFlight && recordStartProjectEpoch !== getProjectEpoch()) {
         recordStartToken += 1;
         recordStartInFlight = false;
@@ -333,6 +382,8 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
       const armedTracks = tracks
         .map((t) => ({ track: t }))
         .filter(({ track }) => track.armed);
+      if (dialoguePunch && (transport.isPlaying || transport.loopEnabled || armedTracks.length !== 1
+        || armedTracks[0].track.id !== dialoguePunch.trackId)) throw new Error("The armed recording destination changed.");
       if (armedTracks.length === 0) {
         get().showToast?.("Arm a track before recording", "info");
         return;
@@ -351,6 +402,7 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
         armedTrackIds: armedTracks.map(({ track }) => track.id),
       });
 
+      let nativeStartRejected = false;
       try {
       const wasAlreadyPlaying = transport.isPlaying;
       const clickedPlayheadTime = transport.currentTime;
@@ -359,7 +411,7 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
         .filter(isMidiInputTrack);
 
       if (!wasAlreadyPlaying) {
-        await ensureMIDIInputsReadyForRecording(armedMidiTracks, get);
+        await ensureMIDIInputsReadyForRecording(armedMidiTracks, get, isCurrentRecordRequest);
         if (!isCurrentRecordRequest()) return;
       }
 
@@ -404,9 +456,10 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
         }),
       );
       const nextRecordSession = {
-        id: crypto.randomUUID(),
+        id: dialoguePunch?.id ?? crypto.randomUUID(),
         startTime: currentTime,
         trackIds: armedTracks.map(({ track }) => track.id),
+        ...(dialoguePunch ? { dialoguePunch } : {}),
       };
 
       // Only sync clips with backend if we're starting fresh (not already playing)
@@ -418,16 +471,17 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
           console.warn(`${AUDIO_RECORD_LOG_PREFIX} record:syncClipsWithBackend failed; continuing with recording`, error);
         }
         if (!isCurrentRecordRequest()) return;
-        await syncArmedTracksBeforeRecording(armedTracks);
+        await syncArmedTracksBeforeRecording(armedTracks, isCurrentRecordRequest);
         if (!isCurrentRecordRequest()) return;
         const positionResult = await nativeBridge.setTransportPosition(currentTime);
         if (!isCurrentRecordRequest()) return;
+        if (dialoguePunch && !positionResult) throw new Error("The recorder could not set the cue start position.");
         console.log(`${AUDIO_RECORD_LOG_PREFIX} record:setTransportPosition`, { currentTime, positionResult });
       } else {
         console.log(
           "[DAW] Punch-in recording: already playing, preserving playback state",
         );
-        await syncArmedTracksBeforeRecording(armedTracks);
+        await syncArmedTracksBeforeRecording(armedTracks, isCurrentRecordRequest);
         if (!isCurrentRecordRequest()) return;
       }
 
@@ -438,8 +492,15 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
 
       // Sync punch range with backend before recording starts
       const punchState = get().transport;
-      const punchResult = await nativeBridge.setPunchRange(punchState.punchStart, punchState.punchEnd, punchState.punchEnabled);
+      if (dialoguePunch && (get().tracks.filter(t => t.armed).length !== 1
+        || !get().tracks.find(t => t.id === dialoguePunch.trackId)?.armed || punchState.loopEnabled)) {
+        throw new Error("The recording destination or transport changed.");
+      }
+      const punchResult = dialoguePunch
+        ? await nativeBridge.setPunchRange(dialoguePunch.start + dialoguePunch.inputLatencySeconds, dialoguePunch.end + dialoguePunch.inputLatencySeconds, true)
+        : await nativeBridge.setPunchRange(punchState.punchStart, punchState.punchEnd, punchState.punchEnabled);
       if (!isCurrentRecordRequest()) return;
+      if (dialoguePunch && !punchResult) throw new Error("The recorder rejected the cue punch range.");
       console.log(`${AUDIO_RECORD_LOG_PREFIX} record:setPunchRange`, {
         punchStart: punchState.punchStart,
         punchEnd: punchState.punchEnd,
@@ -449,23 +510,26 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
 
       // A fresh start prepares writers before the same native operation publishes
       // playback. Punch-in keeps the existing rolling transport and position.
+      const cycle = await nativeBridge.configureRecordingCycle(punchState.loopEnabled, punchState.loopStart, punchState.loopEnd);
+      if (!isCurrentRecordRequest()) return;
       const recordingResult = wasAlreadyPlaying
         ? await nativeBridge.setTransportRecording(true)
         : await nativeBridge.startPreparedRecording();
       if (!isCurrentRecordRequest()) return;
       console.log(`${AUDIO_RECORD_LOG_PREFIX} record:nativeCommit`, { recordingResult, wasAlreadyPlaying });
       if (!recordingResult) {
+        nativeStartRejected = recordingResult === false;
         throw new Error("Native recording did not start");
       }
       set((state) => ({
         isPreparingToRecord: false,
         transport: { ...state.transport, isPlaying: true, isPaused: false, isRecording: true },
         recordingClips: newRecordingClips,
-        recordSession: nextRecordSession,
+        recordSession: { ...nextRecordSession, nativeAudioCycle: cycle === "audio" },
         recordingMIDIPreviews: {},
       }));
       if (wasAlreadyPlaying) {
-        void ensureMIDIInputsReadyForRecording(armedMidiTracks, get).catch((error) => {
+        void ensureMIDIInputsReadyForRecording(armedMidiTracks, get, isCurrentRecordRequest).catch((error) => {
           console.warn(`${AUDIO_RECORD_LOG_PREFIX} record:punchInMIDIInputReadiness failed`, error);
         });
       }
@@ -476,7 +540,10 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
           await nativeBridge.setTransportPlaying(false).catch(logBridgeError("record:failedStartPlayback"));
           if (!isCurrentRecordRequest()) return;
         }
-        get().showToast?.("Failed to start recording", "error");
+        const hint = error instanceof RecordingRouteError ? error.message
+          : nativeStartRejected ? await missingRecordingInputHint(armedTracks) : undefined;
+        if (!isCurrentRecordRequest()) return;
+        get().showToast?.(hint ?? "Failed to start recording", "error");
         set((state) => ({
           isPreparingToRecord: false,
           transport: {
@@ -498,6 +565,7 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
     },
 
     pause: async () => {
+      if (currentRecordingStop()) return;
       const pauseRequestToken = ++playRequestToken;
       const projectEpoch = getProjectEpoch();
       const isCurrentPause = () => pauseRequestToken === playRequestToken && projectEpoch === getProjectEpoch();
@@ -517,16 +585,25 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
     },
 
     stop: async () => {
+      const existingStop = currentRecordingStop();
+      if (existingStop) return existingStop.done;
       const stopRequestToken = ++playRequestToken;
       const stopProjectEpoch = getProjectEpoch();
+      const stopActivation = getProjectActivation();
       const { playStartPosition, transport, addClip, playheadStopBehavior } = get();
       const activeRecordSession = get().recordSession;
       const wasPreparingToRecord = recordStartInFlight || get().isPreparingToRecord;
+      const wasRecording = transport.isRecording || Boolean(activeRecordSession) || wasPreparingToRecord;
+      const recordingStop = wasRecording ? beginRecordingStop(subscribe) : undefined;
+      try {
+      if (!activeRecordSession && useDialogueRecording.getState().active) {
+        const { cancelPendingDialogueStart } = await import("../../services/dialogueRecording");
+        cancelPendingDialogueStart();
+      }
       if (recordStartInFlight) {
         recordStartToken += 1;
         recordStartInFlight = false;
       }
-      const wasRecording = transport.isRecording || Boolean(activeRecordSession) || wasPreparingToRecord;
       const wasPlaying = transport.isPlaying || transport.isPaused;
       console.log("[useDAWStore] STOP called. Was recording:", wasRecording);
 
@@ -594,22 +671,41 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
       console.log("[useDAWStore] STOP Native transport stopped.");
       get().endAutomationWriteSession?.(automationStopTime);
       await clipSyncResetBarrier;
+      if (stopActivation !== getProjectActivation()) return;
 
       // If we were recording, fetch the new clips and add them to the tracks
       if (wasRecording) {
-        const tracksBeforeRecordInsert = get().tracks;
+        // Both reads drain their own native results. Wait for both before
+        // publishing the take so Delete cannot see a partial audio/MIDI edit.
+        const [audioResult, midiResult] = await Promise.allSettled([
+          nativeBridge.getLastCompletedClips(),
+          nativeBridge.getLastCompletedMIDIClips(),
+        ]);
+        if (stopActivation !== getProjectActivation()) return;
+        let newClips = audioResult.status === "fulfilled" ? audioResult.value : [];
+        const newMIDIClips = midiResult.status === "fulfilled" ? asArray(midiResult.value) : [];
+        let attachedDialogueTake = false;
+        if (activeRecordSession?.dialoguePunch && stopProjectEpoch === getProjectEpoch()) {
+          const { finalizeDialogueRecording } = await import("../../services/dialogueRecording");
+          attachedDialogueTake = await finalizeDialogueRecording(activeRecordSession.dialoguePunch, newClips);
+          if (attachedDialogueTake) newClips = [];
+          if (stopProjectEpoch !== getProjectEpoch() || stopRequestToken !== playRequestToken) return;
+        }
+        const before = get();
+        const tracksBeforeRecordInsert = before.tracks;
         const selectionBeforeRecordInsert = {
-          selectedClipId: get().selectedClipId,
-          selectedClipIds: get().selectedClipIds,
-          selectedTrackId: get().selectedTrackId,
-          selectedTrackIds: get().selectedTrackIds,
-          lastSelectedTrackId: get().lastSelectedTrackId,
+          selectedClipId: before.selectedClipId,
+          selectedClipIds: before.selectedClipIds,
+          selectedTrackId: before.selectedTrackId,
+          selectedTrackIds: before.selectedTrackIds,
+          lastSelectedTrackId: before.lastSelectedTrackId,
+          razorEdits: before.razorEdits,
         };
         const recordedClipIds: string[] = [];
         const recordedPlaybackClips: Array<{ trackId: string; clip: AudioClip }> = [];
-        const newClips = await nativeBridge.getLastCompletedClips();
-        const currentTracks = get().tracks;
+        const currentTracks = before.tracks;
         const currentRecordMode = get().recordMode;
+        let protectedOverlap = false;
         const tracksByIdAtStop = new Map(currentTracks.map((track) => [track.id, track]));
         const recordSessionTrackIds = new Set(activeRecordSession?.trackIds || []);
         const armedAudioTrackIds = new Set(
@@ -672,7 +768,7 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
             filePath: clipInfo.filePath,
             startTime: clipInfo.startTime,
             duration: clipInfo.duration,
-            offset: 0,
+            offset: clipInfo.sourceOffset ?? 0,
             color: clipColor,
             volumeDB: 0,
             fadeIn: 0,
@@ -680,29 +776,20 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
             sampleRate: get().audioDeviceSetup?.sampleRate || 44100,
           }));
 
-          if (currentRecordMode === "replace" && recordedClips.length > 0) {
-            const recStart = recordedClips[0].startTime;
-            const recEnd = recStart + recordedClips[0].duration;
-            set((s) => ({
-              tracks: s.tracks.map((t) =>
-                t.id === trackId
-                  ? {
-                      ...t,
-                      clips: t.clips.filter((c) => {
-                        const clipEnd = c.startTime + c.duration;
-                        return clipEnd <= recStart || c.startTime >= recEnd;
-                      }),
-                    }
-                  : t,
-              ),
-            }));
+          const activeClip = recordedClips[recordedClips.length - 1];
+          if (currentRecordMode === "replace" && activeClip && track) {
+            const replacement = trimForReplaceRecording(before, track, activeClip);
+            protectedOverlap ||= replacement.protectedOverlap;
+            if (replacement.changed) {
+              set(s => ({ tracks: s.tracks.map(t => t.id === trackId ? { ...t, clips: replacement.clips } : t) }));
+            }
           }
 
           if (recordedClips.length > 1) {
-            // Loop recording: first clip is the main clip, rest are takes
-            const mainClip = recordedClips[0];
-            mainClip.takes = recordedClips.slice(1);
-            mainClip.activeTakeIndex = recordedClips.length - 1; // Last take is active
+            // The visible item and the backend must both use the last pass.
+            // Other passes remain immutable alternate sources for comping.
+            const mainClip = recordedClips[recordedClips.length - 1];
+            mainClip.takes = recordedClips.slice(0, -1);
             addClip(trackId, mainClip);
             recordedClipIds.push(mainClip.id);
           } else if (recordedClips.length === 1) {
@@ -719,17 +806,14 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
           }
 
           // Register the active clip with the playback backend
-          const activeClip = recordedClips.length > 1
-            ? recordedClips[recordedClips.length - 1]
-            : recordedClips[0];
           if (activeClip) {
             recordedPlaybackClips.push({ trackId, clip: activeClip });
-            nativeBridge.addPlaybackClip(
+            if (currentRecordMode !== "replace") nativeBridge.addPlaybackClip(
               trackId,
               activeClip.filePath,
               activeClip.startTime,
               activeClip.duration,
-              0,
+              activeClip.offset,
               activeClip.volumeDB || 0,
               activeClip.fadeIn || 0,
               activeClip.fadeOut || 0,
@@ -741,18 +825,18 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
           }
         }
 
-        // Also fetch completed MIDI clips
-        const newMIDIClips = asArray(await nativeBridge.getLastCompletedMIDIClips());
-        const tracksById = new Map(get().tracks.map((track) => [track.id, track]));
+        if (protectedOverlap) {
+          get().showToast("Replace kept protected material intact. Check the overlapping take before playback.", "info");
+        }
         console.log("[useDAWStore] Received MIDI clips:", newMIDIClips.length, newMIDIClips.map((clipInfo) => ({
           trackId: clipInfo?.trackId,
           eventCount: asArray(clipInfo?.events).length,
           armedMIDITrack: armedMIDITrackIds.has(clipInfo?.trackId),
-          trackExists: tracksById.has(clipInfo?.trackId),
+          trackExists: tracksByIdAtStop.has(clipInfo?.trackId),
         })));
         const completedMIDIClips = newMIDIClips.filter((midiClipInfo) => {
           const events = asArray(midiClipInfo?.events);
-          const track = tracksById.get(midiClipInfo?.trackId);
+          const track = tracksByIdAtStop.get(midiClipInfo?.trackId);
 
           if (events.length === 0 || !track) {
             console.warn("[useDAWStore] Ignoring completed MIDI recording", {
@@ -774,15 +858,33 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
           return true;
         });
 
-        const hadMIDIRecordTarget = armedMIDITrackIds.size > 0;
-        const hasEmptyMIDIResult = hadMIDIRecordTarget && newMIDIClips.some((clipInfo) => asArray(clipInfo?.events).length === 0);
-        if (completedAudioClips.length === 0 && completedMIDIClips.length === 0) {
-          get().showToast(
-            hadMIDIRecordTarget ? "No MIDI events recorded" : "Recording stopped, but no completed clip was returned",
-            hadMIDIRecordTarget ? "info" : "error",
-          );
-        } else if (hasEmptyMIDIResult && completedMIDIClips.length === 0) {
-          get().showToast("No MIDI events recorded", "info");
+        // Native omits empty takes entirely. Account for each original target,
+        // including valid controller-only clips, even when audio was captured.
+        const capturedMIDI = new Set(completedMIDIClips.map(clip => clip.trackId));
+        const missingMIDI = currentTracks
+          .filter(track => armedMIDITrackIds.has(track.id) && !capturedMIDI.has(track.id)
+            && (!activeRecordSession || recordSessionTrackIds.has(track.id)))
+          .map(track => track.midiInputDevice ? `${track.name} (${track.midiInputDevice})` : track.name);
+        const capturedAudio = new Set(completedAudioClips.map(clip => clip.trackId));
+        const missingAudio = currentTracks.filter(track => armedAudioTrackIds.has(track.id)
+          && (!activeRecordSession || recordSessionTrackIds.has(track.id)) && !capturedAudio.has(track.id));
+        const partialTake = audioResult.status === "rejected" || midiResult.status === "rejected"
+          || missingMIDI.length > 0 || missingAudio.length > 0
+          || (activeRecordSession?.trackIds.some(id => !tracksByIdAtStop.has(id)) ?? false);
+        if (activeRecordSession || transport.isRecording) {
+          if (audioResult.status === "rejected" || midiResult.status === "rejected") {
+            const failed = [
+              audioResult.status === "rejected" && "audio",
+              midiResult.status === "rejected" && "MIDI",
+            ].filter(Boolean).join(" and ");
+            get().showToast(`Could not read completed ${failed} takes. Check your recording folder.`, "error");
+          } else if (missingMIDI.length) {
+            get().showToast(`No MIDI events recorded on ${missingMIDI.join(", ")}. Check the input and MIDI channel.`, "info");
+          } else if (missingAudio.length && (capturedAudio.size || capturedMIDI.size)) {
+            get().showToast(`No audio recorded on ${missingAudio.map(track => track.name).join(", ")}. Check the recording folder.`, "error");
+          } else if (!attachedDialogueTake && completedAudioClips.length === 0 && completedMIDIClips.length === 0) {
+            get().showToast("Recording stopped, but no completed clip was returned", "error");
+          }
         }
 
         const recordedMIDITrackIdsToSync = new Set<string>();
@@ -800,6 +902,7 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
             type: e.type as MIDIEvent["type"],
             note: e.note,
             velocity: e.velocity,
+            ...(e.releaseVelocity !== undefined ? { releaseVelocity: e.releaseVelocity } : {}),
             controller: e.controller,
             value: e.value,
             channel: e.channel,
@@ -808,7 +911,12 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
             ? quantizeRecordedMIDIEvents(recordedEvents, inputQuantizeGridSeconds, inputQuantizeStrength)
             : recordedEvents;
           const recordedContentEnd = events.reduce((max, event) => Math.max(max, event.timestamp || 0), 0);
-          const midiClipDuration = Math.max(midiClipInfo.duration, recordedContentEnd);
+          // Point events at the right edge would be excluded by the playback
+          // window. Leave one sample for a final pressure release or controller.
+          const lastPoint = events.reduce((end, event) => event.type === "noteOff"
+            ? end : Math.max(end, event.timestamp), -Infinity);
+          const midiClipDuration = Math.max(midiClipInfo.duration, recordedContentEnd,
+            lastPoint + 1 / (get().audioDeviceSetup?.sampleRate || 44100));
 
           const newMIDIClip: MIDIClip = {
             id: crypto.randomUUID(),
@@ -844,29 +952,26 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
         }
 
         if (recordedClipIds.length > 0) {
-          set({
+          // Razor ranges take precedence over item selection for Delete.
+          // Keep the loop/time selection, but target only this take's items.
+          const selectionAfterRecordInsert = recordingStop?.selectionChanged ? selectionBeforeRecordInsert : {
             selectedClipIds: recordedClipIds,
             selectedClipId: recordedClipIds[recordedClipIds.length - 1],
             selectedTrackId: null,
             selectedTrackIds: [],
             lastSelectedTrackId: null,
-            isModified: true,
-          });
-        }
-
-        for (const trackId of recordedMIDITrackIdsToSync) {
-          await get().syncMIDITrackToBackend?.(trackId, { debounce: false });
-        }
-
-        if (recordedClipIds.length > 0) {
-          const tracksAfterRecordInsert = get().tracks;
-          const selectionAfterRecordInsert = {
-            selectedClipId: get().selectedClipId,
-            selectedClipIds: [...get().selectedClipIds],
-            selectedTrackId: get().selectedTrackId,
-            selectedTrackIds: [...get().selectedTrackIds],
-            lastSelectedTrackId: get().lastSelectedTrackId,
+            razorEdits: [],
           };
+          recordingStop?.publish(() => set({ ...selectionAfterRecordInsert, isModified: true }),
+            partialTake, Boolean(before.timeSelection));
+          const tracksAfterRecordInsert = get().tracks;
+          // Replace can retire a playback voice and create two independent
+          // tails. Publish that complete edit through the normal clip queue.
+          const syncReplace = currentRecordMode === "replace" && recordedPlaybackClips.length > 0;
+          const publishReplace = () => get().syncClipsWithBackend().catch(error => {
+            logBridgeError("replace recording")(error);
+            get().showToast("Playback could not be updated after Replace. Save the project and retry playback.", "error");
+          });
           const midiTrackIdsToSync = [...recordedMIDITrackIdsToSync];
 
           commandManager.push({
@@ -879,7 +984,8 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
                 ...selectionAfterRecordInsert,
                 isModified: true,
               });
-              for (const { trackId, clip } of recordedPlaybackClips) {
+              if (syncReplace) void publishReplace();
+              else for (const { trackId, clip } of recordedPlaybackClips) {
                 void nativeBridge.addPlaybackClip(
                   trackId,
                   clip.filePath,
@@ -905,7 +1011,8 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
                 ...selectionBeforeRecordInsert,
                 isModified: true,
               });
-              for (const { trackId, clip } of recordedPlaybackClips) {
+              if (syncReplace) void publishReplace();
+              else for (const { trackId, clip } of recordedPlaybackClips) {
                 void nativeBridge.removePlaybackClipById(trackId, clip.id).catch(logBridgeError("sync"));
               }
               for (const trackId of midiTrackIdsToSync) {
@@ -914,10 +1021,32 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
             },
           });
           set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
+          if (recordingStop && currentRecordingStop() === recordingStop) {
+            if (!recordingStop.selectionChanged) focusRecordedSelection();
+            // Delete only these items. Never replay a generic Delete against
+            // whatever else may have become selected while the host drained.
+            const state = get();
+            if (recordingStop.deleteRequested && !partialTake && !recordingStop.selectionChanged
+              && !activeRecordSession?.dialoguePunch && (activeRecordSession || transport.isRecording)
+              && state.selectedClipIds === recordedClipIds && !state.projectTabBusy && !state.isProjectLoading
+              && !recordedPlaybackClips.some(({ trackId }) => tracksByIdAtStop.get(trackId)?.frozen)
+              && !midiTrackIdsToSync.some(trackId => tracksByIdAtStop.get(trackId)?.frozen)
+              && !isTimelineClipGestureLocked(state, recordedClipIds)) {
+              state.deleteSelectedClips();
+            }
+          }
+          if (syncReplace) await publishReplace();
+          // Commit history before any async sync. A fast Delete must be a
+          // later edit, and changing selection during sync must stay effective.
+          for (const trackId of midiTrackIdsToSync) {
+            if (stopActivation !== getProjectActivation()) return;
+            await get().syncMIDITrackToBackend?.(trackId, { debounce: false }).catch(logBridgeError("midi sync"));
+          }
         }
       }
 
       // Reset backend position to match frontend stop position
+      if (stopActivation !== getProjectActivation() || stopRequestToken !== playRequestToken) return;
       const finalStopTime = intendedStopTime;
       set((state) => ({
         transport: {
@@ -931,6 +1060,13 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
       }));
       const positionResult = await nativeBridge.setTransportPosition(finalStopTime);
       console.log(`${AUDIO_TRANSPORT_LOG_PREFIX} stop:setTransportPosition`, { finalStopTime, positionResult });
+      } finally {
+        recordingStop?.finish();
+        if (activeRecordSession?.dialoguePunch) {
+          const { releaseUnfinalizedDialogueRecording } = await import("../../services/dialogueRecording");
+          await releaseUnfinalizedDialogueRecording(activeRecordSession.dialoguePunch);
+        }
+      }
     },
 
     togglePlayPause: async () => {
@@ -965,6 +1101,7 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
     },
 
     seekTo: async (time) => {
+      if (get().recordSession?.dialoguePunch || get().recordSession?.nativeAudioCycle) return;
       const { transport } = get();
       const wasPlaying = transport.isPlaying && !transport.isPaused;
       const wasRecording = transport.isRecording;
@@ -1032,6 +1169,7 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
     },
 
     toggleLoop: () => {
+      if (get().recordSession?.dialoguePunch || get().recordSession?.nativeAudioCycle) return;
       const { projectRange, transport } = get();
       const enabling = !transport.loopEnabled;
       set((state) => ({
@@ -1047,12 +1185,14 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
     },
 
     setLoopRegion: (start, end) => {
+      if (get().recordSession?.nativeAudioCycle) return;
       set((state) => ({
         transport: { ...state.transport, loopStart: start, loopEnd: end },
       }));
     },
 
     togglePunch: () => {
+      if (get().recordSession?.dialoguePunch || get().recordSession?.nativeAudioCycle) return;
       const { transport, timeSelection } = get();
       const enabling = !transport.punchEnabled;
       set((state) => ({
@@ -1071,6 +1211,7 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
     },
 
     setPunchRange: (start, end) => {
+      if (get().recordSession?.dialoguePunch || get().recordSession?.nativeAudioCycle) return;
       set((state) => ({
         transport: { ...state.transport, punchStart: start, punchEnd: end },
       }));
@@ -1079,12 +1220,32 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
     },
 
     setTrackRecordSafe: (trackId, safe) => {
-      set((state) => ({
-        tracks: state.tracks.map((t) =>
-          t.id === trackId ? { ...t, recordSafe: safe, armed: safe ? false : t.armed } : t,
-        ),
-      }));
-      nativeBridge.setTrackRecordSafe(trackId, safe).catch(logBridgeError("sync"));
+      const track = get().tracks.find(t => t.id === trackId);
+      if (!track || track.recordSafe === safe || (!safe && track.linkedVideoOwner)) return;
+      const before = { recordSafe: track.recordSafe, armed: track.armed, monitorAutoOff: !!track.monitorAutoOff };
+      const after = { recordSafe: safe, armed: safe ? false : track.armed, monitorAutoOff: !safe && before.monitorAutoOff };
+      const epoch = getProjectEpoch();
+      const apply = async (next: typeof before) => {
+        const owner = getProjectActivation();
+        const current = () => epoch === getProjectEpoch() && owner === getProjectActivation()
+          && get().tracks.some(t => t.id === trackId);
+        if (!current() || !await nativeBridge.setTrackRecordSafe(trackId, next.recordSafe) || !current()) return false;
+        if (next.armed) {
+          const ready = !next.monitorAutoOff || await nativeBridge.setTrackInputMonitoring(trackId, false, true).catch(() => false);
+          if (!current()) return false;
+          if (!ready || !await nativeBridge.setTrackRecordArm(trackId, true).catch(() => false)) {
+            if (current()) await nativeBridge.setTrackRecordSafe(trackId, true);
+            return false;
+          }
+        }
+        if (!current()) return false;
+        set(state => ({ tracks: state.tracks.map(t => t.id === trackId ? { ...t, ...next } : t), isModified: true }));
+        return true;
+      };
+      return commandManager.execute({
+        type: "SET_TRACK_RECORD_SAFE", description: "Change record protection", timestamp: Date.now(),
+        execute: () => apply(after), undo: () => apply(before),
+      });
     },
 
     setTimeSelection: (start, end) => {
@@ -1101,6 +1262,7 @@ export const transportActions = (set: SetFn, get: GetFn) => ({
     },
 
     setLoopToSelection: () => {
+      if (get().recordSession?.nativeAudioCycle) return;
       const { timeSelection } = get();
       if (timeSelection) {
         set((state) => ({

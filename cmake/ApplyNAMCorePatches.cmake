@@ -106,3 +106,6 @@ nam_apply_git_patch(
 nam_apply_git_patch(
     "NAMCoreA2FastCurrentBlockMirror.patch"
     "NeuralAmpModelerCore A2 fast-path current-block tail mirror")
+nam_apply_git_patch(
+    "NAMCoreA2ShortBlock.patch"
+    "NeuralAmpModelerCore A2 eight-channel short-block multiply")

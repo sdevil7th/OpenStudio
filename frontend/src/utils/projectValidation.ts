@@ -1,5 +1,17 @@
+import { parseLinkedVideo } from "./linkedVideo";
+import { parseProductionDocument } from "./productionDocument";
+import { parsePlacement } from "./dialoguePlacement";
+import {parseSpeechProvenance} from "./speechSynthesis";
+import { parseStemHistory } from "./stemWorkflow";
+import { parseAIHistory } from "./aiHistory";
+import { parsePitchEditSession } from "./pitchEditSession";
+import { createLauncherDocument, parseLauncherDocument } from "./clipLauncher";
+import { parseChordTrack } from "./compositionHarmony";
+import { parseArticulationMap } from "./midiArticulations";
+import { parseDrumPattern } from "./drumPatterns";
 // Validate before newProject() retires the current document. Deliberately reject
 // broken identities/graphs instead of silently dropping a user's tracks/clips.
+import { validateWarpMap, validTimingGroove, type WarpMarker } from "./audioWarp";
 type RecordValue = Record<string, unknown>;
 export interface GraphTrack {
   id: string;
@@ -125,6 +137,24 @@ export function parseValidatedProject(json: string): RecordValue & { tracks: Rec
   if (json.length > 256 * 1024 * 1024) throw new Error("Project exceeds the 256 MiB limit");
   const data = object(JSON.parse(json), "Project");
   inspectEnvelope(data);
+  data.productionDocument = parseProductionDocument(data.productionDocument);
+  if (data.stemSeparations !== undefined) data.stemSeparations = parseStemHistory(data.stemSeparations);
+  if (data.aiGenerationHistory !== undefined) data.aiGenerationHistory = parseAIHistory(data.aiGenerationHistory);
+  if (data.chordTrack !== undefined) data.chordTrack = parseChordTrack(data.chordTrack);
+  const articulationMaps = list(data, "articulationMaps", 64).map(parseArticulationMap);
+  if (new Set(articulationMaps.map(map => map.id)).size !== articulationMaps.length) throw new Error("Duplicate articulation map IDs");
+  if (data.articulationMaps !== undefined) data.articulationMaps = articulationMaps;
+  if (data.stepSequencer !== undefined) data.stepSequencer = parseDrumPattern(data.stepSequencer);
+  if (data.drumPatterns !== undefined) {
+    const patterns = list(data, "drumPatterns", 128).map(parseDrumPattern);
+    if (new Set(patterns.map(pattern => pattern.id)).size !== patterns.length) throw new Error("Duplicate drum pattern IDs");
+    data.drumPatterns = patterns;
+  }
+  if (data.timingGrooves !== undefined) {
+    const grooves = list(data, "timingGrooves", 64);
+    if (grooves.some(groove => !validTimingGroove(groove)) || new Set(grooves.map(groove => (groove as { id: string }).id)).size !== grooves.length)
+      throw new Error("Invalid or duplicate timing groove");
+  }
   optionalText(data, "metronomeClickPath");
   optionalText(data, "metronomeAccentPath");
   if (!Array.isArray(data.tracks)) throw new Error("Project tracks must be an array");
@@ -138,6 +168,35 @@ export function parseValidatedProject(json: string): RecordValue & { tracks: Rec
     if (unique) clipIds.add(clipId);
     timing(clip, "startTime"); timing(clip, "duration"); timing(clip, "offset");
     optionalText(clip, "filePath"); optionalText(clip, "name");
+    if (clip.linkedVideo !== undefined) {
+      clip.linkedVideo = parseLinkedVideo(clip.linkedVideo);
+      const video = clip.linkedVideo as ReturnType<typeof parseLinkedVideo>;
+      if (clip.locked !== true || !!clip.muted !== video.audioRemoved || Number(clip.offset) + Number(clip.duration) > video.duration + 1e-8
+          || clip.reversed || clip.warp || clip.pitchSession || clip.launcherStretch || clip.playbackRate && clip.playbackRate !== 1) throw new Error("Invalid linked video clip state.");
+    }
+    if (clip.pitchSession !== undefined) clip.pitchSession = parsePitchEditSession(clip.pitchSession, clip.duration as number);
+    if(clip.dialoguePlacement!==undefined)clip.dialoguePlacement=parsePlacement(clip.dialoguePlacement,String(clip.id));
+    if(clip.speechSynthesis!==undefined)clip.speechSynthesis=parseSpeechProvenance(clip.speechSynthesis);
+    if(clip.launcherStretch!==undefined){
+      const provenance=object(clip.launcherStretch,"Launcher stretch provenance"),source=object(provenance.source,"Launcher stretch source");
+      if(source.launcherStretch!==undefined||source.warp!==undefined||source.takes!==undefined||provenance.version!==1||provenance.latencyCompensated!==true
+        ||typeof provenance.beats!=="number"||!Number.isFinite(provenance.beats)||provenance.beats<1||provenance.beats>64
+        ||typeof provenance.downbeatSeconds!=="number"||!Number.isFinite(provenance.downbeatSeconds)||provenance.downbeatSeconds<0
+        ||provenance.loopCrossfadeSamples!==240)throw new Error("Invalid launcher stretch provenance");
+      provenance.source=validateClips([source],false)[0];
+      if(provenance.downbeatSeconds>=(source.duration as number))throw new Error("Invalid launcher downbeat");
+    }
+    if (clip.warp !== undefined) {
+      const warp = object(clip.warp, "Audio warp");
+      const original = object(warp.original, "Audio warp source");
+      if (original.warp !== undefined) throw new Error("Nested audio warp sources are unsupported");
+      warp.original = validateClips([original], false)[0];
+      optionalText(warp, "renderedFile"); optionalText(warp, "fingerprint", 16 * 1024 * 1024);
+      if (typeof warp.renderedFile !== "string" || !warp.renderedFile || typeof warp.fingerprint !== "string") throw new Error("Invalid audio warp output identity");
+      const markers = list(warp, "markers", 1024).map(value => object(value, "Warp marker"));
+      if (validateWarpMap(markers as unknown as WarpMarker[], original.duration as number, original.sampleRate as number || 48000)) throw new Error("Invalid audio warp map");
+    }
+    if (clip.takes !== undefined) clip.takes = validateClips(list(clip, "takes", 1024), false);
     for (const value of list(clip, "crossfadeLayers", 256)) {
       const layer = object(value, "Clip crossfade layer");
       optionalText(layer, "id", 1_000_000);
@@ -162,6 +221,17 @@ export function parseValidatedProject(json: string): RecordValue & { tracks: Rec
     if (clip.sampleRate != null) bounded(clip, "sampleRate", 44100, 8000, 384000);
     if (clip.playbackRate != null) bounded(clip, "playbackRate", 1, 0.01, 100);
     validateMIDI(clip);
+    if (clip.harmonySource !== undefined) {
+      const source = object(clip.harmonySource, "Harmony source"); source.chordTrack = parseChordTrack(source.chordTrack);
+      if (!Number.isInteger(source.channel) || (source.channel as number) < 1 || (source.channel as number) > 16
+        || typeof source.fingerprint !== "string" || source.fingerprint.length > 8_000_000) throw new Error("Invalid harmony clip snapshot");
+    }
+    if (clip.drumPattern !== undefined) {
+      const source = object(clip.drumPattern, "Drum pattern source");
+      source.pattern = parseDrumPattern(source.pattern);
+      if (!Number.isInteger(source.repeats) || (source.repeats as number) < 1 || (source.repeats as number) > 16
+        || typeof source.fingerprint !== "string" || source.fingerprint.length > 8_000_000) throw new Error("Invalid drum pattern clip source");
+    }
     if (clip.quantizeBackup != null) validateMIDI(object(clip.quantizeBackup, "MIDI quantize backup"));
     for (const key of ["notes", "pitchBendEvents"]) {
       for (const event of list(clip, key, 1_000_000)) object(event, `MIDI ${key}`);
@@ -180,15 +250,72 @@ export function parseValidatedProject(json: string): RecordValue & { tracks: Rec
   };
   for (const track of tracks) {
     id(track.id, "track");
+    if (track.articulationMapId !== undefined && (typeof track.articulationMapId !== "string" || !articulationMaps.some(map => map.id === track.articulationMapId))) throw new Error("A track refers to a missing articulation map");
     optionalText(track, "name"); optionalText(track, "color", 256);
     if (track.type == null) track.type = "audio";
     if (!["audio", "midi", "instrument", "bus", "ai"].includes(String(track.type))) throw new Error("Unknown track type");
     if (track.parentFolderId != null && track.parentFolderId !== "") id(track.parentFolderId, "folder");
     track.clips = validateClips(list(track, "clips", 100_000), true);
+    if (track.frozen !== true || track.freezeCaptureStage !== "postInsert") delete track.freezeCaptureStage;
+    if (track.linkedVideoOwner !== undefined && typeof track.linkedVideoOwner !== "boolean") throw new Error("Invalid linked video track.");
+    if (track.linkedVideoOwner) {
+      if (track.type !== "audio" || (track.clips as RecordValue[]).some(c => !c.linkedVideo) || track.armed || track.frozen || track.instrumentPlugin || track.builtInInstrument || track.recordSafe !== true || Array.isArray(track.midiClips) && track.midiClips.length > 0) throw new Error("Invalid linked video owner.");
+    } else if ((track.clips as RecordValue[]).some(c => c.linkedVideo)) throw new Error("Linked video clips need their own video header.");
     track.midiClips = validateClips(list(track, "midiClips", 100_000), true);
     track.takes = list(track, "takes", 1024).map(lane => {
       if (!Array.isArray(lane)) throw new Error("Invalid take lane");
       return validateClips(lane, false);
+    });
+    optionalText(track, "takeLaneClipId", 256);
+    const compIds = new Set<string>();
+    if (track.takeComps !== undefined) track.takeComps = list(track, "takeComps", 1024).map(value => {
+      const comp = object(value, "Take comp");
+      const compId = id(comp.id, "take comp");
+      if (compIds.has(compId)) throw new Error("Duplicate take comp IDs");
+      compIds.add(compId);
+      optionalText(comp, "name"); timing(comp, "startTime"); timing(comp, "duration");
+      if ((comp.duration as number) <= 0) throw new Error("Invalid comp duration");
+      if (typeof comp.crossfadeMs !== "number" || comp.crossfadeMs < 0 || comp.crossfadeMs > 50) throw new Error("Invalid comp crossfade");
+      comp.original = validateClips([comp.original], false)[0];
+      comp.sources = validateClips(list(comp, "sources", 128), false);
+      if (!(comp.sources as unknown[]).length) throw new Error("Comp sources are missing");
+      if ((comp.sources as RecordValue[]).some(source => (source.duration as number) <= 0)) throw new Error("Invalid comp source duration");
+      const validateRegions = (regions: unknown[]) => {
+        let previousEnd = 0;
+        const regionIds = new Set<string>();
+        for (const value of regions) {
+          const region = object(value, "Comp region"), regionId = id(region.id, "comp region");
+          if (regionIds.has(regionId)) throw new Error("Duplicate comp region IDs");
+          regionIds.add(regionId);
+          timing(region, "start"); timing(region, "end");
+          if (!Number.isInteger(region.source) || (region.source as number) < 0 || (region.source as number) >= (comp.sources as unknown[]).length)
+            throw new Error("Invalid comp source");
+          const source = (comp.sources as RecordValue[])[region.source as number];
+          if ((region.start as number) < previousEnd || (region.end as number) <= (region.start as number)
+            || (region.end as number) > Math.min(comp.duration as number, source.duration as number)) throw new Error("Invalid comp region range");
+          previousEnd = region.end as number;
+        }
+        if (!regions.length) throw new Error("Comp regions are missing");
+      };
+      validateRegions(list(comp, "regions", 2048));
+      const ids = list(comp, "clipIds", 2048).map(value => id(value, "comp output"));
+      if (new Set(ids).size !== ids.length || !ids.length) throw new Error("Invalid comp output IDs");
+      optionalText(comp, "fingerprint", 16 * 1024 * 1024);
+      if (typeof comp.fingerprint !== "string") throw new Error("Missing comp fingerprint");
+      if (comp.flattened !== undefined && typeof comp.flattened !== "boolean") throw new Error("Invalid flattened comp state");
+      if (comp.detached !== undefined && typeof comp.detached !== "boolean") throw new Error("Invalid detached comp state");
+      const playlistIds = new Set<string>(), playlistNames = new Set<string>();
+      if (comp.playlists !== undefined) for (const entry of list(comp, "playlists", 16)) {
+        const playlist = object(entry, "Comp playlist"), key = id(playlist.id, "comp playlist");
+        if (playlistIds.has(key) || typeof playlist.name !== "string" || !playlist.name.trim() || playlist.name.length > 80
+          || /[\u0000-\u001f\u007f]/.test(playlist.name) || playlistNames.has(playlist.name.toLowerCase())) throw new Error("Invalid comp playlist name/identity");
+        playlistIds.add(key); playlistNames.add(playlist.name.toLowerCase());
+        if (typeof playlist.crossfadeMs !== "number" || !Number.isFinite(playlist.crossfadeMs) || playlist.crossfadeMs < 0 || playlist.crossfadeMs > 50) throw new Error("Invalid playlist crossfade");
+        validateRegions(list(playlist, "regions", 2048));
+      }
+      if (comp.activePlaylistId !== undefined && !playlistIds.has(String(comp.activePlaylistId))) throw new Error("Missing active comp playlist");
+      if (comp.bounced !== undefined && typeof comp.bounced !== "boolean") throw new Error("Invalid comp bounce state");
+      return comp;
     });
     for (const key of ["automationLanes", "midiEffects"]) for (const item of list(track, key, 4096)) object(item, key);
     const sends = list(track, "sends", 4096).map(send => object(send, "Send"));
@@ -239,5 +366,6 @@ export function parseValidatedProject(json: string): RecordValue & { tracks: Rec
     }
   }
   pluginFields(data);
+  data.clipLauncher = data.clipLauncher === undefined ? createLauncherDocument() : parseLauncherDocument(data.clipLauncher, tracks as unknown as Array<{ id: string }>);
   return { ...data, tracks };
 }

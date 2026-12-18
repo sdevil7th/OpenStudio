@@ -1,5 +1,6 @@
 import { editorButton, editorSelect } from "./PluginEditorControls";
 ﻿import { useEffect, useRef, useState } from "react";
+import { useAnalyzerPopup } from "./useAnalyzerPopup";
 import { EQAnalyzerHistory, type AnalyzerFrame, type AnalyzerSettings, type AnalyzerSnapshot } from "../../utils/eqAnalyzerHistory";
 
 export function useEQAnalyzer(frame: AnalyzerFrame, settings: AnalyzerSettings, identity: string, reset: number) {
@@ -17,16 +18,10 @@ export function AnalyzerDisplayControls({ settings, onChange, onClear, resolutio
   resolution: number; source: number; onResolution: (size: number) => void; onSource: (source: number) => void; windowMs?: number; binHz?: number;
   settings: AnalyzerSettings; onChange: (settings: AnalyzerSettings) => void; onClear: () => void;
 }) {
-  const details = useRef<HTMLDetailsElement>(null);
-  useEffect(() => {
-    const outside = (event: PointerEvent) => { if (details.current && !details.current.contains(event.target as Node)) details.current.open = false; };
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape" && details.current?.open) { details.current.open = false; details.current.querySelector("summary")?.focus(); event.stopPropagation(); } };
-    document.addEventListener("pointerdown", outside); document.addEventListener("keydown", escape, true);
-    return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape, true); };
-  }, []);
+  const details = useAnalyzerPopup();
   return <details ref={details} className="relative">
     <summary className={`${editorButton} list-none`} aria-label="Analyzer display settings">Display</summary>
-    <div className="absolute right-0 top-9 z-30 flex w-64 flex-col gap-3 rounded border border-daw-border-light bg-daw-panel p-3 shadow-xl" aria-label="Analyzer display controls">
+    <div className="absolute z-30 flex max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain [&>*]:shrink-0 w-64 flex-col gap-3 rounded border border-daw-border-light bg-daw-panel p-3 shadow-xl" aria-label="Analyzer display controls">
       <label className="flex items-center justify-between gap-2">Resolution<select className={editorSelect} aria-label="Analyzer resolution" value={resolution} onChange={e => onResolution(Number(e.target.value))}>{[1024,2048,4096,8192].map(value => <option key={value} value={value}>{value} samples</option>)}</select></label>
       <label className="flex items-center justify-between gap-2">Source<select className={editorSelect} aria-label="Analyzer channel source" value={source} onChange={e => onSource(Number(e.target.value))}><option value={0}>Left</option><option value={1}>Right</option><option value={2}>Stereo power</option></select></label>
       {windowMs !== undefined && binHz !== undefined && <p className="text-[10px] text-daw-text-muted" aria-label="Analyzer window detail">{windowMs.toFixed(1)} ms window / {binHz.toFixed(2)} Hz per bin</p>}

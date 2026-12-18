@@ -291,11 +291,30 @@ void runAudioFileConversionRegression(const juce::File& root, const std::functio
     const bool restoredRoute = sourceRoute.replaceClipSourcePreservingTimeline("conversion-track", "conversion-clip", convertedFile, stereo, stereo, 0.05, alive);
     check("project_rate_copy_route_undo_and_stale_compare_swap", staleRejected && restoredRoute
         && sourceRoute.getClipSnapshot()[0].audioFile == stereo && sourceRoute.getClipSnapshot()[0].offset == 0.05);
+    const bool correctedOffset = sourceRoute.replaceClipSourcePreservingTimeline("conversion-track", "conversion-clip",
+        stereo, convertedFile, stereo, 0.05, alive, {}, 0.0, 0.05);
+    const auto correctedRoute = sourceRoute.getClipSnapshot();
+    check("pitch_restore_explicit_corrected_offset_preserves_geometry", correctedOffset && correctedRoute.size() == 1
+        && correctedRoute[0].offset == 0.0 && correctedRoute[0].originalOffset == 0.05
+        && correctedRoute[0].startTime == 12.3 && correctedRoute[0].duration == 0.1 && correctedRoute[0].volumeDB == -3
+        && correctedRoute[0].gainEnvelope.size() == 2 && sourceRoute.getPitchPreviewRoutingStatus("conversion-clip").correctedSourceActive);
+    check("pitch_restore_stale_offset_rejected", !sourceRoute.replaceClipSourcePreservingTimeline("conversion-track", "conversion-clip",
+        convertedFile, stereo, stereo, 0.05, alive, {}, 0.05, 0.05));
+    const bool originalOffset = sourceRoute.replaceClipSourcePreservingTimeline("conversion-track", "conversion-clip",
+        convertedFile, stereo, stereo, 0.05, alive, {}, 0.05, 0.0);
+    check("pitch_restore_original_trim_and_corrected_file_retained", originalOffset
+        && sourceRoute.getClipSnapshot()[0].offset == 0.05 && convertedFile.existsAsFile() && stereo.existsAsFile()
+        && !sourceRoute.getPitchPreviewRoutingStatus("conversion-clip").correctedSourceActive);
+    check("pitch_restore_missing_source_rejected", !sourceRoute.replaceClipSourcePreservingTimeline("conversion-track", "conversion-clip",
+        stereo, directory.getChildFile("missing-original.wav"), stereo, 0.05, alive, {}, 0.05, 0.05));
+    const auto priorSerial = sourceRoute.getClipSnapshot()[0].publicationSerial;
     const bool projectReloadRejected = !sourceRoute.replaceClipSourcePreservingTimeline("conversion-track", "conversion-clip", stereo, convertedFile, convertedFile, 0.05, alive, [&]() {
         sourceRoute.clearAllClips(); sourceRoute.addClip(stereo, 0, 0.1, "conversion-track", 0, 0, 0, 0, "conversion-clip");
         return std::static_pointer_cast<void>(std::make_shared<int>(1));
     });
     check("project_rate_copy_reopened_identity_cannot_receive_stale_source", projectReloadRejected && sourceRoute.getClipSnapshot()[0].audioFile == stereo);
+    check("pitch_restore_queued_old_document_serial_rejected", !sourceRoute.replaceClipSourcePreservingTimeline("conversion-track", "conversion-clip",
+        stereo, convertedFile, stereo, 0.0, alive, {}, 0.0, 0.0, priorSerial));
 
     PlaybackEngine envelopeRoute; envelopeRoute.setOfflineSourceReads(true);
     envelopeRoute.addClip(stereo, 0, 0.2, "envelope-track", 0, 0, 0, 0, "envelope-clip");

@@ -7,6 +7,7 @@ import {
 } from "react";
 import { useShallow } from "zustand/shallow";
 import { X, Search, Keyboard, HelpCircle } from "lucide-react";
+import { executeAvailableRegisteredAction } from "../store/actionRegistry";
 import { useDAWStore } from "../store/useDAWStore";
 import { getAllHelpTexts, type HelpEntry } from "../utils/helpTexts";
 import { getEffectiveShortcutLabel } from "../utils/inputProfileHelp";
@@ -52,6 +53,7 @@ function categorizeEntries(entries: Record<string, HelpEntry>): Record<string, A
     session: "Session View",
     scripting: "Scripting",
     customization: "Customization",
+    speech: "Speech & Voices",
     video: "Video",
     shortcuts: "Keyboard Shortcuts",
     settings: "Settings",
@@ -222,7 +224,7 @@ export function HelpOverlay() {
           <div className="flex items-center gap-2">
             <HelpCircle size={18} className="text-daw-accent" aria-hidden="true" />
             <h2 id="help-reference-title" className="text-lg font-semibold text-daw-text">Help Reference</h2>
-            <span className="text-xs text-neutral-500 ml-2">{helpShortcut}</span>
+            <span className="text-xs text-daw-text-secondary ml-2">{helpShortcut}</span>
           </div>
           <Button
             variant="ghost"
@@ -238,7 +240,7 @@ export function HelpOverlay() {
         {/* Search */}
         <div className="px-4 py-3 border-b border-daw-border shrink-0">
           <div className="relative">
-            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-500" aria-hidden="true" />
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-daw-text-secondary" aria-hidden="true" />
             <input
               ref={searchRef}
               type="text"
@@ -246,11 +248,11 @@ export function HelpOverlay() {
               aria-label="Search help topics"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 bg-daw-dark border border-daw-border rounded text-sm text-daw-text placeholder-neutral-500 focus:outline-none focus:border-daw-accent"
+              className="w-full pl-9 pr-3 py-2 bg-daw-dark border border-daw-border rounded text-sm text-daw-text placeholder:text-daw-text-muted focus:outline-none focus:border-daw-accent"
             />
           </div>
           {searchQuery && (
-            <p className="mt-1.5 text-xs text-neutral-500" aria-live="polite">
+            <p className="mt-1.5 text-xs text-daw-text-secondary" aria-live="polite">
               {totalResults} result{totalResults !== 1 ? "s" : ""} found
             </p>
           )}
@@ -259,7 +261,7 @@ export function HelpOverlay() {
         {/* Content - scrollable */}
         <div className="flex-1 overflow-y-auto px-4 py-3 space-y-5">
           {Object.keys(filteredCategories).length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-12 text-neutral-500">
+            <div className="flex flex-col items-center justify-center py-12 text-daw-text-secondary">
               <Search size={32} className="mb-3 opacity-50" aria-hidden="true" />
               <p className="text-sm">No help topics match your search.</p>
               <p className="text-xs mt-1">Try a different keyword.</p>
@@ -267,7 +269,7 @@ export function HelpOverlay() {
           ) : (
             Object.entries(filteredCategories).map(([category, entries]) => (
               <div key={category}>
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-400 mb-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-daw-text-secondary mb-2">
                   {category}
                 </h3>
                 <div className="space-y-2">
@@ -282,16 +284,27 @@ export function HelpOverlay() {
                         </h4>
                         {entry.shortcut && (
                           <div className="flex items-center gap-1 shrink-0">
-                            <Keyboard size={12} className="text-neutral-500" aria-hidden="true" />
+                            <Keyboard size={12} className="text-daw-text-secondary" aria-hidden="true" />
                             <span className="text-xs text-daw-accent font-mono whitespace-nowrap">
                               {entry.shortcut}
                             </span>
                           </div>
                         )}
                       </div>
-                      <p className="text-xs text-neutral-400 mt-1 leading-relaxed">
+                      <p className="text-xs text-daw-text-secondary mt-1 leading-relaxed">
                         {entry.description}
                       </p>
+                      {entry.action && (
+                        <Button
+                          className="mt-2"
+                          onClick={() => {
+                            toggleContextualHelp();
+                            executeAvailableRegisteredAction(entry.action!.id, { kind: "application" });
+                          }}
+                        >
+                          {entry.action.label}
+                        </Button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -301,7 +314,7 @@ export function HelpOverlay() {
         </div>
 
         {/* Footer */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-t border-daw-border px-4 py-2.5 text-xs text-neutral-500">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-t border-daw-border px-4 py-2.5 text-xs text-daw-text-secondary">
           <span>Press {helpShortcut} to close</span>
           <span>{keyboardProfile.shortName} keys | {mouseProfile.name} mouse | {Object.values(allEntries).length} topics</span>
         </div>

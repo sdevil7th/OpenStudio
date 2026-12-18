@@ -1,5 +1,7 @@
+import { createStateFieldSelector } from "../utils/stateFieldSelector";
 import { appDialogs } from "../services/appDialogs";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { placePopup } from "../utils/popupPlacement";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   Repeat,
   Circle,
@@ -55,13 +57,59 @@ export function MainToolbar({
   onToggleMixer,
   showMixer,
 }: MainToolbarProps) {
+  const [selectMainToolbarShortcuts] = useState(() => createStateFieldSelector<ReturnType<typeof useDAWStore.getState>>()({
+    keyboardShortcutProfileId: (s) => s.keyboardShortcutProfileId,
+    customShortcuts: (s) => s.customShortcuts,
+  }));
+  const [selectMainToolbarControls] = useState(() => createStateFieldSelector<ReturnType<typeof useDAWStore.getState>>()({
+    isPlaying: (s) => s.transport.isPlaying,
+    isPaused: (s) => s.transport.isPaused,
+    isRecording: (s) => s.transport.isRecording,
+    isPreparingToRecord: (s) => s.isPreparingToRecord,
+    loopEnabled: (s) => s.transport.loopEnabled,
+    play: (s) => s.play,
+    toggleRecord: (s) => s.toggleRecord,
+    stop: (s) => s.stop,
+    toggleLoop: (s) => s.toggleLoop,
+    tracks: (s) => s.tracks,
+    snapEnabled: (s) => s.snapEnabled,
+    snapType: (s) => s.snapType,
+    setSnapType: (s) => s.setSnapType,
+    gridSize: (s) => s.gridSize,
+    setGridSize: (s) => s.setGridSize,
+    quantizePresetId: (s) => s.quantizePresetId,
+    quantizePresets: (s) => s.quantizePresets,
+    setQuantizePresetId: (s) => s.setQuantizePresetId,
+    saveQuantizePreset: (s) => s.saveQuantizePreset,
+    renameQuantizePreset: (s) => s.renameQuantizePreset,
+    removeQuantizePreset: (s) => s.removeQuantizePreset,
+    restoreFactoryQuantizePresets: (s) => s.restoreFactoryQuantizePresets,
+    toggleSnap: (s) => s.toggleSnap,
+    undo: (s) => s.undo,
+    redo: (s) => s.redo,
+    canUndo: (s) => s.canUndo,
+    canRedo: (s) => s.canRedo,
+    autoCrossfade: (s) => s.autoCrossfade,
+    toggleAutoCrossfade: (s) => s.toggleAutoCrossfade,
+    toolMode: (s) => s.toolMode,
+    setToolMode: (s) => s.setToolMode,
+    toggleSplitTool: (s) => s.toggleSplitTool,
+    toggleMuteTool: (s) => s.toggleMuteTool,
+    aiToolsStatus: (s) => s.aiToolsStatus,
+    openAiToolsSetup: (s) => s.openAiToolsSetup,
+  }));
+
   const [showQuantizePanel, setShowQuantizePanel] = useState(false);
   const [quantizeApplyState, setQuantizeApplyState] = useState<"idle" | "applied">("idle");
   const gridPanelRef = useRef<HTMLSpanElement | null>(null);
+  const gridPopupRef = useRef<HTMLDivElement>(null);
   const applyCloseTimerRef = useRef<number | null>(null);
   useTransientOverlayShortcutScope(
     showQuantizePanel,
-    () => setShowQuantizePanel(false),
+    () => {
+      setShowQuantizePanel(false);
+      gridPanelRef.current?.querySelector("button")?.focus({ preventScroll: true });
+    },
   );
 
   useEffect(() => registerScopedActionExecutor(
@@ -79,10 +127,7 @@ export function MainToolbar({
     },
     ["view.openGridQuantizePanel", "edit.applyCurrentQuantize"],
   ), []);
-  const { keyboardShortcutProfileId, customShortcuts } = useDAWStore(useShallow((s) => ({
-    keyboardShortcutProfileId: s.keyboardShortcutProfileId,
-    customShortcuts: s.customShortcuts,
-  })));
+  const { keyboardShortcutProfileId, customShortcuts } = useDAWStore(useShallow(selectMainToolbarShortcuts));
   const shortcuts = useMemo(() => ({
     mixer: getEffectiveShortcutLabel("view.toggleMixer", "Ctrl+M"),
     loop: getEffectiveShortcutLabel("transport.loop", "L"),
@@ -141,43 +186,7 @@ export function MainToolbar({
     aiToolsStatus,
     openAiToolsSetup,
   } = useDAWStore(
-    useShallow((s) => ({
-      isPlaying: s.transport.isPlaying,
-      isPaused: s.transport.isPaused,
-      isRecording: s.transport.isRecording,
-      isPreparingToRecord: s.isPreparingToRecord,
-      loopEnabled: s.transport.loopEnabled,
-      play: s.play,
-      toggleRecord: s.toggleRecord,
-      stop: s.stop,
-      toggleLoop: s.toggleLoop,
-      tracks: s.tracks,
-      snapEnabled: s.snapEnabled,
-      snapType: s.snapType,
-      setSnapType: s.setSnapType,
-      gridSize: s.gridSize,
-      setGridSize: s.setGridSize,
-      quantizePresetId: s.quantizePresetId,
-      quantizePresets: s.quantizePresets,
-      setQuantizePresetId: s.setQuantizePresetId,
-      saveQuantizePreset: s.saveQuantizePreset,
-      renameQuantizePreset: s.renameQuantizePreset,
-      removeQuantizePreset: s.removeQuantizePreset,
-      restoreFactoryQuantizePresets: s.restoreFactoryQuantizePresets,
-      toggleSnap: s.toggleSnap,
-      undo: s.undo,
-      redo: s.redo,
-      canUndo: s.canUndo,
-      canRedo: s.canRedo,
-      autoCrossfade: s.autoCrossfade,
-      toggleAutoCrossfade: s.toggleAutoCrossfade,
-      toolMode: s.toolMode,
-      setToolMode: s.setToolMode,
-      toggleSplitTool: s.toggleSplitTool,
-      toggleMuteTool: s.toggleMuteTool,
-      aiToolsStatus: s.aiToolsStatus,
-      openAiToolsSetup: s.openAiToolsSetup,
-    })),
+    useShallow(selectMainToolbarControls),
   );
 
   // Toolbar history follows the last interacted edit surface, not visibility.
@@ -215,6 +224,39 @@ export function MainToolbar({
   const toolbarGridLabel = getGridSizeLabel(
     gridSize === "use_quantize" ? selectedQuantizePreset.gridSize : gridSize,
   );
+
+  // The grid trigger can wrap to the left edge when text or display scale increases.
+  useLayoutEffect(() => {
+    const anchor = gridPanelRef.current;
+    const popup = gridPopupRef.current;
+    if (!showQuantizePanel || !anchor || !popup) return;
+    const toolbar = anchor.closest('[role="toolbar"]');
+    const place = () => {
+      // The native title strip and menu bar sit above the toolbar stacking context.
+      const top = Math.max(0, toolbar?.getBoundingClientRect().top ?? 0);
+      const height = window.innerHeight - top;
+      popup.style.maxHeight = `${Math.max(0, height - 16)}px`;
+      const trigger = anchor.getBoundingClientRect();
+      const box = popup.getBoundingClientRect();
+      const position = placePopup(
+        { width: window.innerWidth, height },
+        box,
+        { x: trigger.right - box.width, y: trigger.bottom - top + 4 },
+      );
+      popup.style.left = `${position.left}px`;
+      popup.style.top = `${top + position.top}px`;
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(popup);
+    observer.observe(anchor);
+    if (toolbar) observer.observe(toolbar);
+    window.addEventListener("resize", place);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", place);
+    };
+  }, [showQuantizePanel]);
 
   useEffect(() => {
     if (!showQuantizePanel) return undefined;
@@ -336,6 +378,8 @@ export function MainToolbar({
   return (
     <div
       className="relative z-[2000] min-h-12 flex-wrap py-1 overflow-visible bg-neutral-900 border-b border-b-neutral-950 flex items-center px-4 gap-x-4 gap-y-1 shrink-0"
+      data-workspace-region="toolbar" tabIndex={-1}
+      data-comfortable-controls
       role="toolbar"
       aria-label="Main Toolbar"
     >
@@ -530,6 +574,8 @@ export function MainToolbar({
             variant="default"
             size="sm"
             active={showQuantizePanel}
+            aria-expanded={showQuantizePanel}
+            aria-controls={showQuantizePanel ? "toolbar-grid-options" : undefined}
             onClick={() => setShowQuantizePanel((value) => !value)}
             title="Grid, Snap, and Quantize settings"
             aria-label="Grid, Snap, and Quantize settings"
@@ -539,14 +585,18 @@ export function MainToolbar({
           </Button>
           {showQuantizePanel && (
             <div
-              className="absolute right-0 top-full z-[3000] mt-2 w-[320px] rounded-md border border-neutral-700 bg-neutral-950 p-3 text-xs text-neutral-200 shadow-2xl shadow-black/70 ring-1 ring-black/50"
+              ref={gridPopupRef}
+              id="toolbar-grid-options"
+              role="group"
+              aria-label="Grid, Snap, and Quantize"
+              className="fixed z-[3000] max-h-[calc(100dvh-16px)] w-80 max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-lg border border-daw-border-light bg-daw-panel p-3 text-xs text-daw-text shadow-xl"
               onPointerDownCapture={() => activateShortcutContext({ kind: "modal" })}
               onFocusCapture={() => activateShortcutContext({ kind: "modal" })}
             >
               <div className="mb-3 flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-[10px] uppercase tracking-normal text-neutral-500">Grid / Snap</div>
-                  <div className="truncate text-sm font-semibold text-neutral-100">{toolbarGridLabel}</div>
+                  <div className="text-[10px] uppercase tracking-normal text-daw-text-muted">Grid / Snap</div>
+                  <div className="truncate text-sm font-semibold text-daw-text">{toolbarGridLabel}</div>
                 </div>
                 <Button
                   variant={quantizeApplyState === "applied" ? "success" : "primary"}
@@ -559,57 +609,60 @@ export function MainToolbar({
                 </Button>
               </div>
 
-              <div className="grid grid-cols-[90px_1fr] items-center gap-x-2 gap-y-2 border-t border-neutral-800 pt-3 text-[11px]">
-                <span className="text-neutral-500">Snap Type</span>
+              <div className="grid grid-cols-[min(38%,7rem)_minmax(0,1fr)] items-center gap-x-2 gap-y-2 border-t border-daw-border-light pt-3 text-xs">
+                <span className="text-daw-text-muted">Snap Type</span>
                 <NativeSelect
                   size="sm"
-                  variant="compact"
-                  className="w-full"
+                  fullWidth
+                  className="bg-daw-dark! text-daw-text! border-daw-border-light!"
                   options={[...SNAP_TYPE_OPTIONS]}
                   value={snapType}
                   onChange={(value) => setSnapType(value as SnapType)}
+                  aria-label="Snap Type"
                   title="Snap Type"
                 />
-                <span className="text-neutral-500">Grid Mode</span>
+                <span className="text-daw-text-muted">Grid Mode</span>
                 <NativeSelect
                   size="sm"
-                  variant="compact"
-                  className="w-full"
+                  fullWidth
+                  className="bg-daw-dark! text-daw-text! border-daw-border-light!"
                   options={gridOptions}
                   value={gridSize}
                   onChange={(value) => setGridSize(value as GridSize)}
+                  aria-label="Grid Mode"
                   title="Grid Mode"
                 />
-                <span className="text-neutral-500">Quantize</span>
+                <span className="text-daw-text-muted">Quantize</span>
                 <NativeSelect
                   size="sm"
-                  variant="compact"
-                  className="w-full"
+                  fullWidth
+                  className="bg-daw-dark! text-daw-text! border-daw-border-light!"
                   options={quantizeOptions}
                   value={quantizePresetId}
                   onChange={(value) => setQuantizePresetId(String(value))}
+                  aria-label="Quantize Presets"
                   title="Quantize Presets"
                 />
               </div>
 
-              <div className="mt-3 grid grid-cols-[90px_1fr] gap-x-2 gap-y-1 border-t border-neutral-800 pt-3 text-[11px]">
-                <span className="text-neutral-500">Strength</span>
+              <div className="mt-3 grid grid-cols-[min(38%,7rem)_minmax(0,1fr)] gap-x-2 gap-y-1 border-t border-daw-border-light pt-3 text-xs">
+                <span className="text-daw-text-muted">Strength</span>
                 <span>{Math.round(selectedQuantizePreset.strength * 100)}%</span>
-                <span className="text-neutral-500">Swing</span>
+                <span className="text-daw-text-muted">Swing</span>
                 <span>{Math.round(selectedQuantizePreset.swing * 100)}%</span>
-                <span className="text-neutral-500">Tuplet</span>
+                <span className="text-daw-text-muted">Tuplet</span>
                 <span>{selectedQuantizePreset.tupletDivisions > 1 ? selectedQuantizePreset.tupletDivisions : "Off"}</span>
-                <span className="text-neutral-500">Catch/Safe</span>
+                <span className="text-daw-text-muted">Catch/Safe</span>
                 <span>{selectedQuantizePreset.catchRangeTicks} / {selectedQuantizePreset.safeRangeTicks} ticks</span>
-                <span className="text-neutral-500">Rough</span>
+                <span className="text-daw-text-muted">Rough</span>
                 <span>{selectedQuantizePreset.roughTicks} ticks</span>
               </div>
 
-              <div className="mt-3 flex flex-wrap justify-end gap-1.5 border-t border-neutral-800 pt-3">
-                <Button variant="default" size="sm" onClick={handleSavePreset}>Save</Button>
-                <Button variant="default" size="sm" onClick={handleRenamePreset} disabled={selectedQuantizePreset.isFactory}>Rename</Button>
-                <Button variant="default" size="sm" onClick={handleRemovePreset} disabled={selectedQuantizePreset.isFactory}>Remove</Button>
-                <Button variant="default" size="sm" onClick={restoreFactoryQuantizePresets}>Restore</Button>
+              <div className="mt-3 flex flex-wrap justify-end gap-1.5 border-t border-daw-border-light pt-3">
+                <Button variant="secondary" size="sm" onClick={handleSavePreset}>Save</Button>
+                <Button variant="secondary" size="sm" onClick={handleRenamePreset} disabled={selectedQuantizePreset.isFactory}>Rename</Button>
+                <Button variant="secondary" size="sm" onClick={handleRemovePreset} disabled={selectedQuantizePreset.isFactory}>Remove</Button>
+                <Button variant="secondary" size="sm" onClick={restoreFactoryQuantizePresets}>Restore</Button>
               </div>
             </div>
           )}

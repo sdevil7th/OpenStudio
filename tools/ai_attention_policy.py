@@ -144,6 +144,30 @@ def configure_same_bounded_windows(vae, core_segments: int = 64) -> dict:
             "halo": "transformer depth times local window", "subjectiveAudioQuality": "not_asserted"}
 
 
+def _roformer_metal_sdpa(torch, query, key, value):
+    """Bound MPS attention scratch by batching independent frequency bands.
+
+    One full BS-RoFormer time block has 62 bands, 8 heads and 1,101
+    positions. Just one FP32 score matrix is 2.24 GiB. Never partition a
+    sequence or head, or change the model's window, dtype or masks.
+    """
+    attention = torch.nn.functional.scaled_dot_product_attention
+    if query.ndim != 4 or key.shape != query.shape or value.shape != query.shape:
+        return attention(query, key, value)
+    batch, heads, length, _ = query.shape
+    row_bytes = heads * length * length * max(4, query.element_size())
+    rows = max(1, (160 * 1024**2) // max(1, row_bytes))
+    if rows >= batch:
+        return attention(query, key, value)
+    outputs = []
+    for start in range(0, batch, rows):
+        span = slice(start, start + rows)
+        outputs.append(attention(query[span], key[span], value[span]))
+        # Avoid queuing multiple full sets of score/softmax buffers.
+        torch.mps.synchronize()
+    return torch.cat(outputs, dim=0)
+
+
 def configure_roformer_attention(model) -> dict:
     """Remove the pinned separator's A100-only SDPA kernel restriction.
 
@@ -160,6 +184,8 @@ def configure_roformer_attention(model) -> dict:
             self.train(original.training)
 
         def forward(self, q, k, v):
+            if not self.training and q.device.type == "mps":
+                return _roformer_metal_sdpa(torch, q, k, v)
             return torch.nn.functional.scaled_dot_product_attention(
                 q, k, v, dropout_p=self.dropout if self.training else 0.0)
 

@@ -12,7 +12,7 @@ export interface PitchSnapshot extends PitchSessionIdentity {
   revision: number;
   ackSequence: number;
   pitch: Partial<PitchData>;
-  daw?: Pick<DAW, "tracks" | "pitchEditorTrackId" | "pitchEditorClipId" | "timeSignature" | "tcpWidth">;
+  daw?: Pick<DAW, "tracks" | "pitchEditorTrackId" | "pitchEditorClipId" | "timeSignature" | "tcpWidth" | "canUndo" | "canRedo" | "historyBusy" | "globalLocked" | "lockSettings">;
   error?: string;
   projectPath?: string | null;
   committedNotes?: PitchData["notes"];
@@ -69,6 +69,7 @@ export function startPitchEditorSessionController(): () => void {
   let revision = 0;
   let last: Partial<PitchData> = {};
   let lastTrack: DAW["tracks"][number] | undefined;
+  let lastHistory = "";
   let timer: ReturnType<typeof setTimeout> | undefined;
   let lastHeartbeat = Date.now();
   let stopped = false;
@@ -102,12 +103,15 @@ export function startPitchEditorSessionController(): () => void {
     const delta = Object.fromEntries(Object.entries(pitch).filter(([key, value]) => full || last[key as keyof PitchData] !== value));
     const daw = useDAWStore.getState();
     const track = daw.tracks.find(t => t.id === pitch.trackId);
-    const dawChanged = full || track !== lastTrack;
+    const history = JSON.stringify([daw.canUndo, daw.canRedo, daw.historyBusy, daw.globalLocked, daw.lockSettings]);
+    const dawChanged = full || track !== lastTrack || history !== lastHistory;
+    lastHistory = history;
     lastTrack = track;
     last = pitch;
     const snapshot: PitchSnapshot = { ...current, projectPath: daw.projectPath, revision: ++revision, ackSequence: gate?.sequence ?? 0, pitch: delta, error,
       ...(dawChanged ? { daw: { tracks: track ? [track] : [], pitchEditorTrackId: pitch.trackId, pitchEditorClipId: pitch.clipId,
-        timeSignature: daw.timeSignature, tcpWidth: daw.tcpWidth } } : {}) };
+        timeSignature: daw.timeSignature, tcpWidth: daw.tcpWidth, canUndo: daw.canUndo, canRedo: daw.canRedo,
+        historyBusy: daw.historyBusy, globalLocked: daw.globalLocked, lockSettings: daw.lockSettings } } : {}) };
     const committed = getCommittedPitchNotes();
     if (full || committed !== lastCommitted) { snapshot.committedNotes = committed; lastCommitted = committed; }
     queuedSnapshot = { ...queuedSnapshot, ...snapshot, pitch: { ...queuedSnapshot?.pitch, ...snapshot.pitch } };
@@ -117,7 +121,9 @@ export function startPitchEditorSessionController(): () => void {
   const schedule = () => { if (!timer) timer = setTimeout(() => { timer = undefined; void publish(); }, 50); };
   const offPitch = usePitchEditorStore.subscribe(schedule);
   const offDAW = useDAWStore.subscribe((state, previous) => {
-    if (state.tracks !== previous.tracks || state.showPitchEditor !== previous.showPitchEditor) schedule();
+    if (state.tracks !== previous.tracks || state.showPitchEditor !== previous.showPitchEditor
+      || state.canUndo !== previous.canUndo || state.canRedo !== previous.canRedo || state.historyBusy !== previous.historyBusy
+      || state.globalLocked !== previous.globalLocked || state.lockSettings !== previous.lockSettings) schedule();
     if (state.tracks !== previous.tracks) {
       const pitch = usePitchEditorStore.getState();
       if (pitch.clipId) {
@@ -189,7 +195,7 @@ export function startPitchEditorSessionController(): () => void {
       void publish(true, "The source clip changed. Reopen the pitch editor.");
       return;
     }
-    if (!isCurrentPitchEditorClipEditable() && !/^(set|select|deselect|toggle|analyze|undo|redo)/.test(message.action)) {
+    if (!isCurrentPitchEditorClipEditable() && !/^(set|select|deselect|toggle|analyze|undo|redo|restoreOriginalAudio)/.test(message.action)) {
       cancelPitchEditorGesture(); schedule(); return;
     }
     const action = state[message.action as keyof PitchEditorState];

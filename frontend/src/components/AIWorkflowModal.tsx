@@ -1,11 +1,13 @@
+import { aiFailureGuidance, aiModelReadiness } from "../utils/aiReadiness";
+import { AIReadinessPanel } from "./AIReadinessPanel";
 import { AIModelVariantSelector } from "./AIModelVariantSelector";
 import { AIGenerationProgressBar, formatGenerationStageProgress } from "./AIGenerationProgressBar";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, ChevronDown, Settings2, Sparkles } from "lucide-react";
 import { type AiFeatureId, type AiToolsStatus } from "../services/NativeBridge";
-import { type Track } from "../store/useDAWStore";
+import { useDAWStore, type Track } from "../store/useDAWStore";
 import {
-  ACE_STEP_MODEL_ID,
+  ACE_MUSIC_FLASH_MODEL_ID,
   AI_MUSIC_MODELS,
   AI_WORKFLOW_SECTION_LABELS,
   type AIWorkflowParam,
@@ -24,12 +26,25 @@ import {
   Modal,
   ModalContent,
   ModalFooter,
-  ModalHeader,
   Select,
   Textarea,
 } from "./ui";
 import { NumericWorkflowParamField } from "./AIWorkflowParamField";
 import { AIGenerationHardwareCheck } from "./AIGenerationHardwareCheck";
+import { ArrangementGenerationControls, useArrangementGenerationPreview } from "./ArrangementGenerationControls";
+import { AceFlashAttribution, AceFlashConnection, type FlashReadiness } from "./AceFlashConnection";
+import { AceFlashPreview } from "./AceFlashPreview";
+import { AceFlashSongEditor } from "./AceFlashSongEditor";
+import { flashSongProblem } from "../utils/aceFlashSong";
+
+const flashHints: Record<FlashReadiness, string> = {
+  checking: "Checking the local connection…",
+  loading: "Waiting for Flash to load…",
+  offline: "Check Flash setup above.",
+  license: "Review and accept the Flash license above to generate.",
+  ready: "",
+  autostart: "",
+};
 
 interface AIWorkflowModalProps {
   track: Track;
@@ -38,7 +53,7 @@ interface AIWorkflowModalProps {
   onClose: () => void;
   onGenerate: () => void | Promise<void>;
   onCancel: () => void | Promise<void>;
-  onOpenAiToolsSetup: (requestedFeature?: AiFeatureId, modelId?: AiMusicModelId) => void;
+  onOpenAiToolsSetup: (requestedFeature?: AiFeatureId, modelId?: AiMusicModelId, variant?: "original" | "int8") => void;
   onModelChange: (modelId: AiMusicModelId) => void;
   onWorkflowChange: (workflowId: string) => void;
   onParamsChange: (params: Record<string, unknown>) => void;
@@ -151,6 +166,7 @@ export function AIWorkflowModal({
 }: AIWorkflowModalProps) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [flashStatus, setFlashStatus] = useState<FlashReadiness>("checking");
   const contentRef = useRef<HTMLDivElement>(null);
   const wasBusyRef = useRef(false);
   const modelId = resolveAiMusicModelId(track.aiMusicModelId);
@@ -164,33 +180,14 @@ export function AIWorkflowModal({
   const isBusy =
     track.aiGenerationState === "loading"
     || track.aiGenerationState === "generating";
-  const selectedModelStatus = aiToolsStatus.musicModels?.[modelId];
-  const isMusicGenerationReady = Boolean(
-    (params.modelVariant === "int8" ? (aiToolsStatus.hardware?.gpuBackend?.toLowerCase() === "cuda" && selectedModelStatus?.variants?.int8?.ready) ?? false : selectedModelStatus?.ready)
-    ?? (
-      modelId === ACE_STEP_MODEL_ID
-        ? (
-            aiToolsStatus.features?.audioGeneration?.ready
-            ?? (
-              aiToolsStatus.musicGenerationReady
-              && aiToolsStatus.musicGenerationLayoutValid
-            )
-          )
-        : false
-    ),
-  );
-  const musicGenerationBlockedMessage = !isMusicGenerationReady
-    ? (params.modelVariant === "int8" ? (aiToolsStatus.hardware?.gpuBackend?.toLowerCase() === "cuda" ? "Set up the INT8 version in AI Runtime Setup." : "Choose Original on this device. INT8 requires an NVIDIA GPU.") : selectedModelStatus?.message
-      || selectedModelStatus?.blockReason
-      || aiToolsStatus.features?.audioGeneration?.message
-      || aiToolsStatus.musicGenerationPerformanceStatusMessage
-      || aiToolsStatus.musicGenerationStatusMessage
-      || aiToolsStatus.error
-      || aiToolsStatus.message
-      || `${model.label} is not set up yet.`)
-    : "";
+  const arrangement = useArrangementGenerationPreview(params, modelId);
+  const flash = modelId === ACE_MUSIC_FLASH_MODEL_ID;
+  const flashProblem = flash && !isBusy ? arrangement.error || flashSongProblem(workflow.id, arrangement.params) : "";
+  const readiness = flash ? null : aiModelReadiness(aiToolsStatus, modelId, params.modelVariant === "int8" ? "int8" : "original");
+  const isMusicGenerationReady = flash ? (flashStatus === "ready" || flashStatus === "autostart") && !aiToolsStatus.installInProgress : !!readiness?.ready;
+  const musicGenerationBlockedMessage = readiness?.message;
   const canSubmitGeneration =
-    workflow.available !== false && isMusicGenerationReady && !isBusy;
+    workflow.available !== false && isMusicGenerationReady && !isBusy && !arrangement.error && !flashProblem;
 
   const paramsBySection = useMemo(() => {
     return SECTION_ORDER.map((section) => ({
@@ -232,12 +229,15 @@ export function AIWorkflowModal({
     wasBusyRef.current = isBusy;
   }, [isBusy]);
 
-  const handleGenerateClick = () => {
+  const handleGenerateClick = async () => {
     scrollStatusIntoView();
-    void onGenerate();
+    try { await onGenerate(); }
+    catch (error) { useDAWStore.getState().showToast(error instanceof Error ? error.message : String(error), "error"); }
   };
 
   const renderParam = (param: AIWorkflowParam) => {
+    if ((arrangement.context?.musical && ["bpm", "timesignature", "keyscale"].includes(param.key))
+      || (arrangement.context?.bounded && param.key === "duration")) return null;
     const value = params[param.key];
 
     if (param.type === "textarea") {
@@ -339,13 +339,17 @@ export function AIWorkflowModal({
   );
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} size="xl">
-      <ModalHeader title="AI Generation" onClose={onClose} />
+    <Modal isOpen={isOpen} onClose={onClose} size="xl" title="AI Generation" fullHeight={flash}>
       <ModalContent ref={contentRef}>
         <div className="min-w-0 space-y-4" data-qa="ai-workflow-form">
-          <section className="rounded-lg border border-daw-accent/30 bg-daw-accent/5 p-4">
-            <div className="flex min-w-0 flex-col gap-4">
-              <div className="min-w-0">
+          <section className={flash ? "min-w-0" : "rounded-lg border border-daw-accent/30 bg-daw-accent/5 p-4"}>
+            <div className={flash ? "flex min-w-0 flex-wrap items-end gap-3" : "flex min-w-0 flex-col gap-4"}>
+              {flash ? <div className="min-w-0 flex-1 basis-44">
+                <div className="flex items-center gap-1.5 text-xs text-daw-text-secondary">
+                  <Sparkles size={14} aria-hidden /> AI track
+                </div>
+                <h3 className="truncate text-base font-semibold text-daw-text" title={track.name}>{track.name}</h3>
+              </div> : <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center gap-2 rounded-full border border-neutral-700 bg-neutral-900 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-daw-text-muted">
                     <Sparkles size={12} />
@@ -364,22 +368,24 @@ export function AIWorkflowModal({
                 <p className="mt-1 max-w-2xl text-sm leading-6 text-daw-text-secondary">
                   {workflow.description}
                 </p>
-              </div>
+              </div>}
 
-              <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+              <div className={flash ? "grid min-w-0 flex-1 basis-[28rem] gap-3 sm:grid-cols-2" : "grid min-w-0 gap-3 sm:grid-cols-2"}>
                 <Select
                   label="Model"
+                  disabled={isBusy}
                   value={modelId}
                   onChange={(value) => onModelChange(resolveAiMusicModelId(String(value)))}
                   options={AI_MUSIC_MODELS.map((entry) => ({
                     value: entry.id,
                     label: entry.label,
                   }))}
-                  size="sm"
+                  size={flash ? "md" : "sm"}
                   fullWidth
                 />
                 <Select
                   label="Workflow"
+                  disabled={isBusy}
                   value={workflow.id}
                   onChange={(value) => onWorkflowChange(String(value))}
                   options={workflows.map((entry) => ({
@@ -387,7 +393,7 @@ export function AIWorkflowModal({
                     label: entry.label,
                     disabled: entry.available === false,
                   }))}
-                  size="sm"
+                  size={flash ? "md" : "sm"}
                   fullWidth
                 />
               </div>
@@ -407,7 +413,8 @@ export function AIWorkflowModal({
             </div>
           ) : null}
 
-          {!isMusicGenerationReady ? (
+          {flash && !isBusy && isOpen && <AceFlashConnection compact setupBusy={aiToolsStatus.installInProgress} onReadyChange={setFlashStatus} />}
+          {!flash && !isMusicGenerationReady ? (
             <div className="rounded border border-yellow-700/40 bg-yellow-950/20 p-4">
               <div className="flex items-start gap-3">
                 <AlertTriangle className="mt-0.5 shrink-0 text-yellow-300" size={20} />
@@ -420,7 +427,7 @@ export function AIWorkflowModal({
                     className="mt-3"
                     variant="secondary"
                     size="sm"
-                    onClick={() => onOpenAiToolsSetup("audioGeneration", modelId)}
+                    onClick={() => onOpenAiToolsSetup("audioGeneration", modelId, params.modelVariant === "int8" ? "int8" : "original")}
                   >
                     Open AI Tools Setup
                   </Button>
@@ -429,10 +436,15 @@ export function AIWorkflowModal({
             </div>
           ) : null}
 
+          {!flash && <>
           <AIModelVariantSelector modelId={modelId} value={params.modelVariant === "int8" ? "int8" : "original"}
             status={aiToolsStatus} disabled={isBusy} onChange={(value) => handleParamChange("modelVariant", value)} />
-          <AIGenerationHardwareCheck modelId={modelId} workflowId={workflow.id} params={params}
-            enabled={isOpen && isMusicGenerationReady && !isBusy} />
+          <AIReadinessPanel modelId={modelId} variant={params.modelVariant === "int8" ? "int8" : "original"} status={aiToolsStatus}
+            onOpenSetup={() => onOpenAiToolsSetup("audioGeneration", modelId, params.modelVariant === "int8" ? "int8" : "original")} />
+          <ArrangementGenerationControls params={params} preview={arrangement} onChange={onParamsChange} disabled={isBusy} />
+          <AIGenerationHardwareCheck modelId={modelId} workflowId={workflow.id} params={arrangement.params}
+            enabled={isOpen && isMusicGenerationReady && !isBusy && !arrangement.error} />
+          </>}
 
           {track.aiGenerationState === "error" && track.aiGenerationError ? (
             <div className="rounded border border-red-700/40 bg-red-950/30 p-4">
@@ -441,6 +453,9 @@ export function AIWorkflowModal({
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-semibold text-red-200">Generation failed</p>
                   <p className="mt-1 text-sm leading-6 text-red-100/90">{track.aiGenerationError}</p>
+                  <p className="mt-2 text-xs leading-5 text-daw-text-secondary">{flash
+                    ? "Check the ACE Music connection above and retry. The local library keeps any saved takes."
+                    : aiFailureGuidance(track.aiGenerationError, track.aiGenerationPhase)}</p>
                   {hasErrorDetails ? (
                     <Button
                       className="mt-3"
@@ -472,10 +487,13 @@ export function AIWorkflowModal({
               <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-daw-text">
-                    {formatPhaseLabel(track.aiGenerationPhase)}
+                    {flash ? track.aiGenerationMessage || "Preparing Flash" : formatPhaseLabel(track.aiGenerationPhase)}
                   </p>
                   <p className="mt-1 text-xs leading-5 text-daw-text-secondary">
-                    {track.aiGenerationMessage || "Audio generation is running."}
+                    {flash ? track.aiGenerationPhase === "stopping"
+                      ? "Waiting for ACE Music to confirm. No partial take will be inserted."
+                      : "You can preview the opening when it’s ready. Only the finished take goes on the timeline."
+                      : track.aiGenerationMessage || "Audio generation is running."}
                   </p>
                 </div>
                 <div className="flex shrink-0 flex-wrap gap-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-daw-text-muted">
@@ -525,7 +543,13 @@ export function AIWorkflowModal({
             </div>
           ) : null}
 
-          {workflow.available !== false ? (
+          {flash && isBusy && <>
+            <AceFlashPreview track={track} />
+            <ArrangementGenerationControls params={params} preview={arrangement} onChange={onParamsChange} disabled />
+          </>}
+          {flash && !isBusy && <AceFlashSongEditor workflow={workflow} params={params} arrangement={arrangement}
+            onChange={onParamsChange} onBeginEdit={onBeginParamsEdit} onCommitEdit={onCommitParamsEdit} />}
+          {!flash && workflow.available !== false ? (
             <div className="space-y-4">
               {primaryParamGroups.map(renderParamGroup)}
               {advancedControlCount > 0 ? (
@@ -568,17 +592,23 @@ export function AIWorkflowModal({
         </div>
       </ModalContent>
       <ModalFooter>
+        {flash && <div className="mr-auto min-w-0 flex-1 basis-48 text-xs text-daw-text-secondary">
+          <AceFlashAttribution />
+          {!isBusy && <p role="status" className="mt-0.5 leading-4">{aiToolsStatus.installInProgress
+            ? "Wait for AI setup to finish." : flashHints[flashStatus] || flashProblem}</p>}
+        </div>}
+        <Button onClick={() => { onClose(); useDAWStore.getState().toggleAIHistory(); }}>Alternatives & history</Button>
         <Button variant="secondary" onClick={onClose} disabled={isBusy}>
           Close
         </Button>
         {isBusy ? (
-          <Button variant="danger" onClick={() => void onCancel()}>
-            Cancel
+          <Button variant="danger" disabled={flash && track.aiGenerationPhase === "stopping"} onClick={() => void onCancel()}>
+            {flash && track.aiGenerationPhase === "stopping" ? "Stopping…" : "Cancel"}
           </Button>
         ) : (
           <>
-            {!isMusicGenerationReady ? (
-              <Button variant="secondary" onClick={() => onOpenAiToolsSetup("audioGeneration", modelId)}>
+            {!flash && !isMusicGenerationReady ? (
+              <Button variant="secondary" onClick={() => onOpenAiToolsSetup("audioGeneration", modelId, params.modelVariant === "int8" ? "int8" : "original")}>
                 Set Up {model.shortLabel}
               </Button>
             ) : null}

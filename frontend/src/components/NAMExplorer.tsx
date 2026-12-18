@@ -62,6 +62,7 @@ import {
 } from "../services/namExplorerSession";
 import { useDAWStore } from "../store/useDAWStore";
 import { createNAMPreviewMonitorLease } from "../utils/trackMonitorOwnership";
+import { useAudioMonitoring } from "../store/audioMonitoring";
 import { useShallow } from "zustand/shallow";
 import { Button, Input, Modal } from "./ui";
 import {
@@ -127,6 +128,7 @@ import {
 import {
   expectedNAMEffectiveCabEnabled,
   inspectNAMCaptureSchemaActivation,
+  isNAMCabHandoffPending,
   namCaptureUsePhaseLabel,
   waitForNAMCaptureActivation,
   type NAMCaptureUsePhase,
@@ -422,6 +424,51 @@ function previewBaselineFromState(state: unknown, fallback: BuiltInPluginSchema)
     ampOverrideInputLevelDbu: Number(values.ampOverrideInputLevelDbu ?? 12),
     ampOverrideOutputLevelDbu: Number(values.ampOverrideOutputLevelDbu ?? 12),
   };
+}
+
+export async function waitForNAMPreviewRestore(
+  readState: () => Promise<unknown>,
+  snapshot: NAMPreviewBaseline,
+  isCurrent: () => boolean,
+  delayMs = 45,
+) {
+  const modelMatches = (path: unknown, hasModel: unknown, expectedPath: string) => expectedPath
+    ? sameLocalPath(String(path ?? ""), expectedPath) && Boolean(hasModel)
+    : !String(path ?? "").trim() && !Boolean(hasModel);
+  const valueMatches = (actual: unknown, expected: number | undefined, tolerance = 0.01) => expected === undefined
+    || (Number.isFinite(Number(actual)) && Math.abs(Number(actual) - expected) < tolerance);
+
+  // A restore can publish the configured path before the audio callback
+  // switches effective Cab routing. Confirm the complete snapshot again
+  // before discarding the recovery marker or an audition download.
+  for (let attempt = 0; attempt < 4 && isCurrent(); attempt += 1) {
+    if (attempt > 0 && delayMs > 0) await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+    if (!isCurrent()) return false;
+    const state = await readState();
+    if (!isCurrent()) return false;
+    const restored = state && typeof state === "object" ? state as Record<string, unknown> : {};
+    const models = restored.modelState && typeof restored.modelState === "object"
+      ? restored.modelState as Record<string, unknown> : {};
+    const values = restored.values && typeof restored.values === "object"
+      ? restored.values as Record<string, unknown> : {};
+    if (modelMatches(models.ampModelPath, models.hasAmpModel, snapshot.ampModelPath)
+      && modelMatches(models.pedalModelPath, models.hasPedalModel, snapshot.pedalModelPath)
+      && modelMatches(models.cabIRPath, models.hasCabIR, snapshot.cabIRPath)
+      && models.cabRequestedEnabled === snapshot.cabRequestedEnabled
+      && valueMatches(values.cabEnabled ?? 0, snapshot.cabEnabled)
+      && valueMatches(values.pedalMix ?? 0, snapshot.pedalMix)
+      && valueMatches(values.ampEnabled ?? 0, snapshot.ampEnabled)
+      && valueMatches(values.ampMix ?? 0, snapshot.ampMix)
+      && valueMatches(models.ampModelSize, snapshot.ampModelSize, 0.0001)
+      && valueMatches(models.pedalModelSize, snapshot.pedalModelSize, 0.0001)
+      && valueMatches(values.pedalCalibrationMode, snapshot.pedalCalibrationMode)
+      && valueMatches(values.pedalOverrideInputLevelDbu, snapshot.pedalOverrideInputLevelDbu)
+      && valueMatches(values.pedalOverrideOutputLevelDbu, snapshot.pedalOverrideOutputLevelDbu)
+      && valueMatches(values.ampCalibrationMode, snapshot.ampCalibrationMode)
+      && valueMatches(values.ampOverrideInputLevelDbu, snapshot.ampOverrideInputLevelDbu)
+      && valueMatches(values.ampOverrideOutputLevelDbu, snapshot.ampOverrideOutputLevelDbu)) return true;
+  }
+  return false;
 }
 
 function auditionFromActivePreview(preview: ReturnType<typeof normalizeNAMActivePreview>, fallback: BuiltInPluginSchema): NAMAuditionState | null {
@@ -3899,8 +3946,17 @@ export function NAMExplorer({
     isCurrent: () => boolean = () => true,
     canUpdateUI: () => boolean = isCurrent,
   ) => {
-    if (!isCurrent() || !hostTrack) return false;
+    if (!isCurrent()) return false;
     try {
+      // Detached editors may not own the global preference store. Ask the
+      // engine before taking a temporary lease, even if Monitor was pinned.
+      const mode = await nativeBridge.getAudioMonitoringMode();
+      if (!isCurrent()) return false;
+      if (mode === "direct") return "direct" as const;
+      if (!hostTrack) return false;
+      const track = useDAWStore.getState().tracks.find(candidate => candidate.id === hostTrack.id);
+      if (!track || track.type !== "audio" || track.muted || track.frozen) return false;
+      if (mode === "automatic" && track.armed) return track.monitorEnabled || !track.monitorAutoOff;
       const enabled = await previewMonitorLeaseRef.current!.ensureEnabled(hostTrack.id);
       if (!enabled && canUpdateUI()) {
         setStatus("The capture loaded, but track monitoring could not be enabled automatically.");
@@ -3982,33 +4038,7 @@ export function NAMExplorer({
       if (!applied || !isCurrent()) return false;
       const liveInputRestored = await nativeBridge.setNAMRackInternalAuditionSource(address, false);
       if (!liveInputRestored || !isCurrent()) return false;
-      const restoredState = await nativeBridge.getBuiltInPluginState(address);
-      if (!isCurrent()) return false;
-      const restoredModels = restoredState?.modelState && typeof restoredState.modelState === "object" ? restoredState.modelState : {};
-      const restoredValues = restoredState?.values && typeof restoredState.values === "object" ? restoredState.values : {};
-      const modelMatches = (path: unknown, hasModel: unknown, expectedPath: string) => expectedPath
-        ? sameLocalPath(String(path ?? ""), expectedPath) && Boolean(hasModel)
-        : !String(path ?? "").trim() && !Boolean(hasModel);
-      const valueMatches = (id: string, expected: number | undefined) => expected === undefined
-        || (Number.isFinite(Number(restoredValues[id])) && Math.abs(Number(restoredValues[id]) - expected) < 0.01);
-      const modelSizeMatches = (actual: unknown, expected: number | undefined) => expected === undefined
-        || (Number.isFinite(Number(actual)) && Math.abs(Number(actual) - expected) < 0.0001);
-      return modelMatches(restoredModels.ampModelPath, restoredModels.hasAmpModel, snapshot.ampModelPath)
-        && modelMatches(restoredModels.pedalModelPath, restoredModels.hasPedalModel, snapshot.pedalModelPath)
-        && modelMatches(restoredModels.cabIRPath, restoredModels.hasCabIR, snapshot.cabIRPath)
-        && restoredModels.cabRequestedEnabled === snapshot.cabRequestedEnabled
-        && Math.abs(Number(restoredValues.cabEnabled ?? 0) - snapshot.cabEnabled) < 0.01
-        && Math.abs(Number(restoredValues.pedalMix ?? 0) - snapshot.pedalMix) < 0.01
-        && Math.abs(Number(restoredValues.ampEnabled ?? 0) - snapshot.ampEnabled) < 0.01
-        && Math.abs(Number(restoredValues.ampMix ?? 0) - snapshot.ampMix) < 0.01
-        && modelSizeMatches(restoredModels.ampModelSize, snapshot.ampModelSize)
-        && modelSizeMatches(restoredModels.pedalModelSize, snapshot.pedalModelSize)
-        && valueMatches("pedalCalibrationMode", snapshot.pedalCalibrationMode)
-        && valueMatches("pedalOverrideInputLevelDbu", snapshot.pedalOverrideInputLevelDbu)
-        && valueMatches("pedalOverrideOutputLevelDbu", snapshot.pedalOverrideOutputLevelDbu)
-        && valueMatches("ampCalibrationMode", snapshot.ampCalibrationMode)
-        && valueMatches("ampOverrideInputLevelDbu", snapshot.ampOverrideInputLevelDbu)
-        && valueMatches("ampOverrideOutputLevelDbu", snapshot.ampOverrideOutputLevelDbu);
+      return await waitForNAMPreviewRestore(() => nativeBridge.getBuiltInPluginState(address), snapshot, isCurrent);
     } catch (error) {
       console.warn("[NAMExplorer] Could not restore preview baseline", error);
       return false;
@@ -4173,10 +4203,18 @@ export function NAMExplorer({
       const monitorReady = await enableLiveTrackMonitoring(isCurrent, canUpdateUI);
       if (!isCurrent()) return false;
 
-      const verifiedState = await nativeBridge.getBuiltInPluginState(address);
+      const activation = await waitForNAMCaptureActivation(
+        () => isCurrent() ? nativeBridge.getBuiltInPluginState(address) : Promise.resolve(null),
+        targetSlot,
+        record.localPath,
+        { expectedCabRequestedEnabled: baseline.cabRequestedEnabled },
+      );
       if (!isCurrent()) return false;
-      const verifiedValues = verifiedState?.values && typeof verifiedState.values === "object" ? verifiedState.values : {};
-      const verifiedModelState = verifiedState?.modelState && typeof verifiedState.modelState === "object" ? verifiedState.modelState : {};
+      const verifiedState = activation.state;
+      const verifiedValues = verifiedState?.values && typeof verifiedState.values === "object"
+        ? verifiedState.values as Record<string, unknown> : {};
+      const verifiedModelState = verifiedState?.modelState && typeof verifiedState.modelState === "object"
+        ? verifiedState.modelState as Record<string, unknown> : {};
       const verifiedPath = targetSlot === "amp" ? verifiedModelState.ampModelPath : verifiedModelState.pedalModelPath;
       const verifiedHasModel = targetSlot === "amp"
         ? Boolean(verifiedModelState.hasAmpModel)
@@ -4203,10 +4241,22 @@ export function NAMExplorer({
       );
       const effectiveCabMismatch = !Number.isFinite(verifiedCabEnabled)
         || (verifiedCabEnabled >= 0.5) !== expectedVerifiedCabEnabled;
-      const verifiedDiagnostics =
-        verifiedState?.visualization?.diagnostics && typeof verifiedState.visualization.diagnostics === "object"
-          ? verifiedState.visualization.diagnostics
-          : null;
+      // The model description is published before the audio graph swaps in
+      // that model. If the callback has not run yet, its last effective Cab
+      // value can still belong to the previous amp. Keep the reversible local
+      // preview while the handoff is pending, without accepting it as active.
+      const waitingForCabHandoff = source === "local" && targetSlot === "amp"
+        && isNAMCabHandoffPending({
+          previousAmpIncludesCab: authoritativeAmpIncludesCabBefore,
+          previousCabValue: rollbackSnapshot.cabEnabled,
+          configuredAmpIncludesCab: verifiedModelState.ampIncludesCab,
+          effectiveCabValue: verifiedCabEnabled,
+          requestedCabEnabled: baseline.cabRequestedEnabled,
+        });
+      const verifiedVisualization = verifiedState?.visualization;
+      const verifiedDiagnostics = verifiedVisualization && typeof verifiedVisualization === "object"
+        && "diagnostics" in verifiedVisualization && typeof verifiedVisualization.diagnostics === "object"
+        ? verifiedVisualization.diagnostics : null;
       if (verifiedDiagnostics) {
         console.info("[NAM audition diagnostics:start]", verifiedDiagnostics);
       }
@@ -4216,12 +4266,14 @@ export function NAMExplorer({
         && (!Number.isFinite(verifiedAmpEnabled) || Math.abs(verifiedAmpEnabled - publicationAmpEnabled) >= 0.01);
       const ampMixMismatch = publicationAmpMix !== undefined
         && (!Number.isFinite(verifiedAmpMix) || Math.abs(verifiedAmpMix - publicationAmpMix) >= 0.01);
-      if (!sameLocalPath(verifiedPath, record.localPath)
+      if (typeof verifiedPath !== "string" || !sameLocalPath(verifiedPath, record.localPath)
         || !verifiedHasModel
         || !Number.isFinite(verifiedModelSize)
         || Math.abs(verifiedModelSize - NAM_FULL_MODEL_SIZE) > 0.0001
         || verifiedCabRequestedEnabled !== baseline.cabRequestedEnabled
-        || effectiveCabMismatch
+        || !activation.liveSource
+        || Boolean(activation.loadError)
+        || (effectiveCabMismatch && !waitingForCabHandoff)
         || pedalMixMismatch
         || ampEnabledMismatch
         || ampMixMismatch) {
@@ -4288,16 +4340,21 @@ export function NAMExplorer({
       const ampMissingNotice = targetSlot === "pedal" && !currentAmp
         ? " Pedal captures need an amp/full-rig tone after them for a complete instrument sound."
         : "";
+      const direct = monitorReady === "direct" || useAudioMonitoring.getState().mode === "direct";
       if (canUpdateUI()) setStatus(
-        !monitorReady
-          ? "The capture is loaded for live input, but track monitoring could not be enabled automatically. Enable monitoring on the track to audition it."
+        direct
+          ? "Capture loaded. Direct monitoring bypasses live track FX. Play a recorded clip or choose Manual or Automatic in Preferences to hear the rack on a live input."
+          : waitingForCabHandoff
+          ? "The capture is ready. Its cabinet routing will switch when the audio graph processes it. Stop Audition restores the previous capture."
+          : !monitorReady
+          ? "Capture loaded. Check the audio track’s monitor, mute and input settings to audition it live."
           : !previewStateSaved
-            ? "The audition is audible, but its session recovery metadata could not be saved. Use it or choose Stop Audition before closing this rack."
+            ? "The audition is active, but its session recovery metadata could not be saved. Use it or choose Stop Audition before closing this rack."
             : sourceFlow === "amp" || sourceFlow === "pedal"
               ? `Auditioning the ${targetSlot} capture with live input. This is temporary; choose Use Capture to keep it or Stop Audition to restore the previous capture.` + ampMissingNotice
               : `${previewDownload ? "Loaded unsaved" : "Loaded"} ${targetSlot} Capture for live input. Track monitoring is on; Save Preset stores the complete rack.` + ampMissingNotice,
       );
-      window.setTimeout(() => {
+      if (!waitingForCabHandoff && !direct && monitorReady) window.setTimeout(() => {
         if (!mountedRef.current || !isNAMRackTransactionLatest(rackTransactionKey, generation)
           || !sameLocalPath(auditionRef.current?.localPath ?? "", record.localPath)) return;
         void nativeBridge.getBuiltInPluginState(address).then((state) => {
@@ -4321,7 +4378,7 @@ export function NAMExplorer({
           } else if (resizeAvoided > 0 || oversizeBypasses > 0) {
             setStatus("The audio callback exceeded the prepared NAM buffer capacity, so OpenStudio bypassed the preview instead of glitching. Increase buffer size or send the diagnostics.");
           } else if (lastBlockSize <= 0) {
-            setStatus("The tone loaded, but the audio engine has not processed the rack yet. Start playback or enable monitoring while I finish the preview-routing fix.");
+            setStatus("The tone loaded, but the rack has not received audio. Start playback or check input monitoring.");
           } else if (outputDb <= -85) {
             setStatus("The tone loaded and the rack processed, but output is still silent. Check the track/master output routing and meters.");
           }
@@ -4619,7 +4676,12 @@ export function NAMExplorer({
         gearType: requestedSlot === "pedal" ? "pedal" : "amp",
       };
       const auditionKey = `local:${requestedSlot}:${localPath}`;
-      if (canUpdateUI()) setSelectedKey("");
+      if (canUpdateUI()) {
+        setSelectedKey("");
+        if (sourceFlow === "amp" || sourceFlow === "pedal") {
+          setSourceFlowCategoryFilter("local");
+        }
+      }
       return await loadRecordForAudition(
         record,
         auditionKey,
@@ -6199,6 +6261,12 @@ export function NAMExplorer({
   };
 
   const selectedInstalledProviderArtUrl = selectedInstalled ? installedImageUrl(selectedInstalled) : "";
+  const selectedAudition = sourceFlowMode
+    && sourceFlowCategoryFilter === "local"
+    && rackActivePreview?.source === "local"
+    && rackActivePreview.slot === sourceFlow
+    ? auditionFromAuthoritativeState({ modelState: schema.modelState, uiState: schema.uiState }, schema, null) ?? audition
+    : audition;
   const selectedCatalogProviderArtUrl = selectedCatalogRow ? imageUrlOf(selectedCatalogRow.tone, selectedCatalogRow.model) : "";
   const selectedInstalledCreatorUrl = selectedInstalled ? installedCreatorProfileUrl(selectedInstalled) : "";
   const selectedCatalogCreatorUrl = selectedCatalogRow ? creatorProfileUrl(selectedCatalogRow.tone) : "";
@@ -6276,14 +6344,14 @@ export function NAMExplorer({
   const selectedRailTitle =
     (selectedInstalled ? installedTitle(selectedInstalled) : "") ||
     (selectedCatalogRow ? toneTitle(selectedCatalogRow.tone, selectedCatalogRow.model) : "") ||
-    audition?.title ||
+    selectedAudition?.title ||
     "";
   const selectedRailSubtitle = selectedInstalled
     ? `${selectedInstalled.creator || "Local library"} - ${selectedInstalled.missing ? "Restore required" : "Ready in library"}`
     : selectedCatalogRow
       ? `${creatorLabel(selectedCatalogRow.tone)} - ${modelTitle(selectedCatalogRow.model)}`
-      : audition
-        ? `${audition.creator || "Local file"} - ${audition.modelName} - ${targetLabelForSlot(audition.slot)} slot`
+      : selectedAudition
+        ? `${selectedAudition.source === "local" ? "Local file" : selectedAudition.creator} - ${selectedAudition.modelName} - ${targetLabelForSlot(selectedAudition.slot)} slot`
         : "";
   const selectedRailArtUrl = selectedInstalled ? selectedInstalledArtUrl : selectedCatalogArtUrl;
   const selectedRailFallbackProfile = selectedInstalled ? selectedInstalledFallbackProfile : selectedCatalogFallbackProfile;
@@ -6291,7 +6359,7 @@ export function NAMExplorer({
     ? selectedInstalledTargetSlot === "cab" ? "IR" : architectureLabel(selectedInstalled.architecture)
     : selectedCatalogRow
       ? preferredTargetForToneModel(selectedCatalogRow.tone, selectedCatalogRow.model) === "cab" ? "IR" : modelArchitecture(selectedCatalogRow.tone, selectedCatalogRow.model)
-      : audition ? "NAM" : "";
+      : selectedAudition ? "NAM" : "";
   const selectedRailGear = selectedInstalled
     ? selectedInstalledTargetSlot === "cab"
       ? selectedInstalledTargetLabel
@@ -6300,7 +6368,7 @@ export function NAMExplorer({
       ? preferredTargetForToneModel(selectedCatalogRow.tone, selectedCatalogRow.model) === "cab"
         ? "Cab/IR"
         : gearLabel(selectedCatalogRow.tone.gear) || gearLabel(selectedCatalogRow.model.gear) || "Amp"
-      : audition ? `${targetLabelForSlot(audition.slot)} slot` : "";
+      : selectedAudition ? `${targetLabelForSlot(selectedAudition.slot)} slot` : "";
   const hasSelectedRail = Boolean(selectedRailTitle);
   const selectedHeroStats = selectedCatalogRow
     ? [
@@ -6340,7 +6408,7 @@ export function NAMExplorer({
     ? selectedFXPreset?.id || ""
     : selectedInstalled
       ? installedKey(selectedInstalled)
-      : selectedCatalogRow?.key || audition?.key || "";
+      : selectedCatalogRow?.key || selectedAudition?.key || "";
   const captureUseInFlight = captureUseProgress.phase === "downloading"
     || captureUseProgress.phase === "preparing"
     || captureUseProgress.phase === "activating";
@@ -6353,7 +6421,7 @@ export function NAMExplorer({
       ? installedAuditionIsActive(selectedInstalled)
       : selectedCatalogRow
         ? catalogAuditionIsActive(selectedCatalogRow)
-        : audition && audition.key === selectedSourceFlowRowId,
+        : selectedAudition && selectedAudition.key === selectedSourceFlowRowId,
   );
   const resultCount =
     sourceFlow === "fx" ? fxRows.length :
@@ -7103,7 +7171,7 @@ export function NAMExplorer({
     const preset = id ? fxRows.find((entry) => entry.id === id) : selectedFXPreset;
     const installedRecord = id ? installedRows.find((entry) => installedKey(entry) === id) : selectedInstalled;
     const catalogRow = id ? rows.find((entry) => entry.key === id) : selectedCatalogRow;
-    const activeLocalRecord = audition?.record && (!id || audition.key === id) ? audition.record : null;
+    const activeLocalRecord = selectedAudition?.record && (!id || selectedAudition.key === id) ? selectedAudition.record : null;
     return { preset: preset ?? null, installedRecord: installedRecord ?? activeLocalRecord, catalogRow: catalogRow ?? null };
   };
 

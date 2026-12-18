@@ -1,4 +1,5 @@
 import { useEffect, useRef, useCallback } from "react";
+import { useElementVisibility } from "../hooks/useElementVisibility";
 import {
   getMeterSegmentColor,
   getPeakIndicatorColor,
@@ -17,6 +18,8 @@ import {
 } from "./meterConfig";
 
 export interface PeakMeterProps {
+  /** A coextensive meter host may share its visibility observation. */
+  visibility?: boolean;
   level: number;
   midiInputLevel?: number;
   meterSource?: "audio" | "midi_input" | "idle";
@@ -62,6 +65,7 @@ export function getStereoMeterChannelLevels(
 }
 
 export function PeakMeter({
+  visibility,
   level,
   midiInputLevel = 0,
   meterSource = "audio",
@@ -88,11 +92,14 @@ export function PeakMeter({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const containerHeightRef = useRef(height || 140);
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
+  const { ref: visibilityRef, visible: observedVisible } = useElementVisibility<HTMLDivElement>(visibility === undefined);
+  const visible = visibility ?? observedVisible;
 
   // Peak hold with 3 dB/sec decay
   const peakHoldLevelRef = useRef(0);
   const peakHoldTimerRef = useRef(0); // timestamp when peak was captured
   const animFrameRef = useRef<number | null>(null);
+  const requestDrawRef = useRef<(() => void) | null>(null);
   const lastDrawTimeRef = useRef(0);
 
   // RMS simulation via exponential smoothing of squared peak values
@@ -100,13 +107,17 @@ export function PeakMeter({
 
   // Observe container size changes — store in ref to avoid re-render loop
   const containerCallbackRef = useCallback((node: HTMLDivElement | null) => {
+    visibilityRef(node);
     containerRef.current = node;
     resizeObserverRef.current?.disconnect();
     if (node) {
       const observer = new ResizeObserver((entries) => {
         for (const entry of entries) {
           const h = Math.floor(entry.contentRect.height);
-          if (h > 0) containerHeightRef.current = h;
+          if (h > 0) {
+            containerHeightRef.current = h;
+            requestDrawRef.current?.();
+          }
         }
       });
       observer.observe(node);
@@ -115,7 +126,7 @@ export function PeakMeter({
       const h = Math.floor(node.getBoundingClientRect().height);
       if (h > 0) containerHeightRef.current = h;
     }
-  }, []);
+  }, [visibilityRef]);
 
   // Refs for latest values (avoid stale closures in animation loop)
   const levelRef = useRef(level);
@@ -159,15 +170,20 @@ export function PeakMeter({
 
   // Animation loop for smooth peak hold decay
   useEffect(() => {
+    if (!visible) return;
+    const requestDraw = () => {
+      if (animFrameRef.current === null) animFrameRef.current = requestAnimationFrame(draw);
+    };
     const draw = (timestamp: number) => {
+      animFrameRef.current = null;
       const canvas = canvasRef.current;
-      if (!canvas) { animFrameRef.current = requestAnimationFrame(draw); return; }
+      if (!canvas) return;
       const ctx = canvas.getContext("2d");
-      if (!ctx) { animFrameRef.current = requestAnimationFrame(draw); return; }
+      if (!ctx) return;
 
       // Throttle to ~20fps; backend meter events arrive around 10Hz.
       if (timestamp - lastDrawTimeRef.current < 50) {
-        animFrameRef.current = requestAnimationFrame(draw);
+        requestDraw();
         return;
       }
       lastDrawTimeRef.current = timestamp;
@@ -189,7 +205,7 @@ export function PeakMeter({
       const shouldShowRulingLines = showRulingLinesRef.current;
       const currentColorScheme = colorSchemeRef.current;
       const ch = height || containerHeightRef.current;
-      if (ch <= 0) { animFrameRef.current = requestAnimationFrame(draw); return; }
+      if (ch <= 0) return; // ResizeObserver will wake the meter when sized.
 
       // Sync canvas pixel resolution only when it actually changed
       if (canvas.height !== ch) {
@@ -382,16 +398,28 @@ export function PeakMeter({
         ctx.fillRect(0, 0, width, 3);
       }
 
-      animFrameRef.current = requestAnimationFrame(draw);
+      // Settled silence has no animation to present. Retain the final canvas
+      // (including clipping) until new input, geometry or display props arrive.
+      // Active input and visible RMS/peak decay retain the existing cadence.
+      if (normalizedLevel > 0 || rmsLevel > 0.001 || effectivePeak > 0.01) requestDraw();
     };
 
-    animFrameRef.current = requestAnimationFrame(draw);
+    requestDrawRef.current = requestDraw;
+    requestDraw();
     return () => {
+      requestDrawRef.current = null;
       if (animFrameRef.current !== null) {
         cancelAnimationFrame(animFrameRef.current);
+        animFrameRef.current = null;
       }
     };
-  }, [height]);
+  }, [height, visible]);
+
+  useEffect(() => {
+    requestDrawRef.current?.();
+  }, [level, midiInputLevel, meterSource, peakHold, stereo, clipping, scaleMode,
+    showThresholdLine, showRulings, rulingMarksDb, width, resetSignal, renderMode,
+    showCenterDivider, showRulingLabels, showRulingLines, colorScheme]);
 
   return (
     <div ref={containerCallbackRef} className="h-full">
@@ -409,6 +437,7 @@ export function PeakMeter({
         onClick={() => {
           peakHoldLevelRef.current = 0;
           peakHoldTimerRef.current = 0;
+          requestDrawRef.current?.();
           onResetRef.current?.();
         }}
       />

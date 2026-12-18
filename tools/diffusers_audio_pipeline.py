@@ -5,7 +5,9 @@ without loading multi-gigabyte weights. Generation never downloads checkpoints.
 """
 from __future__ import annotations
 
+import hashlib
 import math
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -15,7 +17,37 @@ from ai_memory_manager import (GIB, MiniMaxMemoryPlan, plan_minimax_memory,
 
 STABLE_MODEL = "stable-audio-3-medium"
 MINIMAX_MODEL = "minimax-music-3"
-DIFFUSERS_REVISION = "7643c4826609c47755e3da0e5b768e8070468f49"
+
+# Original MiniMax Music 3 Qwen3 checkpoint. Other architectures, tied
+# embeddings and checkpoint key conversions need their own loader review.
+_MINIMAX_LM_CONFIG = "34ded58fcd5e8181557f1417e76af9f3e95109a5ce113a4771fd16f8625b53c0"
+
+
+def _stream_minimax_language_model(folder, bank, *, direct=False):
+    import torch
+    from accelerate import init_empty_weights
+    from transformers import AutoModelForCausalLM, Qwen3Config
+
+    path = folder / "config.json"
+    if path.stat().st_size > 65536 or hashlib.sha256(path.read_bytes()).hexdigest() != _MINIMAX_LM_CONFIG:
+        raise ValueError("Unsupported MiniMax language model configuration for disk streaming. "
+                         "Use the original MiniMax Music 3 snapshot.")
+    config = Qwen3Config.from_pretrained(str(folder), local_files_only=True)
+    # Leave the small, computed rotary buffers on CPU. Only parameters are
+    # placeholders, and they must all have matching checkpoint entries.
+    with init_empty_weights(include_buffers=False):
+        model = AutoModelForCausalLM.from_config(config, dtype=torch.bfloat16)
+    if direct:
+        from ai_model_variants import _mapped_shards
+        state = _mapped_shards(folder, "model.safetensors.index.json", bank)
+        if any(t.dtype != torch.bfloat16 for t in state.values()):
+            raise ValueError("Expected the original BF16 MiniMax language model.")
+        model.load_state_dict(state, strict=True, assign=True)
+        model.requires_grad_(False)
+        bank.bind(model)
+    else:
+        bank.add(model, stream_from=folder)
+    return model.eval()
 
 
 def cuda_memory_budget() -> int | None:
@@ -138,7 +170,8 @@ class DiffusersAudioSession:
     def __init__(self, root: Path, model_id: str = STABLE_MODEL, *, conservative: bool = False,
                  request_duration: float | None = None, requested_device: str | None = None,
                  attention: str = "native", placement: str = "auto", request_prompt_tokens: int = 5000,
-                 quantization: str = "none", int8_reserve_bytes: int = 3 * GIB, compilation: bool = False) -> None:
+                 quantization: str = "none", int8_reserve_bytes: int = 3 * GIB, compilation: bool = False,
+                 require_direct: bool = False) -> None:
         if model_id == STABLE_MODEL and quantization == "torchao-int8":
             raise ValueError("TorchAO INT8 is excluded for Stable Audio: the preview failed user audition")
         if quantization == "fp8-storage" and model_id != STABLE_MODEL:
@@ -156,6 +189,7 @@ class DiffusersAudioSession:
         self._int8_stage = None
         self._int8_disk_store = None
         self._loaded_disk_bank = None
+        self._audio_checkpoint = None
         self.request_duration = request_duration
         self.request_prompt_tokens = request_prompt_tokens
         self.requested_device = requested_device
@@ -198,13 +232,23 @@ class DiffusersAudioSession:
         self.sample_rate = 44100
         self.io_channels = 2
         dtype = torch.bfloat16 if self.device == "cuda" else torch.float32
+        if (self.device == "mps" and model_id == STABLE_MODEL and quantization == "none"
+                and placement in {"auto", "model-offload"}):
+            from ai_execution_policy import require_metal_capacity, stable_mps_requirement, stable_mps_placement
+            required = stable_mps_requirement(torch, root, request_duration)
+            if required is not None:
+                available = require_metal_capacity(torch, required)
+                dtype = torch.bfloat16
+                self.placement = (stable_mps_placement(available, required)
+                                  if placement == "auto" and not conservative else "model-offload")
+                quant_kwargs["low_cpu_mem_usage"] = True
         if self.device == "cuda" and not torch.cuda.is_bf16_supported():
             dtype = torch.float32  # Avoid silently using unsupported BF16 kernels.
         self.dtype = dtype
         if dtype == torch.float32 and not (model_id == MINIMAX_MODEL and self.device == "cuda"
                 and quantization == "none" and placement in {"auto","partial-resident-disk"}):
             from ai_execution_policy import check_host_capacity
-            check_host_capacity(root, float_bytes=4)
+            check_host_capacity(root, float_bytes=4, require_measurement=self.device == "mps")
         self.execution_device = self.device_spec.device if self.device_spec else self.device
         if quantization == "fp8-storage":
             from ai_layerwise_storage import validate_fp8_device
@@ -233,7 +277,17 @@ class DiffusersAudioSession:
                 raise RuntimeError("Import a converted Stable Audio 3 Diffusers folder (model_index.json), not the original checkpoint. See AI Tools setup instructions.")
             if placement not in {"auto", "resident", "model-offload"}:
                 raise ValueError("Stable Audio only qualifies resident and component offload; group/sequential modes are excluded.")
-            self.pipe = StableAudio3Pipeline.from_pretrained(str(root), torch_dtype=dtype, local_files_only=True, **quant_kwargs)
+            direct = {}
+            if (self.device == "cuda" and dtype == torch.bfloat16 and quantization == "none"
+                    and not compilation and not conservative and not getattr(getattr(torch, "version", None), "hip", None)):
+                from ai_model_variants import direct_audio_components
+                direct, self._audio_checkpoint = direct_audio_components(root, model_id)
+            if require_direct and not direct:
+                raise ValueError("Direct Stable Audio preload unavailable.")
+            self.pipe = StableAudio3Pipeline.from_pretrained(str(root), torch_dtype=dtype, local_files_only=True,
+                                                             **direct, **quant_kwargs)
+            if direct:
+                self.execution_details.update(directComponents=list(direct), diskCacheBytes=0)
             if quantization == "fp8-storage":
                 from ai_layerwise_storage import configure_fp8_storage
                 self.execution_details["layerwiseStorage"] = configure_fp8_storage(torch, self.pipe.transformer, self.execution_device)
@@ -270,7 +324,55 @@ class DiffusersAudioSession:
                     if budget is not None and budget < loading["minimumDeviceBytes"]:
                         raise ValueError(f"MiniMax needs at least {loading['minimumDeviceBytes']/GIB:.2f} GiB of available GPU memory for this request; {budget/GIB:.2f} GiB is available.")
             self.execution_details["loadingBacking"] = "disk" if automatic_disk or placement == "partial-resident-disk" else "host-memory"
-            if int8_stage:
+            from ai_model_variants import can_map_minimax_int8
+            mapped_int8 = (int8_stage and saved_int8 and dtype == torch.bfloat16
+                           and can_map_minimax_int8(root))
+            prepared = None
+            if (automatic_disk and not conservative and sys.platform == "win32"
+                    and dtype == torch.bfloat16 and request_duration is not None
+                    and (available_host_memory() or 0) >= 8 * GIB):
+                from ai_model_variants import prepared_minimax_transformer
+                prepared = prepared_minimax_transformer(root)
+            if require_direct and not mapped_int8 and (prepared is None or loading["placement"] != "partial-resident-disk"):
+                raise ValueError("Direct MiniMax preload unavailable for this placement.")
+            if prepared is not None:
+                from ai_model_variants import MappedCheckpoint, mapped_minimax_transformer
+                bank = self._loaded_disk_bank = MappedCheckpoint()
+                try:
+                    started = time.monotonic()
+                    lm = _stream_minimax_language_model(root / "language_model", bank, direct=True)
+                    mapped = time.monotonic()
+                    transformer = mapped_minimax_transformer(prepared, bank)
+                    if transformer is None:
+                        raise ValueError("The prepared MiniMax transformer is incompatible.")
+                    bank.bind(transformer)
+                    self.pipe.update_components(language_model=lm, transformer=transformer)
+                    remaining = [name for name in required if name not in ("language_model", "transformer")]
+                    self.pipe.load_components(names=remaining, **load_kwargs)
+                    self.execution_details.update(inactiveWeights="checkpoint-mapped", mappedAudioTransformer=True,
+                        componentLoads=[{"component": "language_model", "device": "cpu", "loader": "mapped-bf16"}],
+                        directComponents=["language_model", "transformer"], languageModelMapSeconds=mapped-started,
+                        audioLoadSeconds=time.monotonic()-mapped)
+                except BaseException:
+                    self.close()
+                    raise
+            elif mapped_int8:
+                from ai_model_variants import MappedCheckpoint, mapped_minimax_language_model, mapped_minimax_transformer
+                started = time.monotonic()
+                self._int8_disk_store = MappedCheckpoint()
+                self.pipe.update_components(language_model=mapped_minimax_language_model(root, self._int8_disk_store))
+                mapped = time.monotonic()
+                transformer = mapped_minimax_transformer(root / "transformer", self._int8_disk_store)
+                remaining = list(required[1:])
+                if transformer is not None:
+                    self.pipe.update_components(transformer=transformer)
+                    remaining.remove("transformer")
+                self.pipe.load_components(names=remaining, dtype=dtype, local_files_only=True,
+                                          pretrained_model_name_or_path=str(root))
+                self.execution_details.update(inactiveWeights="checkpoint-mapped", diskCacheBytes=0,
+                    mappedAudioTransformer=transformer is not None,
+                    languageModelMapSeconds=mapped-started, audioLoadSeconds=time.monotonic()-mapped)
+            elif int8_stage:
                 # Quantization temporarily reads the unquantized LM checkpoint.
                 # Do this before other CPU components consume the host budget.
                 self.pipe.load_components(names=["language_model"], **load_kwargs)
@@ -292,10 +394,8 @@ class DiffusersAudioSession:
                 move_int8_module(self.pipe.language_model, "cpu")
                 torch.cuda.empty_cache()
             elif (placement == "partial-resident-disk" or automatic_disk) and quantization == "none":
-                # Do not overlap every component's CPU conversion peak. This
-                # candidate archives each completed component before loading
-                # the next; inference still uses the original exact weights.
-                from ai_disk_store import DiskWeightBank
+                # Keep one backing owner across loading and inference.
+                from ai_disk_store import DiskWeightBank, STREAM_CHUNK_BYTES
                 self._loaded_disk_bank = DiskWeightBank()
                 try:
                     for name in required:
@@ -305,6 +405,15 @@ class DiffusersAudioSession:
                         ram = available_host_memory()
                         on_device = self.device == "cuda" and component_load_on_device(
                             size, ram, device_budget(torch, self.execution_device, include_allocated=True))
+                        if (name == "language_model" and sys.platform == "win32"
+                                and dtype == torch.bfloat16 and not on_device):
+                            component = _stream_minimax_language_model(root / name, self._loaded_disk_bank)
+                            self.pipe.update_components(language_model=component)
+                            self.execution_details.setdefault("componentLoads", []).append({
+                                "component": name, "device": "cpu", "loader": "streamed-bf16",
+                                "chunkBytes": STREAM_CHUNK_BYTES, "availableRamBefore": ram,
+                                "availableRamAfter": available_host_memory()})
+                            continue
                         kwargs = dict(load_kwargs, low_cpu_mem_usage=True)
                         if on_device:
                             kwargs["device_map"] = {name: {"": self.execution_device}}
@@ -377,7 +486,13 @@ class DiffusersAudioSession:
                     from ai_execution_policy import plan_residency, minimax_kv_bytes
                     lm = self.pipe.language_model
                     blocks = [module_weight_bytes([block]) for block in lm.model.layers]
+                    savings = 0
+                    if not conservative and any(item.get("loader") in {"streamed-bf16", "mapped-bf16"}
+                                                for item in self.execution_details.get("componentLoads", ())):
+                        from ai_partial_offload import minimax_vocab_savings
+                        savings = minimax_vocab_savings(lm)
                     partial = plan_residency(budget=free_vram, block_bytes=blocks,
+                        vocab_savings_bytes=savings,
                         fixed_bytes=module_weight_bytes([lm]) - sum(blocks),
                         peer_bytes=module_weight_bytes([self.pipe.rvq_depth_decoder]),
                         kv_bytes=minimax_kv_bytes(lm.config, duration=request_duration,
@@ -419,15 +534,23 @@ class DiffusersAudioSession:
                                                          disk_store=self._int8_disk_store)
                     self.execution_details.update(offload="model-offload", quantizedStage="experimental",
                         requiredDeviceBytes=self._int8_minimum, deviceReserveBytes=int8_reserve_bytes)
-                    if self._int8_disk_store is not None:
+                    if self._int8_disk_store is not None and not mapped_int8:
                         self.execution_details.update(inactiveWeights="disk-backed", diskCacheBytes=self._int8_disk_store.bytes)
                 elif partial is not None:
                     from dataclasses import asdict
                     from ai_partial_offload import PartialStagePlacement
+                    transfer = None
+                    if (prepared is not None and savings and partial.use_stream
+                            and getattr(torch.version, "cuda", None) == "12.8"):
+                        from ai_minimax_transfer import MatrixStage, projection_groups
+                        groups = projection_groups(lm.model.layers)
+                        if groups:
+                            transfer = MatrixStage(groups, self.execution_details)
                     self._partial = PartialStagePlacement(self.pipe, partial, self.execution_device,
-                        disk_backed=placement == "partial-resident-disk" or automatic_disk, disk_store=self._loaded_disk_bank)
+                        disk_backed=placement == "partial-resident-disk" or automatic_disk,
+                        disk_store=self._loaded_disk_bank, transfer=transfer)
                     self._loaded_disk_bank = None  # Stage placement owns retirement now.
-                    self.execution_details.update(offload="partial-resident", streaming=partial.use_stream,
+                    self.execution_details.update(offload="partial-resident", streaming=partial.use_stream and transfer is None,
                         lowCpuMemory=False, residency=asdict(partial))
                     if self._partial.disk_store is not None:
                         self.execution_details["diskCacheBytes"] = self._partial.disk_store.bytes
@@ -481,6 +604,9 @@ class DiffusersAudioSession:
             self.execution_details["compilation"] = compile_components(components, self.execution_device)
 
     def close(self):
+        if getattr(self, "_audio_checkpoint", None) is not None:
+            self._audio_checkpoint.close()
+            self._audio_checkpoint = None
         if getattr(self, "_loaded_disk_bank", None) is not None:
             self._loaded_disk_bank.close()
             self._loaded_disk_bank = None
@@ -493,6 +619,58 @@ class DiffusersAudioSession:
         if self._partial is not None:
             self._partial.close()
             self._partial = None
+
+    def _fit_cached_minimax(self, budget):
+        """Re-budget the existing streamed checkpoint before discarding it."""
+        from dataclasses import asdict
+        from ai_execution_policy import plan_residency
+
+        if not any(item.get("loader") in {"streamed-bf16", "mapped-bf16"}
+                   for item in self.execution_details.get("componentLoads", ())):
+            return False
+        current = self._partial.plan
+        weights = self.execution_details["stageWeightBytes"]
+        other = max(weights[name] for name in ("transformer", "vocoder", "condition_encoder"))
+        if budget < other + current.reserve_bytes:
+            return False
+        blocks = [module_weight_bytes([block]) for block in self.pipe.language_model.model.layers]
+        plan = plan_residency(budget=budget, block_bytes=blocks,
+            vocab_savings_bytes=current.vocab_savings_bytes,
+            fixed_bytes=weights["language_model"] - sum(blocks),
+            peer_bytes=weights["rvq_depth_decoder"], kv_bytes=current.kv_bytes,
+            available_ram=available_host_memory())
+        if not self._partial.reduce_residency(plan):
+            return False
+        self.execution_details.update(residency=asdict(plan), previousResidentBlocks=current.resident_blocks,
+            replanBudgetBytes=budget, memoryPlanReason="Reduced resident layers to reuse the disk cache")
+        return True
+
+    def rebudget_mapped_original(self, duration, prompt_tokens):
+        """Refresh the idle placement's KV budget before needs_reload checks device capacity."""
+        if self._partial is None or self.execution_details.get("inactiveWeights") != "checkpoint-mapped":
+            return False
+        from dataclasses import asdict, replace
+        from ai_execution_policy import minimax_kv_bytes
+        kv = minimax_kv_bytes(self.pipe.language_model.config, duration=duration,
+                              prompt_tokens=prompt_tokens, element_size=2)
+        self._partial.plan = replace(self._partial.plan, kv_bytes=kv)
+        self.request_duration, self.request_prompt_tokens = duration, prompt_tokens
+        self.execution_details.update(requestKvBytes=kv, promptTokens=prompt_tokens,
+                                      residency=asdict(self._partial.plan))
+        return True
+
+    def rebudget_mapped_int8(self, duration, prompt_tokens):
+        """Recheck the real request after speculative loading, before stage activation."""
+        if self.execution_details.get("inactiveWeights") != "checkpoint-mapped":
+            return False
+        from ai_execution_policy import minimax_kv_bytes
+        kv = minimax_kv_bytes(self.pipe.language_model.config, duration=duration,
+                              prompt_tokens=prompt_tokens, element_size=2)
+        self._int8_minimum += kv - self.execution_details["requestKvBytes"]
+        self.request_duration, self.request_prompt_tokens = duration, prompt_tokens
+        self.execution_details.update(requestKvBytes=kv, requiredDeviceBytes=self._int8_minimum,
+                                      promptTokens=prompt_tokens)
+        return True
 
     def needs_reload(self) -> bool:
         if self.device != "cuda" or self.model_id != MINIMAX_MODEL or self.conservative:
@@ -507,7 +685,7 @@ class DiffusersAudioSession:
             required = self._partial.plan
             minimum = required.resident_bytes + required.transient_bytes + required.reserve_bytes + required.kv_bytes
             minimum += module_weight_bytes([self.pipe.rvq_depth_decoder])
-            return budget is not None and budget < minimum
+            return budget is not None and budget < minimum and not self._fit_cached_minimax(budget)
         plan = getattr(self, "_minimax_memory_plan", None)
         if plan is not None and plan.resident_required_bytes is not None:
             minimum = {"resident": plan.resident_required_bytes, "model-offload": plan.stage_required_bytes,
@@ -524,18 +702,26 @@ class DiffusersAudioSession:
         return budget is not None and budget < minimum and (mode != "group-offload" or self.execution_details["streaming"])
 
     def _configure_stable(self, pipe, duration):
-        if self.device not in {"cuda", "xpu"}:
+        import torch
+        metal = self.device == "mps" and self.dtype == torch.bfloat16
+        if not metal and self.device not in {"cuda", "xpu"}:
             pipe.to(getattr(self, "execution_device", self.device))
             return
         from ai_execution_policy import device_budget
-        import torch
         components = list(self.pipe.components.values())
         weights = module_weight_bytes(components)
         largest = max((module_weight_bytes([component]) for component in components), default=0)
-        mode = plan_audio_memory(device_budget(torch, self.execution_device, include_allocated=True), weights, largest, duration, self.conservative,
-                                 allow_group=False)
-        if self.placement != "auto" and not self.conservative:
+        if metal:
             mode = self.placement
+        elif self.placement != "auto" and not self.conservative:
+            mode = self.placement
+        else:
+            mode = plan_audio_memory(device_budget(torch, self.execution_device, include_allocated=True),
+                                     weights, largest, duration, self.conservative, allow_group=False)
+        if metal and mode == self._placement == "resident":
+            # All source variants share the same modules, including the VAE.
+            self._active_pipe = pipe
+            return
         if self._active_pipe is pipe and self._placement == mode:
             return
         # Source pipelines share modules. Retire the previous hook owner before
@@ -545,19 +731,43 @@ class DiffusersAudioSession:
         pipe.remove_all_hooks()
         pipe.to("cpu")
         if mode == "resident":
+            if getattr(self, "_audio_checkpoint", None) is not None:
+                for name in self.execution_details["directComponents"]:
+                    self._audio_checkpoint.move_module(getattr(pipe, name), self.execution_device)
             pipe.to(self.execution_device)
         else:
             pipe.enable_model_cpu_offload(device=self.execution_device)
         self._active_pipe, self._placement = pipe, mode
-        self.execution_details.update(offload=mode, weightsBytes=weights,
-                                      freeVramBytes=device_budget(torch, self.execution_device))
+        self.execution_details.update(offload=mode, weightsBytes=weights)
+        if not metal:
+            self.execution_details["freeVramBytes"] = device_budget(torch, self.execution_device)
 
     def _replan_stable(self, duration):
+        import torch
+        if (self.model_id == STABLE_MODEL and self.device == "mps" and self.dtype == torch.bfloat16
+                and (self._placement is not None or duration > max(30, self.request_duration or 0))):
+            from ai_execution_policy import require_metal_capacity, stable_mps_requirement
+            required = stable_mps_requirement(torch, self.root, duration)
+            if required is None:
+                raise ValueError("The Stable Audio snapshot changed. Reload the model before generating.")
+            if self._placement is not None:
+                torch.mps.synchronize()
+                torch.mps.empty_cache()
+            resident = 0
+            if self._placement == "resident":
+                # Count each shared module only once. Unrelated live tensors
+                # and cached driver allocations do not provide weight credit.
+                modules = self.pipe.components.values()
+                resident = module_weight_bytes(m for m in modules if
+                    getattr(getattr(m, "device", None), "type", None) == "mps")
+            require_metal_capacity(torch, required, after_decode=self._placement is not None,
+                                   resident_bytes=resident)
+            self.request_duration = duration
+            return
         if self.device not in {"cuda", "xpu"} or self.model_id != STABLE_MODEL or self._placement is None:
             return
         components = list(self.pipe.components.values())
         from ai_execution_policy import device_budget, accelerator_api
-        import torch
         weights = module_weight_bytes(components)
         largest = max((module_weight_bytes([component]) for component in components), default=0)
         mode = plan_audio_memory(device_budget(torch, self.execution_device, include_allocated=True), weights, largest, duration, self.conservative,
@@ -600,7 +810,11 @@ class DiffusersAudioSession:
             summary += " · compiled repeated blocks"
         if details.get("attention", {}).get("requested", "native") != "native":
             summary = summary.replace("automatic SDPA", details["attention"]["requested"] + " attention")
-        if details.get("residency"):
+        if details.get("matrixTransfers"):
+            transfers = details["matrixTransfers"]
+            storage = "lossless BF16 packing" if transfers["mode"] == "packed" else "BF16 matrix staging"
+            summary += f" · {storage} · {transfers['residentBlocks']} LM blocks resident"
+        elif details.get("residency"):
             summary += f" · {details['residency']['resident_blocks']} LM blocks resident"
         if self.device == "cuda":
             try:
@@ -755,6 +969,7 @@ class DiffusersAudioSession:
         if kind == "inpaint" and original is not None:
             # Latent masking cannot guarantee sample-exact unchanged context.
             # Preserve the untouched PCM; crossfade only inside the edit.
+            audio = audio.float()
             start = round(inpaint_mask_start_seconds * self.sample_rate)
             end = round(inpaint_mask_end_seconds * self.sample_rate)
             original = original.to(device=audio.device, dtype=audio.dtype)

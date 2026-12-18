@@ -1,290 +1,94 @@
-import { activeDitherType, type DitherType } from "../../utils/renderDither";
+import type { DAWActions, DAWState, RenderJob } from "../useDAWStore";
 import { nativeBridge } from "../../services/NativeBridge";
-import { joinNativePath } from "../../utils/nativePath";
-import { prepareForManualRender } from "../../utils/renderPreparation";
-import {
-  reserveUniqueRenderPath,
-  resolveRenderWildcards,
-  type RenderWildcardContext,
-} from "../../utils/renderJobPlanning";
-import type { Region, RenderJob, Track } from "../useDAWStore";
+import { appDialogs } from "../../services/appDialogs";
+import { planDurableRender } from "../../utils/durableRenderPlan";
 
-type TrackReference = Pick<Track, "id" | "name">;
-type RazorReference = { trackId: string; start: number; end: number };
-type RenderRange = { start: number; end: number; name?: string };
-type PlannedRender = {
-  source: string;
-  startTime: number;
-  endTime: number;
-  filePath: string;
-};
-type RenderQueueState = {
-  renderQueue: RenderJob[];
-  tracks: TrackReference[];
-  regions: Region[];
-  selectedTrackIds: string[];
-  selectedClipIds: string[];
-  selectedRegionIds: string[];
-  razorEdits: RazorReference[];
-  syncClipsWithBackend: () => Promise<void>;
-  ditherType: DitherType;
-  secondaryOutputFormat: string;
-  projectName: string;
-  showRenderQueue: boolean;
-};
-type RenderQueueUpdate = Partial<
-  Pick<RenderQueueState, "renderQueue" | "showRenderQueue">
->;
-type SetFn = (
-  update: RenderQueueUpdate
-    | ((state: RenderQueueState) => RenderQueueUpdate),
-) => void;
-type GetFn = () => RenderQueueState;
-
-const isLossyFormat = (format: string) => format === "mp3" || format === "ogg";
-
-export const renderQueueActions = (set: SetFn, get: GetFn) => ({
-  addToRenderQueue: (options: RenderJob["options"]) => {
-    set((state) => ({
-      renderQueue: [
-        ...state.renderQueue,
-        { id: crypto.randomUUID(), options, status: "pending" },
-      ],
-    }));
-  },
-
-  removeFromRenderQueue: (jobId: string) => {
-    set((state) => ({
-      renderQueue: state.renderQueue.filter((job) => job.id !== jobId),
-    }));
-  },
-
-  clearRenderQueue: () => set({ renderQueue: [] }),
-
-  executeRenderQueue: async () => {
-    const queue = get().renderQueue.filter((job) => job.status === "pending");
-    for (const job of queue) {
-      set((state) => ({
-        renderQueue: state.renderQueue.map((candidate) =>
-          candidate.id === job.id
-            ? { ...candidate, status: "rendering" as const, error: undefined }
-            : candidate,
-        ),
-      }));
-
-      try {
-        await prepareForManualRender(get().syncClipsWithBackend, "render-queue");
-        const options = job.options;
-        if (!options.directory || !options.fileName) {
-          throw new Error("The queued render has no output directory or file name.");
-        }
-        if (options.endTime <= options.startTime
-            && options.bounds !== "project_regions"
-            && options.bounds !== "selected_regions"
-            && options.source !== "razor") {
-          throw new Error("The queued render range is invalid.");
-        }
-        if (options.secondaryOutputEnabled
-            && options.secondaryOutputFormat === options.format) {
-          throw new Error("Secondary output must use a different format from the primary output.");
-        }
-
-        const currentState = get();
-        const tracks = options.tracks ?? currentState.tracks.map(({ id, name }) => ({ id, name }));
-        const regions = options.regions ?? currentState.regions;
-        const selectedRegionIds = options.selectedRegionIds ?? currentState.selectedRegionIds;
-        const ranges: RenderRange[] = options.bounds === "project_regions" && regions.length > 0
-          ? regions.map((region) => ({
-              start: region.startTime,
-              end: region.endTime,
-              name: region.name,
-            }))
-          : options.bounds === "selected_regions"
-            ? regions
-                .filter((region) => selectedRegionIds.includes(region.id))
-                .map((region) => ({
-                  start: region.startTime,
-                  end: region.endTime,
-                  name: region.name,
-                }))
-            : [{ start: options.startTime, end: options.endTime }];
-        if (ranges.length === 0) {
-          throw new Error("The queued render no longer has any selected regions.");
-        }
-
-        const reservedPaths = new Set<string>();
-        const renderDate = new Date();
-        const outputPath = (
-          context: RenderWildcardContext,
-          suffix: string,
-          format: string = options.format,
-        ) => {
-          const desired = joinNativePath(
-            options.directory,
-            `${resolveRenderWildcards(options.fileName, {
-              projectName: options.projectName ?? currentState.projectName,
-              ...context,
-            }, renderDate)}.${format}`,
-          );
-          return reserveUniqueRenderPath(desired, suffix, reservedPaths);
-        };
-
-        const plannedRenders: PlannedRender[] = [];
-        if (options.source === "razor") {
-          const razorEdits = options.razorEdits ?? currentState.razorEdits;
-          if (razorEdits.length === 0) {
-            throw new Error("The queued render has no razor edit areas.");
-          }
-          razorEdits.forEach((razor, index) => {
-            const track = tracks.find((candidate) => candidate.id === razor.trackId);
-            plannedRenders.push({
-              source: `stem:${razor.trackId}`,
-              startTime: razor.start,
-              endTime: razor.end,
-              filePath: outputPath(
-                { trackName: track?.name, index: index + 1 },
-                `${track?.name || "track"}-${index + 1}`,
-              ),
-            });
-          });
-        } else {
-          ranges.forEach((range, rangeIndex) => {
-            const regionContext = range.name ? { regionName: range.name } : {};
-            if (options.source === "stems") {
-              plannedRenders.push({
-                source: "master",
-                startTime: range.start,
-                endTime: range.end,
-                filePath: outputPath(
-                  { index: 0, ...regionContext },
-                  range.name ? `${range.name}-master-${rangeIndex + 1}` : "master",
-                ),
-              });
-              tracks.forEach((track, index) => {
-                plannedRenders.push({
-                  source: `stem:${track.id}`,
-                  startTime: range.start,
-                  endTime: range.end,
-                  filePath: outputPath(
-                    { trackName: track.name, index: index + 1, ...regionContext },
-                    `${track.name}-${index + 1}${range.name ? `-${range.name}-${rangeIndex + 1}` : ""}`,
-                  ),
-                });
-              });
-            } else if (options.source === "selected_tracks") {
-              const selectedTracks = tracks.filter((track) =>
-                (options.selectedTrackIds ?? currentState.selectedTrackIds).includes(track.id),
-              );
-              if (selectedTracks.length === 0) {
-                throw new Error("The queued render has no selected tracks.");
-              }
-              selectedTracks.forEach((track, index) => {
-                plannedRenders.push({
-                  source: `stem:${track.id}`,
-                  startTime: range.start,
-                  endTime: range.end,
-                  filePath: outputPath(
-                    { trackName: track.name, index: index + 1, ...regionContext },
-                    `${track.name}-${index + 1}${range.name ? `-${range.name}-${rangeIndex + 1}` : ""}`,
-                  ),
-                });
-              });
-            } else {
-              plannedRenders.push({
-                source: options.source,
-                startTime: range.start,
-                endTime: range.end,
-                filePath: outputPath(
-                  regionContext,
-                  range.name ? `${range.name}-${rangeIndex + 1}` : "master",
-                ),
-              });
-            }
-          });
-        }
-
-        const renderOne = async (
-          plan: PlannedRender,
-          format: string,
-          bitDepth: number,
-        ) => {
-          const params = {
-            source: plan.source,
-            startTime: plan.startTime,
-            endTime: plan.endTime,
-            filePath: plan.filePath,
-            format,
-            sampleRate: options.sampleRate,
-            bitDepth,
-            channels: options.channels === "mono" ? 1 : 2,
-            normalize: options.normalize,
-            addTail: options.addTail,
-            tailLength: options.tailLength,
-            includeMetronome: false,
-            includedClipIds: plan.source === "selected_items"
-                || plan.source === "selected_items_master"
-              ? options.selectedClipIds ?? currentState.selectedClipIds
-              : [],
-          };
-          if ((plan.source === "selected_items" || plan.source === "selected_items_master")
-              && params.includedClipIds.length === 0) {
-            throw new Error("The queued selected-item render has no clip selection snapshot.");
-          }
-
-          const shouldDither = options.dither && !isLossyFormat(format) && bitDepth !== 32;
-          const success = shouldDither
-            ? await nativeBridge.renderProjectWithDither({
-                ...params,
-                ditherType: activeDitherType(options.ditherType ?? currentState.ditherType),
-              })
-            : await nativeBridge.renderProject(params);
-          if (!success) {
-            throw new Error(`Audio engine rejected ${plan.source} output "${plan.filePath}".`);
-          }
-        };
-
-        const primaryBitDepth = options.format === "mp3"
-          ? options.mp3Bitrate
-          : options.format === "ogg"
-            ? options.oggQuality
-            : options.bitDepth;
-        for (const plan of plannedRenders) {
-          await renderOne(plan, options.format, primaryBitDepth);
-          if (options.secondaryOutputEnabled) {
-            const secondaryFormat = options.secondaryOutputFormat ?? currentState.secondaryOutputFormat;
-            const secondaryPath = plan.filePath.replace(/\.[^.]+$/, `.${secondaryFormat}`);
-            const secondaryBitDepth = secondaryFormat === "mp3"
-              ? options.mp3Bitrate
-              : secondaryFormat === "ogg"
-                ? options.oggQuality
-                : options.secondaryOutputBitDepth ?? options.bitDepth;
-            await renderOne(
-              { ...plan, filePath: secondaryPath },
-              secondaryFormat,
-              secondaryBitDepth,
-            );
-          }
-        }
-
-        set((state) => ({
-          renderQueue: state.renderQueue.map((candidate) =>
-            candidate.id === job.id
-              ? { ...candidate, status: "done" as const, error: undefined }
-              : candidate,
-          ),
-        }));
-      } catch (error) {
-        set((state) => ({
-          renderQueue: state.renderQueue.map((candidate) =>
-            candidate.id === job.id
-              ? { ...candidate, status: "error" as const, error: String(error) }
-              : candidate,
-          ),
-        }));
+type State=DAWState & DAWActions;
+type SetFn=(update:Partial<State>|((state:State)=>Partial<State>))=>void;
+export function parseDurableRenderJobs(value:unknown):RenderJob[] {
+  if(!Array.isArray(value)||value.length>8)throw new Error("Invalid native render queue.");
+  const seen=new Set<string>();
+  return value.map(raw=>{
+    if(!raw||typeof raw!=="object"||typeof raw.id!=="string"||seen.has(raw.id)||raw.durable!==true||!raw.options||typeof raw.options!=="object"
+      ||!["pending","rendering","done","error","interrupted","cancelled"].includes(raw.status)
+      ||!Array.isArray(raw.completedFiles)||raw.completedFiles.some((path:unknown)=>typeof path!=="string")
+      ||!Array.isArray(raw.warnings)||raw.warnings.some((text:unknown)=>typeof text!=="string")
+      ||!Number.isInteger(raw.outputCount)||raw.outputCount<1||raw.outputCount>128)throw new Error("Invalid retained render job.");
+    seen.add(raw.id);return raw as RenderJob;
+  });
+}
+export const renderQueueActions=(set:SetFn,get:()=>State)=>{
+  let busy=false,cancelRequested=false;
+  const fail=(error:unknown)=>{const message=String(error);set({renderQueueError:message});get().showToast(message,"error");};
+  const refresh=async()=>{
+    const result=await nativeBridge.durableRenderQueue("list");
+    set({renderQueue:parseDurableRenderJobs(result.jobs),renderQueueError:""});
+  };
+  const exclusive=async(work:()=>Promise<void>)=>{
+    if(busy)return;busy=true;set({renderQueueBusy:true,renderQueueError:""});
+    try{await work();}catch(error){fail(error);}finally{busy=false;set({renderQueueBusy:false});}
+  };
+  return {
+    refreshRenderQueue:async()=>{if(!busy)await exclusive(refresh);},
+    addToRenderQueue:async(options:RenderJob["options"])=>{
+      if(busy)return false;let added=false;
+      // Clone settings/selections before any awaited capture; the graph is locked below.
+      const state=get(),snapshot=structuredClone({...options,metadata:options.metadata??state.renderMetadata,
+        projectName:state.projectName,tracks:options.tracks??state.tracks.map(({id,name})=>({id,name})),
+        regions:options.regions??state.regions,selectedTrackIds:options.selectedTrackIds??state.selectedTrackIds,
+        selectedClipIds:options.selectedClipIds??state.selectedClipIds,selectedRegionIds:options.selectedRegionIds??state.selectedRegionIds,
+        razorEdits:options.razorEdits??state.razorEdits,ditherType:options.ditherType??state.ditherType,
+        secondaryOutputFormat:options.secondaryOutputFormat??state.secondaryOutputFormat});
+      await exclusive(async()=>{
+        const plans=planDurableRender(snapshot,state);
+        await get().runRenderQueueTransaction(null,async json=>{
+          await nativeBridge.durableRenderQueue("enqueue",{id:crypto.randomUUID(),json,sourceProject:state.projectPath||"",options:snapshot,plans});
+          added=true;
+        });
+        await refresh();
+        set({showRenderQueue:true});
+      });return added;
+    },
+    removeFromRenderQueue:async(id:string)=>exclusive(async()=>{await nativeBridge.durableRenderQueue("remove",{id});await refresh();}),
+    clearRenderQueue:async()=>exclusive(async()=>{
+      await refresh();for(const job of get().renderQueue){if(job.status==="rendering")throw new Error("Cancel the running render first.");await nativeBridge.durableRenderQueue("remove",{id:job.id});}await refresh();
+    }),
+    retryRenderQueueJob:async(id:string)=>exclusive(async()=>{await nativeBridge.durableRenderQueue("retry",{id});await refresh();}),
+    cancelRenderQueueJob:async(id:string)=>{
+      if(busy&&get().renderQueue.some(job=>job.id===id&&job.status==="rendering")){
+        cancelRequested=true;try{await nativeBridge.cancelDurableRender();set({projectLoadingMessage:"Cancelling render and restoring your project…"});}catch(error){fail(error);}return;
       }
-    }
-  },
-
-  toggleRenderQueue: () =>
-    set((state) => ({ showRenderQueue: !state.showRenderQueue })),
-});
+      await exclusive(async()=>{await nativeBridge.durableRenderQueue("cancel",{id});await refresh();});
+    },
+    executeRenderQueue:async()=>exclusive(async()=>{
+      await refresh();const jobs=get().renderQueue.filter(job=>job.status==="pending");if(!jobs.length)return;
+      const warnings=[...new Set(jobs.flatMap(job=>job.warnings??[]))];
+      if(warnings.length&&!await appDialogs.confirm(`Review external dependencies before rendering:\n\n${warnings.join("\n\n")}\n\nContinue with these unchanged resources?`))return;
+      cancelRequested=false;
+      for(const job of jobs){
+        if(cancelRequested||get().projectRestoreError)break;
+        try{
+          const prepared=await nativeBridge.durableRenderQueue("prepare",{id:job.id});
+          if(typeof prepared.json!=="string")throw new Error("The captured project could not be read.");
+          const preparedJob=parseDurableRenderJobs([prepared.job])[0];
+          set(state=>({renderQueue:state.renderQueue.map(item=>item.id===job.id?preparedJob:item)}));
+          await get().runRenderQueueTransaction(prepared.json,async()=>{
+            const groups=(preparedJob.outputCount??1)/(job.options.secondaryOutputEnabled?2:1);
+            for(let index=0;index<groups;index++){
+              if(cancelRequested)throw new Error("Render cancelled.");
+              await nativeBridge.durableRenderQueue("render",{id:job.id,index});
+              const result=await nativeBridge.durableRenderQueue("list");set({renderQueue:parseDurableRenderJobs(result.jobs)});
+            }
+            if(cancelRequested)throw new Error("Render cancelled.");
+            await nativeBridge.durableRenderQueue("finish",{id:job.id});
+          });
+        }catch(error){
+          try{await nativeBridge.durableRenderQueue("fail",{id:job.id,error:String(error)});}catch(journalError){fail(`${String(error)}. Queue checkpoint also failed: ${String(journalError)}. Retained files will be reviewed on restart.`);}
+        }
+        await refresh();
+      }
+      set({showRenderQueue:true});
+    }),
+    toggleRenderQueue:()=>set(state=>({showRenderQueue:!state.showRenderQueue})),
+  };
+};

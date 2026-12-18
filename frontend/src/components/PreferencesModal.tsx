@@ -18,6 +18,9 @@ import {
 import { getSafeMouseModifierNoop } from "../utils/mouseModifierTimelineBehaviors";
 import { isKeyboardShortcutProfileId } from "../utils/shortcutProfiles";
 import { getEffectiveShortcutLabel } from "../utils/inputProfileHelp";
+import { monitorsAudioInput, useAudioMonitoring } from "../store/audioMonitoring";
+import { appDialogs } from "../services/appDialogs";
+import type { AudioMonitoringMode } from "../services/NativeBridge";
 
 interface PreferencesModalProps {
   isOpen: boolean;
@@ -67,12 +70,12 @@ export function PreferencesModal({ isOpen, onClose }: PreferencesModalProps) {
       onClose={onClose}
       title="Preferences"
       size="lg"
-      className="!w-[calc(100vw-2rem)] max-w-[700px]"
+      className="max-w-[700px]"
     >
       <div className="flex min-h-0 flex-col gap-3 sm:min-h-[400px] sm:flex-row sm:gap-4">
         {/* Tab sidebar */}
         <div
-          className="flex min-w-0 gap-1 overflow-x-auto border-b border-daw-border pb-2 sm:min-w-[120px] sm:flex-col sm:overflow-visible sm:border-b-0 sm:border-r sm:pb-0 sm:pr-3"
+          className="flex min-w-0 shrink-0 gap-1 overflow-x-auto border-b border-daw-border pb-2 sm:min-w-[120px] sm:flex-col sm:overflow-visible sm:border-b-0 sm:border-r sm:pb-0 sm:pr-3"
           role="tablist"
           aria-label="Preference categories"
         >
@@ -88,7 +91,7 @@ export function PreferencesModal({ isOpen, onClose }: PreferencesModalProps) {
               className={`shrink-0 rounded px-3 py-1.5 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-daw-accent ${
                 activeTab === tab.id
                   ? "bg-daw-accent text-white"
-                  : "text-daw-text-muted hover:bg-neutral-800"
+                  : "text-daw-text-muted hover:bg-daw-lighter"
               }`}
               onClick={() => setActiveTab(tab.id)}
               onKeyDown={(event) => handleTabKeyDown(event, index)}
@@ -138,11 +141,58 @@ function SectionHeader({ children }: { children: React.ReactNode }) {
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="flex items-center justify-between py-1.5 text-sm">
+    <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 py-1.5 text-sm">
       <span className="text-daw-text">{label}</span>
-      <div className="flex items-center gap-2">{children}</div>
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{children}</div>
     </div>
   );
+}
+
+const monitoringHelp: Record<AudioMonitoringMode, string> = {
+  automatic: "Arming an audio track lets you hear its input through the track FX. Click the headphones to silence it until disarm. Enable them while disarmed to listen independently.",
+  manual: "Use the headphones button on each audio track to listen through its FX. Arming alone records and meters the input.",
+  direct: "Set up the mix on your interface. OpenStudio still records and meters armed inputs, with no live software return or live track FX.",
+};
+
+function AudioMonitoringPreference() {
+  const { mode, status, save, load } = useAudioMonitoring();
+  const busy = useDAWStore(s => s.transport.isPlaying || s.transport.isRecording || s.isPreparingToRecord);
+  const [error, setError] = useState(false);
+  async function change(next: AudioMonitoringMode) {
+    setError(false);
+    const enablesInput = useDAWStore.getState().tracks.some(track =>
+      track.type === "audio" && !track.muted &&
+      !monitorsAudioInput(mode, track.armed, track.monitorEnabled, track.monitorAutoOff) &&
+      monitorsAudioInput(next, track.armed, track.monitorEnabled, track.monitorAutoOff));
+    if (enablesInput && !await appDialogs.confirm(
+      "This will send live inputs to your outputs. Lower speakers or use headphones to avoid microphone feedback. Continue?"
+    )) return;
+    if (!await save(next)) setError(true);
+  }
+  return <>
+    <SectionHeader>Recording</SectionHeader>
+    <Row label="Audio input monitoring">
+      {status === "unavailable" ?
+        <Button size="sm" onClick={() => void load()}>Retry loading</Button> :
+        <NativeSelect
+          aria-label="Audio input monitoring"
+          aria-describedby="monitoring-help"
+          disabled={busy || status !== "ready"}
+          value={mode}
+          options={[
+            { value: "automatic", label: "Automatic (when armed)" },
+            { value: "manual", label: "Manual (Monitor button)" },
+            { value: "direct", label: "Direct (audio interface)" },
+          ]}
+          onChange={value => void change(value as AudioMonitoringMode)}
+        />}
+    </Row>
+    <p id="monitoring-help" className="text-xs leading-snug text-daw-text-muted">
+      {status === "unavailable" ? "The audio engine could not report its monitoring mode." : monitoringHelp[mode]}
+      {busy && " Stop the transport to change monitoring."}
+    </p>
+    {error && <p role="alert" className="text-xs text-red-400">Monitoring is unchanged. Stop playback and try again.</p>}
+  </>;
 }
 
 // ========== General Tab ==========
@@ -158,6 +208,7 @@ function GeneralTab() {
       <SectionHeader>Transport</SectionHeader>
       <Row label="Playhead on Stop">
         <NativeSelect
+          aria-label="Playhead on Stop"
           options={["return-to-start", "stop-in-place"]}
           value={playheadStopBehavior}
           onChange={(val) => useDAWStore.getState().setPlayheadStopBehavior(val as any)}
@@ -174,6 +225,7 @@ function GeneralTab() {
         With "Stop at current position", pressing Stop twice returns to the start position.
       </div>
 
+      <AudioMonitoringPreference />
       <SectionHeader>Snap & Grid</SectionHeader>
       <Row label="Snap to Grid">
         <Checkbox
@@ -184,6 +236,7 @@ function GeneralTab() {
       </Row>
       <Row label="Default Grid Type">
         <NativeSelect
+          aria-label="Default Grid Type"
           options={[...GRID_TYPE_MODE_OPTIONS]}
           value={gridSize}
           onChange={(val) => useDAWStore.getState().setGridSize(val as GridSize)}
@@ -233,6 +286,7 @@ function EditingTab() {
       </Row>
       <Row label="Default Crossfade Length">
         <Input
+          aria-label="Default Crossfade Length"
           type="number"
           variant="compact"
           size="xs"
@@ -252,6 +306,7 @@ function EditingTab() {
       <SectionHeader>Recording</SectionHeader>
       <Row label="Record Mode">
         <NativeSelect
+          aria-label="Record Mode"
           options={["normal", "overdub", "replace"]}
           value={recordMode}
           onChange={(val) => useDAWStore.getState().setRecordMode(val as any)}
@@ -267,6 +322,7 @@ function EditingTab() {
       </Row>
       <Row label="Input Quantize Grid">
         <NativeSelect
+          aria-label="Input Quantize Grid"
           options={["0.125", "0.25", "0.5", "1"]}
           value={String(midiInputQuantizeGridBeats)}
           onChange={(val) => useDAWStore.getState().setMIDIInputQuantize({ midiInputQuantizeGridBeats: Number(val) })}
@@ -278,6 +334,7 @@ function EditingTab() {
       </Row>
       <Row label="Input Quantize Strength">
         <Input
+          aria-label="Input Quantize Strength"
           type="number"
           variant="compact"
           size="xs"
@@ -297,6 +354,7 @@ function EditingTab() {
       <SectionHeader>Ripple Editing</SectionHeader>
       <Row label="Ripple Mode">
         <NativeSelect
+          aria-label="Ripple Mode"
           options={["off", "per_track", "all_tracks"]}
           value={rippleMode}
           onChange={(val) => useDAWStore.getState().setRippleMode(val as any)}
@@ -315,13 +373,13 @@ function DisplayTab() {
   const {
     timecodeMode,
     smpteFrameRate,
-    uiFontScale,
+    uiFontScale, motionPreference, comfortableControls,
     keyboardShortcutProfileId,
     customShortcuts,
   } = useDAWStore(useShallow((s) => ({
     timecodeMode: s.timecodeMode,
     smpteFrameRate: s.smpteFrameRate,
-    uiFontScale: s.uiFontScale,
+    uiFontScale: s.uiFontScale, motionPreference:s.motionPreference, comfortableControls:s.comfortableControls,
     keyboardShortcutProfileId: s.keyboardShortcutProfileId,
     customShortcuts: s.customShortcuts,
   })));
@@ -335,6 +393,7 @@ function DisplayTab() {
       <SectionHeader>Time Display</SectionHeader>
       <Row label="Timecode Mode">
         <NativeSelect
+          aria-label="Timecode Mode"
           options={["time", "beats", "smpte"]}
           value={timecodeMode}
           onChange={(val) => useDAWStore.getState().setTimecodeMode(val as any)}
@@ -347,6 +406,7 @@ function DisplayTab() {
       {timecodeMode === "smpte" && (
         <Row label="SMPTE Frame Rate">
           <NativeSelect
+          aria-label="SMPTE Frame Rate"
             options={["24", "25", "29.97", "30"]}
             value={smpteFrameRate.toString()}
             onChange={(val) => useDAWStore.getState().setSmpteFrameRate(parseFloat(String(val)) as any)}
@@ -376,6 +436,9 @@ function DisplayTab() {
         </div>
       </Row>
 
+      <Row label="Interface motion"><NativeSelect aria-label="Interface motion" options={[{value:"system",label:"Follow system"},{value:"reduce",label:"Reduce motion"},{value:"full",label:"Full motion"}]} value={motionPreference} onChange={value=>useDAWStore.getState().setAccessibilityOptions({motionPreference:value as typeof motionPreference})}/></Row>
+      <Row label="Comfortable controls"><Checkbox label="Larger toolbar and navigation controls" checked={comfortableControls} onChange={event=>useDAWStore.getState().setAccessibilityOptions({comfortableControls:event.target.checked})}/></Row>
+      <p className="mb-3 text-xs text-daw-text-muted">These preferences are saved on this computer. Text scale applies to relative-size text; canvas artwork and native plugin editors keep their own sizing. Comfortable controls applies to the main toolbar, transport and new navigation/guide controls.</p>
       <SectionHeader>Panels</SectionHeader>
       <Row label="Show Mixer on Start">
         <span className="text-xs text-daw-text-muted">Use {mixerShortcut} to toggle</span>
@@ -501,7 +564,7 @@ function MouseModifierTab() {
           </thead>
           <tbody>
             {MODIFIER_CONTEXTS.map(({ key, label }) => (
-              <tr key={key} className="hover:bg-neutral-800/50">
+              <tr key={key} className="hover:bg-daw-lighter/50">
                 <th scope="row" className="py-1 px-1 text-left font-normal text-daw-text border-b border-daw-border/50 whitespace-nowrap">
                   {label}
                 </th>
@@ -513,7 +576,7 @@ function MouseModifierTab() {
                   return (
                   <td key={mod} className="min-w-28 py-0.5 px-0.5 border-b border-daw-border/50">
                     <select
-                      className="w-full bg-neutral-800 text-neutral-300 text-[9px] py-0.5 px-1 rounded border border-neutral-700 cursor-pointer"
+                      className="w-full bg-daw-dark text-daw-text text-xs py-1 px-1 rounded border border-daw-border-light cursor-pointer"
                       value={resolution.action}
                       title={inheritanceTitle}
                       aria-label={`${label}, ${comboLabel(mod)} action`}
@@ -529,7 +592,7 @@ function MouseModifierTab() {
                             value={action}
                             disabled={Boolean(unavailable)}
                             title={unavailable?.reason}
-                            className="bg-neutral-900 text-white"
+                            className="bg-daw-panel text-daw-text"
                           >
                             {key === "ruler_click" && action === "seek" ? "seek / drag selection or zoom" : action.split("_").join(" ")}
                             {unavailable ? " (unavailable)" : ""}
@@ -580,6 +643,7 @@ function BackupTab() {
       </Row>
       <Row label="Backup Interval">
         <Input
+          aria-label="Backup Interval"
           type="number"
           variant="compact"
           size="xs"

@@ -1,3 +1,4 @@
+import { recordingInProgress } from "../utils/recordingStop";
 import { commandManager } from "./commands";
 import { getProjectEpoch } from "../utils/projectLifetime";
 import { create } from "zustand";
@@ -5,6 +6,11 @@ import { nativeBridge, PitchNoteData, PitchContourData, type PitchCorrectionComp
 import { useDAWStore, type AudioClip } from "./useDAWStore";
 import { logBridgeError } from "../utils/bridgeErrorHandler";
 import { isClipEditLocked } from "../utils/clipEditLock";
+import { currentPitchSession, mergePitchRanges, mergeRecalledPitchNotes, parsePitchEditSession, pitchSessionSourceRevision, type PitchEditSession } from "../utils/pitchEditSession";
+
+let _pitchABSwitchPending: Promise<unknown> | null = null;
+let _pitchABGeneration = 0;
+let _pitchABSourceClip: AudioClip | null = null;
 
 export function pitchSourceRevision(clip: AudioClip): string {
   return JSON.stringify([clip.pitchCorrectionSourceFilePath ?? clip.filePath,
@@ -140,6 +146,10 @@ export interface PitchEditorState {
   sessionEpoch: number;
   viewportInitialized: boolean;
   analyzedRanges: Array<[number, number]>;
+  retainedNoteRanges: Array<[number, number]>;
+  sessionProblem: string;
+  analysisError: string;
+  isRestoring: boolean;
 
   // Viewport
   scrollX: number; // seconds offset
@@ -187,6 +197,7 @@ export interface PitchEditorState {
   // Apply
   applyCorrection: () => Promise<void>;
   previewCorrection: () => Promise<void>;
+  restoreOriginalAudio: () => Promise<void>;
 
   // Multi-track reference
   referenceTracks: ReferenceTrack[];
@@ -421,6 +432,7 @@ interface PitchEditorTargetAuthority {
   frozen: boolean;
   locked: boolean;
   authoritativeFilePath: string;
+  clipReference?: AudioClip;
 }
 
 function resolvePitchEditorTargetAuthority(
@@ -438,13 +450,14 @@ function resolvePitchEditorTargetAuthority(
     frozen: Boolean(track?.frozen),
     locked: !track || !clip || isClipEditLocked(dawState, clip),
     authoritativeFilePath: clip?.filePath ?? "",
+    clipReference: clip,
   };
 }
 
 export function isCurrentPitchEditorClipEditable(): boolean {
-  const { trackId, clipId } = usePitchEditorStore.getState();
+  const { trackId, clipId, sessionProblem, isRestoring, abCompareMode } = usePitchEditorStore.getState();
   const authority = resolvePitchEditorTargetAuthority(trackId, clipId);
-  return authority.exists && !authority.frozen && !authority.locked && !_pitchLockCancellationPending;
+  return authority.exists && !authority.frozen && !authority.locked && !_pitchLockCancellationPending && !sessionProblem && !isRestoring && !abCompareMode;
 }
 
 function canReplayPitchEditorHistory(): boolean {
@@ -463,6 +476,7 @@ function canUsePitchEditorTarget(
 ): boolean {
   const pitchState = usePitchEditorStore.getState();
   if (pitchState.trackId !== trackId || pitchState.clipId !== clipId) return false;
+  if (pitchState.sessionProblem || pitchState.isRestoring || pitchState.abCompareMode) return false;
   if (_pitchLockCancellationPending) return false;
   const authority = resolvePitchEditorTargetAuthority(trackId, clipId);
   return authority.exists
@@ -488,7 +502,10 @@ function cancelPitchEditorForAuthorityLoss(reason: string) {
   const pitchState = usePitchEditorStore.getState();
   const { trackId, clipId } = pitchState;
   const authority = resolvePitchEditorTargetAuthority(trackId, clipId);
-  const hadNativeWork = _requestMetaById.size > 0
+  ++_pitchABGeneration;
+  const pendingAB = _pitchABSwitchPending;
+  _pitchABSourceClip = null;
+  const hadNativeWork = pitchState.abCompareMode || !!pendingAB || _requestMetaById.size > 0
     || _activePitchCorrectionRequestId !== null
     || _activePreviewRequestGroupId !== null
     || _noteHqApplyInFlight
@@ -520,16 +537,19 @@ function cancelPitchEditorForAuthorityLoss(reason: string) {
   usePitchEditorStore.setState({
     isApplying: false,
     applyState: "idle",
-    applyMessage: authority.frozen ? "Track frozen" : "Editing locked",
+    applyMessage: authority.frozen ? "Track frozen" : authority.locked ? "Editing locked" : "",
+    isRestoring: false,
     lastApplyRequestId: null,
     renderCoverage: [],
     activeLogicalRequestId: null,
+    abCompareMode: false,
   });
 
   if (clipId) {
-    const cancellation = (hadNativeWork
+    const cancel = () => hadNativeWork
       ? nativeBridge.cancelPitchCorrectionRequests(clipId, authority.authoritativeFilePath)
-      : nativeBridge.clearAllPitchPreviewRoutes(clipId))
+      : nativeBridge.clearAllPitchPreviewRoutes(clipId);
+    const cancellation = (pendingAB ? Promise.resolve(pendingAB).catch(() => undefined).then(cancel) : cancel())
       .catch(logBridgeError(hadNativeWork ? "cancelPitchCorrectionRequests" : "clearAllPitchPreviewRoutes"))
       .then(() => undefined);
     _pitchLockCancellationPending = cancellation;
@@ -567,9 +587,11 @@ function ensureDAWPitchEditAuthoritySubscription() {
       const newlyMissing = !authority.exists && (!sameTarget || Boolean(previous?.exists));
       const newlyFrozen = authority.frozen && (!sameTarget || !previous?.frozen);
       const newlyLocked = authority.locked && (!sameTarget || !previous?.locked);
+      const auditionSourceChanged = authority.clipReference !== _pitchABSourceClip
+        && (usePitchEditorStore.getState().abCompareMode || !!_pitchABSwitchPending);
 
-      if (newlyMissing || newlyFrozen || newlyLocked) {
-        cancelPitchEditorForAuthorityLoss(authority.frozen ? "track_frozen" : "lock_enabled");
+      if (newlyMissing || newlyFrozen || newlyLocked || auditionSourceChanged) {
+        cancelPitchEditorForAuthorityLoss(authority.frozen ? "track_frozen" : auditionSourceChanged ? "audition_source_changed" : "lock_enabled");
       }
 
       if (authority.frozen) {
@@ -598,6 +620,7 @@ function ensureDAWPitchEditAuthoritySubscription() {
         && a.exists === b.exists
         && a.frozen === b.frozen
         && a.locked === b.locked
+        && a.clipReference === b.clipReference
         && a.authoritativeFilePath === b.authoritativeFilePath,
     },
   );
@@ -702,6 +725,8 @@ function setApplyStatus(
       || state === "final_processing",
   }));
   logPitchEditorFormant("apply state changed", { state, message, requestId: requestId ?? _activePitchCorrectionRequestId });
+  if (state === "error") persistPitchSession("error", message);
+  if (state === "done") persistPitchSession("ready");
   if (options?.autoClearMs && state === "done") {
     _applyStateResetTimer = setTimeout(() => {
       usePitchEditorStore.setState((prev) => {
@@ -2021,6 +2046,8 @@ function scheduleAutoApply(delayMs = 300, allowLockedHistoryReplay = false) {
       await useDAWStore.getState().syncClipsWithBackend();
     } catch (e) {
       console.warn("[pitchEditor] syncClipsWithBackend failed before apply:", e);
+      setApplyStatus("error", "Playback could not synchronize. Reapply saved edits to retry.");
+      return;
     }
     if (!canUsePitchEditorTarget(trackId, clipId, allowLockedHistoryReplay)) return;
     // ALWAYS send ALL notes to the backend. The backend reads from the ORIGINAL
@@ -2074,9 +2101,12 @@ function scheduleAutoApply(delayMs = 300, allowLockedHistoryReplay = false) {
 }
 
 export function restoreCommittedPitchNotes(notes: PitchNoteData[]): boolean {
-  if (!canStartPitchEditorMutation() || !Array.isArray(notes) || notes.length > 50000) return false;
-  if (!notes.every(note => typeof note.id === "string" && Number.isFinite(note.correctedPitch)
-    && Number.isFinite(note.startTime) && Number.isFinite(note.endTime))) return false;
+  if (!canStartPitchEditorMutation()) return false;
+  const state = usePitchEditorStore.getState();
+  try {
+    parsePitchEditSession({ version: 1, duration: state.clipDuration, sourceRevision: state.sourceRevision,
+      notes, ranges: state.analyzedRanges, scaleKey: state.scaleKey, scaleType: state.scaleType, snapMode: state.snapMode, status: "pending" });
+  } catch { return false; }
   cancelPitchEditorGesture();
   usePitchEditorStore.getState().pushUndo("Recover pitch edits");
   usePitchEditorStore.setState({ notes: normalizePitchNotes(clonePitchNotes(notes)) });
@@ -2112,13 +2142,13 @@ function recordPitchCommit(baseline: InteractivePitchEditBaseline) {
     notes: clonePitchNotes(after.notes), selectedNoteIds: [...after.selectedNoteIds],
   }] };
   const restore = (snapshot: PitchEditorState) => {
-    if (epoch !== getProjectEpoch()) return;
+    if (epoch !== getProjectEpoch()) return false;
     const track = useDAWStore.getState().tracks.find(t => t.id === snapshot.trackId);
     const clip = track?.clips.find(c => c.id === snapshot.clipId);
     if (!clip || (clip.pitchCorrectionSourceFilePath ?? clip.filePath) !== snapshot.originalClipFilePath
-      || (snapshot.sourceRevision && pitchSourceRevision(clip) !== snapshot.sourceRevision)) return;
+      || (snapshot.sourceRevision && pitchSourceRevision(clip) !== snapshot.sourceRevision)) return false;
     cancelPitchEditorGesture();
-    if (usePitchEditorStore.getState().clipId !== snapshot.clipId)
+    if (usePitchEditorStore.getState().clipId !== snapshot.clipId || usePitchEditorStore.getState().abCompareMode || _pitchABSwitchPending)
       cancelPitchEditorForAuthorityLoss("history_target_changed");
     const view = usePitchEditorStore.getState();
     usePitchEditorStore.setState({ ...snapshot, ...(view.clipId === snapshot.clipId ? {
@@ -2141,6 +2171,7 @@ function onNotesChanged(options: { historicalReplay?: boolean } = {}) {
   markPitchEditorDirty("notesChanged");
   _interactiveEditBaseline = null;
   _interactiveEditCancelled = false;
+  persistPitchSession("pending");
   if (options.historicalReplay) {
     _lockedHistoryReplayRevision = _editRevision;
   } else {
@@ -2150,11 +2181,82 @@ function onNotesChanged(options: { historicalReplay?: boolean } = {}) {
   scheduleAutoApply(300, Boolean(options.historicalReplay));
 }
 
+/** Persist only accepted notes. Render completion changes status, never history. */
+function persistPitchSession(status: PitchEditSession["status"], error?: string): void {
+  const state = usePitchEditorStore.getState();
+  const clip = useDAWStore.getState().tracks.find(t => t.id === state.trackId)?.clips.find(c => c.id === state.clipId);
+  if (!clip || state.sessionEpoch !== getProjectEpoch() || pitchSourceRevision(clip) !== state.sourceRevision) return;
+  try {
+    const session = parsePitchEditSession({ version: 1, duration: clip.duration, sourceRevision: pitchSessionSourceRevision(clip),
+      notes: getCommittedPitchNotes(), ranges: mergePitchRanges([...state.retainedNoteRanges, ...state.analyzedRanges,
+        ...getCommittedPitchNotes().map(n => [n.startTime, Math.min(clip.duration, n.endTime)])]),
+      scaleKey: state.scaleKey, scaleType: state.scaleType, snapMode: state.snapMode, status, error });
+    useDAWStore.setState(s => ({ isModified: true, tracks: s.tracks.map(t => t.id !== state.trackId ? t : {
+      ...t, clips: t.clips.map(c => c.id !== clip.id ? c : { ...c, pitchSession: session }),
+    }) }));
+  } catch (failure) {
+    usePitchEditorStore.setState({ sessionProblem: "These pitch edits exceed the supported project limits. Undo the last edit before saving." });
+    useDAWStore.getState().showToast(String(failure), "error");
+  }
+}
+
+/** Native-confirmed source transaction, including replay; prior rendered files are retained. */
+async function restoreOriginalPitchAudio(): Promise<void> {
+  const state = usePitchEditorStore.getState(), daw = useDAWStore.getState();
+  const track = daw.tracks.find(t => t.id === state.trackId), clip = track?.clips.find(c => c.id === state.clipId);
+  if (!track || !clip || track.frozen || isClipEditLocked(daw, clip) || recordingInProgress(daw) || daw.isProjectLoading || commandManager.isBusy() || state.isRestoring) return;
+  if (!clip.pitchSession && !clip.pitchCorrectionSourceFilePath) return;
+  const before = { ...clip }, epoch = getProjectEpoch();
+  const after: AudioClip = { ...clip, filePath: clip.pitchCorrectionSourceFilePath ?? clip.filePath,
+    offset: clip.pitchCorrectionSourceOffset ?? clip.offset, pitchSession: undefined,
+    pitchCorrectionSourceFilePath: undefined, pitchCorrectionSourceOffset: undefined };
+  const replay = async (from: AudioClip, to: AudioClip): Promise<boolean> => {
+    const current = () => useDAWStore.getState().tracks.find(t => t.id === track.id)?.clips.find(c => c.id === clip.id);
+    const matches = (value: AudioClip | undefined) => value && value.filePath === from.filePath && value.offset === from.offset
+      && pitchSessionSourceRevision(value) === pitchSessionSourceRevision(from);
+    if (epoch !== getProjectEpoch() || !matches(current()) || useDAWStore.getState().tracks.find(t => t.id === track.id)?.frozen) return false;
+    cancelPitchEditorForAuthorityLoss("restore_original");
+    usePitchEditorStore.setState({ isRestoring: true });
+    try {
+      await _pitchLockCancellationPending;
+      if (epoch !== getProjectEpoch() || !matches(current())) return false;
+      const accepted = await nativeBridge.replacePlaybackClipSource(track.id, clip.id, from.filePath, to.filePath,
+        to.pitchCorrectionSourceFilePath ?? to.filePath, to.pitchCorrectionSourceOffset ?? to.offset, to.offset, from.offset);
+      if (!accepted) throw new Error("The audio engine could not change this clip's source. Check that both audio files are available, then retry.");
+      if (epoch !== getProjectEpoch()) return false;
+      if (!matches(current())) {
+        const latest = current();
+        if (latest && !await nativeBridge.replacePlaybackClipSource(track.id, clip.id, to.filePath, latest.filePath,
+          latest.pitchCorrectionSourceFilePath ?? latest.filePath, latest.pitchCorrectionSourceOffset ?? latest.offset, latest.offset, to.offset))
+          useDAWStore.setState({ projectRestoreError: "The clip changed while restoring pitch audio. Reload the project to resynchronize playback." });
+        return false;
+      }
+      useDAWStore.setState(s => ({ isModified: true, tracks: s.tracks.map(t => t.id !== track.id ? t : { ...t,
+        clips: t.clips.map(c => c.id !== clip.id ? c : { ...c, filePath: to.filePath, offset: to.offset,
+          pitchSession: to.pitchSession, pitchCorrectionSourceFilePath: to.pitchCorrectionSourceFilePath,
+          pitchCorrectionSourceOffset: to.pitchCorrectionSourceOffset }) }) }));
+      usePitchEditorStore.setState({ trackId: null, clipId: null });
+      usePitchEditorStore.getState().open(track.id, clip.id, state.fxIndex);
+      return true;
+    } catch (failure) {
+      usePitchEditorStore.setState({ applyState: "error", applyMessage: String(failure) });
+      useDAWStore.getState().showToast(String(failure), "error");
+      return false;
+    } finally { usePitchEditorStore.setState({ isRestoring: false }); }
+  };
+  await commandManager.execute({ type: "pitch.restoreOriginal", description: "Restore original pitch audio", timestamp: Date.now(),
+    execute: () => replay(before, after), undo: () => replay(after, before) });
+}
+
 export const usePitchEditorStore = create<PitchEditorState>()((set, get) => ({
   sourceRevision: "",
   sessionEpoch: -1,
   viewportInitialized: false,
   analyzedRanges: [],
+  retainedNoteRanges: [],
+  sessionProblem: "",
+  analysisError: "",
+  isRestoring: false,
   trackId: null,
   clipId: null,
   fxIndex: 0,
@@ -2191,6 +2293,7 @@ export const usePitchEditorStore = create<PitchEditorState>()((set, get) => ({
   globalFormantCents: 0,
   showCorrectPitchModal: false,
   abCompareMode: false,
+  restoreOriginalAudio: restoreOriginalPitchAudio,
 
   open: (trackId, clipId, fxIndex) => {
     ensureDAWTransportSubscription();
@@ -2211,12 +2314,24 @@ export const usePitchEditorStore = create<PitchEditorState>()((set, get) => ({
     const clip = track?.clips.find((c) => c.id === clipId);
     const resolvedStart = clip?.startTime ?? 0;
     const resolvedDuration = clip?.duration ?? 0;
+    let recalled: PitchEditSession | undefined;
+    let sessionProblem = "";
+    try {
+      recalled = clip ? currentPitchSession(clip) : undefined;
+      if (clip?.pitchSession && !recalled) sessionProblem = "The source or trim changed after these pitch edits. Undo that change or restore original audio before editing.";
+    } catch { sessionProblem = "The saved pitch edits could not be read. Restore original audio to start again."; }
+    if (clip && (clip.reversed || (clip.playbackRate ?? 1) !== 1 || (clip.pitchSemitones ?? 0) !== 0))
+      sessionProblem = "Render or glue reversed, stretched or transposed clips before graphical pitch editing.";
     if (!track || !clip) console.warn("[pitchEditor.open] track or clip not found: trackId=%s clipId=%s", trackId, clipId);
     set({
       sourceRevision: clip ? pitchSourceRevision(clip) : "",
       sessionEpoch: getProjectEpoch(),
       viewportInitialized: false,
       analyzedRanges: [],
+      retainedNoteRanges: recalled?.ranges ?? [],
+      sessionProblem,
+      analysisError: "",
+      isRestoring: false,
       scrollX: resolvedStart,
       trackId,
       clipId,
@@ -2229,7 +2344,11 @@ export const usePitchEditorStore = create<PitchEditorState>()((set, get) => ({
       originalClipFilePath: clip?.pitchCorrectionSourceFilePath ?? clip?.filePath ?? null,
       originalClipOffset: clip?.pitchCorrectionSourceOffset ?? clip?.offset ?? 0,
       contour: null,
-      notes: [],
+      notes: recalled?.notes ?? [],
+      scaleKey: recalled?.scaleKey ?? 0,
+      scaleType: recalled?.scaleType ?? "chromatic",
+      snapMode: recalled?.snapMode ?? "chromatic",
+      scaleNotes: buildScaleNotes(recalled?.scaleKey ?? 0, recalled?.scaleType ?? "chromatic"),
       selectedNoteIds: [],
       undoStack: [],
       redoStack: [],
@@ -2239,12 +2358,13 @@ export const usePitchEditorStore = create<PitchEditorState>()((set, get) => ({
       isApplying: false,
       progressPercent: 0,
       progressLabel: "Loading clip...",
-      applyState: "idle",
-      applyMessage: "",
+      applyState: recalled?.status === "error" ? "error" : "idle",
+      applyMessage: recalled?.status === "error" ? (recalled.error || "Saved pitch rendering failed. Reapply to retry.") : "",
       lastApplyRequestId: null,
       renderCoverage: [],
       activeLogicalRequestId: null,
-      scrollY: 48, // Reset to middle C, will be auto-fit after analysis
+      scrollY: recalled?.notes.length ? Math.max(0, Math.min(...recalled.notes.map(n => Math.floor(n.detectedPitch))) - 2) : 48,
+      abCompareMode: false,
       globalFormantCents: 0,
     });
     const authority = resolvePitchEditorTargetAuthority(trackId, clipId);
@@ -2267,6 +2387,10 @@ export const usePitchEditorStore = create<PitchEditorState>()((set, get) => ({
       undoStack: [],
       redoStack: [],
       referenceTracks: [],
+      retainedNoteRanges: [],
+      sessionProblem: "",
+      analysisError: "",
+      isRestoring: false,
       isAnalyzing: false,
       analysisPhase: "idle",
       progressPercent: 0,
@@ -2289,7 +2413,7 @@ export const usePitchEditorStore = create<PitchEditorState>()((set, get) => ({
   // Merges results with existing notes to build up the full picture as user scrolls.
   analyze: async (viewStartTime?: number, viewEndTime?: number) => {
     const { trackId, clipId, isAnalyzing, originalClipFilePath, originalClipOffset } = get();
-    if (!trackId || !clipId || isAnalyzing) return;
+    if (!trackId || !clipId || isAnalyzing || get().sessionProblem || get().isRestoring) return;
     if (_noteHqApplyInFlight && get().contour) {
       deferPitchAnalysis(viewStartTime, viewEndTime, "note_hq_in_flight");
       return;
@@ -2333,7 +2457,8 @@ export const usePitchEditorStore = create<PitchEditorState>()((set, get) => ({
       || get().analyzedRanges.some(([start, end]) => analyzeStart >= start && analyzeStart + analyzeDuration <= end))) return;
     const analysisRevision = _editRevision;
     const analysisSeq = ++_analysisRunSeq;
-    set({ isAnalyzing: true, analysisPhase: "analyzing", progressPercent: 0, progressLabel: "Analyzing pitch..." });
+    if (analyzeDuration <= 0) return;
+    set({ isAnalyzing: true, analysisError: "", analysisPhase: "analyzing", progressPercent: 0, progressLabel: "Analyzing pitch..." });
     console.log(`[PitchEditor] Analyzing ${analyzeStart.toFixed(1)}s - ${(analyzeStart + analyzeDuration).toFixed(1)}s of ${clipDuration.toFixed(1)}s clip`);
 
     // Cancel any stale listener before registering a new one.
@@ -2416,6 +2541,11 @@ export const usePitchEditorStore = create<PitchEditorState>()((set, get) => ({
               mergedNotes = normalizePitchNotes(mergedNotes);
             } else {
               mergedNotes = normalizePitchNotes(offsetNotes);
+            }
+            if (get().retainedNoteRanges.length) {
+              const outside = existingNotes.filter(n => n.endTime <= analyzeStart || n.startTime >= analyzeStart + analyzeDuration);
+              const recalledNotes = mergeRecalledPitchNotes(existingNotes, offsetNotes, get().retainedNoteRanges);
+              mergedNotes = normalizePitchNotes([...outside.filter(n => !recalledNotes.some(r => r.id === n.id)), ...recalledNotes]);
             }
 
             console.log("[PitchEditor] Applied: " + offsetNotes.length + " new notes, " + mergedNotes.length + " total");
@@ -2500,15 +2630,15 @@ export const usePitchEditorStore = create<PitchEditorState>()((set, get) => ({
             }
           } else {
             console.warn("[PitchEditor] No notes in analysis result");
-            set({ isAnalyzing: false, analysisPhase: "idle" });
+            set({ isAnalyzing: false, analysisPhase: "idle", analysisError: "Pitch analysis returned no result. Retry analysis." });
           }
         } catch (err) {
           console.error("[PitchEditor] Failed to fetch analysis result:", err);
-          set({ isAnalyzing: false, analysisPhase: "idle" });
+          set({ isAnalyzing: false, analysisPhase: "idle", analysisError: "Could not read pitch analysis. Retry analysis." });
         }
       } else {
         console.warn("[PitchEditor] Analysis completed with 0 notes or failed");
-        set({ isAnalyzing: false, analysisPhase: "idle" });
+        set({ isAnalyzing: false, analysisPhase: "idle", analysisError: "Pitch analysis failed. Check the source audio and retry." });
       }
     });
     _pitchAnalysisUnsubscribe = unsubscribe;
@@ -2526,12 +2656,12 @@ export const usePitchEditorStore = create<PitchEditorState>()((set, get) => ({
         }
         _pitchAnalysisUnsubscribe = null;
         unsubscribe();
-        set({ isAnalyzing: false, analysisPhase: "idle" });
+        set({ isAnalyzing: false, analysisPhase: "idle", analysisError: (response as any)?.deferred ? "" : "Pitch analysis could not start. Check the source audio and retry." });
       }
     } catch {
       _pitchAnalysisUnsubscribe = null;
       unsubscribe();
-      set({ isAnalyzing: false, analysisPhase: "idle" });
+      set({ isAnalyzing: false, analysisPhase: "idle", analysisError: "Pitch analysis could not start. Check the source audio and retry." });
     }
   },
 
@@ -2820,9 +2950,11 @@ export const usePitchEditorStore = create<PitchEditorState>()((set, get) => ({
   setZoomY: (z) => set({ zoomY: Math.max(4, Math.min(80, z)) }),
 
   applyCorrection: async () => {
+    if (_interactiveEditBaseline) return;
     const { trackId, clipId, notes, contour, globalFormantCents, clipDuration } = get();
     if (!trackId || !clipId) return;
     if (!canUsePitchEditorTarget(trackId, clipId)) return;
+    persistPitchSession("pending");
     const globalFormantSt = globalFormantCents / 100;
     const summary = summarizeApplyRequest(notes, globalFormantSt);
     const requestRevision = _editRevision;
@@ -3187,14 +3319,35 @@ export const usePitchEditorStore = create<PitchEditorState>()((set, get) => ({
   },
 
   // A/B comparison
-  toggleABCompare: () => {
-    const { abCompareMode, trackId, clipId } = get();
-    if (!trackId || !clipId || !canUsePitchEditorTarget(trackId, clipId)) return;
-    const newBypass = !abCompareMode;
-    set({ abCompareMode: newBypass });
-    // Tell backend to bypass/restore pitch correction
-    if (trackId && clipId) {
-      nativeBridge.setPitchCorrectionBypass(trackId, clipId, newBypass);
+  toggleABCompare: async () => {
+    const state = get(), daw = useDAWStore.getState();
+    const clip = daw.tracks.find(t => t.id === state.trackId)?.clips.find(c => c.id === state.clipId);
+    const authority = resolvePitchEditorTargetAuthority(state.trackId, state.clipId);
+    if (!clip?.pitchCorrectionSourceFilePath || !state.trackId || !state.clipId || !authority.exists || authority.frozen
+      || authority.locked || state.isRestoring || state.isApplying || state.sessionProblem || _pitchLockCancellationPending || _interactiveEditBaseline) return;
+    const original = clip.pitchCorrectionSourceFilePath, originalOffset = clip.pitchCorrectionSourceOffset ?? 0;
+    const bypass = !state.abCompareMode, generation = ++_pitchABGeneration, epoch = getProjectEpoch();
+    _pitchABSourceClip = clip;
+    set({ isRestoring: true });
+    const operation = (async () => {
+      // Establish the normal playback/cache binding before the temporary B route.
+      // Later Play must not rebuild an old pre-render binding over the audition.
+      if (bypass) await useDAWStore.getState().syncClipsWithBackend();
+      if (generation !== _pitchABGeneration || epoch !== getProjectEpoch()) return false;
+      return nativeBridge.replacePlaybackClipSource(state.trackId!, state.clipId!,
+        bypass ? clip.filePath : original, bypass ? original : clip.filePath, original, originalOffset,
+        bypass ? originalOffset : clip.offset, bypass ? clip.offset : originalOffset);
+    })();
+    _pitchABSwitchPending = operation;
+    try {
+      const accepted = await operation;
+      if (generation !== _pitchABGeneration || epoch !== getProjectEpoch()) return;
+      if (!accepted) throw new Error("Could not switch A/B audio. Check that the original and corrected files are available.");
+      set({ abCompareMode: bypass });
+    } catch (failure) { if (generation === _pitchABGeneration) useDAWStore.getState().showToast(String(failure), "error"); }
+    finally {
+      if (_pitchABSwitchPending === operation) _pitchABSwitchPending = null;
+      if (generation === _pitchABGeneration) set({ isRestoring: false });
     }
   },
 }));
@@ -3262,6 +3415,10 @@ export function handlePitchCorrectionComplete(data: PitchCorrectionCompletionDat
   }
 
   if (!data.success || !data.outputFile) {
+    if (!revisionStillCurrent) {
+      if (meta.stage === "note_hq") finishNoteHqPriority(meta.logicalRequestId);
+      return;
+    }
     const failureMessage = getPitchCorrectionFailureMessage(data);
     if (meta.stage === "preview_segment" || meta.stage === "single" || meta.stage === "note_hq") {
       if (meta.stage === "preview_segment") {

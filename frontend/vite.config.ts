@@ -47,6 +47,9 @@ export default defineConfig({
   server: {
     port: 5183,
     strictPort: true,
+    headers: process.env.OPENSTUDIO_VITE_DEV_SESSION
+      ? { 'X-OpenStudio-Dev-Session': process.env.OPENSTUDIO_VITE_DEV_SESSION }
+      : undefined,
   },
   build: {
     sourcemap: 'hidden',

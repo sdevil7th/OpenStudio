@@ -3,11 +3,14 @@
 RecordingDiskWriter::RecordingDiskWriter(std::unique_ptr<juce::AudioFormatWriter> destination,
                                          juce::TimeSliceThread& thread,
                                          int fifoSamples,
-                                         int flushInterval)
-    : fifo(fifoSamples),
+                                         int flushInterval,
+                                         std::shared_ptr<void> bufferReservation)
+    : reservation(std::move(bufferReservation)), fifo(fifoSamples),
       buffer(static_cast<int>(destination->getNumChannels()), fifoSamples),
       backgroundThread(thread), writer(std::move(destination)),
-      flushIntervalSamples(juce::jmax(0, flushInterval))
+      flushIntervalSamples(juce::jmax(0, flushInterval)),
+      maximumDrainFrames(juce::jmax(1, juce::jmin(fifoSamples / 4, 16384,
+          65536 / juce::jmax(1, static_cast<int>(writer->getNumChannels())))))
 {
     jassert(fifoSamples >= 2);
     buffer.clear();
@@ -50,7 +53,9 @@ int RecordingDiskWriter::useTimeSlice()
 bool RecordingDiskWriter::drainOneBatch()
 {
     int start1 = 0, size1 = 0, start2 = 0, size2 = 0;
-    fifo.prepareToRead(juce::jmax(1, fifo.getTotalSize() / 4), start1, size1, start2, size2);
+    // A larger reserve must not turn one service visit into seconds of PCM
+    // conversion and IO while other tracks wait on the shared disk thread.
+    fifo.prepareToRead(maximumDrainFrames, start1, size1, start2, size2);
     if (size1 + size2 == 0) return false;
 
     // CheckedRecordingWriter records background failures and acknowledged PCM.
@@ -59,7 +64,11 @@ bool RecordingDiskWriter::drainOneBatch()
     if (size2 > 0) writer->writeFromAudioSampleBuffer(buffer, start2, size2);
     fifo.finishedRead(size1 + size2);
     samplesSinceFlush += size1 + size2;
-    if (flushIntervalSamples > 0 && samplesSinceFlush >= flushIntervalSamples)
+    // Catch up queued PCM before a synchronous durable flush can stall every
+    // client on this thread. The five-second checkpoint becomes due, not lost;
+    // Stop always flushes even if a persistent backlog prevented checkpoints.
+    if (flushIntervalSamples > 0 && samplesSinceFlush >= flushIntervalSamples
+        && fifo.getNumReady() <= fifo.getTotalSize() / 4)
     {
         samplesSinceFlush %= flushIntervalSamples;
         writer->flush();

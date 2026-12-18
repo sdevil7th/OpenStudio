@@ -2,12 +2,17 @@ import { nativeBridge, type BuiltInPluginAddress } from "../services/NativeBridg
 import { commandManager } from "../store/commands";
 import { useDAWStore } from "../store/useDAWStore";
 import { getProjectEpoch } from "./projectLifetime";
+let pendingHostHistory=()=>Promise.resolve();
+export const flushBuiltInHostBypassHistory=()=>pendingHostHistory();
 
 /** The main window owns project history, including edits from detached editors. */
 export function startBuiltInHostBypassHistory() {
   let live = true;
   let events = Promise.resolve();
+  const flush=()=>events;pendingHostHistory=flush;
   const unsubscribe = nativeBridge.subscribe("builtInHostBypassChanged", payload => {
+    const state=useDAWStore.getState();
+    if(state.isProjectLoading&&(!state.projectTabBusy||state.projectTabRestoring))return;
     if (!payload || typeof payload.instanceId !== "string" || !payload.instanceId
       || !["track", "input", "master"].includes(payload.chain)
       || typeof payload.before !== "boolean" || typeof payload.after !== "boolean"
@@ -28,18 +33,19 @@ export function startBuiltInHostBypassHistory() {
       if (historyReplay) return;
       let pending = Promise.resolve();
       const apply = (bypassed: boolean) => {
-        pending = pending.then(async () => {
-          if (epoch !== getProjectEpoch()) return;
-          const route = await nativeBridge.resolveBuiltInAddress(address);
-          if (epoch !== getProjectEpoch()) return;
+        pending = pending.catch(()=>{}).then(async () => {
+          if (epoch !== getProjectEpoch()) throw new Error("The effect belongs to another project.");
+          const route = await nativeBridge.resolveBuiltInAddress(address,true);
+          if (epoch !== getProjectEpoch()) throw new Error("The effect belongs to another project.");
           if (!await nativeBridge.setBuiltInPluginState(route, { hostBypassed: bypassed, hostBypassHistoryReplay: true }))
             throw new Error("The effect is no longer available for bypass history.");
-        }).catch(error => { if (epoch === getProjectEpoch()) useDAWStore.getState().showToast(String(error), "error"); });
+        });
+        return pending;
       };
       commandManager.push({ type: "SET_BUILTIN_HOST_BYPASS", description: after ? "Bypass effect" : "Enable effect", timestamp: Date.now(),
         execute: () => apply(after), undo: () => apply(before) });
       useDAWStore.setState({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
     }).catch(() => { /* A removed instance cannot contribute project history. */ });
   });
-  return () => { live = false; unsubscribe(); };
+  return () => { live = false; unsubscribe();if(pendingHostHistory===flush)pendingHostHistory=()=>Promise.resolve(); };
 }

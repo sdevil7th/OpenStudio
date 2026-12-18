@@ -15,8 +15,10 @@ import sys
 import time
 import urllib.request
 
-from diffusers_audio_pipeline import DIFFUSERS_REVISION, DiffusersAudioSession, STABLE_MODEL, MINIMAX_MODEL
+from diffusers_audio_pipeline import DiffusersAudioSession, STABLE_MODEL, MINIMAX_MODEL
 
+# This pins only the standalone converter, independently of the inference wheel.
+DIFFUSERS_REVISION = "7643c4826609c47755e3da0e5b768e8070468f49"
 CONVERTER_SHA256 = "ee782fa2dfacc637251d00add7cee93f6c3aafcbed6abf111ff209947d98267f"
 HUB_MODELS = {
     STABLE_MODEL: ("stabilityai/stable-audio-3-medium", "27b5a21b791b1b033d193a9e1e3ce78493f102f9",
@@ -25,6 +27,27 @@ HUB_MODELS = {
                     ["modular_model_index.json", "condition_encoder/*", "language_model/*",
                      "rvq_depth_decoder/*", "scheduler/*", "tokenizer/*", "transformer/*", "vocoder/*", "LICENSE"]),
 }
+
+
+def verify_windows_runtime(backend):
+    from ai_layerwise_storage import validate_windows_audio_release
+    validate_windows_audio_release()
+    import torch
+    import torchaudio
+    import soundfile
+    import psutil
+    from transformers import AutoModelForCausalLM, Qwen3Config, T5GemmaEncoderModel
+    from diffusers import (AutoencoderSAME, FlowMatchEulerDiscreteScheduler,
+                           StableAudio3DiTModel, StableAudio3DurationEmbedder)
+    from diffusers import (StableAudio3Pipeline, StableAudio3InpaintPipeline,
+                           StableAudio3AudioToAudioPipeline, MiniMaxMusic3ModularPipeline)
+    from diffusers.hooks.layerwise_casting import DEFAULT_SKIP_MODULES_PATTERN
+
+    expected = "2.10.0+" + backend
+    if torch.__version__ != expected or torchaudio.__version__ != expected:
+        raise ValueError(f"Expected matching PyTorch and torchaudio {expected} wheels.")
+    hub_progress_class()
+    print("OPENSTUDIO_DIFFUSERS_AUDIO_OK_V1", flush=True)
 
 
 def report_progress(stage: str, completed: int = 0, total: int = 0, cached: int = 0):
@@ -57,6 +80,20 @@ def hub_progress_class(total_bytes: int = 0, cached_bytes: int = 0):
                 report_progress("Downloading model files", completed, total, cached_bytes)
 
     return SetupProgress
+
+
+def prepare_original_weights(destination: Path):
+    if sys.platform != "win32":
+        return
+    import torch
+    if torch.cuda.is_available() and torch.cuda.is_bf16_supported() and not getattr(torch.version, "hip", None):
+        from ai_model_variants import prepare_minimax_original
+        report_progress("Preparing MiniMax Original audio weights for direct loading")
+        try:
+            if not prepare_minimax_original(destination):
+                print("Keeping existing MiniMax weight layout.", flush=True)
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"Optional preparation skipped ({type(exc).__name__}). Standard loading remains available.", flush=True)
 
 
 def download(model_id: str, destination: Path, cache: Path, *, check_access: bool = False, validate_load: bool = True):
@@ -102,7 +139,8 @@ def download(model_id: str, destination: Path, cache: Path, *, check_access: boo
                 shutil.copy2(item, destination / name)
         report_progress("Checking model can load")
         if validate_load:
-            DiffusersAudioSession(destination, MINIMAX_MODEL)
+            prepare_original_weights(destination)
+            DiffusersAudioSession(destination, MINIMAX_MODEL, request_duration=5, request_prompt_tokens=39).close()
         print("Downloaded Diffusers snapshot loaded successfully.", flush=True)
 
 
@@ -150,6 +188,8 @@ def prepare(source: Path, destination: Path, cache: Path, *, validate_load: bool
 
 
 def prepare_variant(model, destination, cache, source=None, check_access=False):
+    if model == MINIMAX_MODEL:
+        os.environ["HF_DEACTIVATE_ASYNC_LOAD"] = "1"
     from ai_model_variants import prepare_int8
     if model == "ace-step-v15-xl-turbo":
         from huggingface_hub import snapshot_download, try_to_load_from_cache
@@ -196,18 +236,29 @@ def prepare_variant(model, destination, cache, source=None, check_access=False):
 
 
 if __name__ == "__main__":
+    # Transformers 5.27 can otherwise fetch executable kernels while loading
+    # local Qwen weights, even with local_files_only=True.
+    os.environ["USE_HUB_KERNELS"] = "0"
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--source", type=Path)
+    mode.add_argument("--prepare-minimax-original", type=Path)
+    mode.add_argument("--verify-windows-runtime", choices=["cpu", "cu128"])
     mode.add_argument("--download-model", choices=[*HUB_MODELS, "ace-step-v15-xl-turbo"])
     parser.add_argument("--variant", choices=["original", "int8"], default="original")
     parser.add_argument("--reuse-root", type=Path)
     parser.add_argument("--check-access", action="store_true")
-    parser.add_argument("--destination", type=Path, required=True)
-    parser.add_argument("--cache", type=Path, required=True)
+    parser.add_argument("--destination", type=Path)
+    parser.add_argument("--cache", type=Path)
     args = parser.parse_args()
+    if not args.verify_windows_runtime and not args.prepare_minimax_original and not (args.destination and args.cache):
+        parser.error("--destination and --cache are required for model setup")
     try:
-        if args.variant == "int8":
+        if args.verify_windows_runtime:
+            verify_windows_runtime(args.verify_windows_runtime)
+        elif args.prepare_minimax_original:
+            prepare_original_weights(args.prepare_minimax_original)
+        elif args.variant == "int8":
             if not args.download_model:
                 raise ValueError("INT8 preparation requires the selected model ID.")
             prepare_variant(args.download_model, args.destination, args.cache,

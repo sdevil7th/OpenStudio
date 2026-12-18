@@ -24,6 +24,73 @@ class Module(torch.nn.Module):
 
 
 class PlacementTests(unittest.TestCase):
+    def test_audio_vocabulary_requires_reviewed_encoder_and_untied_tables(self):
+        from ai_partial_offload import minimax_vocab_savings
+        import hashlib
+        import sys
+        module = types.SimpleNamespace(encoders=types.SimpleNamespace(__file__=__file__))
+        modules = patch.dict(sys.modules, {"diffusers.modular_pipelines.minimax_music3": module})
+        modules.start()
+        self.addCleanup(modules.stop)
+        # Simulate the table sizes without allocating the multi-GB checkpoint.
+        embed = torch.nn.Embedding(200000, 4096, device="meta")
+        head = torch.nn.Linear(4096, 200000, bias=False, device="meta")
+        for module in (embed, head):
+            module.weight = torch.nn.Parameter(torch.zeros(1, dtype=torch.bfloat16).expand(200000, 4096),
+                                               requires_grad=False)
+        lm = types.SimpleNamespace(model=types.SimpleNamespace(embed_tokens=embed), lm_head=head)
+        digest = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        with patch("ai_partial_offload._ENCODER_SHA256", "unreviewed"):
+            self.assertEqual(minimax_vocab_savings(lm), 0)
+        with patch("ai_partial_offload._ENCODER_SHA256", digest):
+            self.assertEqual(minimax_vocab_savings(lm), 3140485120)
+            head.weight = embed.weight
+            self.assertEqual(minimax_vocab_savings(lm), 0)
+
+    def test_audio_vocabulary_preserves_indices_logits_and_restores_after_failure(self):
+        lm = Module()
+        lm.model = torch.nn.Module()
+        lm.model.embed_tokens = embed = torch.nn.Embedding(32, 4)
+        lm.model.layers = torch.nn.ModuleList([Module()])
+        lm.lm_head = head = torch.nn.Linear(4, 32, bias=False)
+        pipe = types.SimpleNamespace(language_model=lm, **{name: Module() for name in
+            ("rvq_depth_decoder", "condition_encoder", "transformer", "vocoder")})
+        plan = ResidencyPlan(0, 0, 0, 0, 0, False, "fits", (64 - 8) * 4 * 4)
+        owner = PartialStagePlacement(pipe, plan, "cpu")
+        self.addCleanup(owner.close)
+        ids = torch.tensor([[0, 11], [16, 31]])
+        with torch.inference_mode(), patch("ai_partial_offload._AUDIO_ROWS", (10, 18)):
+            expected = head(embed(ids))
+            for _ in range(2):
+                owner.activate("ar")
+                self.assertEqual(lm.lm_head.weight.shape, (8, 4))
+                result = lm.lm_head(lm.model.embed_tokens(ids))
+                self.assertEqual(result.shape, expected.shape)
+                torch.testing.assert_close(result[..., 10:18], expected[..., 10:18])
+                self.assertTrue(torch.isneginf(result[..., :10]).all())
+                self.assertTrue(torch.isneginf(result[..., 18:]).all())
+                owner.activate("transformer")
+                self.assertIs(lm.model.embed_tokens, embed)
+                self.assertIs(lm.lm_head, head)
+            with patch.object(owner, "_move", side_effect=RuntimeError("allocation failed")):
+                with self.assertRaisesRegex(RuntimeError, "allocation failed"):
+                    owner.activate("ar")
+            owner.release()
+            self.assertIs(lm.model.embed_tokens, embed)
+            self.assertIs(lm.lm_head, head)
+
+    def test_vocab_budget_retains_more_blocks_without_reducing_reserve(self):
+        from ai_execution_policy import GIB, plan_residency
+        settings = dict(budget=3 * GIB + 650, block_bytes=[100] * 6, fixed_bytes=300,
+                        peer_bytes=30, kv_bytes=20, available_ram=8 * GIB)
+        full = plan_residency(**settings)
+        compact = plan_residency(**settings, vocab_savings_bytes=200)
+        self.assertEqual((full.resident_blocks, compact.resident_blocks), (1, 3))
+        self.assertEqual(full.resident_bytes, compact.resident_bytes)
+        self.assertEqual(full.reserve_bytes, compact.reserve_bytes)
+        with self.assertRaises(ValueError):
+            plan_residency(**settings, vocab_savings_bytes=301)
+
     @unittest.skipUnless(torch.cuda.is_available() and importlib.util.find_spec("bitsandbytes"),
                          "CUDA/BNB unavailable")
     def test_disk_backed_int8_stage_cycles_preserve_output_and_remove_cache(self):
@@ -118,7 +185,7 @@ class PlacementTests(unittest.TestCase):
                 Int8StagePlacement(pipe, "cpu")
             move.assert_not_called()
 
-    def run_case(self, device, stream, disk=False):
+    def run_case(self, device, stream, disk=False, reduce=False):
         lm = Module()
         lm.model = torch.nn.Module()
         lm.model.layers = torch.nn.ModuleList([Module() for _ in range(4)])
@@ -138,7 +205,9 @@ class PlacementTests(unittest.TestCase):
         cpu_addresses = [p.data_ptr() for p in lm.parameters()]
         try:
             with torch.inference_mode():
-                for _ in range(3):
+                for iteration in range(3):
+                    if reduce and iteration == 1:
+                        self.check_smaller_budget(owner, pipe, stream)
                     # Exercise the same direct root-hook call as MiniMax.
                     lm._hf_hook.pre_forward(lm)
                     result = x.to(device)
@@ -180,6 +249,46 @@ class PlacementTests(unittest.TestCase):
             temporary.cleanup()
         self.assertFalse(hasattr(lm, "_hf_hook"))
         self.assertFalse(lm.model.layers[-1]._forward_hooks)
+
+    def check_smaller_budget(self, owner, pipe, stream):
+        from ai_memory_manager import GIB, module_weight_bytes
+        from diffusers_audio_pipeline import DiffusersAudioSession
+
+        session = DiffusersAudioSession.__new__(DiffusersAudioSession)
+        session.pipe, session._partial, session._int8_stage = pipe, owner, None
+        session.device, session.execution_device = "cuda", "cuda:0"
+        session.model_id, session.conservative = "minimax-music-3", False
+        weights = {name: module_weight_bytes([model]) for name, model in owner.models.items()}
+        session.execution_details = dict(offload="partial-resident", stageWeightBytes=weights,
+                                         componentLoads=[{"loader": "streamed-bf16"}])
+        block = module_weight_bytes([owner.blocks[0]])
+        fixed = weights["language_model"] - 4 * block
+        owner.plan = ResidencyPlan(2, fixed + 2 * block, 2 * block, 3 * GIB, 100, stream, "fits")
+        budget = fixed + 3 * block + 3 * GIB + 100 + weights["rvq_depth_decoder"]
+        store = owner.disk_store
+        with patch("ai_execution_policy.device_budget", return_value=budget) as capacity, \
+             patch("diffusers_audio_pipeline.available_host_memory", return_value=8 * GIB if stream else 2 * GIB):
+            # The active stage cannot be rebound in place.
+            self.assertTrue(session.needs_reload())
+            owner.release()
+            capacity.return_value = 3 * GIB
+            self.assertTrue(session.needs_reload())
+            self.assertEqual(owner.plan.resident_blocks, 2)
+            capacity.return_value = budget
+            self.assertFalse(session.needs_reload())
+            self.assertFalse(session.needs_reload())
+        self.assertEqual(owner.plan.resident_blocks, 1)
+        self.assertEqual(set(owner.cpu_weights), {1, 2, 3})
+        self.assertEqual(len(owner.handles), 6)
+        self.assertIs(owner.disk_store, store)
+        self.assertEqual(session.execution_details["previousResidentBlocks"], 2)
+
+    def test_cached_disk_model_reduces_residency_without_reloading(self):
+        self.run_case("cpu", False, disk=True, reduce=True)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA unavailable")
+    def test_cached_cuda_prefetch_survives_residency_reduction(self):
+        self.run_case("cuda", True, disk=True, reduce=True)
 
     def test_cpu_hooks_preserve_output_across_stages_and_warm_calls(self):
         self.run_case("cpu", False)

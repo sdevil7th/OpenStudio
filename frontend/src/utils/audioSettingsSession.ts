@@ -1,4 +1,4 @@
-import type { AudioDeviceDraft, AudioDeviceSetupResponse } from "../services/NativeBridge";
+import type { AudioDeviceConfig, AudioDeviceDraft, AudioDeviceSetupResponse } from "../services/NativeBridge";
 
 export const wasapiModes = [
   { value: "Windows Audio", label: "Shared" },
@@ -23,6 +23,15 @@ export function audioDeviceAcceptanceNotice(requested: AudioDeviceDraft, accepte
   if (requested.sampleRate > 0 && requested.sampleRate !== accepted.sampleRate)
     changes.push(`Requested ${requested.sampleRate} Hz; the driver accepted ${accepted.sampleRate} Hz.`);
   return changes.length ? changes.join(" ") : null;
+}
+
+/** Driver readback is distinct from one processing buffer and measured loopback. */
+export function audioDeviceLatencySummary(current: AudioDeviceConfig) {
+  if (current.audioDeviceRunning === false || !Number.isFinite(current.sampleRate) || current.sampleRate <= 0) return null;
+  const milliseconds = (samples: number | null | undefined) => typeof samples === "number" && Number.isFinite(samples) && samples >= 0
+    ? samples * 1000 / current.sampleRate : null;
+  return { inputMs: milliseconds(current.inputLatencySamples), outputMs: milliseconds(current.outputLatencySamples),
+    bufferMs: current.bufferSize > 0 ? milliseconds(current.bufferSize) : null };
 }
 
 interface SettingsState {
@@ -69,6 +78,26 @@ export class AudioSettingsSession {
   acceptApplied(setup: AudioDeviceSetupResponse, preserveDraft = false) {
     ++this.revision;
     this.publish({ applied: setup, setup: preserveDraft ? this.state.setup : setup, error: null, resolving: false });
+  }
+
+  /** Observe cached native changes without overwriting edits or late-query guards. */
+  observeApplied(setup: AudioDeviceSetupResponse) {
+    const previous = this.state.applied;
+    if (!previous || this.state.loading) return;
+    if (setup.deviceGeneration !== undefined && previous.deviceGeneration !== undefined
+      && setup.deviceGeneration < previous.deviceGeneration) return;
+    if (JSON.stringify(setup) === JSON.stringify(previous)) return;
+    const pending = this.state.resolving || (this.state.setup &&
+      JSON.stringify(audioDeviceDraft(this.state.setup.current)) !== JSON.stringify(audioDeviceDraft(previous.current)));
+    const { deviceGeneration: _oldGeneration, ...oldDetails } = previous;
+    const { deviceGeneration: _newGeneration, ...newDetails } = setup;
+    if (JSON.stringify(oldDetails) === JSON.stringify(newDetails)) {
+      this.publish({ applied: setup });
+      return;
+    }
+    ++this.revision;
+    this.publish({ applied: setup, setup: pending ? this.state.setup : setup, resolving: false,
+      error: pending ? "The audio device changed. Your pending choices are retained; choose Retry to refresh their available options." : null });
   }
 
   async select(change: Partial<AudioDeviceDraft>) {

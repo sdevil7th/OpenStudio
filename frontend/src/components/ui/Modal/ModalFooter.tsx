@@ -24,7 +24,7 @@ import { ModalFooterProps } from './Modal.types';
  */
 export function ModalFooter({ children, className }: ModalFooterProps) {
   return (
-    <div className={classNames('sticky bottom-0 flex shrink-0 justify-end gap-2 border-t border-daw-border bg-daw-panel p-4', className)}>
+    <div className={classNames('sticky bottom-0 flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-daw-border-light bg-daw-panel px-4 py-3', className)}>
       {children}
     </div>
   );

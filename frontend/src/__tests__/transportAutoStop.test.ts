@@ -152,6 +152,11 @@ describe("transport auto-stop", () => {
     expect(decision.bounds.loopHasContent).toBe(true);
   });
 
+  it("keeps live, queued and pending launcher playback running beyond empty arrangement bounds", () => {
+    expect(shouldAutoStopPlayback({tracks:[],transport:transport({currentTime:20}),metronomeEnabled:false,launcherActive:true,nextTime:20.016}).shouldStop).toBe(false);
+    expect(shouldAutoStopPlayback({tracks:[],transport:transport({currentTime:20}),metronomeEnabled:false,launcherActive:false,nextTime:20.016}).shouldStop).toBe(true);
+  });
+
   it("checks auto-stop before loop wrapping in the app playback loop", () => {
     const autoStopIndex = appSource.indexOf("const autoStopDecision = shouldAutoStopPlayback");
     const loopWrapIndex = appSource.indexOf("// Loop: wrap back to loopStart");

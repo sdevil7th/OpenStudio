@@ -1,8 +1,11 @@
-import { useState, useEffect } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { changeMIDIInput, reconnectMIDIInput } from "../utils/midiInput";
+import { createTrackMIDISelector } from "../utils/trackStateSelectors";
 import { useDAWStore } from "../store/useDAWStore";
 import { nativeBridge } from "../services/NativeBridge";
 import { NativeSelect } from "./ui";
 import { useShallow } from "zustand/react/shallow";
+import { RefreshCw } from "lucide-react";
 
 interface MIDIDeviceSelectorProps {
   trackId: string;
@@ -11,110 +14,51 @@ interface MIDIDeviceSelectorProps {
 export function MIDIDeviceSelector({ trackId }: MIDIDeviceSelectorProps) {
   const [availableInputDevices, setAvailableInputDevices] = useState<string[]>([]);
   const [availableOutputDevices, setAvailableOutputDevices] = useState<string[]>([]);
-  const [openDevices, setOpenDevices] = useState<string[]>([]);
+  const requestId = useRef(0);
+  const [reopening, setReopening] = useState(false);
   const [deviceListState, setDeviceListState] = useState<"checking" | "ready" | "unverified">("checking");
-  const { track, setTrackMIDIOutput } = useDAWStore(
-    useShallow((state) => ({
-      track: state.tracks.find((t) => t.id === trackId),
-      setTrackMIDIOutput: state.setTrackMIDIOutput,
-    })),
-  );
+  const select = useMemo(() => createTrackMIDISelector(trackId), [trackId]);
+  const { track, setTrackMIDIOutput } = useDAWStore(useShallow(select));
 
-  // Load MIDI devices on mount
-  useEffect(() => {
-    loadDevices();
-  }, []);
-
-  const loadDevices = async () => {
-    setDeviceListState("checking");
+  const loadDevices = useCallback(async () => {
+    const request = ++requestId.current;
     try {
-      const devices = await nativeBridge.getMIDIInputDevices();
-      const outputs = await nativeBridge.getMIDIOutputDevices();
-      const open = await nativeBridge.getOpenMIDIDevices();
+      const [devices, outputs] = await Promise.all([
+        nativeBridge.getMIDIInputDevices(), nativeBridge.getMIDIOutputDevices(),
+      ]);
+      if (request !== requestId.current) return;
       if (!Array.isArray(devices) || !devices.every((device) => typeof device === "string")
           || !Array.isArray(outputs) || !outputs.every((device) => typeof device === "string")) {
         throw new Error("MIDI device lists are unavailable");
       }
-      setAvailableInputDevices(Array.isArray(devices) ? devices : []);
-      setAvailableOutputDevices(Array.isArray(outputs) ? outputs : []);
-      setOpenDevices(Array.isArray(open) ? open : []);
+      setAvailableInputDevices(Array.from(new Set(devices)));
+      setAvailableOutputDevices(Array.from(new Set(outputs)));
       setDeviceListState("ready");
     } catch (error) {
+      if (request !== requestId.current) return;
       setDeviceListState("unverified");
       console.error("Failed to load MIDI devices:", error);
     }
-  };
+  }, []);
 
-  const syncBackendTrackState = async () => {
-    if (!track || track.type === "bus") return;
+  useEffect(() => {
+    void loadDevices();
+    const unsubscribe = nativeBridge.onMIDIDevicesChanged(({ inputs, outputs }) => {
+      ++requestId.current;
+      setAvailableInputDevices(Array.from(new Set(inputs)));
+      setAvailableOutputDevices(Array.from(new Set(outputs)));
+      setDeviceListState("ready");
+    });
+    return () => { ++requestId.current; unsubscribe(); };
+  }, [loadDevices]);
 
-    await nativeBridge.addTrack(trackId, track.type).catch(() => false);
-    await nativeBridge.setTrackType(trackId, track.type).catch(() => false);
-    await nativeBridge.setTrackRecordArm(trackId, track.armed).catch(() => false);
-  };
-
-  const handleDeviceChange = async (deviceName: string) => {
-    if (!track) return;
-
+  const reconnectInput = async (deviceName: string) => {
+    setReopening(true);
     try {
-      if (deviceName && !openDevices.includes(deviceName)) {
-        await nativeBridge.openMIDIDevice(deviceName);
-      } else if (!deviceName) {
-        for (const availableDevice of availableInputDevices) {
-          if (!openDevices.includes(availableDevice)) {
-            await nativeBridge.openMIDIDevice(availableDevice);
-          }
-        }
-      }
-
-      await syncBackendTrackState();
-      await nativeBridge.setTrackMIDIInput(
-        trackId,
-        deviceName,
-        track.midiChannel || 0,
-      );
-
-      // Update local state
-      useDAWStore.setState((state) => ({
-        tracks: state.tracks.map((t) =>
-          t.id === trackId ? { ...t, midiInputDevice: deviceName } : t,
-        ),
-      }));
-
-      // Refresh device list
-      await loadDevices();
-    } catch (error) {
-      console.error("Failed to set MIDI device:", error);
-    }
-  };
-
-  const handleChannelChange = async (channel: number) => {
-    if (!track) return;
-
-    try {
-      await syncBackendTrackState();
-      if (track.midiInputDevice && !openDevices.includes(track.midiInputDevice)) {
-        await nativeBridge.openMIDIDevice(track.midiInputDevice).catch(() => false);
-      } else if (!track.midiInputDevice) {
-        for (const availableDevice of availableInputDevices) {
-          if (!openDevices.includes(availableDevice)) {
-            await nativeBridge.openMIDIDevice(availableDevice).catch(() => false);
-          }
-        }
-      }
-      await nativeBridge.setTrackMIDIInput(
-        trackId,
-        track.midiInputDevice || "",
-        channel,
-      );
-
-      useDAWStore.setState((state) => ({
-        tracks: state.tracks.map((t) =>
-          t.id === trackId ? { ...t, midiChannel: channel } : t,
-        ),
-      }));
-    } catch (error) {
-      console.error("Failed to set MIDI channel:", error);
+      await reconnectMIDIInput(deviceName);
+    } finally {
+      setReopening(false);
+      void loadDevices();
     }
   };
 
@@ -166,37 +110,77 @@ export function MIDIDeviceSelector({ trackId }: MIDIDeviceSelectorProps) {
   ];
 
   return (
-    <div className="flex min-w-0 items-center gap-1.5 rounded-md border border-neutral-700/70 bg-neutral-900/55 px-1.5 py-0.5 text-[10px]">
+    <div className="grid min-w-0 w-full max-w-[330px] grid-cols-[minmax(0,1.2fr)_20px_60px_minmax(0,1fr)] items-center gap-1 rounded-md border border-neutral-700/70 bg-neutral-900/55 px-1 py-0.5 text-[10px]">
       {/* Device selector - compact */}
       <NativeSelect
         variant="compact"
         size="xs"
         options={deviceOptions}
+        aria-label={`MIDI input for ${track.name}`}
         value={track.midiInputDevice || ""}
-        onChange={(val) => handleDeviceChange(String(val))}
+        disabled={reopening}
+        onFocus={loadDevices}
+        onChange={(val) => void changeMIDIInput(trackId, { midiInputDevice: String(val) })}
         title={inputLabel || "All MIDI inputs"}
-        className="w-[122px] max-w-[122px] truncate"
+        fullWidth
+        className="truncate"
       />
+      {inputName ? (
+        <button
+          type="button"
+          title={`Reconnect ${inputName} for all tracks`}
+          aria-label={`Reconnect MIDI input ${inputName}`}
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-neutral-300 hover:bg-neutral-700 hover:text-white disabled:opacity-50"
+          disabled={reopening}
+          onClick={(event) => { event.stopPropagation(); void reconnectInput(inputName); }}
+        >
+          <RefreshCw size={12} aria-hidden="true" />
+        </button>
+      ) : (
+        <label
+          title="Reconnect a MIDI input for all tracks"
+          className="relative flex h-5 w-5 shrink-0 items-center justify-center rounded text-neutral-300 hover:bg-neutral-700 hover:text-white focus-within:ring-1 focus-within:ring-sky-400"
+        >
+          <RefreshCw size={12} aria-hidden="true" />
+          <select
+            aria-label="Reconnect a MIDI input"
+            className="absolute inset-0 h-full w-full cursor-pointer bg-neutral-900 text-white opacity-0"
+            value=""
+            disabled={reopening}
+            onFocus={loadDevices}
+            onClick={(event) => event.stopPropagation()}
+            onChange={(event) => void reconnectInput(event.target.value)}
+          >
+            <option value="" disabled>{availableInputDevices.length ? "Reconnect one input" : "No MIDI inputs available"}</option>
+            {availableInputDevices.map(device => <option key={device} value={device}>{device}</option>)}
+          </select>
+        </label>
+      )}
 
       {/* Channel selector - compact */}
       <NativeSelect
         variant="compact"
         size="xs"
         options={channelOptions}
+        aria-label={`MIDI channel for ${track.name}`}
         value={track.midiChannel || 0}
-        onChange={(val) => handleChannelChange(Number(val))}
+        disabled={reopening}
+        onChange={(val) => void changeMIDIInput(trackId, { midiChannel: Number(val) })}
         title={`Channel: ${track.midiChannel || "All"}`}
-        className="w-[68px]"
+        fullWidth
       />
 
       <NativeSelect
         variant="compact"
         size="xs"
         options={outputOptions}
+        aria-label={`MIDI output for ${track.name}`}
         value={track.midiOutputDevice || ""}
+        onFocus={loadDevices}
         onChange={(val) => handleOutputChange(String(val))}
         title={outputLabel ? `MIDI out: ${outputLabel}` : "No MIDI output"}
-        className="w-[104px] max-w-[104px] truncate"
+        fullWidth
+        className="truncate"
       />
     </div>
   );

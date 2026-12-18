@@ -70,6 +70,8 @@ def model_storage_identity(root: Path) -> str:
     """
     digest = hashlib.sha256()
     for path in sorted(root.rglob("*")):
+        if ".openstudio-bf16-v1" in path.relative_to(root).parts:
+            continue
         if path.is_file() and path.suffix in {".json", ".safetensors", ".bin", ".model", ".txt"}:
             info = path.stat()
             digest.update(json.dumps([path.relative_to(root).as_posix(), info.st_size, info.st_mtime_ns]).encode())
@@ -78,11 +80,13 @@ def model_storage_identity(root: Path) -> str:
     return digest.hexdigest()
 
 
-def checkpoint_storage_bytes(root: Path, float_bytes: int, *, name_prefix: str = "", largest: bool = False) -> int | None:
+def checkpoint_storage_bytes(root: Path, float_bytes: int, *, name_prefix: str = "", largest: bool = False,
+                             required_float_dtype: str | None = None) -> int | None:
     """Read safetensors headers only, before a CPU/FP32 load can exhaust RAM."""
     import math
     widths = {"BOOL": 1, "I8": 1, "U8": 1, "I16": 2, "U16": 2, "I32": 4, "U32": 4, "I64": 8, "U64": 8}
-    files = list(root.rglob("*.safetensors")) if root.is_dir() else []
+    files = [path for path in root.rglob("*.safetensors")
+             if ".openstudio-bf16-v1" not in path.relative_to(root).parts] if root.is_dir() else []
     if not files:
         return None
     total = 0
@@ -101,7 +105,10 @@ def checkpoint_storage_bytes(root: Path, float_bytes: int, *, name_prefix: str =
             dtype, shape = tensor["dtype"], tensor["shape"]
             if any(not isinstance(size, int) or size < 0 for size in shape):
                 raise ValueError(f"Invalid tensor shape in {path.name}")
-            width = float_bytes if dtype.startswith(("F", "BF")) else widths.get(dtype)
+            floating = dtype.startswith(("F", "BF"))
+            if floating and required_float_dtype and dtype != required_float_dtype:
+                return None
+            width = float_bytes if floating else widths.get(dtype)
             if width is None:
                 return None  # Let the owning loader diagnose an unfamiliar format.
             size = math.prod(shape) * width
@@ -149,9 +156,102 @@ def minimax_checkpoint_memory(root: Path, *, float_bytes: int, duration: float, 
         "reason":"Checkpoint component/layer weights, normalized request tokens, KV cache and loading headroom"}
 
 
-def check_host_capacity(root: Path, *, float_bytes: int = 4) -> None:
+# These are tensor payload sizes, excluding safetensors headers. The staged
+# Metal path assumes the original XL Turbo architecture and 32 transformer
+# blocks. A new snapshot must be reviewed before it can use this small budget.
+_ACE_MPS_BF16_BYTES = {
+    "condition_encoder": 1_218_659_328,
+    "text_encoder": 1_191_553_024,
+    "transformer": 8_337_794_176,
+    "vae": 337_390_852,
+}
+_ACE_ENCODER_CONFIG_SHA256 = {
+    "condition_encoder/config.json": "76e9eeba7b3248500cd0f5fb7ecd66129af0c9ea98ffb762bd8879753595233b",
+    "text_encoder/config.json": "c55e1b1f5e665d7c65661a6c278cbdd31c48a31565fa4218c06cd56078224ddc",
+}
+
+
+def ace_mps_requirement(torch, root: Path, duration: float | None) -> int | None:
+    """Minimum unified memory for staged ACE-Step. None means use guarded FP32."""
+    from ai_rocm_startup import CONFIG_SHA256
+
+    if not getattr(torch.backends.mps, "is_macos_or_newer", lambda *_: False)(14, 0):
+        return None
+    # Validate local and HF cache snapshots identically, regardless of folder name.
+    for name, expected in {**CONFIG_SHA256, **_ACE_ENCODER_CONFIG_SHA256}.items():
+        path = root / name
+        if (not path.is_file() or path.stat().st_size > 64 * 1024
+                or hashlib.sha256(path.read_bytes()).hexdigest() != expected):
+            return None
+    for name, expected in _ACE_MPS_BF16_BYTES.items():
+        if checkpoint_storage_bytes(root / name, 2, required_float_dtype="BF16") != expected:
+            return None
+    # One active stage including one streaming block, tiled VAE and headroom.
+    # Additional resident blocks must come out of the remaining budget.
+    return 5 * GIB + int(max(0, (duration or 0) - 30) * 20 * 1024**2)
+
+
+def stable_mps_requirement(torch, root: Path, duration: float | None) -> int | None:
+    """Original BF16 Stable Audio on Metal. CPU offload still uses unified memory."""
+    if not getattr(torch.backends.mps, "is_macos_or_newer", lambda *_: False)(14, 0):
+        return None
+    components = ("text_encoder", "duration_embedder", "transformer", "vae")
+    sizes = [checkpoint_storage_bytes(root / name, 2, required_float_dtype="BF16") for name in components]
+    if not all(sizes):
+        return None
+    reserve = int((3 + max(0, (duration or 0) - 30) / 60) * GIB)
+    return sum(sizes) + reserve
+
+
+def stable_mps_placement(available: int | None, required: int) -> str:
+    # Leave an additional GiB for upload transients and other applications.
+    return "resident" if available is not None and available >= required + GIB else "model-offload"
+
+
+def metal_available(torch) -> int | None:
+    """Unified memory counts once. Respect Metal's recommended working set too."""
+    available = host_available()
+    limit = getattr(torch.mps, "recommended_max_memory", None)
+    return min(available, limit()) if available is not None and callable(limit) else available
+
+
+def require_metal_capacity(torch, required: int, *, model: str = "Stable Audio",
+                           after_decode: bool = False, resident_bytes: int = 0) -> int:
+    def measure():
+        if not resident_bytes:
+            return metal_available(torch)
+        available = host_available()
+        if available is None:
+            return None
+        # Count only this pipeline's verified resident weights, never other
+        # processes, allocator reservations or speculative reclamation.
+        limit = getattr(torch.mps, "recommended_max_memory", None)
+        total = available + min(resident_bytes, torch.mps.current_allocated_memory())
+        return min(total, limit()) if callable(limit) else total
+
+    available = measure()
+    if after_decode and available is not None and available < required:
+        # On macOS wired pages can take a moment to be returned even after
+        # synchronization. Re-measure, never add estimated reclaimable bytes.
+        import time
+        for _ in range(50):
+            time.sleep(0.1)
+            available = measure()
+            if available is None or available >= required:
+                break
+    if available is None:
+        raise ValueError(f"Cannot check available unified memory for {model}. Repair the audio runtime.")
+    if available < required:
+        raise ValueError(f"{model} needs about {required/GIB:.1f} GiB of available unified memory "
+                         f"for this request. Only {available/GIB:.1f} GiB is available.")
+    return available
+
+
+def check_host_capacity(root: Path, *, float_bytes: int = 4, require_measurement: bool = False) -> None:
     available = host_available()
     weights = checkpoint_storage_bytes(root, float_bytes)
+    if require_measurement and (available is None or weights is None):
+        raise ValueError("Cannot determine unified memory or model size. Check the model and repair the audio runtime.")
     if available is not None and weights is not None and weights + 3*GIB > available:
         raise ValueError(f"This precision needs approximately {(weights + 3*GIB)/GIB:.1f} GiB of available RAM "
                          f"including working headroom; only {available/GIB:.1f} GiB is available. "
@@ -260,9 +360,10 @@ def configure_roformer_precision(model, precision: str) -> dict:
             "subjectiveAudioQuality": "not_asserted"}
 
 
-def release_idle_weights(idle_seconds: float, available_ram: int | None) -> bool:
+def release_idle_weights(idle_seconds: float, available_ram: int | None, retention_seconds: int = 120) -> bool:
     """Only evaluated while a worker is waiting for its next request."""
-    return idle_seconds >= 120 or available_ram is None or available_ram < 3 * GIB
+    limit = retention_seconds if retention_seconds in (120, 600, 1800) else 120
+    return idle_seconds >= limit or available_ram is None or available_ram < 3 * GIB
 
 
 def worker_threads(cores: int | None = None, *, cpu: bool = False) -> int:
@@ -434,7 +535,9 @@ def model_execution_capabilities(model: str, family: str) -> dict:
             excluded["disk-offload"] = "Generic disk hooks are unsupported; MiniMax uses its model-specific partial-resident-disk placement."
         excluded["sequential-offload"] = "Direct embedding/head calls require the model-specific placement owner."
     elif model in {"stable-audio-3-medium", "ace-step-v15-xl-turbo"}:
-        if family in {"cuda", "rocm", "xpu"}:
+        if model == "ace-step-v15-xl-turbo" and family == "mps":
+            modes.append("group-offload")
+        if family in {"cuda", "rocm", "xpu"} or (model == "stable-audio-3-medium" and family == "mps"):
             modes += ["model-offload"]
             if model == "ace-step-v15-xl-turbo":
                 modes += ["group-offload"]
@@ -495,7 +598,24 @@ def probe_transfer_bandwidth(torch, device: str) -> dict:
             end.synchronize()
             samples.append(size / (start.elapsed_time(end) / 1000) / 1e9)
         result[name] = {"GBps": samples, "medianGBps": statistics.median(samples)}
-    result["linkUnderLoad"] = nvidia_link_snapshot()
+    if not getattr(torch.version, "hip", None):
+        # Idle readings can reflect power management. Keep pinned transfers
+        # outstanding while nvidia-smi samples the link, outside the timed runs.
+        from concurrent.futures import ThreadPoolExecutor
+        import time
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            deadline = time.monotonic() + 1
+            while time.monotonic() < deadline:
+                for _ in range(4):
+                    target.copy_(host, non_blocking=True)
+                torch.cuda.synchronize(device)
+            deadline = time.monotonic() + 3
+            snapshot = pool.submit(nvidia_link_snapshot)
+            while not snapshot.done() and time.monotonic() < deadline:
+                for _ in range(4):
+                    target.copy_(host, non_blocking=True)
+                torch.cuda.synchronize(device)
+            result["linkUnderLoad"] = snapshot.result()
     return result
 
 
@@ -512,15 +632,20 @@ class ResidencyPlan:
     kv_bytes: int
     use_stream: bool
     reason: str
+    vocab_savings_bytes: int = 0
 
 
 def plan_residency(*, budget: int | None, block_bytes: list[int], fixed_bytes: int,
-                   peer_bytes: int, kv_bytes: int, available_ram: int | None) -> ResidencyPlan:
+                   peer_bytes: int, kv_bytes: int, available_ram: int | None,
+                   vocab_savings_bytes: int = 0) -> ResidencyPlan:
     """Retain a prefix of blocks; two staging blocks leave room for prefetch.
 
     The host reserve includes the DAW. All stages retain one authoritative CPU
     weight copy, preserving checkpoint-backed storage without repeated D2H.
     """
+    if not 0 <= vocab_savings_bytes <= fixed_bytes:
+        raise ValueError("Invalid MiniMax vocabulary budget.")
+    fixed_bytes -= vocab_savings_bytes
     reserve = 3 * GIB
     transient = 2 * max(block_bytes, default=0)
     remaining = (budget or 0) - reserve - kv_bytes - fixed_bytes - peer_bytes - transient
@@ -535,7 +660,7 @@ def plan_residency(*, budget: int | None, block_bytes: list[int], fixed_bytes: i
     # Prefetch owns two reusable pinned blocks; never pre-pin a full LM copy.
     stream = bool(offloaded and available_ram is not None and available_ram > transient + reserve)
     return ResidencyPlan(count, resident + fixed_bytes, transient, reserve, kv_bytes, stream,
-                         "fits" if remaining >= 0 else "insufficient_stage_budget")
+                         "fits" if remaining >= 0 else "insufficient_stage_budget", vocab_savings_bytes)
 
 
 def minimax_kv_bytes(config, *, duration: float, prompt_tokens: int, element_size: int) -> int:

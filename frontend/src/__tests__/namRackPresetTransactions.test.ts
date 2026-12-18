@@ -1016,11 +1016,17 @@ describe("NAM Rack preset transactions", () => {
     expect(recallSource).toContain("drainPendingWritesForPresetTransaction");
     expect(recallSource).toContain("getBuiltInPluginState(address)");
     expect(recallSource).toContain("authoritativeCurrentSnapshot = presetBaselineFromState(authoritativeState)");
+    expect(recallSource).toContain("nativeCompare = normalizeCompareUiState(authoritativeState?.uiState)");
+    expect(recallSource).toContain("if (slot === activeSlot || !target)");
+    expect(recallSource).toContain("previousPostFxOrder = authoritativeCurrentSnapshot.postFxOrder");
+    expect(panelSource).toContain("postFxOrder: postFxOrderFromPluginState(state) ?? DEFAULT_POST_FX_ORDER");
     expect(recallSource).toContain("rollbackCoversValues");
     expect(recallSource).toContain("rollbackCoversDsp");
     expect(recallSource).toContain("mutationAttempted = true");
     expect(recallSource).toContain("if (!ok) throw new Error(failureReason)");
     expect(recallSource).toContain("...(target.dspState ? { dspState: target.dspState } : {})");
+    expect(recallSource).toContain("namRackCompare: { schemaVersion: 1, compareSlot: slot, snapshots: nextSnapshots }");
+    expect(recallSource).toContain("normalizeCompareUiState(verifiedState?.uiState)?.compareSlot !== slot");
     expect(recallSource).toContain("verifyNAMRackCompareReadback(target, verifiedState, verifiedPostFxOrder)");
     expect(recallSource).toContain("sameNAMPresetIdentityStatus");
     expect(recallSource).toContain("setBuiltInPluginState(address, rollbackPatch)");

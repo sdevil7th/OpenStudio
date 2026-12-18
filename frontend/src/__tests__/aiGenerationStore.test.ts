@@ -48,7 +48,7 @@ describe("AI generation store actions", () => {
       numChannels: 2,
       format: "wav",
     });
-    vi.spyOn(nativeBridge, "addTrack").mockResolvedValue("track-added");
+    vi.spyOn(nativeBridge, "addTrack").mockImplementation(async id => id || "track-added");
     vi.spyOn(nativeBridge, "removeTrack").mockResolvedValue(true);
     vi.spyOn(nativeBridge, "addPlaybackClip").mockResolvedValue(true);
     vi.spyOn(nativeBridge, "removePlaybackClipById").mockResolvedValue(true);
@@ -100,6 +100,7 @@ describe("AI generation store actions", () => {
     expect(useDAWStore.getState().canUndo).toBe(true);
 
     useDAWStore.getState().undo();
+    await commandManager.whenIdle();
     expect(useDAWStore.getState().tracks).toHaveLength(1);
   });
 

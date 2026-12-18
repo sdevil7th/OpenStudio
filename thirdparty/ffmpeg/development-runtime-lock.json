@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "status": "development",
+  "runtimeVersion": "8.0.1-openstudio.2",
+  "target": "windows-x86_64-ucrt",
+  "runtimeManifestSha256": "34c2f9c723a31598ede20cae015e6330582b06c99b9ab59c503387fbcd33d71c",
+  "sourceLockSha256": "f53d79c86485a7f794c061519d6cba66634a3435e55ab01ace73c3f4d8efee19",
+  "assets": {
+    "runtime": {
+      "name": "OpenStudio-FFmpeg-8.0.1-windows-x64.zip",
+      "path": "dist/ffmpeg-runtime-native/OpenStudio-FFmpeg-8.0.1-windows-x64.zip",
+      "sha256": "689e14f22f3327c811200c60a20f47d8323cd7500cd6a45d4a3a0925b2fb2d60"
+    },
+    "correspondingSource": {
+      "name": "OpenStudio-FFmpeg-8.0.1-complete-corresponding-source.zip",
+      "path": "dist/ffmpeg-runtime-native/OpenStudio-FFmpeg-8.0.1-complete-corresponding-source.zip",
+      "sha256": "a183f6b4d0180268a3cfc2edf783036c167b155aa22015dc1eb217c947f54c2c"
+    }
+  }
+}
