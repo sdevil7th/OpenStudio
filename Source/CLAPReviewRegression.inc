@@ -106,7 +106,7 @@ struct CLAPReviewFixture : CLAPAutomationFixture
                 }
                 if (header->type == CLAP_EVENT_MIDI) {
                     const auto& event = *reinterpret_cast<const clap_event_midi_t*>(header);
-                    f.receivedMidi.emplace_back(static_cast<int>(header->time), juce::MidiMessage(event.data, 3));
+                    f.receivedMidi.emplace_back(static_cast<int>(header->time), juce::MidiMessage(event.data, juce::MidiMessage::getMessageLengthFromFirstByte(event.data[0])));
                     if (f.echo) process->out_events->try_push(process->out_events, header);
                 }
             }
@@ -136,7 +136,7 @@ struct CLAPReviewFixture : CLAPAutomationFixture
                         ++eventIndex;
                         if (header->type != CLAP_EVENT_MIDI) continue;
                         const auto& event = *reinterpret_cast<const clap_event_midi_t*>(header);
-                        const juce::MidiMessage message(event.data,3);
+                        const juce::MidiMessage message(event.data, juce::MidiMessage::getMessageLengthFromFirstByte(event.data[0]));
                         if (message.isNoteOn()) f.heldNote = true;
                         if (message.isNoteOff() || message.isAllSoundOff() || message.isAllNotesOff()) f.heldNote = false;
                     }
