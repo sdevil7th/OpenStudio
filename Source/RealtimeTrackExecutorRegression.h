@@ -334,6 +334,54 @@ inline juce::var runRealtimeTrackExecutorRegression()
         juce::SystemStats::getNumPhysicalCpus() - 1);
     check("physical_core_scaling", RealtimeTrackExecutor::recommendedWorkerCount() == expectedRecommended,
         "Default helper count equals physical cores minus one; no CPU affinity is asserted. Explicit zero and three-worker configurations are independently covered.");
+   #if JUCE_MAC
+    {
+        // A callback that finishes every job itself could conceal a missed
+        // wake. Hold its reserved job until the other lane has actually run.
+        struct WakeFixture
+        {
+            std::atomic<int> calls { 0 };
+            juce::int64 limit = 0;
+            static void hold(void* context) noexcept
+            {
+                auto& f = *static_cast<WakeFixture*>(context);
+                while (f.calls.load() == 0 && juce::Time::getHighResolutionTicks() < f.limit)
+                    std::this_thread::yield();
+            }
+            static void claim(void* context) noexcept { ++static_cast<WakeFixture*>(context)->calls; }
+        } fixture;
+        RealtimeTrackExecutor pool;
+        std::array<RealtimeTrackExecutor::Job, 2> pair;
+        pair[0].context = pair[1].context = &fixture;
+        pair[0].run = WakeFixture::hold;
+        pair[1].run = WakeFixture::claim;
+        bool wakes = true;
+        for (int restart = 0; restart < 3 && wakes; ++restart)
+        {
+            wakes = pool.prepare(3);
+            const auto state = pool.getDiagnosticState();
+            wakes = wakes && state.getProperty("wakeStrategy", {}).toString() == "mach-semaphore"
+                && static_cast<int>(state.getProperty("realtimeHelpers", -1)) == 0
+                && static_cast<int>(state.getProperty("workgroupJoinRequests", -1)) == 0;
+            const auto before = pool.snapshotStats();
+            for (int i = 0; i < 64 && wakes; ++i)
+            {
+                if (i % 8 == 0) juce::Thread::sleep(2);
+                fixture.calls.store(0);
+                fixture.limit = cutoffAfter(0.5);
+                wakes = pool.runBatch(pair.data(), 2, cutoffAfter(1), 0, true);
+                pool.drain();
+                wakes = wakes && fixture.calls.load() == 1;
+            }
+            const auto after = pool.snapshotStats();
+            wakes = wakes && after.workerJobs == before.workerJobs + 64
+                && after.workerWakeups > before.workerWakeups;
+            pool.stop();
+        }
+        check("mac_helper_wake_and_restart", wakes,
+              "Each reserved two-lane batch uses a helper across idle, burst and restart cycles. Offline workers request no device policy.");
+    }
+   #endif
     auto* result = new juce::DynamicObject();
     result->setProperty("pass", passed);
     result->setProperty("success", passed);

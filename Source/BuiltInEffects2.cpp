@@ -17507,6 +17507,12 @@ OpenStudioNAMRack::ReverbMacroState OpenStudioNAMRack::resolveReverbMacroState(
         }
         case studioReverbVoice:
         default:
+        {
+           #if defined(__clang__)
+            // Match the separate float rounding of the original Studio preset
+            // on targets where Clang would fuse the multiply and subtraction.
+            #pragma clang fp contract(off)
+           #endif
             // Do not reorder or simplify this mapping: it is the exact V4 Rack
             // macro and is the compatibility oracle for every pre-V9 preset.
             result.voice = studioReverbVoice;
@@ -17523,6 +17529,7 @@ OpenStudioNAMRack::ReverbMacroState OpenStudioNAMRack::resolveReverbMacroState(
             result.earlyLate = 0.55f;
             result.shimmerRegen = 0.55f;
             break;
+        }
     }
 
     // PAD is an additive topology selector, not another macro page. Every
@@ -23661,6 +23668,18 @@ void OpenStudioNAMRack::prepareFilterTargetTables()
         }
     }
 
+    // A 0 dB band must stay identical to bypass even while another band
+    // keeps the bank running. Equal numerator and denominator coefficients
+    // can accumulate round-off in the feedback history on FMA targets.
+    const auto setUnity = [] (auto& profiles)
+    {
+        for (auto& bands : profiles)
+            for (auto& table : bands)
+                table[filterGainTableSize / 2] = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    };
+    setUnity(toneFilterTables);
+    setUnity(preEqFilterTables);
+    setUnity(graphicEqFilterTables);
     filterTargetTablesPrepared = true;
 }
 

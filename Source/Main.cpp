@@ -1,3 +1,8 @@
+#if defined(__APPLE__)
+ // Include the HAL types for the NAM probe before JuceHeader imports
+ // juce::Point and juce::AudioBuffer into the global namespace.
+ #include <CoreAudio/CoreAudio.h>
+#endif
 #include "ProductionTools.h"
 #include "LocalSpeech.h"
 #include "VoiceCloning.h"
@@ -1597,6 +1602,9 @@ public:
            #if JUCE_LINUX
             options.linuxOutputType = getCommandLineOptionValue(commandLine, "--probe-linux-output-type");
             options.jobTiming = commandLineHasFlag(commandLine, "--probe-job-timing");
+           #elif JUCE_MAC
+            options.requestDeviceBuffer = commandLineHasFlag(commandLine, "--probe-coreaudio-device-buffer");
+            options.jobTiming = commandLineHasFlag(commandLine, "--probe-job-timing");
            #endif
             const auto tracks = getCommandLineOptionValue(commandLine, "--probe-tracks");
             const auto rate = getCommandLineOptionValue(commandLine, "--probe-rate");
@@ -2276,6 +2284,14 @@ public:
             return;
         }
 
+       #if JUCE_MAC && JUCE_DEBUG
+        // Reproduce the live probe's --probe-workers 0 control in a real
+        // session without changing the normal pool or any saved settings.
+        if (!offline && juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_MAC_SERIAL_TRACKS", {}) == "1")
+            juce::Logger::writeToLog(audioEngine->setRealtimeTrackWorkerCount(0)
+                ? "CoreAudio review: serial track processing enabled."
+                : "CoreAudio review: unable to enable serial track processing.");
+       #endif
         mixerWindowManager = std::make_unique<MixerWindowManager>(
             [this]()
             {

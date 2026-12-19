@@ -8,6 +8,10 @@
 #include <vector>
 #include "RealtimeProcessingTrace.h"
 
+#if JUCE_MAC
+namespace juce { class AudioIODevice; }
+#endif
+
 // A same-block executor, not an audio graph. The caller owns every job/context
 // until isIdle() returns true, including after a missed deadline. Control-side
 // prepare/drain/stop must be serialised against runBatch by the host.
@@ -66,7 +70,11 @@ public:
     // Optional bounded hardware wait for the first three helpers. Unsupported
     // CPUs use events. A configured active poll takes precedence at prepare.
     bool prepare(int workerCount = -1, const std::atomic<std::uint32_t>* asioThreadId = nullptr,
-                 int monitorWindowUs = 0);
+                 int monitorWindowUs = 0
+                #if JUCE_MAC
+                 , juce::AudioIODevice* device = nullptr
+                #endif
+                 );
     void drain();                    // Control thread; host must stop dispatch first.
     void stop();                     // Control thread; drains, then joins workers.
     int getWorkerCount() const noexcept;
@@ -105,6 +113,10 @@ private:
     void cancelUnclaimed(Job* jobs, int count) noexcept;
 
     std::vector<std::unique_ptr<Worker>> workers;
+   #if JUCE_MAC
+    std::atomic<int> coreAudioHelperLimit { maximumWorkerCount };
+    std::atomic<int> realtimeHelpers { 0 }, workgroupJoinRequests { 0 };
+   #endif
    #if JUCE_WINDOWS
     std::atomic<int> asioCallbackCpu { -1 }, placedHelpers { 0 }, flexibleHelpers { 0 };
     std::atomic<int> criticalHelpers { 0 };

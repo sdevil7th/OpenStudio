@@ -5,6 +5,18 @@ The [run index](nam-monitoring-runs.csv) identifies the individual measurements.
 The linked reviews retain the detailed methods, failed trials and limitations.
 Dates refer to the work, including changes in the development checkout.
 
+The [December 19 default worker review](nam-mac-workers-2026-12-19.md)
+covers Mac scheduling in the ordinary app. Both 30-minute Audient runs
+used four racks. Worker misses became much less frequent, but both
+16 and 64 samples still lost rack calls. The review separates those
+failures from dry recording and the Linux controls.
+
+For the [December 19 Mac and Linux review](nam-mac-linux-2026-12-19.md),
+distinguish the JUCE aggregate callback size from the named CoreAudio
+device's buffer readback. Neither the Mac iD14 nor the onboard Linux ALSA
+device accepted eight frames. The virtual JACK control missed deadlines.
+The review includes the Apple Silicon preset and EQ regression results.
+
 For the [December 16 band session](band-session-2026-12-16.md), use the
 five-input results with two 8× racks, stereo drums and a mono vocal. The
 8- and 16-sample monitoring checks failed. The 30-minute `band-long16`

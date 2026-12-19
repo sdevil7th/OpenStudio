@@ -6,6 +6,45 @@ live in [Implemented features](implemented_features.md); release qualification
 lives in [Testing](testing.md) and the
 [Release smoke checklist](release-smoke-checklist.md).
 
+## December 20 NAM Rack monitoring on Mac and Linux
+
+**Open — four racks still miss deadlines at 16 and 64 samples.** The
+ordinary Mac app now schedules workers with CoreAudio and needs no
+separate launcher. Each [30-minute trial](nam-mac-workers-2026-12-19.md)
+used the default pool at 48 kHz with four alternating guitar and bass
+racks, 4× Drive, Pad, Reverb, four backing tracks and four dry recordings.
+
+| Device | Samples | Distinct failed blocks | Worker deadline misses | Skipped rack calls |
+| --- | ---: | ---: | ---: | ---: |
+| Mac · Audient iD14 | 16 | 15 | 11 | 14 |
+| Mac · Audient iD14 | 64 | 39 | 21 | 31 |
+| Linux · SN6186 via ALSA | 16 | 211 | 78 | 53 |
+| Linux · SN6186 via ALSA | 64 | 16 | 8 | 6 |
+
+The counts overlap. All completed dry recordings passed independent
+sample checks. The Linux callback and worker code matched the previous
+build, as did all 124 offline output hashes. No Linux processing regression
+was identified. The Audient was only available on Mac. Neither physical
+device accepted [eight samples](nam-mac-linux-2026-12-19.md).
+
+**Next steps**
+
+1. Start with the [64-sample timing trace](nam-mac-workers-2026-12-19.md#timing-evidence).
+   At frame 258,496 a helper was still processing at collection. At
+   395,776 all jobs finished early but the callback returned late.
+   Correlate each interval with CoreAudio overloads and system scheduling
+   under controlled background load before changing DSP or wake policy.
+2. Test the Mac fallback when CoreAudio recommends only one lane.
+   Preserve the active device's scheduling policy when resizing a live pool.
+3. Repeat Linux disk recording under controlled I/O load. A 2.89-second
+   write preceded four recorder overflows. Both full trials used RAM
+   for recording. Verify the iD14 separately when available on Linux.
+4. Repeat the [default-pool tests](testing.md) for at least 30 minutes
+   per size with unchanged deadlines. Require zero misses, cancellations,
+   quarantined blocks and missing rack calls, plus intact dry recordings.
+   Check live input, editor activity and listening separately. The
+   synthetic probes kept the physical outputs silent.
+
 ## December 17 recording workflow
 
 Keep the [recording checks](recording-review-2026-12-17.md) in the Windows

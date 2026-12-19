@@ -13,6 +13,8 @@
 #include <vector>
 #if JUCE_WINDOWS
  #include <windows.h>
+#elif JUCE_MAC
+ #include <CoreAudio/CoreAudio.h>
 #elif JUCE_LINUX
  #include "LinuxASIODevice.h"
  #include <sched.h>
@@ -42,6 +44,9 @@ struct Options
     bool sessionLoad = false;
     bool threadCycles = false;
     bool jobTiming = false;
+   #if JUCE_MAC
+    bool requestDeviceBuffer = false;
+   #endif
     bool monitorTrace = false;
     bool traceJobs() const noexcept { return jobTiming || threadCycles; }
     bool bypassFX = false;
@@ -57,7 +62,7 @@ struct Options
 inline bool validOptions(const Options& value)
 {
     // A band session needs an actual five-input clock. The four-rack trace
-    // and Linux output-only tests have deliberately different contracts.
+    // and output-only tests have deliberately different contracts.
     if (value.bandSession && (value.trackCount != 4 || !value.recording
         || value.linuxOutputType.isNotEmpty() || value.monitorTrace)) return false;
     if (value.monitorTrace && (!OPENSTUDIO_ENABLE_CALLBACK_DIAGNOSTICS || !value.traceJobs()
@@ -67,6 +72,8 @@ inline bool validOptions(const Options& value)
     if ((value.linuxOutputType != "ALSA" && value.linuxOutputType != "JACK" && value.linuxOutputType != "ASIO")
         || value.threadCycles)
         return false;
+   #elif JUCE_MAC
+    if (value.linuxOutputType.isNotEmpty() || value.bandSession || value.threadCycles) return false;
    #else
     if (value.linuxOutputType.isNotEmpty()) return false;
    #endif
@@ -653,6 +660,91 @@ inline bool addBackingTracks(AudioEngine& engine, const juce::File& directory, c
     return true;
 }
 
+#if JUCE_MAC
+// JUCE opens a private aggregate. Read the named output itself on the
+// control thread so an aggregate's cached settings cannot certify a run.
+inline AudioDeviceID findCoreAudioOutput(const juce::String& name)
+{
+    const AudioObjectPropertyAddress devices { kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    const AudioObjectPropertyAddress streams { kAudioDevicePropertyStreams,
+        kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain };
+    const AudioObjectPropertyAddress label { kAudioObjectPropertyName,
+        kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    UInt32 bytes = 0;
+    if (name.isEmpty() || AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &devices, 0, nullptr, &bytes)
+        || bytes == 0 || bytes % sizeof(AudioDeviceID) != 0) return kAudioObjectUnknown;
+    std::vector<AudioDeviceID> ids(bytes / sizeof(AudioDeviceID));
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &devices, 0, nullptr, &bytes, ids.data()))
+        return kAudioObjectUnknown;
+    ids.resize(bytes / sizeof(AudioDeviceID));
+    AudioDeviceID match = kAudioObjectUnknown;
+    for (const auto id : ids)
+    {
+        UInt32 size = 0;
+        if (AudioObjectGetPropertyDataSize(id, &streams, 0, nullptr, &size) || size == 0) continue;
+        CFStringRef text = nullptr;
+        size = sizeof(text);
+        if (AudioObjectGetPropertyData(id, &label, 0, nullptr, &size, &text) || text == nullptr) continue;
+        const bool matches = juce::String::fromCFString(text) == name;
+        CFRelease(text);
+        if (!matches) continue;
+        if (match != kAudioObjectUnknown) return kAudioObjectUnknown;
+        match = id;
+    }
+    return match;
+}
+
+inline bool readCoreAudioSettings(AudioDeviceID id, juce::DynamicObject& result)
+{
+    const AudioObjectPropertyAddress frequency { kAudioDevicePropertyNominalSampleRate,
+        kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    const AudioObjectPropertyAddress frames { kAudioDevicePropertyBufferFrameSize,
+        kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    Float64 rate = 0;
+    UInt32 buffer = 0, rateSize = sizeof(rate), bufferSize = sizeof(buffer);
+    if (id == kAudioObjectUnknown
+        || AudioObjectGetPropertyData(id, &frequency, 0, nullptr, &rateSize, &rate)
+        || AudioObjectGetPropertyData(id, &frames, 0, nullptr, &bufferSize, &buffer)
+        || !std::isfinite(rate) || rate <= 0 || buffer == 0 || buffer > scratchCapacity) return false;
+    result.setProperty("currentRate", rate);
+    result.setProperty("currentBuffer", static_cast<int>(buffer));
+    return true;
+}
+
+inline bool requestCoreAudioBuffer(AudioDeviceID id, int block)
+{
+    const AudioObjectPropertyAddress frames { kAudioDevicePropertyBufferFrameSize,
+        kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    const auto size = static_cast<UInt32>(block);
+    return AudioObjectSetPropertyData(id, &frames, 0, nullptr, sizeof(size), &size) == noErr;
+}
+
+inline bool readCoreAudioOutput(AudioDeviceID id, const juce::String& name, juce::DynamicObject& result)
+{
+    if (!readCoreAudioSettings(id, result)) return false;
+    std::unique_ptr<juce::AudioIODeviceType> type(juce::AudioIODeviceType::createAudioIODeviceType_CoreAudio());
+    if (!type || name.isEmpty()) return false;
+    type->scanForDevices();
+    if (!type->getDeviceNames(false).contains(name)) return false;
+    std::unique_ptr<juce::AudioIODevice> device(type->createDevice(name, {}));
+    if (!device) return false;
+    const auto rate = static_cast<double>(result.getProperty("currentRate"));
+    const auto buffer = static_cast<int>(result.getProperty("currentBuffer"));
+    const auto sizes = device->getAvailableBufferSizes();
+    const auto rates = device->getAvailableSampleRates();
+    juce::Array<juce::var> buffers, sampleRates;
+    for (const auto size : sizes) buffers.add(size);
+    for (const auto hz : rates) sampleRates.add(hz);
+    result.setProperty("bufferSizes", buffers);
+    result.setProperty("sampleRates", sampleRates);
+    result.setProperty("outputs", device->getOutputChannelNames().size());
+    // An arbitrary non-power-of-two period may be valid for CoreAudio but
+    // impossible to restore via this JUCE driver. Leave it untouched.
+    return rates.contains(rate) && sizes.contains(buffer);
+}
+#endif
+
 inline int run(const juce::String& nameFragment, const juce::File& guitar, const juce::File& bass,
                const juce::File& directory, const Options& options = {})
 {
@@ -678,9 +770,15 @@ inline int run(const juce::String& nameFragment, const juce::File& guitar, const
     check("worker_spin_configuration", spinConfigured, options.workerSpinMicroseconds);
     auto& manager = engine->getDeviceManager();
     manager.removeAudioCallback(engine.get()); // Defensive: the offline constructor currently registers no callback.
-    const bool outputOnly = options.linuxOutputType.isNotEmpty();
     const int physicalInputs = options.bandSession ? options.inputCount() : 2;
+   #if JUCE_MAC
+    const bool outputOnly = true;
+    const juce::String system = "CoreAudio";
+   #else
+    const bool outputOnly = options.linuxOutputType.isNotEmpty();
     const juce::String system = outputOnly ? options.linuxOutputType : juce::String("ASIO");
+   #endif
+    const bool restoreDevice = !outputOnly || system == "CoreAudio";
    #if JUCE_LINUX
     if (system == "ASIO") LinuxASIO::registerIfAvailable(manager);
    #endif
@@ -698,6 +796,20 @@ inline int run(const juce::String& nameFragment, const juce::File& guitar, const
     double originalRate = 0;
     int originalBuffer = 0;
     bool restorable = outputOnly, supported = selected.isNotEmpty();
+   #if JUCE_MAC
+    juce::DynamicObject::Ptr before = new juce::DynamicObject();
+    const auto outputID = findCoreAudioOutput(selected);
+    bool deviceBufferRequested = false;
+    restorable = readCoreAudioOutput(outputID, selected, *before);
+    originalRate = static_cast<double>(before->getProperty("currentRate"));
+    originalBuffer = static_cast<int>(before->getProperty("currentBuffer"));
+    check("coreaudio_output_restorable", restorable, juce::var(before.get()));
+    const auto buffers = before->getProperty("bufferSizes"), rates = before->getProperty("sampleRates");
+    supported = restorable && static_cast<int>(before->getProperty("outputs")) >= 2
+        && rates.getArray()->contains(juce::var(options.sampleRate));
+    for (int size : options.buffers) supported = supported && buffers.getArray()->contains(juce::var(size));
+    check("requested_configuration_supported", supported, buffers);
+   #else
     if (!outputOnly)
     {
         juce::DynamicObject::Ptr before = new juce::DynamicObject(), channels = new juce::DynamicObject();
@@ -714,6 +826,7 @@ inline int run(const juce::String& nameFragment, const juce::File& guitar, const
         supported = supported && rates.getArray()->contains(juce::var(options.sampleRate));
         check("requested_configuration_supported", supported, juce::var(channels.get()));
     }
+   #endif
     check("default_oversampling_is_four", engine->getNAMRackOversamplingFactor() == 4, "No settings-writing oversampling or device setter is called.");
     std::vector<juce::MemoryBlock> states(static_cast<size_t>(options.rackCount()));
     juce::StringArray tracks;
@@ -794,7 +907,7 @@ inline int run(const juce::String& nameFragment, const juce::File& guitar, const
             juce::AudioDeviceManager::AudioDeviceSetup setup;
             if (!outputOnly) setup.inputDeviceName = selected;
             setup.outputDeviceName = selected; setup.sampleRate = sampleRate; setup.bufferSize = block;
-            return AudioDeviceConfiguration::apply(manager, system, setup, false, !outputOnly, [outputOnly, inputs](auto& value)
+            return AudioDeviceConfiguration::apply(manager, system, setup, false, !outputOnly, [=](auto& value)
             {
                 if (!outputOnly) value.inputChannels.setRange(0, inputs, true);
                 value.outputChannels.setRange(0, 2, true);
@@ -807,8 +920,12 @@ inline int run(const juce::String& nameFragment, const juce::File& guitar, const
             manager.removeAudioCallback(&callback);
             if (engine->isTransportRecording()) engine->finalizeInterruptedRecording();
             engine->setTransportPlaying(false); manager.closeAudioDevice();
-            if (outputOnly) return;
+            if (!restoreDevice) return;
             const auto error = apply(originalRate, originalBuffer, 2);
+           #if JUCE_MAC
+            if (deviceBufferRequested)
+                check("coreaudio_buffer_restore_request", requestCoreAudioBuffer(outputID, originalBuffer), originalBuffer);
+           #endif
             auto* device = manager.getCurrentAudioDevice();
             restored = error.isEmpty() && device != nullptr && std::abs(device->getCurrentSampleRate() - originalRate) <= 1.0
                 && device->getCurrentBufferSizeSamples() == originalBuffer;
@@ -903,6 +1020,17 @@ inline int run(const juce::String& nameFragment, const juce::File& guitar, const
                 if (outputOnly && accepted)
                     accepted = device->getTypeName() == system && device->getActiveInputChannels().isZero()
                         && device->getActiveOutputChannels().countNumberOfSetBits() == 2;
+               #if JUCE_MAC
+                // The aggregate's callback size can change independently of
+                // the hardware property. Only request both by explicit opt-in.
+                if (accepted && options.requestDeviceBuffer)
+                {
+                    deviceBufferRequested = true;
+                    accepted = requestCoreAudioBuffer(outputID, block);
+                    check("coreaudio_buffer_request_" + juce::String(block), accepted, block);
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
+                }
+               #endif
                 bool recordingStarted = !options.recording;
                 if (accepted && options.recording)
                 {
@@ -947,6 +1075,14 @@ inline int run(const juce::String& nameFragment, const juce::File& guitar, const
                 // finished publishes the last engine return; subsequent proxy
                 // calls only clear output. Capture live worker/MMCSS counts
                 // before audioDeviceStopped retires the worker threads.
+               #if JUCE_MAC
+                juce::DynamicObject::Ptr hardware = new juce::DynamicObject();
+                const bool exact = readCoreAudioSettings(outputID, *hardware)
+                    && static_cast<double>(hardware->getProperty("currentRate")) == options.sampleRate
+                    && static_cast<int>(hardware->getProperty("currentBuffer")) == block;
+                check("coreaudio_hardware_" + juce::String(block), exact, juce::var(hardware.get()));
+                accepted = accepted && exact;
+               #endif
                 const auto workerState = engine->getRealtimeTrackExecutionDiagnostics();
                 manager.removeAudioCallback(&callback);
                 // Preserve rolling-window telemetry before CSV formatting or
@@ -1078,7 +1214,7 @@ inline int run(const juce::String& nameFragment, const juce::File& guitar, const
                     detail->setProperty("capacityStatus", "not_asserted");
                 detail->setProperty("engineCapacityScope", "Callback-duration deadlines and worker completion; cancelled/rejected/quarantined DSP is a capacity failure. Driver telemetry remains separate.");
                 check(juce::String(options.bypassFX ? "bypassed_callback_" : "loaded_callback_") + juce::String(block), valid,
-                    outputOnly ? "Linux output-only clock, synthetic input, requested workload, worker and callback checks. No MMCSS requirement."
+                    outputOnly ? "Output-only clock, synthetic input, requested workload, worker and callback checks. No MMCSS requirement."
                     : options.bypassFX ? "Driver settings, finite nonzero synthetic output, verified host bypass, MMCSS and callback safety counters. Not loaded-NAM capacity."
                     : "Driver settings, finite nonzero synthetic output, loaded NAM execution, "
                         + juce::String(options.oversamplingFactor) + "x oversampling, MMCSS and callback safety counters.");
@@ -1093,13 +1229,31 @@ inline int run(const juce::String& nameFragment, const juce::File& guitar, const
     check("global_oversampling_preference_unchanged", engine->getNAMRackOversamplingFactor() == 4,
         "Per-rack probe requests never call the settings-writing global oversampling setter.");
     engine.reset();
-    if (touched && !outputOnly)
+    if (touched && restoreDevice)
     {
+       #if JUCE_MAC
+        juce::DynamicObject::Ptr after = new juce::DynamicObject();
+        // The HAL rate notification can arrive after JUCE closes the stream.
+        // Poll fresh readbacks on the control thread, never reapply a setting.
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 2000.0;
+        bool matches = false;
+        do
+        {
+            matches = readCoreAudioSettings(outputID, *after)
+                && static_cast<double>(after->getProperty("currentRate")) == originalRate
+                && static_cast<int>(after->getProperty("currentBuffer")) == originalBuffer;
+            if (matches || !restored) break;
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+        }
+        while (juce::Time::getMillisecondCounterHiRes() < deadline);
+        check("coreaudio_output_restored", restored && matches, juce::var(after.get()));
+       #else
         juce::DynamicObject::Ptr after = new juce::DynamicObject(), afterChannels = new juce::DynamicObject();
         const bool read = ASIOCapabilities::query(selected, *after, *afterChannels);
         check("inactive_driver_restored", restored && read && static_cast<bool>(after->getProperty("currentSampleRateReadbackValid"))
             && std::abs(static_cast<double>(after->getProperty("reportedCurrentSampleRate")) - originalRate) <= 1.0
             && static_cast<int>(after->getProperty("reportedPreferredBufferSize")) == originalBuffer, juce::var(after.get()));
+       #endif
     }
     juce::MemoryBlock settingsAfter;
     check("saved_settings_byte_identical", settingsReadable && settingsExisted == settings.exists()
@@ -1144,9 +1298,15 @@ inline int run(const juce::String& nameFragment, const juce::File& guitar, const
     if (outputOnly)
     {
         result->setProperty("inputPolicy", "Output-only device clock. Independent synthetic mono signals feed the engine. Only silence reaches output ports.");
+       #if JUCE_MAC
+        result->setProperty("coreAudioDeviceBufferRequested", options.requestDeviceBuffer);
+        result->setProperty("timingScope", "CoreAudio output callback, engine only. Host and driver counts separate. No physical inputs opened.");
+        result->setProperty("restorationScope", "Verify the observed output rate and buffer again after closing the restored stream. No saved settings changes.");
+       #else
         result->setProperty("requestedHelperCpus", juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_LINUX_HELPER_CPUS", {}));
         result->setProperty("timingScope", "Linux device callback, engine only. Host and driver counts separate. A virtual clock does not qualify hardware.");
         result->setProperty("restorationScope", "Isolated manager closed after the run. No saved setup changes or system server configuration writes.");
+       #endif
     }
     const bool written = directory.getChildFile("result.json").replaceWithText(juce::JSON::toString(juce::var(result), true));
     return passed && written ? 0 : 1;

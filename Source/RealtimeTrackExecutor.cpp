@@ -1,7 +1,12 @@
 #include "RealtimeTrackExecutor.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <limits>
-#if JUCE_WINDOWS
+#if JUCE_MAC
+ #include <juce_audio_devices/juce_audio_devices.h>
+ #include <mach/mach.h>
+ #include <mach/thread_policy.h>
+ #include <pthread.h>
+#elif JUCE_WINDOWS
  #include <windows.h>
  #include <avrt.h>
  #include "WindowsAsioPlacement.h"
@@ -54,6 +59,46 @@ public:
 private:
     HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 };
+#elif JUCE_MAC
+// A JUCE WaitableEvent takes a mutex in signal(). Use a kernel semaphore
+// created on the control thread and coalesce notifications while one is
+// outstanding. The worker rechecks generation and exit after consuming it.
+class WorkerWakeEvent final
+{
+public:
+    WorkerWakeEvent()
+    {
+        if (semaphore_create(mach_task_self(), &event, SYNC_POLICY_FIFO, 0) != KERN_SUCCESS)
+            event = SEMAPHORE_NULL;
+    }
+    ~WorkerWakeEvent() { if (valid()) semaphore_destroy(mach_task_self(), event); }
+    WorkerWakeEvent(const WorkerWakeEvent&) = delete;
+    WorkerWakeEvent& operator=(const WorkerWakeEvent&) = delete;
+    bool valid() const noexcept { return event != SEMAPHORE_NULL; }
+    void signal() noexcept
+    {
+        if (!pending.exchange(true, std::memory_order_release))
+            semaphore_signal(event);
+    }
+    void wait() noexcept
+    {
+        while (semaphore_wait(event) == KERN_ABORTED) {}
+        pending.exchange(false, std::memory_order_acquire);
+    }
+private:
+    semaphore_t event = SEMAPHORE_NULL;
+    std::atomic<bool> pending { false };
+};
+
+// Configure only this helper, before publishing readiness. A rejected
+// policy leaves a running high-QoS worker that can still be joined normally.
+bool requestAudioPolicy(uint32_t period) noexcept
+{
+    thread_time_constraint_policy_data_t policy { period, period / 2, period, true };
+    return thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY,
+                             reinterpret_cast<thread_policy_t>(&policy),
+                             THREAD_TIME_CONSTRAINT_POLICY_COUNT) == KERN_SUCCESS;
+}
 #elif JUCE_LINUX
 // One producer, one sleeper. Keep the auto-reset token even when the signal
 // beats FUTEX_WAIT. The kernel checks the value atomically before sleeping.
@@ -129,7 +174,20 @@ public:
 
     void run() override
     {
-       #if JUCE_WINDOWS
+       #if JUCE_MAC
+        // Token lifetime and workgroup membership belong to this thread.
+        // Stop joins the worker before destroying its copy of the handle.
+        juce::WorkgroupToken token;
+        if (period != 0 && requestAudioPolicy(period))
+        {
+            owner.realtimeHelpers.fetch_add(1, std::memory_order_relaxed);
+            if (workgroup)
+            {
+                workgroup.join(token);
+                owner.workgroupJoinRequests.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+       #elif JUCE_WINDOWS
         DWORD taskIndex = 0;
         const HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
         bool placed = false;
@@ -261,7 +319,10 @@ public:
 
     WorkerWakeEvent wake;
     juce::WaitableEvent started;
-   #if JUCE_LINUX
+   #if JUCE_MAC
+    juce::AudioWorkgroup workgroup;
+    uint32_t period = 0;
+   #elif JUCE_LINUX
     int requestedCpu = -1;
     bool placementAccepted = false; // Published to prepare() through started.
    #endif
@@ -283,7 +344,11 @@ int RealtimeTrackExecutor::recommendedWorkerCount() noexcept
 }
 
 bool RealtimeTrackExecutor::prepare(int count, const std::atomic<std::uint32_t>* asioThreadId,
-                                    int monitorWindowUs)
+                                    int monitorWindowUs
+                                   #if JUCE_MAC
+                                    , juce::AudioIODevice* device
+                                   #endif
+                                    )
 {
     stop();
     if (count < 0) count = recommendedWorkerCount();
@@ -301,16 +366,35 @@ bool RealtimeTrackExecutor::prepare(int count, const std::atomic<std::uint32_t>*
     juce::ignoreUnused(asioThreadId);
    #endif
     workers.reserve(static_cast<size_t>(count));
-   #if JUCE_LINUX
+   #if JUCE_MAC
+    // Only query the device during preparation. Account for the callback
+    // itself in the workgroup's parallelism recommendation.
+    const auto group = device != nullptr ? device->getWorkgroup() : juce::AudioWorkgroup{};
+    const auto parallelism = group.getMaxParallelThreadCount();
+    const auto helpers = parallelism > 0
+        ? static_cast<int>(std::min(static_cast<size_t>(count), parallelism - 1)) : count;
+    coreAudioHelperLimit.store(helpers, std::memory_order_relaxed);
+    const double seconds = group && device != nullptr
+        ? device->getCurrentBufferSizeSamples() / device->getCurrentSampleRate() : 0.0;
+    const auto period = seconds > 0.0 && seconds <= 0.05
+        ? static_cast<uint32_t>(juce::Time::secondsToHighResolutionTicks(seconds)) : 0u;
+   #elif JUCE_LINUX
     const auto cpus = linuxHelperCpus(count);
    #endif
     for (int index = 0; index < count; ++index)
     {
         auto worker = std::make_unique<Worker>(*this, index);
+       #if JUCE_MAC
+        if (index < helpers)
+        {
+            worker->period = period;
+            worker->workgroup = group;
+        }
+       #endif
        #if JUCE_LINUX
         if (static_cast<size_t>(index) < cpus.size()) worker->requestedCpu = cpus[static_cast<size_t>(index)];
        #endif
-       #if JUCE_WINDOWS
+       #if JUCE_WINDOWS || JUCE_MAC
         if (!worker->wake.valid())
         {
             stop();
@@ -360,7 +444,11 @@ void RealtimeTrackExecutor::stop()
     for (auto& worker : workers) worker->waitForThreadToExit(-1);
     workers.clear();
     workerMonitorMicroseconds.store(0, std::memory_order_relaxed);
-   #if JUCE_WINDOWS
+   #if JUCE_MAC
+    realtimeHelpers.store(0, std::memory_order_relaxed);
+    workgroupJoinRequests.store(0, std::memory_order_relaxed);
+    coreAudioHelperLimit.store(maximumWorkerCount, std::memory_order_relaxed);
+   #elif JUCE_WINDOWS
     placement.reset();
     asioCallbackCpu.store(-1, std::memory_order_relaxed);
     for (auto& cpu : asioHelperCpus) cpu.store(-1, std::memory_order_relaxed);
@@ -551,7 +639,10 @@ bool RealtimeTrackExecutor::runBatch(Job* jobs, int count, juce::int64 cutoffTic
     publishedCount.store(count, std::memory_order_relaxed);
     nextJob.store(reserveFirstForCallback ? 1 : 0, std::memory_order_relaxed);
     deadline.store(hardCutoffTicks, std::memory_order_relaxed);
-    const int wakeCount = juce::jmin(getWorkerCount(), count - 1);
+    int wakeCount = juce::jmin(getWorkerCount(), count - 1);
+   #if JUCE_MAC
+    wakeCount = juce::jmin(wakeCount, coreAudioHelperLimit.load(std::memory_order_relaxed));
+   #endif
     publishedActiveWorkers.store(wakeCount, std::memory_order_relaxed);
     preferWorkerLanes.store(reserveFirstForCallback && wakeCount == count - 1, std::memory_order_relaxed);
     remainingJobs.store(count, std::memory_order_release);
@@ -669,7 +760,11 @@ juce::var RealtimeTrackExecutor::getDiagnosticState() const
     const auto stats = snapshotStats();
     auto* result = new juce::DynamicObject();
     result->setProperty("workers", stats.workers);
-   #if JUCE_WINDOWS
+   #if JUCE_MAC
+    result->setProperty("coreAudioHelperLimit", coreAudioHelperLimit.load(std::memory_order_relaxed));
+    result->setProperty("realtimeHelpers", realtimeHelpers.load(std::memory_order_relaxed));
+    result->setProperty("workgroupJoinRequests", workgroupJoinRequests.load(std::memory_order_relaxed));
+   #elif JUCE_WINDOWS
     result->setProperty("asioCallbackCpu", asioCallbackCpu.load(std::memory_order_acquire));
     result->setProperty("asioPlacedHelpers", placedHelpers.load(std::memory_order_relaxed));
     juce::Array<juce::var> primaries;
@@ -700,7 +795,10 @@ juce::var RealtimeTrackExecutor::getDiagnosticState() const
     result->setProperty("publishedJobCount", stats.publishedJobCount);
     result->setProperty("lastMissRemainingJobs", stats.lastMissRemainingJobs);
     result->setProperty("lastMissWorkerReaders", stats.lastMissWorkerReaders);
-   #if JUCE_LINUX
+   #if JUCE_MAC
+    const auto* strategy = stats.workerSpinMicroseconds > 0
+        ? "bounded-active-poll-then-mach-semaphore" : "mach-semaphore";
+   #elif JUCE_LINUX
     const auto* strategy = stats.workerSpinMicroseconds > 0
         ? "bounded-active-poll-then-futex" : "private-futex";
    #else

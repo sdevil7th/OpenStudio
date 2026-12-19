@@ -4140,13 +4140,69 @@ build/OpenStudio_artefacts/Debug/OpenStudio.exe --nam-live-callback-probe Audien
 ```
 
 Run with other audio clients closed and supply each recovered bass preset in a
-separate invocation. It opens the selected ASIO interface at 44.1 kHz/4x with
+separate invocation. On Windows it opens the selected ASIO interface at 44.1 kHz/4x with
 8/16/128-sample buffers, each with 10 seconds warmup and 10 seconds measurement.
 Physical input pointers are ignored; precomputed independent mono sources feed
 the complete AudioEngine callback, and physical outputs remain silent. The
 probe verifies enabled stages, both input routes and NAM execution, faults and
 MMCSS, then restores the observed inactive-driver rate/buffer and verifies the
 saved settings are unchanged. It never saves the supplied presets.
+
+On macOS the same probe opens a **CoreAudio output only**. It reads the
+original rate and period from the named HAL device, requires JUCE to
+advertise every requested size, and checks the device again after restoration.
+An unsupported size rejects the whole request before opening the stream.
+Request 8 separately from the supported sizes. The report records a setup
+failure with no measured cases if 8 is unavailable. No microphone, five-input
+band mode, Windows cycle counters or MMCSS are involved. Use a new directory
+for every report.
+
+JUCE uses a private aggregate. Its callback size and the output device's HAL
+buffer property can disagree. The probe checks both during the run. To also
+request the period directly on the output, pass
+`--probe-coreaudio-device-buffer` with other audio clients stopped. This
+temporarily sets the named device's buffer, requests the original value on
+exit and allows up to two seconds for the final readback. Always check
+`coreaudio_output_restored`. Even matching values do not measure latency.
+
+```sh
+app=build/OpenStudio_artefacts/Debug/OpenStudio.app/Contents/MacOS/OpenStudio
+"$app" --nam-live-callback-probe Audient --guitar-preset "$guitar" --bass-preset "$bass" \
+    --output-dir "$evidence" --probe-rate 48000 --probe-buffers 16,64 \
+    --probe-warmup-seconds 2 --probe-seconds 15 --probe-recording --probe-mix-headroom \
+    --probe-coreaudio-device-buffer
+```
+
+Normal Mac startup uses the default pool. On device start the engine reads
+the CoreAudio workgroup, reserves a lane for the callback and limits helper
+dispatch to the remaining recommended parallelism when available.
+The control thread creates one Mach semaphore per helper. Helpers request
+the time constraint for the device period on their own threads and join
+the workgroup there. Device stop drains jobs and joins the threads before
+releasing their workgroup handles. The offline executor test also exercises
+forced helper participation across idle periods, bursts and restarts.
+
+For a sustained default-pool check, run the command above **twice in separate
+processes**, each with a fresh output directory. Use `--probe-buffers 16`
+and then `--probe-buffers 64`, `--probe-seconds 1800`, and add
+`--probe-tracks 4 --probe-session-load --probe-load-pad --probe-guitar-headroom`.
+Keep the two-second warmup, recording, mix headroom and default 4× Drive.
+Leave worker count, polling, grace and tracing at their defaults.
+
+* Verify `wakeStrategy=mach-semaphore`, `coreAudioHelperLimit`,
+  `realtimeHelpers` and `workgroupJoinRequests`. The last counter records
+  calls to JUCE's join API. It cannot prove OS acceptance. The configured
+  thread count alone cannot establish that helpers performed work.
+* At 48 kHz require 5,400,000 or 1,350,000 measured callbacks, respectively.
+  Include warmup when checking each rack's 5,406,000 or 1,351,500 calls,
+  four dry files of 86,496,000 frames apiece, and completed batches.
+  Check positive helper and callback job counts totalling four per batch.
+  Reject skipped, cancelled, late or quarantined work even if recording passed.
+* For diagnosis only, `--probe-job-timing` records claim and completion times
+  including the first block. CPU IDs and thread cycles are unavailable on Mac.
+  `--probe-workers 0` is a separate serial control. The Mac Debug variable
+  `OPENSTUDIO_MAC_SERIAL_TRACKS=1` forces that control for an entire app
+  session. Leave it unset for ordinary use and default-pool measurements.
 
 Per-buffer CSV files preserve sampled callback timing order; all callbacks
 contribute to counts, extrema and histogram percentiles. `engineCapacityStatus`

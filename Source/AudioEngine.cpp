@@ -4976,7 +4976,12 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
             ? boundedSetting("OPENSTUDIO_LINUX_AUDIO_SPIN_US", 0, 500) : 0);
     }
    #endif
+   #if JUCE_MAC
+    juce::ignoreUnused(shortAsio, monitorUs);
+    realtimeTrackExecutor.prepare(workers, nullptr, 0, device);
+   #else
     realtimeTrackExecutor.prepare(workers, shortAsio ? &windowsAudioCallbackThreadId : nullptr, monitorUs);
+   #endif
 }
 
 void AudioEngine::audioDeviceStopped()
@@ -37974,6 +37979,7 @@ juce::var AudioEngine::runNAMRackRegression()
         struct StageCapture
         {
             juce::AudioBuffer<float> audio;
+            bool neutralBandsExact = false;
             int nonFiniteSamples = 0;
             float maximumPeak = 0.0f;
             float maximumAdjacentDelta = 0.0f;
@@ -38067,6 +38073,19 @@ juce::var AudioEngine::runNAMRackRegression()
             rack.prepareToPlay(sampleRate, 1024);
 
             StageCapture capture;
+            const auto unityAtZeroDb = [] (const auto& profiles)
+            {
+                constexpr std::array<float, 5> identity { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+                for (const auto& bands : profiles)
+                    for (const auto& table : bands)
+                        if (table.size() != OpenStudioNAMRack::filterGainTableSize
+                            || table[120] != identity) // -12 dB to +12 dB in 0.1 dB steps
+                            return false;
+                return true;
+            };
+            capture.neutralBandsExact = unityAtZeroDb(rack.toneFilterTables)
+                && unityAtZeroDb(rack.preEqFilterTables)
+                && unityAtZeroDb(rack.graphicEqFilterTables);
             capture.audio.setSize(2, totalSamples, false, true, false);
             std::array<float, 2> previous {};
             std::array<bool, 2> hasPrevious {};
@@ -38185,7 +38204,7 @@ juce::var AudioEngine::runNAMRackRegression()
         };
         const auto captureHealthy = [] (const StageCapture& capture)
         {
-            return capture.nonFiniteSamples == 0
+            return capture.neutralBandsExact && capture.nonFiniteSamples == 0
                 && capture.maximumPeak < 64.0f
                 && capture.maximumAdjacentDelta < 16.0f
                 && capture.toneRecoveries == 0
@@ -38264,6 +38283,7 @@ juce::var AudioEngine::runNAMRackRegression()
             stageMatrixPass = stageMatrixPass && ratePass;
             auto* rateValue = new juce::DynamicObject();
             rateValue->setProperty("sampleRate", sampleRate);
+            rateValue->setProperty("neutralBandsExact", reference.neutralBandsExact);
             rateValue->setProperty("partitionMaximumError", partitionError);
             rateValue->setProperty(
                 "sampleAlignedMaximumPeak", reference.maximumPeak);
