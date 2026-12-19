@@ -1,7 +1,9 @@
 import type { WaveformPeak } from "../services/NativeBridge";
+import type { PackedWaveformData } from "./waveformData";
 
 const MAX_CHANNELS = 64;
 const MAX_PEAKS = 32768;
+const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
 /** Validate the older wire format as strictly as the packed fallback. */
 export function decodeLegacyWaveformPeaks(payload: unknown): WaveformPeak[] {
@@ -25,7 +27,7 @@ export function decodeLegacyWaveformPeaks(payload: unknown): WaveformPeak[] {
 }
 
 /** Decode the versioned wire format. Invalid native data must never become invented peaks. */
-export function decodePackedWaveformPeaks(payload: unknown): WaveformPeak[] {
+export function decodeCompactWaveformPeaks(payload: unknown): PackedWaveformData {
   if (payload === null || typeof payload !== "object") throw new Error("Invalid packed waveform response");
   const value = payload as Record<string, unknown>;
   if (typeof value.error === "string") throw new Error(value.error);
@@ -46,17 +48,28 @@ export function decodePackedWaveformPeaks(payload: unknown): WaveformPeak[] {
   if (binary.length !== byteLength) throw new Error("Truncated packed waveform data");
   const bytes = new Uint8Array(byteLength);
   for (let index = 0; index < byteLength; index++) bytes[index] = binary.charCodeAt(index);
-  const view = new DataView(bytes.buffer);
+  const samples = new Float32Array(bytes.buffer);
+  if (!LITTLE_ENDIAN) {
+    const view = new DataView(bytes.buffer);
+    for (let index = 0; index < samples.length; index++) samples[index] = view.getFloat32(index * 4, true);
+  }
+  for (let index = 0; index < samples.length; index++) {
+    if (!Number.isFinite(samples[index])) throw new Error("Non-finite packed waveform peak");
+  }
+  return { kind: "packed", length: peakCount, channels, samples };
+}
+
+export function decodePackedWaveformPeaks(payload: unknown): WaveformPeak[] {
+  const { length: peakCount, channels, samples } = decodeCompactWaveformPeaks(payload);
   const peaks: WaveformPeak[] = new Array(peakCount);
   let offset = 0;
   for (let peak = 0; peak < peakCount; peak++) {
     const channelPeaks: WaveformPeak["channels"] = new Array(channels);
     for (let channel = 0; channel < channels; channel++) {
-      const min = view.getFloat32(offset, true);
-      const max = view.getFloat32(offset + 4, true);
-      if (!Number.isFinite(min) || !Number.isFinite(max)) throw new Error("Non-finite packed waveform peak");
+      const min = samples[offset];
+      const max = samples[offset + 1];
       channelPeaks[channel] = { min, max };
-      offset += 8;
+      offset += 2;
     }
     peaks[peak] = { channels: channelPeaks };
   }

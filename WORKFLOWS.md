@@ -9,9 +9,27 @@ python build.py dev --run
 ```
 
 The helper installs missing frontend dependencies, builds the frontend fallback
-and Debug native app, starts Vite, waits for it to respond, and launches the app.
-It cleans up its child processes on exit. Frontend source edits use Vite HMR;
-C++ changes require a native rebuild.
+and Debug native app, then starts Vite on loopback port 5183. It verifies
+the OpenStudio index and transformed entry from that specific Vite session
+before enabling hot reload. Only the Debug child receives the verified-launch
+flag. A cold dependency scan can delay the first response.
+
+If Vite exits, cannot start or stays unverified for 45 seconds, the helper
+stops its own server and compares the packaged files with the fresh
+`frontend/dist` build. A matching copy opens without hot reload. Missing
+or mismatched files stop the launch. This fallback leaves any other server
+on port 5183 alone. A separately opened Debug executable still checks for
+Vite and can load its packaged frontend. The packaged-UI overrides take
+precedence for offline testing. The helper cleans up its child processes
+on exit. C++ changes require a native rebuild.
+
+If a Windows compile stops with MSVC `C1902`, restore the matching compiler
+and PDB writer, then clean and rebuild the affected configuration. A failed
+compile can leave an older object in place with an incomplete MSBuild header
+dependency record. After changing a class layout this can produce a linked
+executable that corrupts memory. Use `cmake --build build --config Debug --clean-first`
+for a Debug recovery. The packaged WebView review checks the native process
+exit as well as the UI assertions.
 
 For a deterministic dependency install and manual build:
 

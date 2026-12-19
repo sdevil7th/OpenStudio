@@ -1,9 +1,9 @@
-import { ReactNode } from 'react';
+import type { KeyboardEventHandler, ReactNode } from 'react';
 
 /**
  * Modal size variants
  */
-export type ModalSize = 'sm' | 'md' | 'lg' | 'xl';
+export type ModalSize = 'sm' | 'md' | 'lg' | 'xl' | 'workspace';
 
 /**
  * Modal component props
@@ -18,6 +18,7 @@ export interface ModalProps {
    * Close handler
    */
   onClose: () => void;
+  onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
 
   /**
    * Modal size
@@ -26,7 +27,7 @@ export interface ModalProps {
   size?: ModalSize;
 
   /**
-   * Use max height (90vh)
+   * Let the content supply its own spacing and scroll regions.
    * @default false
    */
   fullHeight?: boolean;
@@ -122,11 +123,13 @@ export interface ModalFooterProps {
 }
 
 /**
- * Size style mappings
+ * Keep the desktop cap in width itself so max-w-full on a caller cannot
+ * expand the panel. The overlay supplies the viewport margins.
  */
 export const modalSizeStyles: Record<ModalSize, string> = {
-  'sm': 'w-[400px]',
-  'md': 'w-[600px]',
-  'lg': 'w-[700px]',
-  'xl': 'w-[900px]',
+  'sm': 'w-[min(100%,400px)]',
+  'md': 'w-[min(100%,600px)]',
+  'lg': 'w-[min(100%,700px)]',
+  'xl': 'w-[min(100%,900px)]',
+  'workspace': 'w-[min(100%,1160px)]',
 };

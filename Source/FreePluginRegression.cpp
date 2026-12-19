@@ -4216,6 +4216,7 @@ juce::var runFreePluginRegression(const juce::File& fixtureDirectory, bool captu
     if (selectedCase.isNotEmpty())
     {
         const std::map<juce::String, std::function<juce::var()>> focused {
+            {"stock-content", [] { auto engine = std::make_unique<AudioEngine>(); return engine->runStockContentRegression(); }},
             {"preview-callback-bounds", checkPreviewCallbackBounds},
             {"ir-audition", checkIRAudition},
             {"pitch-detector-parity", checkPitchDetectorSchedulingParity},
@@ -4266,9 +4267,9 @@ juce::var runFreePluginRegression(const juce::File& fixtureDirectory, bool captu
             {"clap-automation", runOpenStudioCLAPAutomationRegression},
             {"vst3-sample-queues", checkVST3SampleQueues},
             {"stage-automation", [] { auto engine = std::make_unique<AudioEngine>(); engine->getDeviceManager().closeAudioDevice(); return engine->runFXStageAutomationRegression(); }},
-            {"automation-trim", [] { auto engine = std::make_unique<AudioEngine>(); return engine->runAutomationTrimRegression(); }},
+            {"automation-trim", [] { auto engine = std::make_unique<AudioEngine>(AudioEngine::DeviceStartup::offline); return engine->runAutomationTrimRegression(); }},
             {"offline-mutation-dispatch", checkOfflineMutationDispatch},
-            {"automation-preview", [] { auto engine = std::make_unique<AudioEngine>(); return engine->runAutomationPreviewRegression(); }},
+            {"automation-preview", [] { auto engine = std::make_unique<AudioEngine>(AudioEngine::DeviceStartup::offline); return engine->runAutomationPreviewRegression(); }},
             {"vendor-automation", checkVendorAutomationRegistry},
             {"vendor-render-diagnostic", checkVendorRenderDiagnostic},
             {"guitar-performance", checkGuitarPerformanceTelemetry}, {"original-colour-spectra", checkOriginalColourSpectra}, {"original-colour", checkOriginalColourStages}, {"gate-expansion", checkGateExpansion}, {"pitch-source-confidence", checkPitchSourceConfidence}, {"delay-timing-telemetry", checkDelayTimingTelemetry}, {"humanize-sustained", checkSustainedHumanize}, {"gate-onset", checkGateOnsetQualification}, {"instrument-performance", checkInstrumentPerformanceTelemetry}, {"instrument-tails", checkInstrumentReleaseTails}, {"performance", measureFreePluginPerformance}, {"drum-multi-output", checkDrumMultiOutputs}, {"convolution-outputs", checkConvolutionOutputs},

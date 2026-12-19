@@ -1,8 +1,25 @@
+import { hasLinkedVideoAudio } from "../utils/linkedVideo";
+import { emptyProductionDocument, type ProductionDocument, type LyricCue } from "../utils/productionDocument";
+import type { StemRecord } from "../utils/stemWorkflow";
+import { createAIStatusRefresher } from "../utils/aiStatusRefresh";
+import type { PitchEditSession } from "../utils/pitchEditSession";
+import { aiModelReadiness, audioRuntimeSetup, canUpdateAudioRuntime } from "../utils/aiReadiness";
+import { aiHistoryActions, commitGeneratedClip } from "./actions/aiHistory";
+import type { AIHistoryRecord } from "../utils/aiHistory";
+import { readAccessibilityPreferences, type MotionPreference } from "../utils/accessibilityPreferences";
+import { launcherActions } from "./actions/launcher";
+import { projectManagementActions } from "./actions/projectManagement";
+import { parseCustomActions } from "../utils/customActions";
+import type { EditShortcutContext } from "../utils/shortcutContext";
+import { createLauncherDocument, emptyLauncherRuntime, type LauncherDocument, type LauncherRuntime, type LauncherSlot } from "../utils/clipLauncher";
+import { compositionActions } from "./actions/composition";
+import { createChordTrack, type ChordTrack, type ChordRegion, type HarmonySource } from "../utils/compositionHarmony";
+import type { ArticulationMap } from "../utils/midiArticulations";
+import type { NoteExpressionDraft } from "../utils/midiNoteExpression";
 import type { FXStageSlotState } from "../services/fxStageState";
 import { type DitherType } from "../utils/renderDither";
 import { create } from "zustand";
 import { getProjectEpoch } from "../utils/projectLifetime";
-import { projectNativeQueue } from "../utils/projectNativeQueue";
 import { sourceClipIdentity } from "../utils/sourceClipIdentity";
 import { graphProblem } from "../utils/projectValidation";
 import { subscribeWithSelector } from "zustand/middleware";
@@ -22,6 +39,15 @@ import { meteringActions } from "./actions/metering";
 import { transportActions } from "./actions/transport";
 import { metronomePracticeActions } from "./actions/metronomePractice";
 import { clipActions } from "./actions/clips";
+import { takeCompActions, type TakeCompTarget } from "./actions/takeComp";
+import { takeLaneHeight, type TakeComp } from "../utils/takeComp";
+import { stepSequencerActions } from "./actions/stepSequencer";
+import { createStepSequencer, type StepSequencerState, type DrumPattern, type DrumPatternSource } from "../utils/drumPatterns";
+import { audioWarpActions } from "./actions/audioWarp";
+import { libraryInsertionActions } from "./actions/libraryInsertion";
+import { grooveExchangeActions } from "./actions/grooveExchange";
+import type { GrooveSettings } from "../utils/grooveExchange";
+import type { AudioWarpState, TimingGroove, WarpMarker } from "../utils/audioWarp";
 import { clipEditingActions } from "./actions/clipEditing";
 import { timelineEnhancementActions, type ClipCrossfadeOptions, type NewTimelineTrackRequest } from "./actions/timelineEnhancements";
 import type { ClipCrossfadeLayer } from "../utils/clipCrossfades";
@@ -33,6 +59,8 @@ import { automationActions } from "./actions/automation";
 import { automationTrimActions } from "./actions/automationTrim";
 import { automationPreviewActions } from "./actions/automationPreview";
 import { renderingActions } from "./actions/rendering";
+import { projectTabActions } from "./actions/projectTabs";
+import type { ProjectTab } from "../utils/projectTabs";
 import { projectActions } from "./actions/project";
 import { midiActions } from "./actions/midi";
 import { audioToMidiActions } from "./actions/audioToMidi";
@@ -73,12 +101,14 @@ import {
 import { loadStoredMouseModifierOverrides } from "../utils/mouseModifierPersistence";
 import {
   DEFAULT_AI_MUSIC_MODEL_ID,
+  ACE_MUSIC_FLASH_MODEL_ID,
   isDiffusersImportModel,
   type AIWorkflowId,
   type AiMusicModelId,
   getAIWorkflow,
   getDefaultWorkflowForModel,
   getDefaultWorkflowParams,
+  mergeWorkflowParams,
   normalizeWorkflowId,
   normalizeWorkflowParams,
   resolveAiMusicModelId,
@@ -399,6 +429,7 @@ export interface MIDICCEvent {
 
 // MIDI Clip structure
 export interface MIDIClip {
+  preserveExactTiming?: boolean; // Captured MIDI retains same-sample releases, including chased pedal-held voices.
   id: string;
   name: string;
   startTime: number; // Position on timeline in seconds
@@ -419,6 +450,8 @@ export interface MIDIClip {
   groupId?: string; // Timeline item group shared with audio or MIDI clips
   muted?: boolean;
   locked?: boolean;
+  harmonySource?: HarmonySource;
+  drumPattern?: DrumPatternSource;
   sourceTempoInfo?: MIDIExportOptions; // Original imported musical map; optional for recorded/legacy clips
 }
 
@@ -607,12 +640,14 @@ export function getAutomationLaneOffset(
 }
 
 export function getEffectiveTrackHeight(
-  track: Pick<Track, "showAutomation" | "automationLanes">,
+  track: Pick<Track, "showAutomation" | "automationLanes"> & Partial<Pick<Track, "clips" | "takeComps" | "takeLaneClipId" | "linkedVideoOwner">>,
   baseTrackHeight: number,
 ): number {
-  if (!track.showAutomation) return baseTrackHeight;
+  const compHeight = takeLaneHeight({ clips: track.clips ?? [], takeComps: track.takeComps, takeLaneClipId: track.takeLaneClipId });
+  const contentHeight = baseTrackHeight * (hasLinkedVideoAudio(track) ? 2 : 1);
+  if (!track.showAutomation) return contentHeight + compHeight;
   const visibleLanes = track.automationLanes.filter((l) => l.visible);
-  return baseTrackHeight + visibleLanes.reduce(
+  return contentHeight + compHeight + visibleLanes.reduce(
     (height, lane) => height + getAutomationLaneHeight(lane),
     0,
   );
@@ -651,28 +686,35 @@ export function getTrackClipBodyHeight(
   return Math.max(minBodyHeight, baseTrackHeight - 10);
 }
 
-export function getTimelineRowMetrics(
-  track: Pick<Track, "type" | "showAutomation" | "automationLanes">,
+export function getTimelineClipMetrics(
+  track: Pick<Track, "type">,
   baseTrackHeight: number,
 ) {
-  const rowHeight = getEffectiveTrackHeight(track, baseTrackHeight);
-  const contentHeight = baseTrackHeight;
   const clipHeight = Math.min(
-    contentHeight - 2,
+    baseTrackHeight - 2,
     getTrackClipBodyHeight(track, baseTrackHeight),
   );
   const clipInsetY = Math.max(
     2,
-    Math.floor((contentHeight - clipHeight) / 2),
+    Math.floor((baseTrackHeight - clipHeight) / 2),
   );
 
   return {
-    rowHeight,
-    contentHeight,
     clipHeight,
     clipInsetY,
     clipTopPadding: clipInsetY,
-    clipBottomPadding: Math.max(2, contentHeight - clipInsetY - clipHeight),
+    clipBottomPadding: Math.max(2, baseTrackHeight - clipInsetY - clipHeight),
+  };
+}
+
+export function getTimelineRowMetrics(
+  track: Pick<Track, "type" | "showAutomation" | "automationLanes"> & Partial<Pick<Track, "clips" | "takeComps" | "takeLaneClipId" | "linkedVideoOwner">>,
+  baseTrackHeight: number,
+) {
+  return {
+    rowHeight: getEffectiveTrackHeight(track, baseTrackHeight),
+    contentHeight: baseTrackHeight * (hasLinkedVideoAudio(track) ? 2 : 1),
+    ...getTimelineClipMetrics(track, baseTrackHeight),
   };
 }
 
@@ -732,11 +774,13 @@ export function getTrackAtY(
   if (trackIndex < 0 || trackIndex >= tracks.length) return null;
 
   const localY = y - trackYs[trackIndex];
-  if (localY < baseTrackHeight) {
+  const contentHeight = baseTrackHeight * (hasLinkedVideoAudio(tracks[trackIndex]) ? 2 : 1);
+  if (localY < contentHeight) {
     return { trackIndex, isInClipArea: true, laneIndex: -1 };
   }
   // In automation lane area
-  const laneY = localY - baseTrackHeight;
+  const laneY = localY - contentHeight - takeLaneHeight(tracks[trackIndex]);
+  if (laneY < 0) return { trackIndex, isInClipArea: false, laneIndex: -1 };
   const visibleLanes = tracks[trackIndex].automationLanes.filter((l) => l.visible);
   let laneTop = 0;
   for (let laneIndex = 0; laneIndex < visibleLanes.length; laneIndex += 1) {
@@ -749,6 +793,11 @@ export function getTrackAtY(
 }
 
 export interface AudioClip {
+  dialoguePlacement?: import("../utils/dialoguePlacement").DialoguePlacement;
+  linkedVideo?: import("../utils/linkedVideo").LinkedVideo;
+  launcherStretch?: { version: 1; source: AudioClip; beats: number; downbeatSeconds: number; loopCrossfadeSamples: number; latencyCompensated: true };
+  speechSynthesis?: import("../utils/speechSynthesis").SpeechProvenance;
+  pitchSession?: PitchEditSession;
   recoveryJobId?: string;
   id: string;
   filePath: string;
@@ -775,6 +824,8 @@ export interface AudioClip {
   freeY?: number; // Free positioning Y offset in pixels
   takes?: AudioClip[]; // Alternative takes for comping
   activeTakeIndex?: number; // Which take is active (undefined = main clip)
+  compSessionId?: string;
+  warp?: AudioWarpState;
   sourceLength?: number; // Full duration of source audio file (for resize clamping after split)
   gainEnvelope?: Array<{ time: number; gain: number }>; // Per-clip gain envelope (time relative to clip start, gain 0.0-2.0)
   crossfadeLayers?: ClipCrossfadeLayer[]; // Independent multiplicative handoffs; manual envelope/fades remain intact
@@ -826,6 +877,7 @@ export interface Region {
 }
 
 export interface Track {
+  linkedVideoOwner?: boolean;
   id: string;
   name: string;
   color: string;
@@ -843,6 +895,10 @@ export interface Track {
   soloSafe?: boolean;
   armed: boolean;
   monitorEnabled: boolean;
+  /** Suppress automatic input return until this track is disarmed. */
+  monitorAutoOff?: boolean;
+  /** A NAM audition owns the explicit switch. Never persist that temporary return. */
+  previewMonitorActive?: boolean;
   recordSafe: boolean; // Phase 3.3 — prevents arming
 
   // Metering
@@ -866,6 +922,7 @@ export interface Track {
   samplerSamplePath?: string;
   samplerRootNote?: number;
   samplerSourceType?: "audio" | "soundfont";
+  articulationMapId?: string;
   midiEffects?: MIDITrackEffect[];
 
   // FX counts (for visual indicators)
@@ -888,6 +945,7 @@ export interface Track {
   // Freeze
   frozen: boolean;
   freezeFilePath?: string;
+  freezeCaptureStage?: "postInsert";
   frozenOriginalClips?: AudioClip[]; // Saved clips before freeze (for unfreeze restore)
   frozenOriginalMIDIClips?: MIDIClip[];
   frozenOriginalFxBypassed?: boolean;
@@ -896,6 +954,8 @@ export interface Track {
 
   // Comping / Takes
   takes: AudioClip[][]; // Array of take lanes (each lane is an array of clips)
+  takeComps?: TakeComp[];
+  takeLaneClipId?: string;
   activeTakeIndex: number; // Which take lane is active (0 = main clips)
 
   // Sends (Phase 11)
@@ -998,6 +1058,17 @@ export interface RecordSession {
   id: string;
   startTime: number;
   trackIds: string[];
+  dialoguePunch?: DialoguePunch;
+  nativeAudioCycle?: boolean;
+}
+
+export interface DialoguePunch {
+  inputLatencySeconds: number;
+  sampleRate: number;
+  id: string;
+  trackId: string;
+  start: number;
+  end: number;
 }
 
 export interface RecordingMIDIPreviewActiveNote {
@@ -1275,6 +1346,14 @@ function commitActiveCustomShortcutBindings(
 // Render Queue Job
 export interface RenderJob {
   id: string;
+  /** Legacy session-only identity; durable jobs carry a native snapshot. */
+  projectEpoch?: number;
+  durable?: boolean;
+  createdAt?: number;
+  projectName?: string;
+  warnings?: string[];
+  outputCount?: number;
+  completedFiles?: string[];
   options: {
     source: RenderSource;
     bounds: RenderBounds;
@@ -1293,6 +1372,7 @@ export interface RenderJob {
     mp3Bitrate: number;
     oggQuality: number;
     projectName?: string;
+    metadata?: import("../utils/renderMetadata").RenderMetadata;
     tracks?: Array<{ id: string; name: string }>;
     selectedTrackIds?: string[];
     selectedClipIds?: string[];
@@ -1304,7 +1384,7 @@ export interface RenderJob {
     secondaryOutputFormat?: string;
     secondaryOutputBitDepth?: number;
   };
-  status: "pending" | "rendering" | "done" | "error";
+  status: "pending" | "rendering" | "done" | "error" | "interrupted" | "cancelled";
   error?: string;
 }
 
@@ -1349,6 +1429,8 @@ export interface MixerSnapshot {
 
 export interface ProjectTemplate {
   name: string;
+  /** Optional complete layout snapshot; legacy templates retain their fields. */
+  document?: Record<string, unknown>;
   automationCurveVersion?: number;
   tracks: Track[];
   masterVolume: number;
@@ -1394,6 +1476,8 @@ export interface DAWState {
   // Clip Editing
   selectedClipId: string | null; // Last selected (for single-target actions)
   selectedClipIds: string[];     // All selected clips (multi-select)
+  selectedLinkedVideoPart: "picture" | "audio";
+  linkedVideoRepairClipId: string | null;
   clipboard: {
     clip: AudioClip | MIDIClip | null;
     clips: Array<{ clip: AudioClip | MIDIClip; trackId: string }>; // Multi-clip with track info
@@ -1536,13 +1620,31 @@ export interface DAWState {
 
   // Accessibility: UI font scaling (0.75 - 1.5, default 1.0)
   uiFontScale: number;
+  motionPreference: MotionPreference;
+  comfortableControls: boolean;
+  showWorkspaceNavigator: boolean;
+  showStarterLibrary: boolean;
+  showAIHistory: boolean;
+  showLocalAssistant: boolean;
+  aiGenerationHistory: AIHistoryRecord[];
+  stemSeparations: StemRecord[];
+  productionDocument: ProductionDocument;
+  productionCueId: string;
+  cueDrafts: Map<string, { base: LyricCue; value: LyricCue }>;
+  pictureDialogueDraft: import("../services/pictureDialogue").PictureDraft | null;
+  translationDrafts: Map<string, import("../services/dubbingPreparation").CueTranslationDraft>;
+  speechClip?: {trackId:string; clipId:string; projectId:string;range?:{start:number;end:number}|null} | null;
+  productionPanel: "legacyNarration" | "narrate" | "dub" | "dialogue" | "lyrics" | "versions" | "score" | "delivery" | null;
 
   // AI Tools Setup Modal
   showAiToolsSetup: boolean;
   aiToolsSetupRequestedFeature: AiFeatureId | null;
   aiToolsSetupRequestedModelId: AiMusicModelId | null;
+  aiToolsSetupRequestedModelVariant: "original" | "int8";
 
   // Stem Separation Modal
+  showInterchange: boolean;
+  interchangeMode: "import" | "export";
   showStemSeparation: boolean;
   stemSepTrackId: string | null;
   stemSepClipId: string | null;
@@ -1594,6 +1696,8 @@ export interface DAWState {
   audioDeviceSetup: AudioDeviceSetup | null;
 
   // Undo/Redo System
+  historyBusy: boolean;
+  historyError: string;
   canUndo: boolean;
   canRedo: boolean;
 
@@ -1687,6 +1791,8 @@ export interface DAWState {
 
   // Render Queue
   renderQueue: RenderJob[];
+  renderQueueBusy: boolean;
+  renderQueueError: string;
   showRenderQueue: boolean;
 
   // Phase 9: Audio Engine Enhancements
@@ -1700,6 +1806,7 @@ export interface DAWState {
   // Phase 10: Render Pipeline Expansion
   selectedRegionIds: string[]; // For region-based rendering
   renderMetadata: {
+    enabled?: boolean;
     title: string;
     artist: string;
     album: string;
@@ -1750,15 +1857,36 @@ export interface DAWState {
   pitchEditorClipId: string | null;
   pitchEditorFxIndex: number;
   lowerZoneHeight: number; // pitch editor lower zone height in px
+  takeCompTarget: TakeCompTarget | null;
+  takeCompBounceJob?: { id: string; compId: string } | null;
+  takeCompError?: string;
+  audioWarpTarget: string | null;
+  audioWarpJob: { id: string; mode: "analyze" | "render" } | null;
+  audioWarpError: string;
+  chordTrack: ChordTrack;
+  articulationMaps: ArticulationMap[];
+  showChordTrack: boolean;
+  compositionEditor: { tab: "harmony" | "articulations" | "expression"; clipId: string | null; regionId?: string } | null;
+  compositionError: string;
+  timingGrooves: TimingGroove[];
+  showGrooveExchange: boolean;
+  grooveExchangeTarget: { trackId: string; clipId: string } | null;
+  grooveExchangeId: string;
+  grooveExchangeError: string;
   mixerHeight: number; // Preferred docked mixer height; local UI preference
   tempoDetectionTarget: { trackId: string; clipId: string } | null;
   audioConversionJobs: Record<string, AudioConversionJob>;
   scriptConsoleOutput: string[];
   userScripts: Array<{ id: string; name: string; code: string; filePath?: string }>;
-  projectTabs: Array<{ id: string; name: string; isActive: boolean }>;
+  projectTabs: ProjectTab[];
+  projectTabBusy: boolean;
+  projectTabRestoring: boolean;
+  projectTabError: string;
+  projectTabsEnabled: boolean;
   activeTabId: string;
   customToolbars: Array<{ id: string; name: string; visible: boolean; buttons: Array<{ actionId: string; icon: string; label: string }> }>;
   showToolbarEditor: boolean;
+  showCustomActions: boolean;
   ltcEnabled: boolean;
   ltcOutputChannel: number;
   ltcFrameRate: 24 | 25 | 29.97 | 30;
@@ -1774,30 +1902,16 @@ export interface DAWState {
   showDDPExport: boolean;
 
   // Phase 4.2: Step Sequencer
-  stepSequencer: {
-    steps: boolean[][];       // [row/pitch][column/step]
-    velocities: number[][];   // velocity per step (0-127)
-    stepCount: number;
-    stepSize: string;         // '1/16', '1/8', '1/4'
-    selectedPitch: number;
-    pitchCount: number;
-  };
+  stepSequencer: StepSequencerState;
+  drumPatterns: DrumPattern[];
+  drumPatternTarget: { trackId: string; clipId: string } | null;
+  drumTrackBusy: string | null;
+  drumPatternError: string;
   showStepSequencer: boolean;
 
   // Phase 4.1: Clip Launcher
-  clipLauncher: {
-    slots: Array<Array<{
-      filePath?: string;
-      name?: string;
-      duration?: number;
-      isPlaying?: boolean;
-      isQueued?: boolean;
-      color?: string;
-    }>>;
-    numTracks: number;
-    numSlots: number;
-    quantize: string;         // 'none', '1/4', '1/2', '1bar', '2bar', '4bar'
-  };
+  clipLauncher: LauncherDocument;
+  launcherRuntime: LauncherRuntime;
   showClipLauncher: boolean;
 
   // Missing Media Resolver
@@ -1863,7 +1977,7 @@ export interface DAWActions {
 
   // Project Management (F2)
   newProject: () => Promise<boolean>;
-  saveProject: (saveAs?: boolean, recoveryOnly?: boolean) => Promise<boolean>;
+  saveProject: (saveAs?: boolean, recoveryOnly?: boolean, newVersion?: boolean) => Promise<boolean>;
   saveNewVersion: () => Promise<boolean>;
   loadProject: (path?: string, options?: { bypassFX?: boolean; recoveryCopy?: boolean }) => Promise<boolean>;
   requestNewProject: () => Promise<boolean>;
@@ -1871,6 +1985,9 @@ export interface DAWActions {
   requestCloseProject: () => Promise<boolean>;
   requestQuit: (installPreparedUpdate?: boolean) => Promise<boolean>;
   requestLoadTemplate: (index: number) => Promise<boolean>;
+  insertStarterContent: (id: string, includePattern?: boolean) => Promise<boolean>;
+  requestLoadStarterContent: (id: string) => Promise<boolean>;
+  loadStarterContent: (id: string) => Promise<boolean>;
   resolveUnsavedChanges: (choice: "save" | "discard" | "cancel") => Promise<void>;
   dismissUnsavedChangesDialog: () => void;
   setModified: (modified: boolean) => void;
@@ -1958,13 +2075,13 @@ export interface DAWActions {
   groupSelectedTracksIntoFolder: () => boolean;
   selectTrack: (
     id: string | null,
-    modifiers?: { shift?: boolean; ctrl?: boolean },
+    modifiers?: { shift?: boolean; ctrl?: boolean; linkedVideoPart?: "picture" | "audio"; linkedClipId?: string },
   ) => void;
   selectAllTracks: () => void;
   deselectAllTracks: () => void;
   /** Clear every transient selection owned by the main DAW realm. */
   deselectAll: () => void;
-  deleteSelectedTracks: () => Promise<void>;
+  deleteSelectedTracks: (options?: { trackIds?: readonly string[] }) => Promise<void>;
 
   // Track Notes
   setTrackNotes: (trackId: string, notes: string) => void;
@@ -2039,7 +2156,7 @@ export interface DAWActions {
   setTrackMonitorTransient: (id: string, enabled: boolean) => Promise<boolean>;
   toggleSelectedTracksMute: () => boolean;
   toggleSelectedTracksSolo: () => boolean;
-  toggleSelectedTracksArmed: () => boolean;
+  toggleSelectedTracksArmed: () => Promise<boolean>;
   toggleSelectedTracksFXBypass: () => boolean;
   toggleSelectedTracksMonitor: () => Promise<boolean>;
   toggleSelectedTracksPhaseInvert: () => boolean;
@@ -2111,7 +2228,7 @@ export interface DAWActions {
 
   // Transport Controls
   play: () => Promise<void>;
-  record: () => Promise<void>;
+  record: (dialoguePunch?: DialoguePunch) => Promise<void>;
   toggleRecord: () => Promise<void>;
   pause: () => void;
   stop: () => Promise<void>;
@@ -2399,6 +2516,31 @@ export interface DAWActions {
   unfreezeTrack: (trackId: string) => void;
 
   // Comping / Takes (Phase 6)
+  openTakeCompEditor: (clipId?: string) => void;
+  openAudioWarpEditor: (clipId?: string) => void;
+  closeAudioWarpEditor: () => void;
+  cancelAudioWarpWork: () => void;
+  analyzeAudioWarp: (useCurrent?: boolean, sensitivity?: number) => Promise<number[] | null>;
+  applyAudioWarp: (markers: WarpMarker[], useCurrent?: boolean) => Promise<boolean>;
+  restoreAudioWarp: () => void;
+  saveTimingGroove: (groove: TimingGroove) => void;
+  deleteTimingGroove: (id: string) => void;
+  openGrooveExchange: (trackId?: string, clipId?: string) => void;
+  closeGrooveExchange: () => void;
+  importTimingGrooveDocument: (json: string) => string;
+  captureMIDITimingGroove: (trackId: string, clipId: string, name: string, grid: number, steps: number) => string;
+  applyTimingGrooveToMIDI: (trackId: string, clipId: string, grooveId: string, settings: GrooveSettings) => Promise<boolean>;
+  closeTakeCompEditor: () => void;
+  swipeTakeComp: (source: number, start: number, end: number, crossfadeMs?: number, target?: TakeCompTarget) => void;
+  toggleTakeCompLanes: (trackId: string, clipId?: string) => void;
+  saveTakeCompPlaylist: (name: string, replaceId?: string) => void;
+  selectTakeCompPlaylist: (id: string) => void;
+  renameTakeCompPlaylist: (id: string, name: string) => void;
+  deleteTakeCompPlaylist: (id: string) => void;
+  bounceTakeComp: () => Promise<boolean>;
+  cancelTakeCompBounce: () => void;
+  flattenTakeComp: () => void;
+  restoreTakeCompOriginal: () => void;
   promoteClipsToTake: (trackId: string) => void; // Move current clips to a new take lane
   setActiveTake: (trackId: string, takeIndex: number) => void;
   deleteTake: (trackId: string, takeIndex: number) => void;
@@ -2446,9 +2588,12 @@ export interface DAWActions {
   toggleGettingStarted: () => void;
   togglePreferences: () => void;
   toggleScriptConsole: () => void;
-  openAiToolsSetup: (requestedFeature?: AiFeatureId, modelId?: AiMusicModelId) => void;
+  openAiToolsSetup: (requestedFeature?: AiFeatureId, modelId?: AiMusicModelId, variant?: "original" | "int8") => void;
   closeAiToolsSetup: () => void;
   openStemSeparation: (trackId: string, clipId: string, name: string, duration: number) => void;
+  openStemHistory: () => void;
+  openInterchange: (mode: "import" | "export") => void;
+  closeInterchange: () => void;
   closeStemSeparation: () => void;
   reopenStemSeparation: () => void;
   openAIClipGeneration: (
@@ -2467,12 +2612,19 @@ export interface DAWActions {
   installAiTools: (options?: InstallAiToolsOptions) => Promise<InstallAiToolsResponse | undefined>;
   resetAiTools: () => Promise<void>;
   cancelAiToolsInstall: () => Promise<void>;
-  completeStemSeparation: (sourceTrackId: string, sourceClipId: string, clipName: string,
-    stemFiles: Array<{ name: string; filePath: string; duration?: number; sampleRate?: number }>,
-    sourceClipStartTime: number) => void;
   setTimecodeMode: (mode: "time" | "beats" | "smpte") => void;
   setSmpteFrameRate: (rate: 24 | 25 | 29.97 | 30) => void;
   setUIFontScale: (scale: number) => void;
+  setAccessibilityOptions: (updates: Partial<{motionPreference:MotionPreference;comfortableControls:boolean}>) => void;
+  toggleWorkspaceNavigator: () => void;
+  toggleStarterLibrary: () => void;
+  toggleAIHistory: () => void;
+  toggleLocalAssistant: () => void;
+  recordAIHistory: (entry: AIHistoryRecord) => void;
+  updateAIHistory: (id: string, changes: Partial<AIHistoryRecord>) => void;
+  editAIHistory: (id: string, changes: { label?: string; notes?: string; favorite?: boolean }) => boolean;
+  removeAIHistory: (id: string) => boolean;
+  recoverAIHistory: () => Promise<number>;
 
   // Detachable Panels
   detachPanel: (panelId: string) => void;
@@ -2544,14 +2696,19 @@ export interface DAWActions {
   deleteScreenset: (slotIndex: number) => void;
 
   // Custom Actions (Macros)
-  addCustomAction: (name: string, steps: string[], shortcut?: string) => void;
-  removeCustomAction: (actionId: string) => void;
-  executeCustomAction: (actionId: string) => void;
+  addCustomAction: (name: string, steps: string[], shortcut?: string) => boolean;
+  updateCustomAction: (actionId: string, name: string, steps: string[]) => boolean;
+  removeCustomAction: (actionId: string) => boolean;
+  executeCustomAction: (actionId: string, context?: EditShortcutContext) => Promise<boolean>;
 
   // Render Queue
-  addToRenderQueue: (options: RenderJob["options"]) => void;
-  removeFromRenderQueue: (jobId: string) => void;
-  clearRenderQueue: () => void;
+  addToRenderQueue: (options: RenderJob["options"]) => Promise<boolean>;
+  removeFromRenderQueue: (jobId: string) => Promise<void>;
+  clearRenderQueue: () => Promise<void>;
+  refreshRenderQueue: () => Promise<void>;
+  retryRenderQueueJob: (jobId: string) => Promise<void>;
+  cancelRenderQueueJob: (jobId: string) => Promise<void>;
+  runRenderQueueTransaction: (json: string | null, work: (captured: string) => Promise<void>) => Promise<void>;
   executeRenderQueue: () => Promise<void>;
   toggleRenderQueue: () => void;
 
@@ -2673,15 +2830,22 @@ export interface DAWActions {
   removeUserScript: (scriptId: string) => void;
   appendScriptConsole: (line: string) => void;
   clearScriptConsole: () => void;
-  addProjectTab: (name?: string) => void;
-  closeProjectTab: (tabId: string) => void;
-  switchProjectTab: (tabId: string) => void;
+  addProjectTab: (name?: string) => Promise<boolean>;
+  closeProjectTab: (tabId: string) => Promise<boolean>;
+  switchProjectTab: (tabId: string) => Promise<boolean>;
+  openProjectTab: (path?: string) => Promise<boolean>;
+  saveProjectTabSession: () => Promise<boolean>;
+  restoreProjectTabSession: () => Promise<boolean>;
+  requestQuitProjectTabs: () => Promise<boolean>;
+  confirmPictureDraftLoss: (tabIds: string[], allowDialog?: boolean) => Promise<boolean>;
+  resolveProjectTabUnsaved: (choice:"save"|"discard"|"cancel") => Promise<boolean>;
   addCustomToolbar: (name: string) => void;
   removeCustomToolbar: (toolbarId: string) => void;
   addToolbarButton: (toolbarId: string, actionId: string, icon: string, label: string) => void;
   removeToolbarButton: (toolbarId: string, buttonIndex: number) => void;
   toggleToolbarVisibility: (toolbarId: string) => void;
   toggleToolbarEditor: () => void;
+  toggleCustomActions: () => void;
   setLTCEnabled: (enabled: boolean) => Promise<void>;
   setLTCOutputChannel: (channel: number) => void;
   setLTCFrameRate: (rate: 24 | 25 | 29.97 | 30) => void;
@@ -2695,17 +2859,54 @@ export interface DAWActions {
   toggleDDPExport: () => void;
   exportDDP: (sourceWavPath: string, outputDir: string, catalogNumber?: string) => Promise<boolean>;
 
+  openCompositionEditor: (tab?: "harmony" | "articulations" | "expression", clipId?: string, regionId?: string) => void;
+  closeCompositionEditor: () => void;
+  toggleChordTrack: () => void;
+  setCompositionKey: (root: number, scale: ChordTrack["scale"]) => void;
+  upsertChordRegion: (region: ChordRegion) => void;
+  deleteChordRegion: (id: string) => void;
+  addDiatonicProgression: () => void;
+  insertChordTrackMIDI: (trackId: string, channel?: number) => string | null;
+  updateChordTrackMIDI: (trackId: string, clipId: string) => boolean;
+  saveArticulationMap: (map: ArticulationMap) => void;
+  deleteArticulationMap: (id: string) => void;
+  assignArticulationMap: (trackId: string, mapId: string | null) => void;
+  applyMIDIArticulation: (trackId: string, clipId: string, noteId: string, entryId: string) => boolean;
+  applyMIDINoteExpression: (trackId: string, clipId: string, noteId: string, draft: NoteExpressionDraft) => boolean;
+
   // Phase 4.2: Step Sequencer
   toggleStep: (pitch: number, step: number) => void;
   setStepVelocity: (pitch: number, step: number, velocity: number) => void;
   setStepCount: (count: number) => void;
   setStepSize: (size: string) => void;
   clearStepSequencer: () => void;
-  generateMIDIClipFromSteps: () => void;
+  generateMIDIClipFromSteps: (trackId?: string, start?: number, repeats?: number) => string | null;
+  updateDrumPatternClip: () => boolean;
+  openDrumPatternClip: (clipId?: string) => void;
+  closeDrumEditor: () => void;
+  editDrumPattern: (patch: Partial<DrumPattern>) => void;
+  selectDrumStep: (row: number, step: number) => void;
+  editDrumStep: (row: number, step: number, patch: { velocity?: number; probability?: number; gate?: number }) => void;
+  editDrumLane: (row: number, patch: { name?: string; note?: number; muted?: boolean }) => void;
+  newDrumPattern: () => void;
+  saveDrumPattern: () => void;
+  loadDrumPattern: (id: string) => void;
+  deleteDrumPattern: (id: string) => void;
+  createDrumTrack: () => Promise<string | null>;
   toggleStepSequencer: () => void;
 
   // Phase 4.1: Clip Launcher
-  triggerSlot: (trackIndex: number, slotIndex: number) => void;
+  triggerSlot: (trackIndex: number, slotIndex: number) => Promise<void>;
+  resizeClipLauncher: (lanes: number, scenes: number) => void;
+  assignLauncherTrack: (lane: number, trackId: string | null) => void;
+  editLauncherSlot: (lane: number, scene: number, patch: Partial<Pick<LauncherSlot, "mode" | "follow" | "followBeats" | "stretch">>) => void;
+  renameLauncherScene: (scene: number, name: string) => void;
+  copySelectedClipToLauncher: (lane: number, scene: number) => void;
+  stopLauncherTrack: (lane: number) => Promise<void>;
+  startLauncherCapture: () => Promise<void>;
+  finishLauncherCapture: () => Promise<void>;
+  insertLauncherCapture: (allowPartial?: boolean) => Promise<void>;
+  discardLauncherCapture: () => Promise<void>;
   stopSlot: (trackIndex: number, slotIndex: number) => void;
   triggerScene: (slotIndex: number) => void;
   stopAllSlots: () => void;
@@ -2718,7 +2919,13 @@ export interface DAWActions {
   toggleTimecodeSettings: () => void;
 
   // Missing Media Resolver
-  resolveMissingMedia: (originalPath: string, newPath: string) => void;
+  resolveMissingMedia: (originalPath: string, newPath: string) => Promise<boolean>;
+  getProjectMediaReferences: () => Promise<string[]>;
+  relinkProjectMedia: (mappings:ReadonlyArray<{originalPath:string;newPath:string}>) => Promise<boolean>;
+  revealProjectTrack: (id:string) => boolean;
+  captureProjectSnapshot: () => Promise<string>;
+  restoreProjectVersion: (json: string) => Promise<boolean>;
+  collectProjectMedia: (parent:string) => Promise<{success:boolean;error?:string;projectPath?:string;copied?:number;missing?:string[];limitations?:string}>;
   resolveMissingNAMAsset: (target: NAMProjectAssetTarget, newPath: string) => Promise<boolean>;
   closeMissingMedia: () => void;
 
@@ -2861,8 +3068,8 @@ export interface DAWActions {
   createBusFromSelectedTracks: () => void;
 
   // Project Templates
-  saveAsTemplate: (name: string) => void;
-  loadTemplate: (index: number) => void;
+  saveAsTemplate: (name: string) => Promise<boolean>;
+  loadTemplate: (index: number) => Promise<boolean>;
   deleteTemplate: (index: number) => void;
 
   // Project Compare
@@ -2876,11 +3083,15 @@ export interface DAWActions {
 }
 
 export type PendingProjectAction =
+  | { type: "closeTab"; tabId:string }
+  | { type: "closeRetainedTab"; tabId:string }
+  | { type: "quitTabs"; tabId: string; discardedTabIds: readonly string[] }
   | { type: "newProject" }
   | { type: "openProject"; path?: string; options?: { bypassFX?: boolean; recoveryCopy?: boolean } }
   | { type: "closeProject" }
   | { type: "quit" }
-  | { type: "loadTemplate"; index: number };
+  | { type: "loadTemplate"; index: number; template?: ProjectTemplate }
+  | { type: "loadStarterContent"; id: string };
 
 // ============================================
 // Default Values
@@ -3079,6 +3290,7 @@ export function createDefaultMasterAutomationLanes(): AutomationLane[] {
 
 export function createDefaultRenderMetadata() {
   return {
+    enabled: false,
     title: "",
     artist: "",
     album: "",
@@ -3110,14 +3322,7 @@ export function createDefaultRenderDialogOptions(): RenderDialogOptions {
   };
 }
 
-export function createDefaultClipLauncherState() {
-  return {
-    slots: [],
-    numTracks: 0,
-    numSlots: 8,
-    quantize: "1bar",
-  };
-}
+export function createDefaultClipLauncherState(): LauncherDocument { return createLauncherDocument(); }
 
 /**
  * Canonical defaults for document-scoped project state.
@@ -3126,7 +3331,12 @@ export function createDefaultClipLauncherState() {
  */
 export function createFreshProjectDocumentState(): Partial<DAWState> {
   return {
+    pluginABStates: {}, razorEdits: [],
+    meterLevels: {}, peakLevels: {}, clippingStates: {}, midiInputLevels: {}, automatedParamValues: {},
     tracks: [],
+    chordTrack: createChordTrack(), articulationMaps: [], compositionEditor: null, compositionError: "", showChordTrack: true,
+    stepSequencer: createStepSequencer(), drumPatterns: [], drumPatternTarget: null, drumTrackBusy: null, drumPatternError: "", showStepSequencer: false, showDrumEditor: false,
+    timingGrooves: [], showGrooveExchange: false, grooveExchangeTarget: null, grooveExchangeId: "", grooveExchangeError: "", audioWarpTarget: null, audioWarpJob: null, audioWarpError: "", takeCompTarget: null, takeCompBounceJob: null, takeCompError: "",
     selectedTrackId: null,
     selectedTrackIds: [],
     lastSelectedTrackId: null,
@@ -3172,6 +3382,8 @@ export function createFreshProjectDocumentState(): Partial<DAWState> {
     gridSize: "use_quantize",
     selectedClipId: null,
     selectedClipIds: [],
+    selectedLinkedVideoPart: "picture" as const,
+    linkedVideoRepairClipId: null,
     midiEditorSessions: [],
     activeMidiEditorSessionId: null,
     dockedMidiEditorSessionId: null,
@@ -3213,6 +3425,8 @@ export function createFreshProjectDocumentState(): Partial<DAWState> {
     projectName: "Untitled Project",
     projectPersistentId: crypto.randomUUID(),
     projectNotes: "",
+    aiGenerationHistory: [],
+    stemSeparations: [], productionDocument: emptyProductionDocument(), productionPanel: null, speechClip: null, productionCueId: "", cueDrafts: new Map(), translationDrafts: new Map(), pictureDialogueDraft: null,
     projectSampleRate: 44100,
     projectAudioImportPolicy: "preserve",
     projectBitDepth: 24,
@@ -3220,6 +3434,7 @@ export function createFreshProjectDocumentState(): Partial<DAWState> {
     mixerSnapshots: [],
     projectAuthor: "",
     projectRevisionNotes: [],
+    historyBusy: false, historyError: "",
     canUndo: false,
     canRedo: false,
     trackGroups: [],
@@ -3231,7 +3446,7 @@ export function createFreshProjectDocumentState(): Partial<DAWState> {
     secondaryOutputBitDepth: 16,
     onlineRender: false,
     addToProjectAfterRender: false,
-    clipLauncher: createDefaultClipLauncherState(),
+    clipLauncher: createDefaultClipLauncherState(), launcherRuntime: emptyLauncherRuntime(),
     showMissingMedia: false,
     missingMediaFiles: [],
     showAIClipGeneration: false,
@@ -3284,6 +3499,8 @@ export const TRANSIENT_STATE_KEYS: ReadonlySet<string> = new Set([
   "lastSelectedTrackId",
   "selectedClipId",
   "selectedClipIds",
+  "selectedLinkedVideoPart",
+  "pictureDialogueDraft",
   "clipboard",
   "midiNoteClipboard",
   "midiRangeClipboard",
@@ -3327,11 +3544,18 @@ export const TRANSIENT_STATE_KEYS: ReadonlySet<string> = new Set([
   "showCleanProject",
   "showBatchConverter",
   "showCrossfadeEditor",
+  "takeCompTarget", "takeCompBounceJob", "takeCompError",
+  "audioWarpTarget", "audioWarpJob", "audioWarpError",
+  "showGrooveExchange", "grooveExchangeTarget", "grooveExchangeId", "grooveExchangeError",
   "showThemeEditor",
   "showVideoWindow",
   "showScriptEditor",
   "showToolbarEditor",
+  "showCustomActions", "showStarterLibrary", "showAIHistory", "showLocalAssistant",
   "showDDPExport",
+  "launcherRuntime", "historyBusy", "historyError",
+  "compositionEditor", "compositionError",
+  "drumPatternTarget", "drumTrackBusy", "drumPatternError",
   "showStepSequencer",
   "showClipLauncher",
   "showTimecodeSettings",
@@ -3406,7 +3630,7 @@ export const TRANSIENT_STATE_KEYS: ReadonlySet<string> = new Set([
 // ============================================
 
 export const useDAWStore = create<DAWState & DAWActions>()(
-  subscribeWithSelector((set, get) => ({
+  subscribeWithSelector((set, get, api) => ({
     // Initial State
     tracks: [],
     selectedTrackId: null,
@@ -3431,6 +3655,8 @@ export const useDAWStore = create<DAWState & DAWActions>()(
     projectRange: { start: 0, end: 0 },
     selectedClipId: null,
     selectedClipIds: [],
+    selectedLinkedVideoPart: "picture" as const,
+    linkedVideoRepairClipId: null,
     clipboard: {
       clip: null,
       clips: [],
@@ -3523,13 +3749,21 @@ export const useDAWStore = create<DAWState & DAWActions>()(
     showPreferences: false,
     timecodeMode: "time",
     smpteFrameRate: 24,
-    uiFontScale: 1.0,
+    uiFontScale: readAccessibilityPreferences().fontScale,
+    motionPreference: readAccessibilityPreferences().motion,
+    comfortableControls: readAccessibilityPreferences().comfortableControls,
+    showWorkspaceNavigator: false,
+    showStarterLibrary: false,
+    showAIHistory: false,
+    showLocalAssistant: false,
     showCommandPalette: false,
     showRegionMarkerManager: false,
     showScriptConsole: false,
     showAiToolsSetup: false,
     aiToolsSetupRequestedFeature: null,
     aiToolsSetupRequestedModelId: null,
+    aiToolsSetupRequestedModelVariant: "original" as const,
+    showInterchange: false, interchangeMode: "import",
     showStemSeparation: false,
     stemSepTrackId: null,
     stemSepClipId: null,
@@ -3583,6 +3817,7 @@ export const useDAWStore = create<DAWState & DAWActions>()(
       moveControllers: true,
     },
     audioDeviceSetup: null,
+    historyBusy: false, historyError: "",
     canUndo: false,
     canRedo: false,
 
@@ -3606,6 +3841,8 @@ export const useDAWStore = create<DAWState & DAWActions>()(
     projectName: "Untitled Project",
     projectPersistentId: crypto.randomUUID(),
     projectNotes: "",
+    aiGenerationHistory: [],
+    stemSeparations: [], productionDocument: emptyProductionDocument(), productionPanel: null, speechClip: null, productionCueId: "", cueDrafts: new Map(), translationDrafts: new Map(), pictureDialogueDraft: null,
     projectSampleRate: 44100,
     projectAudioImportPolicy: "preserve",
     projectBitDepth: 24,
@@ -3651,13 +3888,15 @@ export const useDAWStore = create<DAWState & DAWActions>()(
     screensets: getStoredJSON("openstudio_screensets", []),
 
     // Custom Actions (Macros)
-    customActions: getStoredJSON("openstudio_customActions", []),
+    customActions: parseCustomActions(getStoredJSON("openstudio_customActions", [])),
 
     // Move Envelope Points with Items
     moveEnvelopesWithItems: true,
 
     // Render Queue
     renderQueue: [],
+    renderQueueBusy: false,
+    renderQueueError: "",
     showRenderQueue: false,
 
     // Phase 9: Audio Engine Enhancements
@@ -3720,14 +3959,21 @@ export const useDAWStore = create<DAWState & DAWActions>()(
     pitchEditorClipId: null,
     pitchEditorFxIndex: 0,
     lowerZoneHeight: 280,
+    takeCompTarget: null, takeCompBounceJob: null, takeCompError: "",
+    audioWarpTarget: null, audioWarpJob: null, audioWarpError: "", timingGrooves: [], showGrooveExchange: false, grooveExchangeTarget: null, grooveExchangeId: "", grooveExchangeError: "",
     mixerHeight: (() => { const height = getStoredJSON<number>("openstudio_mixerHeight", 340); return Number.isFinite(height) ? Math.max(96, Math.min(1200, height)) : 340; })(),
     tempoDetectionTarget: null,
     scriptConsoleOutput: [],
     userScripts: [],
     projectTabs: [{ id: "default", name: "Untitled Project", isActive: true }],
+    projectTabBusy: false,
+    projectTabRestoring: false,
+    projectTabError: "",
+    projectTabsEnabled: false,
     activeTabId: "default",
     customToolbars: [],
     showToolbarEditor: false,
+    showCustomActions: false,
     ltcEnabled: false,
     ltcOutputChannel: 0,
     ltcFrameRate: 30,
@@ -3743,18 +3989,12 @@ export const useDAWStore = create<DAWState & DAWActions>()(
     showDDPExport: false,
 
     // Phase 4.2: Step Sequencer
-    stepSequencer: {
-      steps: Array.from({ length: 16 }, () => Array(16).fill(false)),
-      velocities: Array.from({ length: 16 }, () => Array(16).fill(100)),
-      stepCount: 16,
-      stepSize: "1/16",
-      selectedPitch: 0,
-      pitchCount: 16,
-    },
+    chordTrack: createChordTrack(), articulationMaps: [], compositionEditor: null, compositionError: "", showChordTrack: true,
+    stepSequencer: createStepSequencer(), drumPatterns: [], drumPatternTarget: null, drumTrackBusy: null, drumPatternError: "",
     showStepSequencer: false,
 
     // Phase 4.1: Clip Launcher
-    clipLauncher: createDefaultClipLauncherState(),
+    clipLauncher: createDefaultClipLauncherState(), launcherRuntime: emptyLauncherRuntime(),
     showClipLauncher: false,
     showMissingMedia: false,
     missingMediaFiles: [],
@@ -3814,75 +4054,12 @@ export const useDAWStore = create<DAWState & DAWActions>()(
       set({ toastMessage: message, toastType: type, toastVisible: true });
       setTimeout(() => set({ toastVisible: false }), 3000);
     },
-    refreshAiToolsStatus: async (force = false) => {
-      const currentStatus = get().aiToolsStatus;
-      set({ aiToolsStatusLoading: true });
-
-      try {
-        const nextStatus = force
-          ? await nativeBridge.refreshAiToolsStatus()
-          : await nativeBridge.getAiToolsStatus();
-
-        const reconciledStatus =
-          !nextStatus.installInProgress && nextStatus.state !== "error" && nextStatus.state !== "cancelled"
-            && (nextStatus.available || nextStatus.state === "ready")
-            ? {
-                ...nextStatus,
-                state: "ready" as const,
-                installInProgress: false,
-                available: Boolean(nextStatus.available),
-                message: getAiToolsReadyMessage(nextStatus),
-                error: undefined,
-                errorCode: undefined,
-                terminalReason: undefined,
-                statusWarning: undefined,
-                statusWarningCode: undefined,
-              }
-            : nextStatus;
-
-        set({
-          aiToolsStatus: reconciledStatus,
-          aiToolsStatusLoading: false,
-          aiToolsStatusLastUpdatedAt: Date.now(),
-        });
-        return reconciledStatus;
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
-
-        if (currentStatus.installInProgress) {
-          const fallbackStatus: AiToolsStatus = {
-            ...currentStatus,
-            statusWarning: "OpenStudio temporarily lost contact with the AI installer, but setup is still running.",
-            statusWarningCode: "status_refresh_failed",
-            message: currentStatus.message || "Installing AI tools...",
-          };
-          set({
-            aiToolsStatus: fallbackStatus,
-            aiToolsStatusLoading: false,
-            aiToolsStatusLastUpdatedAt: Date.now(),
-          });
-          return fallbackStatus;
-        }
-
-        const fallbackStatus: AiToolsStatus = {
-          ...currentStatus,
-          state: "error",
-          installInProgress: false,
-          message: "Failed to refresh AI tools status.",
-          error: errorMessage,
-        };
-        set({
-          aiToolsStatus: fallbackStatus,
-          aiToolsStatusLoading: false,
-          aiToolsStatusLastUpdatedAt: Date.now(),
-        });
-        return fallbackStatus;
-      }
-    },
+    refreshAiToolsStatus: (force = false): Promise<AiToolsStatus> => aiStatusRefresher.refresh(force),
     applyAiToolsStatusUpdate: (status) => {
+      aiStatusRefresher.invalidate();
       const currentStatus = get().aiToolsStatus;
       const nextStatus =
-        !status.installInProgress && status.state !== "error" && status.state !== "cancelled"
+        !status.installInProgress && status.state !== "checking" && status.state !== "error" && status.state !== "cancelled"
           && (status.available || status.state === "ready")
           ? {
               ...currentStatus,
@@ -3910,12 +4087,26 @@ export const useDAWStore = create<DAWState & DAWActions>()(
     },
     installAiTools: async (options = {}) => {
         const currentStatus = get().aiToolsStatus;
-        const isCompilerSetup = options.prepareOptimization === "compile";
         const isStableAudioImport = isDiffusersImportModel(options.modelId) || options.modelVariant === "int8";
+        const runtime = audioRuntimeSetup(currentStatus, options.modelId, options.modelVariant);
+        const runtimeOnlyAllowed = runtime?.repair || canUpdateAudioRuntime(currentStatus, options.modelId, options.modelVariant);
+        if (runtime?.blocked || (options.runtimeOnly && (!runtimeOnlyAllowed || options.stableAudioModelPath))
+          || (runtime?.repair && !options.runtimeOnly && !options.stableAudioModelPath)) {
+          return { started: false, error: runtime?.blocked && runtime.message
+            ? runtime.message : "Recheck local AI before starting audio generation setup." };
+        }
+        if (options.runtimeOnly) {
+          // An environment repair must never forward credentials, model consent
+          // or the next-launch stem/compiler maintenance options.
+          options = { runtimeOnly: true, userConfirmedDownload: options.userConfirmedDownload,
+            modelId: options.modelId, modelVariant: "original", selectedFeatures: ["audioGeneration"], requestedFeature: "audioGeneration" };
+        }
+        const isCompilerSetup = options.prepareOptimization === "compile";
         const selectedFeatures = options.selectedFeatures?.length
           ? options.selectedFeatures
           : [options.requestedFeature ?? "stemSeparation"];
-        const selectedFeaturesReady = selectedFeatures.every((featureId) => isAiFeatureReady(currentStatus, featureId));
+        const selectedFeaturesReady = selectedFeatures.every((featureId) => featureId === "audioGeneration" && options.modelId
+          ? aiModelReadiness(currentStatus, options.modelId, options.modelVariant ?? "original").installed : isAiFeatureReady(currentStatus, featureId));
         if (currentStatus.installInProgress || (!isStableAudioImport && selectedFeaturesReady && !options.repairRuntime && !isCompilerSetup)) return undefined;
         if (!options.userConfirmedDownload) {
           get().openAiToolsSetup(options.requestedFeature);
@@ -3924,6 +4115,7 @@ export const useDAWStore = create<DAWState & DAWActions>()(
         }
 
         if (options.repairRuntime || isCompilerSetup) {
+          aiStatusRefresher.invalidate();
           try {
             const result = await nativeBridge.installAiTools({ ...options, selectedFeatures });
             if (result.status) get().applyAiToolsStatusUpdate(result.status);
@@ -3961,7 +4153,8 @@ export const useDAWStore = create<DAWState & DAWActions>()(
         "info",
       );
 
-      const pendingMessage = isStableAudioImport
+      aiStatusRefresher.invalidate();
+      const pendingMessage = options.runtimeOnly ? "Repairing audio runtime…" : isStableAudioImport
         ? "Preparing Diffusers audio model setup..."
         : currentStatus.buildRuntimeMode === "downloaded-runtime"
           ? "Checking OpenStudio AI runtime downloads..."
@@ -4014,6 +4207,10 @@ export const useDAWStore = create<DAWState & DAWActions>()(
         }
 
         if (!result.started && result.error) {
+          if (!get().aiToolsStatus.installInProgress) get().applyAiToolsStatusUpdate({ ...get().aiToolsStatus,
+            state: "error", installInProgress: false, error: result.error, requestedModelId: options.modelId,
+            requestedModelVariant: options.modelVariant ?? "original", requestedFeature: options.requestedFeature,
+            requestedFeatures: selectedFeatures, message: "The selected setup did not start." });
           get().showToast(result.error, "error");
         }
         return result;
@@ -4023,7 +4220,7 @@ export const useDAWStore = create<DAWState & DAWActions>()(
           set({
             aiToolsStatus: {
               ...get().aiToolsStatus,
-              statusWarning: "The AI installer is still running in the background. OpenStudio will keep listening for progress.",
+              statusWarning: "Setup start was not confirmed. Recheck status; the installer may still be running in the background.",
               statusWarningCode: "bridge_timeout",
             },
             aiToolsStatusLoading: false,
@@ -4047,6 +4244,7 @@ export const useDAWStore = create<DAWState & DAWActions>()(
       }
     },
     resetAiTools: async () => {
+      aiStatusRefresher.invalidate();
       const currentStatus = get().aiToolsStatus;
       if (currentStatus.installInProgress) {
         await nativeBridge.cancelAiToolsInstall();
@@ -4071,8 +4269,13 @@ export const useDAWStore = create<DAWState & DAWActions>()(
       }
     },
     cancelAiToolsInstall: async () => {
-      await nativeBridge.cancelAiToolsInstall();
-      await get().refreshAiToolsStatus(true);
+      aiStatusRefresher.invalidate();
+      try { await nativeBridge.cancelAiToolsInstall(); await get().refreshAiToolsStatus(true); }
+      catch (error) {
+        set(state => ({ aiToolsStatus: { ...state.aiToolsStatus, statusWarningCode: "cancel_unconfirmed",
+          statusWarning: "Cancellation was not confirmed. Recheck status before retrying setup." } }));
+        get().showToast(error instanceof Error ? error.message : String(error), "error");
+      }
     },
 
 
@@ -5080,175 +5283,12 @@ export const useDAWStore = create<DAWState & DAWActions>()(
       set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
     },
 
-    // ========== Comping / Takes (Phase 6) ==========
-    promoteClipsToTake: (trackId) => {
-      set((s) => ({
-        tracks: s.tracks.map((t) => {
-          if (t.id !== trackId) return t;
-          // Move current clips into a new take lane, clear main clips
-          return {
-            ...t,
-            takes: [...t.takes, t.clips],
-            clips: [],
-            activeTakeIndex: 0,
-          };
-        }),
-        isModified: true,
-      }));
-      // Re-sync backend since clips[] changed (now empty for this track)
-      if (get().transport.isPlaying) get().syncClipsWithBackend();
-    },
-
-    setActiveTake: (trackId, takeIndex) => {
-      set((s) => ({
-        tracks: s.tracks.map((t) => {
-          if (t.id !== trackId) return t;
-          if (takeIndex === 0) {
-            // Switch back to main clips (already in t.clips)
-            return { ...t, activeTakeIndex: 0 };
-          }
-          if (takeIndex > 0 && takeIndex <= t.takes.length) {
-            // Swap: store current clips into current take slot, load selected take
-            const newTakes = [...t.takes];
-            if (t.activeTakeIndex > 0 && t.activeTakeIndex <= newTakes.length) {
-              newTakes[t.activeTakeIndex - 1] = t.clips;
-            }
-            const takeClips = newTakes[takeIndex - 1];
-            newTakes[takeIndex - 1] = t.clips;
-            return { ...t, clips: takeClips, takes: newTakes, activeTakeIndex: takeIndex };
-          }
-          return t;
-        }),
-      }));
-      // Re-sync backend since clips[] swapped with a different take
-      if (get().transport.isPlaying) get().syncClipsWithBackend();
-    },
-
-    deleteTake: (trackId, takeIndex) => {
-      set((s) => ({
-        tracks: s.tracks.map((t) => {
-          if (t.id !== trackId || takeIndex < 1 || takeIndex > t.takes.length) return t;
-          const newTakes = t.takes.filter((_, i) => i !== takeIndex - 1);
-          return {
-            ...t,
-            takes: newTakes,
-            activeTakeIndex: t.activeTakeIndex === takeIndex ? 0 : t.activeTakeIndex,
-          };
-        }),
-        isModified: true,
-      }));
-    },
+    // Comping / Takes → store/actions/takeComp.ts
 
 
     // ========== Markers + Tempo Map → store/actions/markers.ts ==========
 
     // ========== UI State (extracted to store/actions/uiState.ts) ==========
-    completeStemSeparation: (sourceTrackId, sourceClipId, clipName, stemFiles, sourceClipStartTime) => {
-      const sourceClip = get().tracks.find(track => track.id === sourceTrackId)?.clips.find(clip => clip.id === sourceClipId);
-      if (!sourceClip) return;
-      const STEM_COLORS: Record<string, string> = {
-        Vocals: "#ec4899", Drums: "#f97316", Bass: "#3b82f6",
-        Guitar: "#a855f7", Piano: "#06b6d4", Other: "#22c55e",
-      };
-
-      // Pre-generate IDs and build all data upfront
-      const stemTrackIds: string[] = [];
-      const stemTracks: Track[] = [];
-      const clipMap = new Map<string, AudioClip>();
-      let insertAfterId = sourceTrackId;
-
-      for (const stem of stemFiles) {
-        if (!stem.filePath) continue;
-        const trackId = crypto.randomUUID();
-        const clipId = crypto.randomUUID();
-        stemTrackIds.push(trackId);
-
-        const newTrack = createDefaultTrack(trackId, `${stem.name} - ${clipName}`, STEM_COLORS[stem.name] || "#666666");
-        stemTracks.push({ ...newTrack, insertAfterTrackId: insertAfterId } as Track);
-
-        clipMap.set(trackId, {
-          id: clipId,
-          name: stem.name,
-          filePath: stem.filePath,
-          startTime: sourceClipStartTime,
-          duration: Math.min(sourceClip.duration, Math.max(0, (stem.duration ?? sourceClip.offset + sourceClip.duration) - sourceClip.offset)),
-          offset: sourceClip.offset,
-          color: STEM_COLORS[stem.name] || "#666666",
-          volumeDB: 0,
-          fadeIn: 0,
-          fadeOut: 0,
-          sampleRate: stem.sampleRate || 44100,
-        });
-        insertAfterId = trackId;
-      }
-
-      const groupName = `Stems: ${clipName}`;
-      const groupId = crypto.randomUUID();
-      const wasSourceMuted = get().tracks.find((t) => t.id === sourceTrackId)?.muted ?? false;
-
-      const command: Command = {
-        type: "STEM_SEPARATION",
-        description: `Separate stems: ${clipName}`,
-        timestamp: Date.now(),
-        execute: () => {
-          // Single batched state update: insert all tracks with clips + mute source + add group
-          set((state) => {
-            let newTracks = [...state.tracks];
-            for (const stemTrack of stemTracks) {
-              const clip = clipMap.get(stemTrack.id)!;
-              const trackWithClip = { ...stemTrack, clips: [clip] };
-              const insertAfterTrackId = (stemTrack as Track & { insertAfterTrackId?: string }).insertAfterTrackId;
-              const idx = newTracks.findIndex((t) => t.id === insertAfterTrackId);
-              if (idx >= 0) {
-                newTracks.splice(idx + 1, 0, trackWithClip);
-              } else {
-                newTracks.push(trackWithClip);
-              }
-            }
-            // Mute source track
-            if (!wasSourceMuted) {
-              newTracks = newTracks.map((t) => t.id === sourceTrackId ? { ...t, muted: true } : t);
-            }
-            const newGroups = stemTrackIds.length > 1
-              ? [...state.trackGroups, {
-                  id: groupId, name: groupName,
-                  leadTrackId: stemTrackIds[0], memberTrackIds: stemTrackIds,
-                  linkedParams: ["volume", "mute", "solo"],
-                }]
-              : state.trackGroups;
-            return { tracks: newTracks, trackGroups: newGroups };
-          });
-          // Register all new tracks in C++ backend and mute source
-          Promise.all(stemTrackIds.map((tid) => nativeBridge.addTrack(tid))).catch(logBridgeError("sync"));
-          if (!wasSourceMuted) {
-            nativeBridge.setTrackMute(sourceTrackId, true).catch(logBridgeError("sync"));
-          }
-        },
-        undo: () => {
-          // Remove stem tracks + ungroup in single update
-          set((s) => {
-            let newTracks = s.tracks.filter((t) => !stemTrackIds.includes(t.id));
-            if (!wasSourceMuted) {
-              newTracks = newTracks.map((t) => t.id === sourceTrackId ? { ...t, muted: false } : t);
-            }
-            return {
-              tracks: newTracks,
-              trackGroups: s.trackGroups.filter((g) => g.id !== groupId),
-            };
-          });
-          // Remove from C++ backend
-          for (const tid of stemTrackIds) {
-            nativeBridge.removeTrack(tid).catch(logBridgeError("sync"));
-          }
-          if (!wasSourceMuted) {
-            nativeBridge.setTrackMute(sourceTrackId, false).catch(logBridgeError("sync"));
-          }
-        },
-      };
-
-      commandManager.execute(command);
-      set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
-    },
     // setTimecodeMode, setSmpteFrameRate, setUIFontScale → store/actions/uiState.ts
 
     // ========== Detachable Panels ==========
@@ -5455,7 +5495,8 @@ export const useDAWStore = create<DAWState & DAWActions>()(
         && getAIWorkflow(currentWorkflowId, nextModelId, "ai-track").id === currentWorkflowId
           ? getAIWorkflow(currentWorkflowId, nextModelId, "ai-track")
           : getDefaultWorkflowForModel(nextModelId, "ai-track");
-      const nextParams = getDefaultWorkflowParams(nextWorkflow.id, nextModelId);
+      const nextParams = mergeWorkflowParams(nextWorkflow.id, { ...getDefaultWorkflowParams(nextWorkflow.id, nextModelId),
+        arrangementTarget: previousParams.arrangementTarget, useArrangementContext: previousParams.useArrangementContext }, nextModelId);
 
       set((store) => ({
         tracks: store.tracks.map((entry) =>
@@ -5515,9 +5556,12 @@ export const useDAWStore = create<DAWState & DAWActions>()(
       const workflow = getAIWorkflow(workflowId, modelId, "ai-track");
       const previousWorkflow = track.aiWorkflow ?? "text-to-music";
       const previousParams = { ...(track.aiWorkflowParams ?? {}) };
-      const nextParams = {
+      const nextParams = modelId === ACE_MUSIC_FLASH_MODEL_ID
+        ? mergeWorkflowParams(workflow.id, previousParams, modelId) : {
         ...getDefaultWorkflowParams(workflow.id, modelId),
         modelVariant: previousParams.modelVariant === "int8" ? "int8" : "original",
+        arrangementTarget: previousParams.arrangementTarget,
+        useArrangementContext: previousParams.useArrangementContext === true,
       };
 
       set((store) => ({
@@ -5805,53 +5849,8 @@ export const useDAWStore = create<DAWState & DAWActions>()(
         sourceLength: mediaInfo.duration,
       };
 
-      const sync = projectNativeQueue(epoch, logBridgeError("AI audio sync"));
-      let firstSync = Promise.resolve();
-      get().executeCommand({
-        type: "ADD_CLIP",
-        description: `Add generated clip to "${track.name}"`,
-        timestamp: Date.now(),
-        execute: () => {
-          set((state) => ({
-            tracks: state.tracks.map((entry) =>
-              entry.id === trackId
-                ? { ...entry, clips: [...entry.clips, newClip] }
-                : entry,
-            ),
-            isModified: true,
-          }));
-          firstSync = sync(() => nativeBridge.addPlaybackClip(
-            trackId,
-            newClip.filePath,
-            newClip.startTime,
-            newClip.duration,
-            newClip.offset || 0,
-            newClip.volumeDB || 0,
-            newClip.fadeIn || 0,
-            newClip.fadeOut || 0,
-            newClip.id,
-            newClip.pitchCorrectionSourceFilePath,
-            newClip.pitchCorrectionSourceOffset,
-            newClip.fadeInShape ?? 0,
-            newClip.fadeOutShape ?? 0,
-          ));
-        },
-        undo: () => {
-          set((state) => ({
-            tracks: state.tracks.map((entry) =>
-              entry.id === trackId
-                ? {
-                    ...entry,
-                    clips: entry.clips.filter((clip) => clip.id !== newClip.id),
-                  }
-                : entry,
-            ),
-            isModified: true,
-          }));
-          void sync(() => nativeBridge.removePlaybackClipById(trackId, newClip.id));
-        },
-      });
-      await firstSync;
+      await commitGeneratedClip(set, get, { clip: newClip, trackId,
+        description: `Add generated clip to "${track.name}"`, stillValid });
     },
 
     addGeneratedSourceAudioClip: async (options) => {
@@ -5931,83 +5930,10 @@ export const useDAWStore = create<DAWState & DAWActions>()(
           }
         : null;
       const targetTrackId = placeOnSourceTrack ? sourceTrack.id : newTrackId!;
-      const sync = projectNativeQueue(epoch, logBridgeError("AI source audio sync"));
-      let firstSync = Promise.resolve();
-
-      get().executeCommand({
-        type: "ADD_CLIP",
-        description:
-          options.workflowId === "continue-clip"
-            ? `Add AI continuation for "${sourceName}"`
-            : `Add ${workflow.label.toLowerCase()} for "${sourceName}"`,
-        timestamp: Date.now(),
-        execute: () => {
-          set((store) => {
-            if (placeOnSourceTrack) {
-              return {
-                tracks: store.tracks.map((entry) =>
-                  entry.id === sourceTrack.id
-                    ? { ...entry, clips: [...entry.clips, generatedClip] }
-                    : entry,
-                ),
-                isModified: true,
-              };
-            }
-
-            const tracks = [...store.tracks];
-            const insertIndex = tracks.findIndex((entry) => entry.id === sourceTrack.id);
-            if (insertIndex >= 0 && newTrack) {
-              tracks.splice(insertIndex + 1, 0, newTrack);
-            } else if (newTrack) {
-              tracks.push(newTrack);
-            }
-            return { tracks, isModified: true };
-          });
-
-          firstSync = sync(async current => {
-          if (newTrackId) await nativeBridge.addTrack(newTrackId, "audio");
-          if (!current()) return;
-          await nativeBridge.addPlaybackClip(
-            targetTrackId,
-            generatedClip.filePath,
-            generatedClip.startTime,
-            generatedClip.duration,
-            generatedClip.offset || 0,
-            generatedClip.volumeDB || 0,
-            generatedClip.fadeIn || 0,
-            generatedClip.fadeOut || 0,
-            generatedClip.id,
-            generatedClip.pitchCorrectionSourceFilePath,
-            generatedClip.pitchCorrectionSourceOffset,
-          );
-          });
-          void nativeBridge.refreshWaveformPeaks(generatedClip.filePath).catch(logBridgeError("sync"));
-        },
-        undo: () => {
-          set((store) => {
-            if (placeOnSourceTrack) {
-              return {
-                tracks: store.tracks.map((entry) =>
-                  entry.id === sourceTrack.id
-                    ? {
-                        ...entry,
-                        clips: entry.clips.filter((clip) => clip.id !== generatedClip.id),
-                      }
-                    : entry,
-                ),
-                isModified: true,
-              };
-            }
-            return {
-              tracks: store.tracks.filter((entry) => entry.id !== newTrackId),
-              isModified: true,
-            };
-          });
-          void sync(() => newTrackId ? nativeBridge.removeTrack(newTrackId)
-            : nativeBridge.removePlaybackClipById(targetTrackId, generatedClip.id));
-        },
-      });
-      await firstSync;
+      await commitGeneratedClip(set, get, { clip: generatedClip, trackId: targetTrackId,
+        newTrack: newTrack ?? undefined, insertAfterTrackId: sourceTrack.id,
+        description: `Add ${workflow.label.toLowerCase()} for "${sourceName}"`,
+        stillValid: () => epoch === getProjectEpoch() && (!options.stillValid || options.stillValid()) });
     },
 
     // ========== Empty Item (silent clip) ==========
@@ -6142,7 +6068,7 @@ export const useDAWStore = create<DAWState & DAWActions>()(
     // Extracted domain actions (spread last to override any inline duplicates)
     ...uiStateActions(set),
     ...meteringActions(set, get),
-    ...transportActions(set, get),
+    ...transportActions(set, get, api.subscribe),
     ...metronomePracticeActions(set, get),
     ...clipActions(set, get),
     ...clipEditingActions(set, get),
@@ -6154,15 +6080,25 @@ export const useDAWStore = create<DAWState & DAWActions>()(
     ...automationTrimActions(set, get),
     ...automationPreviewActions(set, get),
     ...renderingActions(set, get),
+    ...takeCompActions(set, get),
+    ...audioWarpActions(set, get),
+    ...grooveExchangeActions(set, get),
+    ...libraryInsertionActions(set, get),
+    ...stepSequencerActions(set, get),
+    ...compositionActions(set, get),
     ...projectActions(set, get),
+    ...projectTabActions(set, get),
     ...routingActions(set, get),
     ...clipLauncherActions(set, get),
+    ...launcherActions(set, get),
     ...midiActions(set, get),
     ...audioToMidiActions(set, get),
     ...audioConversionActions(set, get),
     ...markerActions(set, get),
     ...screensetActions(set, get),
     ...macroActions(set, get),
+    ...projectManagementActions(set, get),
+    ...aiHistoryActions(set, get),
     ...renderQueueActions(set, get),
     ...quantizeActions(set, get),
     ...timeSelectionEditingActions(set, get),
@@ -6178,6 +6114,12 @@ export interface ThemePreset {
   label: string;
   colors: Record<string, string>;
 }
+
+commandManager.subscribe(() => {
+  const error = commandManager.getError(), previousError = useDAWStore.getState().historyError;
+  useDAWStore.setState({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo(), historyBusy: commandManager.isBusy(), historyError: error });
+  if (error && error !== previousError) useDAWStore.getState().showToast(error, "error");
+});
 
 export const THEME_PRESETS: ThemePreset[] = [
   {
@@ -6282,3 +6224,22 @@ export function applyTheme(themeName: string, overrides: Record<string, string>)
   root.style.setProperty("background-color", bgColor);
   root.style.setProperty("color", textColor);
 }
+
+
+// Device setup belongs to the application, independent of the current project.
+const aiStatusRefresher: ReturnType<typeof createAIStatusRefresher<AiToolsStatus>> = createAIStatusRefresher<AiToolsStatus>({
+  read: force => force ? nativeBridge.refreshAiToolsStatus() : nativeBridge.getAiToolsStatus(),
+  current: () => useDAWStore.getState().aiToolsStatus,
+  loading: aiToolsStatusLoading => useDAWStore.setState({ aiToolsStatusLoading }),
+  publish: status => useDAWStore.getState().applyAiToolsStatusUpdate({ ...status,
+    statusWarning: status.statusWarning, statusWarningCode: status.statusWarningCode }),
+  failed: _error => {
+    const previous = useDAWStore.getState().aiToolsStatus;
+    const status = { ...previous, statusWarningCode: "status_refresh_failed",
+      statusWarning: previous.installInProgress
+        ? "OpenStudio could not confirm the current installer status. Setup may still be running; recheck before retrying."
+        : "Could not refresh local AI status. Recheck status or inspect the install log." };
+    useDAWStore.setState({ aiToolsStatus: status });
+    return status;
+  },
+});

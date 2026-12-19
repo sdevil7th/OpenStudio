@@ -451,6 +451,7 @@ bool MixerWindowManager::createWindow(const juce::Rectangle<int>& targetBounds, 
     }
 
     mixerWindow = std::make_unique<MixerWindow>(*this, std::move(content));
+    windowId = juce::Uuid().toString();
     mixerWindow->setBounds(targetBounds);
     mixerWindow->setVisible(visible);
 

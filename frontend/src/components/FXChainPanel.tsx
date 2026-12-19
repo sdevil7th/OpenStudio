@@ -1,3 +1,5 @@
+import { FXRackEditor } from "./FXRackEditor";
+import type { RackAddress } from "../services/fxRackSession";
 import { appDialogs } from "../services/appDialogs";
 import { builtInEditorPluginId, getBuiltInEditor } from "./builtin/editorRegistry";
 import { useState, useEffect, useRef, useCallback } from "react";
@@ -242,6 +244,7 @@ export function FXChainPanel({
       tracks: s.tracks,
     })),
   );
+  const [rackAddress,setRackAddress] = useState<RackAddress|null>(null);
   const [fxSlots, setFxSlots] = useState<FXSlot[]>([]);
   const [loading, setLoading] = useState(false);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
@@ -857,10 +860,15 @@ export function FXChainPanel({
   };
 
   async function handleOpenBuiltInEditor(fx: FXSlot) {
+    if (fx.name === "OpenStudio FX Rack") { setRackAddress({trackId,chain:chainType,fxIndex:fx.index,instanceId:fx.instanceId}); return; }
     if (isPitchCorrectFX(fx)) {
       setPitchEntry({ id: ++pitchEntrySequence.current, origin: { trackId, chain: chainType, fxIndex: fx.index, instanceId: fx.instanceId } });
       return;
     }
+    await handleOpenBuiltInControlWindow(fx);
+  }
+
+  async function handleOpenBuiltInControlWindow(fx: FXSlot) {
     const title = fx.name || "OpenStudio Plugin";
     const address: BuiltInPluginAddress = {
       trackId,
@@ -1526,6 +1534,7 @@ export function FXChainPanel({
         {pitchEntry && <PitchFXEditorEntry key={pitchEntry.id} origin={pitchEntry.origin}
           onCancel={() => setPitchEntry(null)} onOpened={() => { setPitchEntry(null); onClose(); }} />}
 
+        {rackAddress && <FXRackEditor address={rackAddress} onClose={()=>setRackAddress(null)} />}
         {(openingEditor || pluginActivity || reordering) && <div className="shrink-0 px-4 py-2"><PluginActivity message={openingEditor || pluginActivity || "Reordering FX…"} /></div>}
         <div className="fx-chain-two-column-content min-h-0" inert={Boolean(pluginActivity || openingEditor || reordering)} aria-busy={reordering}>
           {/* Left Column: Loaded FX */}
@@ -1800,6 +1809,7 @@ export function FXChainPanel({
                   {fxSlots.map((fx, index) => {
                     const isJSFX = fx.type === "jsfx";
                     const isBuiltIn = fx.type === "builtin";
+                    const isPitchCorrect = isPitchCorrectFX(fx);
                     return (
                       <div key={fx.instanceId || fx.index}>
                         <div
@@ -1884,8 +1894,8 @@ export function FXChainPanel({
                               title={
                                 isJSFX
                                   ? "Click to show sliders"
-                                  : isBuiltIn
-                                    ? "Click to open editor window"
+                                  : isPitchCorrect
+                                    ? "Click to edit the pitch of an audio clip"
                                     : "Click to open editor"
                               }
                             >
@@ -1936,10 +1946,10 @@ export function FXChainPanel({
                               size="icon-sm"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                void handleOpenBuiltInEditor(fx);
+                                void (isPitchCorrect ? handleOpenBuiltInControlWindow(fx) : handleOpenBuiltInEditor(fx));
                               }}
-                              title="Open editor window"
-                              aria-label={`Open editor window for ${fx.name}`}
+                              title={isPitchCorrect ? "Open realtime controls" : "Open editor window"}
+                              aria-label={isPitchCorrect ? `Open realtime controls for ${fx.name}` : `Open editor window for ${fx.name}`}
                               className="fx-remove-btn"
                             >
                               <ExternalLink size={12} />

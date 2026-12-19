@@ -6,20 +6,33 @@ param(
     [string]$RuntimeArchive = "",
 
     [Parameter(Mandatory = $false)]
-    [string]$CorrespondingSourceDestination = ""
+    [string]$CorrespondingSourceDestination = "",
+    [switch]$Development
 )
 
 $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $lockPath = Join-Path $repoRoot "thirdparty/ffmpeg/runtime-lock.json"
+$developmentSelected = $false
+$developmentLockPath = Join-Path $repoRoot "thirdparty/ffmpeg/development-runtime-lock.json"
+if($Development -and (Test-Path -LiteralPath $developmentLockPath)) {
+    $developmentLock = Get-Content -Raw -LiteralPath $developmentLockPath | ConvertFrom-Json
+    if($developmentLock.status -ne 'development'){throw 'Invalid FFmpeg development candidate status.'}
+    $publishedLock = Get-Content -Raw -LiteralPath $lockPath | ConvertFrom-Json
+    $developmentFolder = Join-Path $repoRoot 'tools/ffmpeg-runtime-development'
+    if($developmentLock.runtimeVersion -ne $publishedLock.runtimeVersion -and
+       ((Test-Path -LiteralPath $developmentFolder) -or (Test-Path -LiteralPath (Join-Path $repoRoot $developmentLock.assets.runtime.path)))) {
+        $lockPath=$developmentLockPath;$developmentSelected=$true
+    }
+}
 if (-not (Test-Path -LiteralPath $lockPath)) {
     throw "FFmpeg runtime lock was not found: $lockPath"
 }
 
 $lock = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json
 $destinationPath = if ([string]::IsNullOrWhiteSpace($Destination)) {
-    Join-Path $PSScriptRoot "ffmpeg-runtime"
+    Join-Path $PSScriptRoot $(if($developmentSelected){'ffmpeg-runtime-development'}else{'ffmpeg-runtime'})
 } elseif ([System.IO.Path]::IsPathRooted($Destination)) {
     $Destination
 } else {
@@ -101,6 +114,15 @@ function Assert-RuntimeDirectory {
     if ($exitCode -ne 0 -or $versionOutput -notmatch 'ffmpeg version 8\.0\.1') {
         throw "The pinned FFmpeg runtime could not start or reported the wrong version.`n$versionOutput"
     }
+    if($developmentSelected) {
+        if($manifest.capabilities.ffprobe -ne $true -or $manifest.capabilities.h264MediaFoundation -ne $true){throw 'The development runtime lacks required video capabilities.'}
+        $probePath=Join-Path $Path 'ffprobe.exe'
+        if(-not (Test-Path -LiteralPath $probePath)){throw 'Bundled FFprobe is missing.'}
+        $probeVersion=& $probePath -v quiet -version | Out-String
+        if($LASTEXITCODE -ne 0 -or $probeVersion -notmatch 'ffprobe version 8\.0\.1'){throw 'Bundled FFprobe failed its version check.'}
+        $encoders=& $ffmpegPath -hide_banner -encoders 2>&1 | Out-String
+        if($LASTEXITCODE -ne 0 -or $encoders -notmatch '(?m)\bh264_mf\b'){throw 'The pinned H.264 encoder is missing.'}
+    }
     $global:LASTEXITCODE = 0
 }
 
@@ -111,6 +133,13 @@ function Save-VerifiedAsset {
         [Parameter(Mandatory = $true)][string]$Description
     )
 
+    if($developmentSelected) {
+        $localAsset=Get-NormalizedPath -Path (Join-Path $repoRoot ([string]$Asset.path))
+        Assert-SafeWorkspaceDirectory -Path $localAsset
+        Assert-Sha256 -Path $localAsset -Expected $Asset.sha256 -Description $Description
+        Copy-Item -LiteralPath $localAsset -Destination $DestinationPath
+        return
+    }
     $assetUrl = [Uri]([string]$Asset.url)
     if (-not $assetUrl.IsAbsoluteUri -or $assetUrl.Scheme -ne "https") {
         throw "$Description URL must be absolute HTTPS: $assetUrl"

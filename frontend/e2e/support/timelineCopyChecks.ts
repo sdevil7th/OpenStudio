@@ -162,7 +162,17 @@ export async function runTimelineCopyChecks(page: Page): Promise<BrowserRegressi
     return stage.find<Konva.Group>('Group').filter(node => node.opacity() === 0.5).map(node => ({
       listening: node.listening(), labels: node.find<Konva.Text>('Text').map(text => text.text()),
       rects: node.find<Konva.Rect>('Rect').map(rect => ({ x: rect.x(), y: rect.y(), width: rect.width(), height: rect.height() })),
-      waveformLines: node.find<Konva.Line>('Line').filter(line => line.points().length > 10).length,
+      noteBars: node.find<Konva.Shape>('.timeline-midi-thumbnail').flatMap(shape => {
+        const bars: { width: number; height: number }[] = [];
+        const context = {
+          setAttr() {},
+          fillRect(_x: number, _y: number, width: number, height: number) { bars.push({ width, height }); },
+        };
+        shape.sceneFunc()(context as unknown as Konva.Context, shape);
+        return bars;
+      }),
+      waveformShapes: node.find<Konva.Shape>('.clip-waveform')
+        .filter(shape => shape.width() > 0 && shape.height() > 0 && shape.isVisible() && !shape.listening()).length,
     }));
   });
   for (const kind of ['audio', 'midi'] as const) {
@@ -187,8 +197,8 @@ export async function runTimelineCopyChecks(page: Page): Promise<BrowserRegressi
     const previews = await previewGeometry();
     assert(previews.length === 2 && previews.every(preview => !preview.listening), `${kind}: entire selection must have noninteractive 50% opacity previews ${JSON.stringify(previews)}`);
     assert(previews.every(preview => preview.labels.length > 0 && preview.rects.length > 0), `${kind}: previews must contain real clip labels/content`);
-    if (kind === 'audio') assert(previews.every(preview => preview.waveformLines > 0), 'audio: every copy must show its waveform');
-    else assert(previews.every(preview => preview.rects.some(rect => rect.height <= 4 && rect.width > 10)), 'MIDI: every copy must show its note thumbnail');
+    if (kind === 'audio') assert(previews.every(preview => preview.waveformShapes > 0), 'audio: every copy must show its waveform');
+    else assert(previews.every(preview => preview.noteBars.some(rect => rect.height <= 4 && rect.width > 10)), 'MIDI: every copy must show its note thumbnail');
     const previewStarts = previews.map(preview => preview.rects[0].x).sort((a, b) => a - b);
     assert(Math.abs(previewStarts[1] - previewStarts[0] - 206) < 0.1, `${kind}: preview timing spacing must remain 206px ${previewStarts}`);
     await page.mouse.up();

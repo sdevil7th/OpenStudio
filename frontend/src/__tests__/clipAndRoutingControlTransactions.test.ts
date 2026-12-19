@@ -225,14 +225,14 @@ describe("routing send edit transactions", () => {
     expect(commandManager.getUndoStack().map((command) => command.type))
       .toEqual(["SET_TRACK_SEND_LEVEL", "SET_TRACK_SEND_PAN"]);
 
-    useDAWStore.getState().undo();
+    useDAWStore.getState().undo(); await commandManager.whenIdle();
     expect(currentSend().pan).toBe(-0.25);
     expect(panBridge).toHaveBeenLastCalledWith("source", 0, -0.25);
-    useDAWStore.getState().undo();
+    useDAWStore.getState().undo(); await commandManager.whenIdle();
     expect(currentSend().level).toBe(0.5);
     expect(levelBridge).toHaveBeenLastCalledWith("source", 0, 0.5);
-    useDAWStore.getState().redo();
-    useDAWStore.getState().redo();
+    useDAWStore.getState().redo(); await commandManager.whenIdle();
+    useDAWStore.getState().redo(); await commandManager.whenIdle();
     expect([currentSend().level, currentSend().pan]).toEqual([0.8, 0.75]);
     expect(levelBridge).toHaveBeenLastCalledWith("source", 0, 0.8);
     expect(panBridge).toHaveBeenLastCalledWith("source", 0, 0.75);
@@ -314,14 +314,14 @@ describe("routing send edit transactions", () => {
       .toEqual(["SET_TRACK_PAN", "SET_TRACK_STEREO_WIDTH"]);
     expect(widthBridge).toHaveBeenCalledTimes(2);
 
-    useDAWStore.getState().undo();
+    useDAWStore.getState().undo(); await commandManager.whenIdle();
     expect(currentTrack().stereoWidth).toBe(100);
     expect(widthBridge).toHaveBeenLastCalledWith("source", 100);
-    useDAWStore.getState().undo();
+    useDAWStore.getState().undo(); await commandManager.whenIdle();
     expect(currentTrack().pan).toBe(0);
     expect(panBridge).toHaveBeenLastCalledWith("source", 0);
-    useDAWStore.getState().redo();
-    useDAWStore.getState().redo();
+    useDAWStore.getState().redo(); await commandManager.whenIdle();
+    useDAWStore.getState().redo(); await commandManager.whenIdle();
     expect([currentTrack().pan, currentTrack().stereoWidth]).toEqual([0.6, 150]);
     expect(panBridge).toHaveBeenLastCalledWith("source", 0.6);
     expect(widthBridge).toHaveBeenLastCalledWith("source", 150);

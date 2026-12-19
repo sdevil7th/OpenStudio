@@ -101,7 +101,84 @@ class WorkerFailureCapture(logging.Handler):
             self.message = (self.message + "\n" + record.getMessage()).strip()[:4096]
 
 
-def configure_short_roformer_input(engine):
+def configure_pcm_input(engine):
+    """Read native-rate PCM WAV directly with librosa's own SoundFile backend.
+
+    The pinned writer also imports librosa just to log the input duration on
+    every stem. Keep its exact writer, normalization and bit-depth policy.
+    """
+    original = engine.prepare_mix
+    bit_depths = {"PCM_16": 16, "PCM_24": 24, "PCM_32": 32, "FLOAT": 32, "DOUBLE": 32}
+
+    def prepare_mix(mix):
+        import numpy as np
+        import soundfile as sf
+        if isinstance(mix, str):
+            try:
+                with sf.SoundFile(mix) as source:
+                    if (source.format in {"WAV", "WAVEX", "RF64"} and source.subtype in bit_depths
+                            and source.samplerate == engine.sample_rate and source.channels in (1, 2)):
+                        audio = source.read(dtype="float32", always_2d=True).T
+                        if not np.any(audio):
+                            raise ValueError("Audio file is empty or not valid")
+                        engine.input_subtype = source.subtype
+                        engine.input_bit_depth = bit_depths[source.subtype]
+                        if source.channels == 1:
+                            audio = np.asfortranarray([audio[0], audio[0]])
+                        return audio
+            except (OSError, sf.LibsndfileError):
+                pass
+        return original(mix)
+
+    engine.prepare_mix = prepare_mix
+
+
+def _demix_windows(engine, original, mix, window_size, reuse_tail):
+    """Re-use a clamped final window only within this call to 0.41.1 demix.
+
+    Use the original overlap-add loop, including repeated weights and additions.
+    The model is in eval mode and the final input must match byte for byte.
+    """
+    if not reuse_tail:
+        return original(mix)
+    frames = mix.shape[-1]
+    step = int(engine.overlap * engine.model_data_cfgdict.audio.sample_rate)
+    model = engine.model_run
+    if not 0 < step < window_size or model.training or engine.pitch_shift != 0:
+        return original(mix)
+    first_tail = (frames - window_size + step - 1) // step
+    if (first_tail + 1) * step >= frames:
+        return original(mix)
+
+    import torch
+
+    class TailPredictor:
+        def __init__(self):
+            self.index = 0
+            self.input = self.output = None
+
+        def parameters(self):
+            return model.parameters()
+
+        def __call__(self, part):
+            self.index += 1
+            if self.index <= first_tail:
+                return model(part)
+            raw = part.contiguous().view(torch.uint8)
+            if self.input is not None and torch.equal(self.input, raw):
+                return self.output
+            self.input = raw
+            self.output = model(part).cpu()
+            return self.output
+
+    engine.model_run = TailPredictor()
+    try:
+        return original(mix)
+    finally:
+        engine.model_run = model
+
+
+def configure_short_roformer_input(engine, *, reuse_tail=False):
     """Pad a partial inference window, then discard only the padded output.
 
     The pinned engine otherwise uses a negative overlap-add start when a file
@@ -120,9 +197,9 @@ def configure_short_roformer_input(engine):
         minimum = int(hop) * (int(segment) - 1)
         length = mix.shape[-1]
         if length >= minimum:
-            return original(mix)
+            return _demix_windows(engine, original, mix, minimum, reuse_tail)
         padded = np.pad(mix, [(0, 0)] * (mix.ndim - 1) + [(0, minimum - length)])
-        result = original(padded)
+        result = _demix_windows(engine, original, padded, minimum, reuse_tail)
         if isinstance(result, dict):
             return {name: audio[..., :length] for name, audio in result.items()}
         return result[..., :length]
@@ -130,7 +207,7 @@ def configure_short_roformer_input(engine):
     engine.demix = demix
 
 
-def configure_roformer_output(engine):
+def configure_roformer_output(engine, *, direct_writer=False):
     """Keep silent sections as real files so the chunk merger retains timing."""
     original = engine.write_audio
 
@@ -146,6 +223,9 @@ def configure_roformer_output(engine):
             # Preserve their samples and duration, rather than losing a section.
             os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
             sf.write(target, audio, engine.sample_rate, subtype="PCM_16")
+        elif direct_writer:
+            writer = engine.write_audio_soundfile if engine.use_soundfile else engine.write_audio_pydub
+            writer(stem_path, stem_source)
         else:
             original(stem_path, stem_source)
         if not os.path.isfile(target):
@@ -525,8 +605,13 @@ def main():
             separator.load_model(model_filename=model_file)
         from ai_attention_policy import configure_roformer_attention
         loaded = getattr(separator, "model_instance", None)
-        configure_short_roformer_input(loaded)
-        configure_roformer_output(loaded)
+        pinned = (getattr(loaded, "is_roformer", False)
+                  and os.path.basename(model_file) == "BS-Roformer-SW.ckpt"
+                  and package_version("audio-separator") == "0.41.1")
+        if pinned:
+            configure_pcm_input(loaded)
+        configure_short_roformer_input(loaded, reuse_tail=pinned)
+        configure_roformer_output(loaded, direct_writer=pinned)
         if telemetry:
             telemetry.wrap(loaded, "prepare_mix", "decode")
             telemetry.wrap(loaded, "demix", "demix")

@@ -13,7 +13,7 @@ class LatestAnalysisQueue final : private juce::Thread
 public:
     using Work = std::function<juce::var(const std::atomic<bool>&)>;
     using Completion = std::function<void(juce::var)>;
-    LatestAnalysisQueue() : juce::Thread("Clip tempo analysis") { startThread(juce::Thread::Priority::low); }
+    explicit LatestAnalysisQueue(const juce::String& name = "Clip tempo analysis") : juce::Thread(name) { startThread(juce::Thread::Priority::low); }
     ~LatestAnalysisQueue() override { shutdown(); }
 
     static juce::var cancelledResult()

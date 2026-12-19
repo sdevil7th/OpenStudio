@@ -772,6 +772,11 @@ the reviewed one-release config; subsequent releases require a published baselin
 
 ## Windows signing with SignPath
 
+For the step-by-step owner application/account work prepared on 16 November,
+see [SignPath owner setup](signpath-owner-setup.md). The installed OpenStudio
+`0.1.9.0` package on the review machine already reports `SignatureKind: Store`.
+That existing Store route and the direct-download EXE signing route are separate.
+
 Repository integration is implemented; SignPath Foundation enrollment, approval,
 account configuration and a successful production signing run are not confirmed.
 Adding this workflow does not sign existing downloads or establish SmartScreen

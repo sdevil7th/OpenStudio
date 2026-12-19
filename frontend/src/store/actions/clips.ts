@@ -10,9 +10,12 @@ import { logBridgeError } from "../../utils/bridgeErrorHandler";
 import { syncAutomationLaneToBackend, syncTempoMarkersToBackend } from "./storeHelpers";
 import { serializeMIDIClipsForBackend } from "../../utils/midiClipSerialization";
 import { createDefaultTrack } from "../useDAWStore";
-import { getProjectEpoch } from "../../utils/projectLifetime";
+import { getProjectActivation, getProjectEpoch } from "../../utils/projectLifetime";
 import { getClipPlaybackGainEnvelope, reconcileCrossfadeTracks } from "../../utils/clipCrossfades";
 import { prepareImportedProjectRateCopy } from "./audioConversion";
+import { isVideoPath } from "../../utils/linkedVideo";
+import { importLinkedVideo } from "../../services/linkedVideo";
+import { mediaPathKey } from "../../utils/projectMedia";
 
 import { clipSyncCache, enqueueClipBackendSync, makeClipKey, requireClipBridgeSuccess,
   type SyncedPlaybackClip } from "./clipBackendSync";
@@ -27,7 +30,7 @@ function clampInsertIndex(index, trackCount) {
 function normalizeMIDIVelocity(value, fallback = 80) {
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) return fallback;
-  if (parsed > 0 && parsed <= 1) return Math.max(1, Math.min(127, Math.round(parsed * 127)));
+  if (parsed > 0 && parsed < 1) return Math.max(1, Math.min(127, Math.round(parsed * 127)));
   return Math.max(1, Math.min(127, Math.round(parsed)));
 }
 
@@ -39,7 +42,10 @@ function normalizeMIDIImportTrack(rawTrack, index, fallbackName) {
 
   for (const rawEvent of rawEvents) {
     const timestamp = Math.max(0, Number(rawEvent?.timestamp) || 0);
-    maxTime = Math.max(maxTime, timestamp);
+    // The projection is half-open. Keep the last controller or pressure
+    // release audible even when no later note extends the source window.
+    const point = ["polyPressure", "channelPressure", "programChange", "pitchBend", "cc"].includes(rawEvent?.type);
+    maxTime = Math.max(maxTime, timestamp + (point && timestamp > 0 ? 1 / 44100 : 0));
     const channel = Number.isFinite(Number(rawEvent?.channel))
       ? Math.max(1, Math.min(16, Math.round(Number(rawEvent.channel))))
       : undefined;
@@ -88,8 +94,6 @@ function normalizeMIDIImportTrack(rawTrack, index, fallbackName) {
     }
   }
 
-  events.sort((a, b) => a.timestamp - b.timestamp || (a.note ?? 0) - (b.note ?? 0));
-  ccEvents.sort((a, b) => a.time - b.time || a.cc - b.cc);
 
   return {
     name: rawTrack?.name || fallbackName || `MIDI Track ${index + 1}`,
@@ -99,61 +103,6 @@ function normalizeMIDIImportTrack(rawTrack, index, fallbackName) {
     duration: Math.max(0.25, maxTime || 4),
     isEmpty: events.length === 0 && ccEvents.length === 0,
   };
-}
-
-function makeMIDIEventKey(event) {
-  const channel = event.channel ?? "";
-  if (event.type === "noteOn" || event.type === "noteOff") {
-    return [
-      event.type,
-      event.timestamp,
-      event.note,
-      event.velocity ?? 0,
-      channel,
-    ].join("|");
-  }
-  if (event.type === "pitchBend") {
-    return [
-      event.type,
-      event.timestamp,
-      event.value ?? 8192,
-      channel,
-    ].join("|");
-  }
-  return JSON.stringify(event);
-}
-
-function makeMIDICCEventKey(event) {
-  return [
-    event.time,
-    event.cc,
-    event.value,
-    event.channel ?? "",
-  ].join("|");
-}
-
-function dedupeByKey(items, getKey) {
-  const seen = new Set();
-  return items.filter((item) => {
-    const key = getKey(item);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
-function sortMIDIEvents(a, b) {
-  return a.timestamp - b.timestamp
-    || (a.note ?? 0) - (b.note ?? 0)
-    || String(a.type).localeCompare(String(b.type))
-    || (a.channel ?? 0) - (b.channel ?? 0);
-}
-
-function sortMIDICCEvents(a, b) {
-  return a.time - b.time
-    || a.cc - b.cc
-    || (a.channel ?? 0) - (b.channel ?? 0)
-    || a.value - b.value;
 }
 
 function mergeMIDIImportTracks(normalizedTracks, baseName) {
@@ -169,8 +118,10 @@ function mergeMIDIImportTracks(normalizedTracks, baseName) {
 
   return {
     name: baseName,
-    events: dedupeByKey(events, makeMIDIEventKey).sort(sortMIDIEvents),
-    ccEvents: dedupeByKey(ccEvents, makeMIDICCEventKey).sort(sortMIDICCEvents),
+    // Equal timestamp and payload do not identify a duplicate MIDI event.
+    // Stable order preserves repeated hits and same-tick controller resets.
+    events: events.sort((a, b) => a.timestamp - b.timestamp),
+    ccEvents: ccEvents.sort((a, b) => a.time - b.time),
     duration: Math.max(0.25, duration || 4),
   };
 }
@@ -193,6 +144,7 @@ type GetFn = () => any;
 
 export const clipActions = (set: SetFn, get: GetFn) => ({
     addClip: (trackId, clip) => {
+      if (get().tracks.find(t => t.id === trackId)?.linkedVideoOwner) throw new Error("Use the linked video editor for this track.");
       set((state) => ({
         tracks: state.tracks.map((t) =>
           t.id === trackId ? { ...t, clips: [...t.clips, clip] } : t,
@@ -201,6 +153,7 @@ export const clipActions = (set: SetFn, get: GetFn) => ({
     },
 
     removeClip: (trackId, clipId) => {
+      if (get().tracks.find(t => t.id === trackId)?.linkedVideoOwner) throw new Error("Use the linked video editor for this track.");
       set((state) => ({
         tracks: reconcileCrossfadeTracks(state.tracks.map((t) =>
           t.id === trackId
@@ -211,6 +164,8 @@ export const clipActions = (set: SetFn, get: GetFn) => ({
     },
 
     importExternalMediaAtTimeline: async (request) => {
+      if (isVideoPath(request.filePath)) { await importLinkedVideo(request.filePath, request.startTime ?? 0); return; }
+      if (request.trackId && get().tracks.find(t => t.id === request.trackId)?.linkedVideoOwner) throw new Error("Import other media on a separate audio track.");
       const startedAt = performance.now();
       const projectEpoch = getProjectEpoch();
       const sourcePath = request.filePath;
@@ -286,6 +241,7 @@ export const clipActions = (set: SetFn, get: GetFn) => ({
               selectedTrackIds: [trackId],
               selectedTrackId: trackId,
               selectedClipIds: [clipId],
+              selectedClipId: clipId,
             };
           });
           if (replayClip.importStatus === "ready" && inspectedMediaInfo) {
@@ -319,6 +275,7 @@ export const clipActions = (set: SetFn, get: GetFn) => ({
             isModified: true,
             selectedTrackIds: state.selectedTrackIds.filter((id) => id !== createdTrack?.id),
             selectedClipIds: state.selectedClipIds.filter((id) => id !== clipId),
+            selectedClipId: state.selectedClipId === clipId ? null : state.selectedClipId,
             selectedTrackId: state.selectedTrackId === createdTrack?.id ? null : state.selectedTrackId,
           }));
         },
@@ -423,6 +380,8 @@ export const clipActions = (set: SetFn, get: GetFn) => ({
     },
 
     importExternalMIDIAtTimeline: async (request) => {
+      if (get().globalLocked || get().projectTabBusy || get().isProjectLoading) return;
+      const activation = getProjectActivation();
       const sourcePath = request.filePath;
       const fileName = sourcePath.split(/[/\\]/).pop() || "MIDI";
       const baseName = request.name || fileName.replace(/\.[^.]+$/, "") || "MIDI";
@@ -431,6 +390,10 @@ export const clipActions = (set: SetFn, get: GetFn) => ({
       const importResult = shouldUsePreviewTracks
         ? { success: true, tracks: request.parsedTracks, sourceTempoInfo: request.sourceTempoInfo }
         : await nativeBridge.importMIDIFile(sourcePath);
+      if (getProjectActivation() !== activation || get().globalLocked || get().projectTabBusy || get().isProjectLoading) return;
+      if (request.targetTrackId && !get().tracks.some(track => track.id === request.targetTrackId && !track.frozen)) {
+        throw new Error("The target MIDI track is unavailable. Select a track and try again.");
+      }
       const normalizedTracks = (importResult.tracks || [])
         .map((track, index) => normalizeMIDIImportTrack(track, index, importResult.tracks?.length === 1 ? baseName : `${baseName} ${index + 1}`))
         .filter((track) => !track.isEmpty);
@@ -493,9 +456,12 @@ export const clipActions = (set: SetFn, get: GetFn) => ({
       const syncAfterCreate = () => {
         const createdTrackIds = createdTracks.map((track) => track.id);
         if (createdTrackIds.length > 0) {
+          const owner = getProjectActivation();
           Promise
             .all(createdTracks.map((track) => nativeBridge.addTrack(track.id, "midi").catch(() => false)))
-            .finally(() => syncMIDITrackIds(get, touchedTrackIds));
+            .finally(() => {
+              if (getProjectActivation() === owner) syncMIDITrackIds(get, touchedTrackIds);
+            });
         } else {
           syncMIDITrackIds(get, touchedTrackIds);
         }
@@ -569,7 +535,7 @@ export const clipActions = (set: SetFn, get: GetFn) => ({
 
     syncClipsWithBackend: () => enqueueClipBackendSync(async () => {
       const syncStart = performance.now();
-      const { tracks } = get();
+      const { tracks, missingMediaFiles } = get();
       const totalTrackClips = tracks.reduce((sum, track) => sum + track.clips.length, 0);
       const mutedTrackClips = tracks.reduce(
         (sum, track) => sum + track.clips.filter((clip) => clip.muted).length,
@@ -583,6 +549,23 @@ export const clipActions = (set: SetFn, get: GetFn) => ({
 
       // Build current clip set with keys
       const currentClips = new Map<string, SyncedPlaybackClip>();
+      // Only paths already reported by this document's Missing Media inventory
+      // need an existence probe. A restored original becomes playable on the next sync.
+      const knownMissing = new Set(missingMediaFiles.filter(item => item.kind !== "nam").map(item => mediaPathKey(item.path)));
+      const offlinePaths = new Set<string>();
+      const recoveredPaths = new Set<string>();
+      if (knownMissing.size) {
+        const usedPaths = new Map<string,string>();
+        for (const track of tracks) for (const clip of track.clips) {
+          if (clip.muted || !clip.filePath) continue;
+          const key = mediaPathKey(clip.filePath);
+          if (knownMissing.has(key)) usedPaths.set(key,clip.filePath);
+        }
+        await Promise.all([...usedPaths].map(async ([key,path]) => {
+          if (await nativeBridge.fileExists(path)) recoveredPaths.add(key);
+          else offlinePaths.add(key);
+        }));
+      }
       for (const track of tracks) {
         for (const clip of track.clips) {
           if (clip.filePath && !clip.muted) {
@@ -592,7 +575,8 @@ export const clipActions = (set: SetFn, get: GetFn) => ({
             const fadeOut = clip.fadeOut || 0;
             const fadeInCurve = clip.fadeInShape ?? 0;
             const fadeOutCurve = clip.fadeOutShape ?? 0;
-            const key = makeClipKey(track.id, clip.id, clip.filePath, clip.startTime, clip.duration, offset, volumeDB, fadeIn, fadeOut, fadeInCurve, fadeOutCurve);
+            const offline = offlinePaths.size > 0 && offlinePaths.has(mediaPathKey(clip.filePath));
+            const key = makeClipKey(track.id, clip.id, clip.filePath, clip.startTime, clip.duration, offset, volumeDB, fadeIn, fadeOut, fadeInCurve, fadeOutCurve) + (offline ? "|missing" : "");
             currentClips.set(key, {
               trackId: track.id,
               filePath: clip.filePath,
@@ -607,6 +591,7 @@ export const clipActions = (set: SetFn, get: GetFn) => ({
               clipId: clip.id,
               pitchCorrectionSourceFilePath: clip.pitchCorrectionSourceFilePath,
               pitchCorrectionSourceOffset: clip.pitchCorrectionSourceOffset,
+              ...(offline ? { missingProjectMedia:true } : {}),
             });
           }
         }
@@ -741,6 +726,10 @@ export const clipActions = (set: SetFn, get: GetFn) => ({
 
       // Wait for all auxiliary syncs in parallel (not sequentially)
       await Promise.all(syncPromises);
+      if (recoveredPaths.size && get().missingMediaFiles === missingMediaFiles) {
+        const remaining = missingMediaFiles.filter(item => item.kind === "nam" || !recoveredPaths.has(mediaPathKey(item.path)));
+        set({ missingMediaFiles:remaining, ...(remaining.length ? {} : {showMissingMedia:false}) });
+      }
       const t3 = performance.now();
 
       console.log(`${AUDIO_PLAYBACK_LOG_PREFIX} frontend clips synced: total=${currentClips.size}, added=${toAdd.length}, removed=${toRemove.length}`, {
@@ -753,59 +742,15 @@ export const clipActions = (set: SetFn, get: GetFn) => ({
     }),
 
     importMedia: async (filePath, trackId, startTime) => {
-      try {
-        // Call backend to import media file (handles video extraction if needed)
-        const mediaInfo = await nativeBridge.importMediaFile(filePath);
-
-        if (!mediaInfo || !mediaInfo.filePath || !mediaInfo.duration) {
-          throw new Error("Unsupported file format or failed to read: " + filePath);
-        }
-
-        // Create a new clip from the imported media
-        const track = get().tracks.find((t) => t.id === trackId);
-        const fileName = filePath.split(/[/\\]/).pop()?.replace(/\.[^.]+$/, "") || "Clip";
-        const newClip: AudioClip = {
-          id: crypto.randomUUID(),
-          filePath: mediaInfo.filePath,
-          name: fileName,
-          startTime: startTime,
-          duration: mediaInfo.duration,
-          offset: 0,
-          color: track?.color || "#4cc9f0",
-          volumeDB: 0,
-          fadeIn: 0,
-          fadeOut: 0,
-          sampleRate: mediaInfo.sampleRate,
-          sourceLength: mediaInfo.duration,
-        };
-
-        // Add clip to track
-        get().addClip(trackId, newClip);
-
-        // Register clip with backend for playback
-        await nativeBridge.addPlaybackClip(
-          trackId,
-          newClip.filePath,
-          newClip.startTime,
-          newClip.duration,
-          newClip.offset || 0,
-          newClip.volumeDB || 0,
-          newClip.fadeIn || 0,
-          newClip.fadeOut || 0,
-          newClip.id,
-          newClip.pitchCorrectionSourceFilePath,
-          newClip.pitchCorrectionSourceOffset,
-          newClip.fadeInShape ?? 0,
-          newClip.fadeOutShape ?? 0,
-        );
-
-        console.log(
-          `[DAWStore] Imported media: ${filePath} → track ${trackId} at ${startTime}s`,
-        );
-      } catch (error) {
-        console.error(`[DAWStore] Failed to import media:`, error);
-        throw error;
+      // Media Explorer must use the same undo, probe lifetime and project-rate
+      // conversion policy as timeline and menu imports.
+      const state = get();
+      if (state.globalLocked || state.projectTabBusy || state.isProjectLoading) return;
+      const target = state.tracks.find(t => t.id === trackId);
+      if (!target || target.type !== "audio" || target.frozen || target.linkedVideoOwner) {
+        throw new Error("Choose an editable audio track for this file.");
       }
+      await state.importExternalMediaAtTimeline({ filePath, trackId, startTime });
     },
 
 

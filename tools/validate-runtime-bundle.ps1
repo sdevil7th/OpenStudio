@@ -10,10 +10,12 @@ param(
     [string]$ExpectedVersion = "",
 
     [Parameter(Mandatory = $false)]
-    [switch]$EnforceLeanBundle
+    [switch]$EnforceLeanBundle,
+    [switch]$StorePayload
 )
 
 $ErrorActionPreference = "Stop"
+if ($StorePayload -and $Platform -ne 'windows') { throw 'StorePayload expects the Windows MSIX layout.' }
 
 function Assert-Exists {
     param(
@@ -262,6 +264,9 @@ foreach ($entry in $shellCriticalRuntimeEntries) {
     }
 }
 
+if ($Platform -eq 'macos') {
+    Assert-Exists -Path (Join-Path $runtimeRoot 'scripts/diffusers_audio_runtime.py') -Description 'macOS audio runtime installer and health probe'
+}
 foreach ($entry in $bundledFeatureEntries) {
     if (Test-SourceExists -RepoRoot $repoRoot -RelativePath $entry.Source) {
         Assert-Exists -Path (Join-Path $runtimeRoot $entry.Target) -Description $entry.Description
@@ -276,6 +281,13 @@ $leanBundleExclusions = @(
 )
 
 if ($EnforceLeanBundle) {
+    # These assets are downloaded only by explicit setup. The small bundled
+    # Basic Pitch ONNX detector and the separate Support runtime are expected.
+    $optionalWeights = @(Get-ChildItem -LiteralPath $runtimeRoot -Recurse -File | Where-Object {
+        $_.Extension -in @('.safetensors', '.gguf', '.ckpt', '.pt', '.pth') -or
+        $_.Name -like 'pytorch_model*.bin' -or $_.Name -in @('encoder_model_quantized.onnx', 'decoder_model_quantized.onnx')
+    })
+    if ($optionalWeights.Count) { throw "Optional model weights were bundled: $($optionalWeights[0].FullName)" }
     foreach ($entry in $leanBundleExclusions) {
         if (-not (Test-SourceExists -RepoRoot $repoRoot -RelativePath $entry.Source)) {
             continue
@@ -286,12 +298,27 @@ if ($EnforceLeanBundle) {
 }
 
 if ($Platform -eq "windows") {
+    if (([version](Get-Content -LiteralPath (Join-Path $runtimeRoot 'OpenStudio.version') -Raw).Trim()) -ge [version]'0.1.10') {
+        foreach ($name in @('voice_clone.py','voice-clone-model.json','voice-clone-requirements-windows-cpu.txt',
+                'voice-clone-licenses.md','voice-clone-Apache-2.0.txt','voice_design.py','voice-design-model.json',
+                'voice-design-licenses.md','reference_asr.py','reference-asr-model.json','reference-asr-MIT.txt',
+                'indic_speech.py','indic_speech_engines.py','indic_speech_install.py','indic-speech-models.json',
+                'picture_dialogue.py','dialogue_alignment.py','dialogue_alignment_review.py','alignment-multilingual-model.json','cue_translation.py','translation-m2m100-MIT.txt')) {
+            $file=Join-Path $runtimeRoot "scripts/$name"
+            Assert-Exists -Path $file -Description "optional speech/translation worker, model manifest or licence"
+            $source=Join-Path $repoRoot "tools/$name"
+            if ((Test-Path -LiteralPath $source -PathType Leaf) -and (Get-NormalizedTextSha256 $source) -ne (Get-NormalizedTextSha256 $file)) {
+                throw "The Windows bundle contains an outdated speech or translation asset: $name"
+            }
+        }
+    }
     $ffmpegPath = Join-Path $runtimeRoot "ffmpeg.exe"
     $ffmpegProvenancePath = Join-Path $runtimeRoot "licenses/FFmpeg-PROVENANCE.json"
     $ffmpegManifestPath = Join-Path $runtimeRoot "licenses/FFmpeg-RUNTIME-MANIFEST.json"
     $ffmpegSourceLockPath = Join-Path $runtimeRoot "licenses/FFmpeg-SOURCE-LOCK.json"
     $ffmpegRuntimeLockPath = Join-Path $repoRoot "thirdparty/ffmpeg/runtime-lock.json"
     Assert-Exists -Path $ffmpegPath -Description "bundled ffmpeg executable"
+    Assert-Exists -Path (Join-Path $runtimeRoot 'ffprobe.exe') -Description 'bundled ffprobe executable'
     Assert-Exists -Path $ffmpegProvenancePath -Description "FFmpeg provenance manifest"
     Assert-Exists -Path $ffmpegManifestPath -Description "FFmpeg runtime manifest"
     Assert-Exists -Path $ffmpegSourceLockPath -Description "FFmpeg source lock"
@@ -314,6 +341,7 @@ if ($Platform -eq "windows") {
     }
 
     $manifest = Get-Content -LiteralPath $ffmpegManifestPath -Raw | ConvertFrom-Json
+    if($manifest.capabilities.ffprobe -ne $true -or $manifest.capabilities.h264MediaFoundation -ne $true){throw 'Release runtime must include the approved FFprobe and H.264 capabilities.'}
     if ($manifest.runtimeVersion -ne $runtimeLock.runtimeVersion -or $manifest.target -ne $runtimeLock.target) {
         throw "Packaged FFmpeg runtime identity does not match the repository lock."
     }
@@ -354,7 +382,12 @@ if ($Platform -eq "windows") {
         @{ Source = "thirdparty/windows-prereqs/vc_redist.x64.exe"; Target = "prereqs/windows/vc_redist.x64.exe"; Description = "VC++ redistributable installer" }
     )
 
+    if($StorePayload){
+        Assert-Exists -Path (Join-Path $runtimeRoot 'WebView2Runtime/msedgewebview2.exe') -Description 'fixed Store WebView2 runtime'
+        Assert-NotExists -Path (Join-Path $runtimeRoot 'prereqs') -Description 'standalone prerequisite installers in the Store package'
+    }
     foreach ($entry in $windowsPrerequisiteEntries) {
+        if($StorePayload){continue}
         if (Test-SourceExists -RepoRoot $repoRoot -RelativePath $entry.Source) {
             Assert-Exists -Path (Join-Path $runtimeRoot $entry.Target) -Description $entry.Description
         }

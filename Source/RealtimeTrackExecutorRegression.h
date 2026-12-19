@@ -44,12 +44,15 @@ inline juce::var runRealtimeTrackExecutorRegression()
     std::array<RealtimeTrackExecutor::Job, maximumJobs> jobs;
     bool exactlyOnce = true, outputPublished = true, idleAfterReturn = true;
     juce::Array<juce::var> configurations;
-    for (const int spinMicroseconds : { 0, 1000 })
+    struct Wait { int spinUs, monitorUs; };
+    constexpr int monitorLimit = RealtimeTrackExecutor::maximumWorkerMonitorMicroseconds;
+    constexpr std::array<Wait, 3> waits {{ { 0, 0 }, { 1000, 0 }, { 0, monitorLimit } }};
+    for (const auto wait : waits)
     for (const int workerCount : { 0, 1, 3 })
     {
         RealtimeTrackExecutor executor;
-        const bool prepared = executor.setWorkerSpinMicroseconds(spinMicroseconds)
-            && executor.prepare(workerCount);
+        const bool prepared = executor.setWorkerSpinMicroseconds(wait.spinUs)
+            && executor.prepare(workerCount, nullptr, wait.monitorUs);
         exactlyOnce = exactlyOnce && prepared && executor.getWorkerCount() == workerCount;
         if (!prepared) continue;
         for (const int count : { 1, 2, 4, 16, maximumJobs })
@@ -83,8 +86,112 @@ inline juce::var runRealtimeTrackExecutorRegression()
         executor.stop();
         idleAfterReturn = idleAfterReturn && executor.isIdle() && executor.getWorkerCount() == 0;
     }
-    check("exactly_once_serial_parallel", exactlyOnce, "0/1/3 workers with event-only and 1000us bounded polling; 1/2/4/16/31 jobs across 16 batch reuses including sleep/wake transitions; no duplicate invocation.");
+    check("exactly_once_serial_parallel", exactlyOnce, "0/1/3 workers with events, polling and a monitored wait request across 1/2/4/16/31 jobs and sleep transitions.");
     check("output_and_completion_publication", outputPublished && idleAfterReturn, "Successful batches publish complete output and return ownership only after worker readers drain.");
+
+    struct ReservedContext {
+        std::thread::id caller, executedBy;
+        int calls = 0;
+        static void process(void* pointer) noexcept {
+            auto& c = *static_cast<ReservedContext*>(pointer); c.executedBy = std::this_thread::get_id(); ++c.calls;
+        }
+    };
+    bool reserved = true, expiredReserved = true, dispatchOrdered = true, expiredWakeSkipped = true;
+    for (const auto wait : waits) {
+        RealtimeTrackExecutor executor;
+        reserved = executor.setWorkerSpinMicroseconds(wait.spinUs) && executor.prepare(3, nullptr, wait.monitorUs) && reserved;
+        executor.setJobTimingCapture(true);
+        std::array<ReservedContext, 12> reservedContexts;
+        std::array<RealtimeTrackExecutor::Job, 12> reservedJobs;
+        for (int repeat = 0; repeat < 64; ++repeat) {
+            for (size_t i = 0; i < reservedContexts.size(); ++i) {
+                reservedContexts[i] = { std::this_thread::get_id(), {}, 0 };
+                reservedJobs[i].context = &reservedContexts[i]; reservedJobs[i].run = ReservedContext::process;
+            }
+            RealtimeTrackExecutor::DispatchTrace trace;
+            const auto cutoff = cutoffAfter(1);
+            const bool completed = executor.runBatch(reservedJobs.data(), 12, cutoff, 0, true, &trace);
+            executor.drain();
+            dispatchOrdered = dispatchOrdered && trace.cutoff == cutoff && trace.hardCutoff == cutoff
+                && trace.publishBegin > 0 && trace.publishBegin <= trace.published;
+            auto previous = trace.published;
+            for (const auto& wake : trace.wakes)
+            {
+                dispatchOrdered = dispatchOrdered && previous <= wake.begin && wake.begin <= wake.end;
+                previous = wake.end;
+            }
+            dispatchOrdered = dispatchOrdered && previous <= trace.wakesDone
+                && trace.wakesDone <= reservedJobs[0].claimedAt.load();
+            for (const auto& job : reservedJobs)
+                dispatchOrdered = dispatchOrdered && trace.publishBegin <= job.claimedAt.load()
+                    && job.claimedAt.load() <= job.startedAt.load();
+            reserved = completed && reservedContexts[0].executedBy == reservedContexts[0].caller
+                && !reservedJobs[0].ranOnWorker.load() && reserved;
+            for (size_t i = 0; i < reservedJobs.size(); ++i)
+                reserved = reservedContexts[i].calls == 1 && reservedJobs[i].startedAt.load() > 0
+                    && reservedJobs[i].finishedAt.load() >= reservedJobs[i].startedAt.load() && reserved;
+        }
+        const int before = reservedContexts[0].calls;
+        const auto previousStats = executor.snapshotStats();
+        RealtimeTrackExecutor::DispatchTrace expired;
+        const bool rejected = !executor.runBatch(reservedJobs.data(), 12, juce::Time::getHighResolutionTicks() - 1,
+                                                  0, true, &expired);
+        executor.drain();
+        const auto stats = executor.snapshotStats();
+        expiredWakeSkipped = expiredWakeSkipped && expired.published > 0 && expired.wakesDone >= expired.published
+            && stats.workerEventSignals == previousStats.workerEventSignals
+            && stats.batches == previousStats.batches + 1 && stats.deadlineMisses == previousStats.deadlineMisses + 1
+            && stats.hardDeadlineMisses == previousStats.hardDeadlineMisses + 1
+            && stats.cancelledJobs == previousStats.cancelledJobs + reservedJobs.size();
+        for (const auto& wake : expired.wakes)
+            expiredWakeSkipped = expiredWakeSkipped && wake.begin == 0 && wake.end == 0 && !wake.signalled;
+        expiredReserved = rejected && reservedContexts[0].calls == before
+            && reservedJobs[0].claimedAt.load() == 0
+            && reservedJobs[0].state.load() == RealtimeTrackExecutor::State::cancelled && expiredReserved;
+    }
+    check("reserved_critical_lane_stays_on_callback", reserved,
+        "Helpers cannot steal reserved job zero. All twelve jobs run exactly once and optional timestamps publish after completion.");
+    check("dispatch_timestamps_follow_ownership", dispatchOrdered,
+        "Publication, helper wake checks and the callback claim stay ordered. Helpers may start during signalling.");
+    check("reserved_lane_respects_expired_deadline", expiredReserved,
+        "Reserving the callback lane does not execute it past an already-expired cutoff.");
+    check("expired_batch_skips_helper_signals", expiredWakeSkipped,
+        "An expired batch skips every helper wake and still accounts for the hard miss and each cancelled job.");
+
+    {
+        struct TraceJob {
+            static void process(void*) noexcept {
+                for (size_t point = 0; point < RealtimeProcessingTrace::capacity + 32; ++point)
+                    markRealtimeProcessingStage("fixture");
+            }
+        };
+        RealtimeTrackExecutor executor;
+        std::array<RealtimeProcessingTrace, 4> traces;
+        std::array<RealtimeTrackExecutor::Job, 4> traceJobs;
+        bool valid = executor.prepare(3);
+        executor.setJobTimingCapture(true);
+        for (size_t index = 0; index < traceJobs.size(); ++index) {
+            traceJobs[index].run = TraceJob::process;
+            traceJobs[index].processingTrace = &traces[index];
+        }
+        valid = executor.runBatch(traceJobs.data(), 4, cutoffAfter(1), 0, true) && valid;
+        executor.drain();
+        for (const auto& trace : traces) {
+            valid = trace.count == trace.points.size() && trace.truncated && valid;
+            for (size_t index = 1; index < trace.count; ++index)
+                valid = trace.points[index].ticks >= trace.points[index - 1].ticks && valid;
+        }
+        // The scope must retire before completion, including on the callback
+        // thread. Unscoped markers cannot append to the previous job's memory.
+        valid = activeRealtimeProcessingTrace == nullptr && valid;
+        executor.setJobTimingCapture(false);
+        for (auto& trace : traces) { trace.count = 0; trace.truncated = false; }
+        valid = executor.runBatch(traceJobs.data(), 4, cutoffAfter(1), 0, true) && valid;
+        executor.drain();
+        for (const auto& trace : traces) valid = trace.count == 0 && !trace.truncated && valid;
+        check("bounded_optional_processing_trace", valid,
+            "Caller-owned stage traces publish only after drain, saturate fixed capacity, retire thread-local ownership, and remain untouched when disabled.");
+    }
 
     RealtimeTrackExecutor serial;
     const bool spinConfiguration = serial.getWorkerSpinMicroseconds() == 0
@@ -95,6 +202,17 @@ inline juce::var runRealtimeTrackExecutorRegression()
         && serial.setWorkerSpinMicroseconds(0);
     check("bounded_poll_configuration", spinConfiguration,
         "Event sleep is the default; only 0..2000us bounded active polling is accepted.");
+    {
+        RealtimeTrackExecutor bounded;
+        const auto window = [&] { return static_cast<int>(bounded.getDiagnosticState().getProperty("workerMonitorMicroseconds", -1)); };
+        bool valid = bounded.prepare(1, nullptr, monitorLimit) && (window() == 0 || window() == monitorLimit);
+        bounded.stop();
+        valid = valid && window() == 0 && bounded.prepare(1, nullptr, monitorLimit + 1) && window() == 0;
+        bounded.stop();
+        valid = valid && bounded.setWorkerSpinMicroseconds(50) && bounded.prepare(1, nullptr, monitorLimit) && window() == 0;
+        check("bounded_monitor_configuration", valid,
+              "Unsupported or excessive monitor windows revert to events. Stop resets the window and explicit polling takes precedence.");
+    }
     bool prepared = serial.prepare(0);
     std::array<RealtimeTrackExecutor::Job, 4> cancelled;
     CountContext cancelledContext;
@@ -164,12 +282,12 @@ inline juce::var runRealtimeTrackExecutorRegression()
     };
     bool lateOwnershipPassed = true, drainPassed = true, exhaustedQueuePassed = true, hardCutoffPassed = true;
     juce::Array<juce::var> lateWorkerStats;
-    for (const int spinMicroseconds : { 0, 1000 })
+    for (const auto wait : waits)
     for (const int recoveryMicroseconds : { 0, 1000 })
     {
     LateContext late;
     RealtimeTrackExecutor delayed;
-    prepared = delayed.setWorkerSpinMicroseconds(spinMicroseconds) && delayed.prepare(1);
+    prepared = delayed.setWorkerSpinMicroseconds(wait.spinUs) && delayed.prepare(1, nullptr, wait.monitorUs);
     late.callbackThread = std::this_thread::get_id();
     late.coordinationLimit = cutoffAfter(.25);
     std::array<RealtimeTrackExecutor::Job, 4> delayedJobs;
@@ -205,9 +323,9 @@ inline juce::var runRealtimeTrackExecutorRegression()
     lateWorkerStats.add(delayed.getDiagnosticState());
     }
     check("late_worker_retains_ownership", lateOwnershipPassed,
-        "In both wake modes, a claimed late job cannot be cancelled or have its storage reused by a new batch.");
+        "In every wake mode a claimed late job cannot be cancelled or have its storage reused by a new batch.");
     check("control_drain_waits_for_guard_destruction", drainPassed,
-        "In both wake modes, control-side drain waits for late worker/guard completion before the next batch becomes legal.");
+        "In every wake mode control-side drain waits for late worker and guard completion before the next batch becomes legal.");
     check("exhausted_queue_stops_claiming", exhaustedQueuePassed,
         "Waiting for a deliberately late job does not keep advancing the exhausted claim cursor; at most one racing claim per helper is allowed.");
     check("hard_cutoff_does_not_wait_for_blocked_worker", hardCutoffPassed && lateOwnershipPassed,
@@ -216,6 +334,54 @@ inline juce::var runRealtimeTrackExecutorRegression()
         juce::SystemStats::getNumPhysicalCpus() - 1);
     check("physical_core_scaling", RealtimeTrackExecutor::recommendedWorkerCount() == expectedRecommended,
         "Default helper count equals physical cores minus one; no CPU affinity is asserted. Explicit zero and three-worker configurations are independently covered.");
+   #if JUCE_MAC
+    {
+        // A callback that finishes every job itself could conceal a missed
+        // wake. Hold its reserved job until the other lane has actually run.
+        struct WakeFixture
+        {
+            std::atomic<int> calls { 0 };
+            juce::int64 limit = 0;
+            static void hold(void* context) noexcept
+            {
+                auto& f = *static_cast<WakeFixture*>(context);
+                while (f.calls.load() == 0 && juce::Time::getHighResolutionTicks() < f.limit)
+                    std::this_thread::yield();
+            }
+            static void claim(void* context) noexcept { ++static_cast<WakeFixture*>(context)->calls; }
+        } fixture;
+        RealtimeTrackExecutor pool;
+        std::array<RealtimeTrackExecutor::Job, 2> pair;
+        pair[0].context = pair[1].context = &fixture;
+        pair[0].run = WakeFixture::hold;
+        pair[1].run = WakeFixture::claim;
+        bool wakes = true;
+        for (int restart = 0; restart < 3 && wakes; ++restart)
+        {
+            wakes = pool.prepare(3);
+            const auto state = pool.getDiagnosticState();
+            wakes = wakes && state.getProperty("wakeStrategy", {}).toString() == "mach-semaphore"
+                && static_cast<int>(state.getProperty("realtimeHelpers", -1)) == 0
+                && static_cast<int>(state.getProperty("workgroupJoinRequests", -1)) == 0;
+            const auto before = pool.snapshotStats();
+            for (int i = 0; i < 64 && wakes; ++i)
+            {
+                if (i % 8 == 0) juce::Thread::sleep(2);
+                fixture.calls.store(0);
+                fixture.limit = cutoffAfter(0.5);
+                wakes = pool.runBatch(pair.data(), 2, cutoffAfter(1), 0, true);
+                pool.drain();
+                wakes = wakes && fixture.calls.load() == 1;
+            }
+            const auto after = pool.snapshotStats();
+            wakes = wakes && after.workerJobs == before.workerJobs + 64
+                && after.workerWakeups > before.workerWakeups;
+            pool.stop();
+        }
+        check("mac_helper_wake_and_restart", wakes,
+              "Each reserved two-lane batch uses a helper across idle, burst and restart cycles. Offline workers request no device policy.");
+    }
+   #endif
     auto* result = new juce::DynamicObject();
     result->setProperty("pass", passed);
     result->setProperty("success", passed);

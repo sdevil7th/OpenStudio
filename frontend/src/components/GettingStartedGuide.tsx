@@ -1,15 +1,8 @@
-import {
-  useState,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  type KeyboardEvent as ReactKeyboardEvent,
-} from "react";
+import { FirstSessionGuide } from "./FirstSessionGuide";
+import { Modal } from "./ui";
+import { useState, useMemo } from "react";
 import { useShallow } from "zustand/shallow";
 import {
-  ChevronLeft,
-  ChevronRight,
   Sparkles,
   Navigation,
   Settings2,
@@ -21,7 +14,6 @@ import {
   Download,
   Wand2,
   HelpCircle,
-  X,
 } from "lucide-react";
 import { useDAWStore } from "../store/useDAWStore";
 import { Button } from "./ui";
@@ -36,13 +28,6 @@ import {
 } from "../utils/inputProfileHelp";
 import { getShortcutPlatform } from "../utils/platform";
 import { getMouseBehaviorProfile } from "../utils/mouseBehaviorProfiles";
-import { guardModalContextMenu, modalPointerBoundaryProps } from "../utils/modalEventGuards";
-import {
-  routeModalShortcutEvent,
-  useModalShortcutScope,
-} from "../utils/modalShortcutScope";
-import { activateShortcutContext } from "../utils/shortcutContext";
-
 interface GuideStep {
   icon: React.ReactNode;
   title: string;
@@ -58,7 +43,9 @@ function shortcut(actionId: string, fallback: string): string {
 function buildGuideSteps(): GuideStep[] {
   const state = useDAWStore.getState();
   const shortcutPlatform = getShortcutPlatform();
-  const keyboardProfile = getKeyboardShortcutProfile(state.keyboardShortcutProfileId);
+  const keyboardProfile = getKeyboardShortcutProfile(
+    state.keyboardShortcutProfileId,
+  );
   const keyboardPresentation = getKeyboardShortcutProfilePresentation(
     state.keyboardShortcutProfileId,
     shortcutPlatform,
@@ -71,10 +58,16 @@ function buildGuideSteps(): GuideStep[] {
     state.mouseBehaviorProfileId,
     shortcutPlatform,
   );
-  const commandPaletteShortcut = shortcut("view.commandPalette", "Ctrl+Shift+P");
+  const commandPaletteShortcut = shortcut(
+    "view.commandPalette",
+    "Ctrl+Shift+P",
+  );
   const audioTrackShortcut = shortcut("insert.audioTrack", "Ctrl+T");
   const midiTrackShortcut = shortcut("insert.midiTrack", "Ctrl+Shift+T");
-  const instrumentTrackShortcut = shortcut("insert.quickAddInstrument", "Ctrl+Shift+I");
+  const instrumentTrackShortcut = shortcut(
+    "insert.quickAddInstrument",
+    "Ctrl+Shift+I",
+  );
   const recordShortcut = shortcut("transport.record", "R");
   const preferencesShortcut = shortcut("options.preferences", "Ctrl+,");
   const importShortcut = shortcut("insert.mediaFile", "Insert");
@@ -85,10 +78,13 @@ function buildGuideSteps(): GuideStep[] {
   const splitShortcut = shortcut("edit.splitAtCursor", "S");
   const playShortcut = shortcut("transport.play", "Space");
   const mixerShortcut = shortcut("view.toggleMixer", "Ctrl+M");
-  const virtualKeyboardShortcut = shortcut("view.toggleVirtualKeyboard", "Alt+B");
-  const availableProfileNames = KEYBOARD_SHORTCUT_PROFILES
-    .map((profile) => profile.shortName)
-    .join(", ");
+  const virtualKeyboardShortcut = shortcut(
+    "view.toggleVirtualKeyboard",
+    "Alt+B",
+  );
+  const availableProfileNames = KEYBOARD_SHORTCUT_PROFILES.map(
+    (profile) => profile.shortName,
+  ).join(", ");
 
   return [
     {
@@ -122,8 +118,7 @@ function buildGuideSteps(): GuideStep[] {
     {
       icon: <Navigation size={32} className="text-daw-accent" />,
       title: "Essential Navigation Gestures & Hotkeys",
-      description:
-        `Learn these controls first. The displayed hotkeys follow ${keyboardProfile.name}, and the gestures follow ${mouseProfile.name}.`,
+      description: `Learn these controls first. The displayed hotkeys follow ${keyboardProfile.name}, and the gestures follow ${mouseProfile.name}.`,
       details: [
         ...wheelHelp.items.map((item) => `${item.gesture}: ${item.action}`),
         `${playShortcut}: Play / Stop`,
@@ -140,7 +135,7 @@ function buildGuideSteps(): GuideStep[] {
       description:
         "Before recording, choose the right audio driver, hardware input/output, sample rate, and buffer size so monitoring and latency feel right.",
       details: [
-        "Open Audio Settings from the toolbar or File menu audio/settings path",
+        "Open Audio Settings from the toolbar or View > Audio Settings",
         "Choose your driver and hardware devices",
         "Set sample rate and buffer size for a good latency/CPU balance",
         "Return to Preferences for editing, display, mouse, and backup options",
@@ -184,7 +179,7 @@ function buildGuideSteps(): GuideStep[] {
         `Use ${virtualKeyboardShortcut} for the on-screen keyboard if no controller is connected`,
         "Recorded MIDI clips open into the Piano Roll for note editing",
       ],
-      tip: "Use an instrument track when you want the fastest \"play and hear\" workflow from a plugin.",
+      tip: 'Use an instrument track when you want the fastest "play and hear" workflow from a plugin.',
     },
     {
       icon: <Scissors size={32} className="text-daw-accent" />,
@@ -233,6 +228,7 @@ function buildGuideSteps(): GuideStep[] {
       description:
         "OpenStudio includes deeper tools that go beyond the basic record-edit-mix loop. You do not need them on day one, but they are worth knowing about early.",
       details: [
+        "Turn text into a voiceover with Insert → Text to Speech. For video, choose Dub to picture from the video track menu.",
         "Pitch editing and pitch correction inside the session",
         "Stem separation for remixing, cleanup, practice, and creative extraction",
         "AI tracks: ACE-Step music, MiniMax Music 3 lyrics and Song Sections, Stable Audio 3 text-to-audio",
@@ -259,251 +255,101 @@ function buildGuideSteps(): GuideStep[] {
   ];
 }
 
-const LS_KEY = "openstudio_gettingStartedDismissed";
-const GUIDE_FOCUSABLE_SELECTOR = [
-  "button:not([disabled])",
-  "input:not([disabled])",
-  "select:not([disabled])",
-  "textarea:not([disabled])",
-  "[href]",
-  "[tabindex]:not([tabindex='-1'])",
-].join(",");
-
 export function GettingStartedGuide() {
-  const { showGettingStarted, toggleGettingStarted, customShortcuts, keyboardShortcutProfileId, mouseBehaviorProfileId } = useDAWStore(
-    useShallow((s) => ({
-      showGettingStarted: s.showGettingStarted,
-      toggleGettingStarted: s.toggleGettingStarted,
-      customShortcuts: s.customShortcuts,
-      keyboardShortcutProfileId: s.keyboardShortcutProfileId,
-      mouseBehaviorProfileId: s.mouseBehaviorProfileId,
-    })),
+  const [tour, setTour] = useState(false);
+  return tour ? (
+    <FeatureTour onTasks={() => setTour(false)} />
+  ) : (
+    <FirstSessionGuide onTour={() => setTour(true)} />
   );
-
+}
+function FeatureTour({ onTasks }: { onTasks: () => void }) {
+  const { customShortcuts, keyboardShortcutProfileId, mouseBehaviorProfileId } =
+    useDAWStore(
+      useShallow((s) => ({
+        customShortcuts: s.customShortcuts,
+        keyboardShortcutProfileId: s.keyboardShortcutProfileId,
+        mouseBehaviorProfileId: s.mouseBehaviorProfileId,
+      })),
+    );
   const [currentStep, setCurrentStep] = useState(0);
-  const dialogRef = useRef<HTMLDivElement | null>(null);
-  const returnFocusRef = useRef<HTMLElement | null>(null);
-  const [dontShowAgain, setDontShowAgain] = useState(
-    () => localStorage.getItem(LS_KEY) === "true",
-  );
-
   const steps = useMemo(
     () => buildGuideSteps(),
     [customShortcuts, keyboardShortcutProfileId, mouseBehaviorProfileId],
   );
   const step = steps[currentStep];
-  const isFirst = currentStep === 0;
-  const isLast = currentStep === steps.length - 1;
-
-  const handleClose = useCallback(() => {
-    if (dontShowAgain) {
-      localStorage.setItem(LS_KEY, "true");
-    } else {
-      localStorage.removeItem(LS_KEY);
-    }
-    setCurrentStep(0);
-    toggleGettingStarted();
-  }, [dontShowAgain, toggleGettingStarted]);
-
-  useModalShortcutScope(showGettingStarted, handleClose);
-
-  const handleNext = useCallback(() => {
-    if (isLast) {
-      handleClose();
-    } else {
-      setCurrentStep((s) => s + 1);
-    }
-  }, [handleClose, isLast]);
-
-  const handlePrev = useCallback(() => {
-    setCurrentStep((s) => Math.max(0, s - 1));
-  }, []);
-
-  useEffect(() => {
-    if (!showGettingStarted) return;
-    returnFocusRef.current = document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null;
-    const frame = window.requestAnimationFrame(() => dialogRef.current?.focus());
-    return () => {
-      window.cancelAnimationFrame(frame);
-      const returnTarget = returnFocusRef.current;
-      returnFocusRef.current = null;
-      if (returnTarget?.isConnected) returnTarget.focus({ preventScroll: true });
-    };
-  }, [showGettingStarted]);
-
-  const handleDialogKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const modalRoute = routeModalShortcutEvent(event.nativeEvent);
-    if (modalRoute.result !== "unmatched" || modalRoute.suppressedHeadlessEscape) {
-      if (modalRoute.result !== "unmatched") event.preventDefault();
-      event.stopPropagation();
-      return;
-    }
-    if (event.key !== "Tab") return;
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const focusable = Array.from(
-      dialog.querySelectorAll<HTMLElement>(GUIDE_FOCUSABLE_SELECTOR),
-    ).filter((element) => element.offsetParent !== null);
-    if (focusable.length === 0) {
-      event.preventDefault();
-      dialog.focus();
-      return;
-    }
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  }, []);
-
-  if (!showGettingStarted) return null;
-
+  const close = () => useDAWStore.getState().toggleGettingStarted();
   return (
-    <div
-      className="fixed inset-0 z-[10000] flex items-center justify-center p-4"
-      data-modal-root="true"
-      {...modalPointerBoundaryProps}
-      onContextMenu={guardModalContextMenu}
-      onPointerDownCapture={() => activateShortcutContext({ kind: "modal" })}
-      onFocusCapture={() => activateShortcutContext({ kind: "modal" })}
+    <Modal
+      isOpen
+      onClose={close}
+      title="Getting Started: Feature Tour"
+      size="lg"
     >
       <div
-        className="absolute inset-0 bg-black/60"
-        onClick={handleClose}
-        onContextMenu={guardModalContextMenu}
-        aria-hidden="true"
-      />
-
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="getting-started-title"
-        aria-describedby="getting-started-step-description"
-        tabIndex={-1}
-        onKeyDown={handleDialogKeyDown}
-        onContextMenu={guardModalContextMenu}
-        className="relative flex max-h-[calc(100vh-2rem)] w-full max-w-[680px] flex-col overflow-hidden rounded-lg border border-daw-border bg-daw-panel shadow-2xl outline-none"
+        data-comfortable-controls
+        className="flex min-w-0 flex-col gap-4 text-sm text-daw-text"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-daw-border px-4 py-3 sm:px-5">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 id="getting-started-title" className="text-lg font-semibold text-daw-text">Getting Started</h2>
-            <span className="text-xs text-neutral-500">
-              Step {currentStep + 1} of {steps.length}
-            </span>
-          </div>
+        <p role="status">
+          Step {currentStep + 1} of {steps.length}
+        </p>
+        <progress
+          aria-label="Guide progress"
+          max={steps.length}
+          value={currentStep + 1}
+          className="h-2 w-full"
+        />
+        <h3 className="flex flex-wrap items-center gap-3 text-xl font-semibold">
+          <span aria-hidden="true">{step.icon}</span>
+          {step.title}
+        </h3>
+        <p>{step.description}</p>
+        <ul className="list-disc space-y-2 pl-5">
+          {step.details.map((detail, i) => (
+            <li key={i} className="break-words">
+              {detail}
+            </li>
+          ))}
+        </ul>
+        {step.tip && (
+          <p className="rounded border border-daw-accent p-3 text-xs">
+            Tip: {step.tip}
+          </p>
+        )}
+        <nav aria-label="Guide steps" className="flex flex-wrap gap-1">
+          {steps.map((item, i) => (
+            <Button
+              key={i}
+              size="sm"
+              aria-label={`Go to step ${i + 1}: ${item.title}`}
+              aria-current={i === currentStep ? "step" : undefined}
+              onClick={() => setCurrentStep(i)}
+            >
+              {i + 1}
+            </Button>
+          ))}
+        </nav>
+
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button onClick={onTasks}>First-session tasks</Button>
           <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={handleClose}
-            title="Close guide"
-            aria-label="Close guide"
+            disabled={!currentStep}
+            onClick={() => setCurrentStep((value) => value - 1)}
           >
-            <X size={16} />
+            Previous
+          </Button>
+          <Button
+            variant="primary"
+            onClick={() =>
+              currentStep === steps.length - 1
+                ? close()
+                : setCurrentStep((value) => value + 1)
+            }
+          >
+            {currentStep === steps.length - 1 ? "Finish" : "Next"}
           </Button>
         </div>
-
-        <div className="h-1 bg-daw-dark">
-          <div
-            className="h-full bg-daw-accent transition-all duration-300 ease-out"
-            style={{ width: `${((currentStep + 1) / steps.length) * 100}%` }}
-            role="progressbar"
-            aria-label="Guide progress"
-            aria-valuemin={1}
-            aria-valuemax={steps.length}
-            aria-valuenow={currentStep + 1}
-          />
-        </div>
-
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:min-h-[420px] sm:px-6 sm:py-5">
-          <div className="flex items-center gap-3">
-            <span aria-hidden="true">{step.icon}</span>
-            <h3 className="text-xl font-semibold text-daw-text">{step.title}</h3>
-          </div>
-
-          <p id="getting-started-step-description" className="text-sm text-neutral-300 leading-relaxed">{step.description}</p>
-
-          <div className="bg-daw-dark/50 border border-daw-border/50 rounded-md p-4">
-            <ul className="space-y-2">
-              {step.details.map((detail, i) => (
-                <li key={i} className="flex items-start gap-2 text-sm text-neutral-300">
-                  <span className="text-daw-accent mt-0.5 shrink-0">&#8226;</span>
-                  <span>{detail}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          {step.tip && (
-            <div className="flex items-start gap-2 px-3 py-2.5 bg-daw-accent/10 border border-daw-accent/20 rounded-md">
-              <Sparkles size={14} aria-hidden="true" className="text-daw-accent mt-0.5 shrink-0" />
-              <p className="text-xs text-daw-accent leading-relaxed">
-                <span className="font-semibold">Tip: </span>
-                {step.tip}
-              </p>
-            </div>
-          )}
-        </div>
-
-        <div className="flex items-center justify-center gap-0.5 pb-2" aria-label="Guide steps">
-          {steps.map((_, i) => (
-            <button
-              key={i}
-              className="inline-flex h-7 w-7 items-center justify-center rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-daw-accent"
-              onClick={() => setCurrentStep(i)}
-              title={`Go to step ${i + 1}`}
-              aria-label={`Go to step ${i + 1}: ${steps[i].title}`}
-              aria-current={i === currentStep ? "step" : undefined}
-            >
-              <span
-                aria-hidden="true"
-                className={`h-2 w-2 rounded-full transition-colors ${
-                  i === currentStep
-                    ? "bg-daw-accent"
-                    : i < currentStep
-                      ? "bg-daw-accent/40"
-                      : "bg-neutral-600"
-                }`}
-              />
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-col gap-3 border-t border-daw-border px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-          <label className="flex items-center gap-2 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={dontShowAgain}
-              onChange={(e) => setDontShowAgain(e.target.checked)}
-              className="w-3.5 h-3.5 rounded border-neutral-600 bg-daw-dark text-daw-accent focus:ring-daw-accent focus:ring-offset-0"
-            />
-            <span className="text-xs text-neutral-400">Don&apos;t show again</span>
-          </label>
-
-          <div className="flex items-center justify-end gap-2">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={handlePrev}
-              disabled={isFirst}
-              className="gap-1"
-            >
-              <ChevronLeft size={14} />
-              Previous
-            </Button>
-            <Button variant="primary" size="sm" onClick={handleNext} className="gap-1">
-              {isLast ? "Finish" : "Next"}
-              {!isLast && <ChevronRight size={14} />}
-            </Button>
-          </div>
-        </div>
       </div>
-    </div>
+    </Modal>
   );
 }

@@ -31,6 +31,11 @@ class HubSetupTests(unittest.TestCase):
         patcher = patch.dict(sys.modules, {"huggingface_hub": self.hub})
         patcher.start()
         self.addCleanup(patcher.stop)
+        # Keep native Torch out of the temporary sys.modules snapshot. The
+        # next case must not attempt to initialize its extensions a second time.
+        preparation = patch.object(setup, "prepare_original_weights")
+        self.prepare_weights = preparation.start()
+        self.addCleanup(preparation.stop)
         progress_patcher = patch.object(setup, "hub_progress_class", return_value=Mock())
         progress_patcher.start()
         self.addCleanup(progress_patcher.stop)
@@ -69,7 +74,9 @@ class HubSetupTests(unittest.TestCase):
         self.assertTrue((self.destination / "language_model/model-00001-of-00004.safetensors").is_file())
         self.assertFalse((self.destination / "qwen_7B").exists())
         self.assertFalse((self.destination / "dav.pth").exists())
-        validate.assert_called_once_with(self.destination, setup.MINIMAX_MODEL)
+        self.prepare_weights.assert_called_once_with(self.destination)
+        validate.assert_called_once_with(self.destination, setup.MINIMAX_MODEL, request_duration=5, request_prompt_tokens=39)
+        validate.return_value.close.assert_called_once()
 
     def test_denied_access_never_downloads_weights_or_creates_staging(self):
         self.hub.hf_hub_download.side_effect = PermissionError("access denied")

@@ -57,7 +57,8 @@ export function toGlobalShortcutPayload(
     targetIsModal: [event.target, ...composedPath].some(target => {
       const element = target as Element | null;
       return typeof element?.closest === "function"
-        && Boolean(element.closest('[data-modal-root="true"], [aria-modal="true"]'));
+        // Portalled menus own their keys even when mounted outside a dialog.
+        && Boolean(element.closest(`[data-modal-root="true"], [aria-modal="true"], [role='menu']`));
     }),
     targetIsEditable: options.targetIsEditable
       ?? isEditableShortcutTarget(event.target, composedPath),

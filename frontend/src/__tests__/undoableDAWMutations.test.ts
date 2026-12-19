@@ -262,11 +262,11 @@ describe("undo-aware track control mutations", () => {
     expect(currentTrack("a").armed).toBe(true);
     expect(currentTrack("b").armed).toBe(false);
 
-    useDAWStore.getState().undo();
+    useDAWStore.getState().undo(); await commandManager.whenIdle();
     expect(currentTrack("a").armed).toBe(false);
     expect(currentTrack("b").armed).toBe(false);
 
-    useDAWStore.getState().redo();
+    useDAWStore.getState().redo(); await commandManager.whenIdle();
     expect(currentTrack("a").armed).toBe(true);
     expect(currentTrack("b").armed).toBe(false);
   });
@@ -291,10 +291,10 @@ describe("undo-aware track control mutations", () => {
     await useDAWStore.getState().toggleTrackFXBypass("a");
     expect([currentTrack("a").fxBypassed, currentTrack("b").fxBypassed]).toEqual([true, true]);
 
-    useDAWStore.getState().undo();
+    useDAWStore.getState().undo(); await commandManager.whenIdle();
     expect([currentTrack("a").fxBypassed, currentTrack("b").fxBypassed]).toEqual([false, true]);
 
-    useDAWStore.getState().redo();
+    useDAWStore.getState().redo(); await commandManager.whenIdle();
     expect([currentTrack("a").fxBypassed, currentTrack("b").fxBypassed]).toEqual([true, true]);
   });
 
@@ -305,18 +305,18 @@ describe("undo-aware track control mutations", () => {
 
     await useDAWStore.getState().toggleTrackMonitor("a");
     expect(currentTrack("a").monitorEnabled).toBe(true);
-    useDAWStore.getState().undo();
+    useDAWStore.getState().undo(); await commandManager.whenIdle();
     await vi.waitFor(() => expect(currentTrack("a").monitorEnabled).toBe(false));
-    useDAWStore.getState().redo();
+    useDAWStore.getState().redo(); await commandManager.whenIdle();
     await vi.waitFor(() => expect(currentTrack("a").monitorEnabled).toBe(true));
     expect(monitorSpy).toHaveBeenCalledWith("a", false);
 
     commandManager.clear();
     await useDAWStore.getState().setTrackPhaseInvert("a", true);
     expect(currentTrack("a").phaseInverted).toBe(true);
-    useDAWStore.getState().undo();
+    useDAWStore.getState().undo(); await commandManager.whenIdle();
     expect(currentTrack("a").phaseInverted).toBe(false);
-    useDAWStore.getState().redo();
+    useDAWStore.getState().redo(); await commandManager.whenIdle();
     expect(currentTrack("a").phaseInverted).toBe(true);
     expect(phaseSpy).toHaveBeenCalledWith("a", false);
   });
@@ -713,35 +713,63 @@ describe("undo-aware structural track mutations", () => {
     expect(currentTrack("a").clips.map((clip) => clip.id)).toEqual([consolidatedId]);
   });
 
-  it("re-establishes native freeze state when freeze and unfreeze commands are redone", async () => {
+  it("re-establishes native freeze state from the retained cache during Undo and Redo", async () => {
     const freezeSpy = vi.spyOn(nativeBridge, "freezeTrack").mockResolvedValue({
       success: true,
       filePath: "C:/renders/frozen.wav",
       startTime: 0,
       duration: 2,
       sampleRate: 48_000,
+      captureStage: "postInsert",
     });
     const unfreezeSpy = vi.spyOn(nativeBridge, "unfreezeTrack").mockResolvedValue(true);
+    const setFreezePlayback = vi.spyOn(nativeBridge, "setTrackFreezePlayback").mockResolvedValue(true);
     useDAWStore.setState({ tracks: [track("a", { clips: [audioClip("source")] })] });
 
-    useDAWStore.getState().freezeTrack("a");
-    await vi.waitFor(() => expect(currentTrack("a").frozen).toBe(true));
+    expect(await useDAWStore.getState().toggleSelectedTracksFreeze(["a"])).toBe(true);
     expect(freezeSpy).toHaveBeenCalledTimes(1);
     useDAWStore.getState().undo();
+    expect(await commandManager.whenIdle()).toBe(true);
     expect(currentTrack("a").frozen).toBe(false);
     useDAWStore.getState().redo();
+    expect(await commandManager.whenIdle()).toBe(true);
     expect(currentTrack("a").frozen).toBe(true);
-    await vi.waitFor(() => expect(freezeSpy).toHaveBeenCalledTimes(2));
+    expect(currentTrack("a").clips[0].filePath).toBe("C:/renders/frozen.wav");
 
     commandManager.clear();
-    useDAWStore.getState().unfreezeTrack("a");
-    await vi.waitFor(() => expect(currentTrack("a").frozen).toBe(false));
-    useDAWStore.getState().undo();
-    expect(currentTrack("a").frozen).toBe(true);
-    await vi.waitFor(() => expect(freezeSpy).toHaveBeenCalledTimes(3));
-    useDAWStore.getState().redo();
+    expect(await useDAWStore.getState().toggleSelectedTracksFreeze(["a"])).toBe(true);
     expect(currentTrack("a").frozen).toBe(false);
-    expect(unfreezeSpy).toHaveBeenCalled();
+    useDAWStore.getState().undo();
+    expect(await commandManager.whenIdle()).toBe(true);
+    expect(currentTrack("a").frozen).toBe(true);
+    expect(currentTrack("a").freezeCaptureStage).toBe("postInsert");
+    expect(currentTrack("a").clips[0].filePath).toBe("C:/renders/frozen.wav");
+    useDAWStore.getState().redo();
+    expect(await commandManager.whenIdle()).toBe(true);
+    expect(currentTrack("a").frozen).toBe(false);
+    expect(currentTrack("a").freezeCaptureStage).toBeUndefined();
+    expect(unfreezeSpy).toHaveBeenCalledTimes(3);
+    expect(freezeSpy).toHaveBeenCalledTimes(1);
+    expect(setFreezePlayback.mock.calls.map(([, postInsert]) => postInsert)).toEqual([true, false, true, false, true, false]);
+  });
+
+  it("restores the frozen cache and retains the history entry if native unfreeze publication fails", async () => {
+    const freezeFilePath = "C:/renders/retained.wav";
+    vi.spyOn(nativeBridge, "freezeTrack").mockResolvedValue({
+      success: true, filePath: freezeFilePath, duration: 2, sampleRate: 48_000, captureStage: "postInsert",
+    });
+    vi.spyOn(nativeBridge, "unfreezeTrack").mockResolvedValue(true);
+    const setFreezePlayback = vi.spyOn(nativeBridge, "setTrackFreezePlayback").mockResolvedValue(true);
+    useDAWStore.setState({ tracks: [track("a", { clips: [audioClip("source")] })] });
+    expect(await useDAWStore.getState().toggleSelectedTracksFreeze(["a"])).toBe(true);
+
+    setFreezePlayback.mockResolvedValueOnce(false);
+    useDAWStore.getState().undo();
+    expect(await commandManager.whenIdle()).toBe(false);
+    expect(currentTrack("a")).toMatchObject({ frozen: true, freezeCaptureStage: "postInsert", freezeFilePath });
+    expect(currentTrack("a").clips[0].filePath).toBe(freezeFilePath);
+    expect(setFreezePlayback.mock.calls).toEqual([["a", true], ["a", false], ["a", true]]);
+    expect(commandManager.getUndoStack()).toHaveLength(1);
   });
 });
 
@@ -864,8 +892,8 @@ describe("undo-aware per-slot FX bypass", () => {
 
     await expect(useDAWStore.getState().setFXSlotBypassedWithUndo("a", 0, "track", true))
       .resolves.toBe(true);
-    useDAWStore.getState().undo();
-    useDAWStore.getState().redo();
+    useDAWStore.getState().undo(); await commandManager.whenIdle();
+    useDAWStore.getState().redo(); await commandManager.whenIdle();
 
     expect(bypassSpy.mock.calls).toEqual([
       ["a", 0, true],
@@ -881,8 +909,8 @@ describe("undo-aware per-slot FX bypass", () => {
     const assign = vi.spyOn(nativeBridge, "setSidechainSource").mockResolvedValue(true);
     const clear = vi.spyOn(nativeBridge, "clearSidechainSource").mockResolvedValue(true);
     expect(await useDAWStore.getState().setSidechainSourceWithUndo("a", 0, "b")).toBe(true);
-    useDAWStore.getState().undo(); await Promise.resolve();
-    useDAWStore.getState().redo(); await Promise.resolve();
+    useDAWStore.getState().undo(); await commandManager.whenIdle();
+    useDAWStore.getState().redo(); await commandManager.whenIdle();
     expect(assign.mock.calls).toEqual([["a", 0, "b"], ["a", 0, "b"]]);
     expect(clear).toHaveBeenCalledExactlyOnceWith("a", 0);
     expect(await useDAWStore.getState().setSidechainSourceWithUndo("a", 0, "a")).toBe(false);
@@ -901,8 +929,8 @@ describe("undo-aware per-slot FX bypass", () => {
 
     await expect(useDAWStore.getState().setFXSlotBypassedWithUndo("a", 0, "input", false))
       .resolves.toBe(true);
-    useDAWStore.getState().undo();
-    useDAWStore.getState().redo();
+    useDAWStore.getState().undo(); await commandManager.whenIdle();
+    useDAWStore.getState().redo(); await commandManager.whenIdle();
 
     expect(bypassSpy.mock.calls).toEqual([
       ["a", 0, false],
@@ -921,8 +949,8 @@ describe("undo-aware per-slot FX bypass", () => {
 
     await expect(useDAWStore.getState().toggleFXSlotBypassWithUndo("master", 0, "master"))
       .resolves.toBe(true);
-    useDAWStore.getState().undo();
-    useDAWStore.getState().redo();
+    useDAWStore.getState().undo(); await commandManager.whenIdle();
+    useDAWStore.getState().redo(); await commandManager.whenIdle();
 
     expect(bypassSpy.mock.calls).toEqual([
       [0, true],

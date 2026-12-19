@@ -1,6 +1,23 @@
+import {openSpeech} from "../services/openSpeech";
+import { hasLinkedVideoAudio, showsLinkedAudio } from "../utils/linkedVideo";
+import { LinkedVideoTimelineClip } from "./LinkedVideoTimelineClip";
+import {TimelineVideoThumbnails} from "../services/timelineVideoThumbnails";
+import { takeLaneHeight } from "../utils/takeComp";
+import { TimelineTakeLanes } from "./TimelineTakeLanes";
+import { createStateKeySelector } from "../utils/stateKeySelector";
+import type { WaveformData } from "../utils/waveformData";
+import { WaveformCacheStore } from "../utils/waveformCacheStore";
+import { MIDIClipPreviewCache } from "../utils/midiClipPreviewCache";
+import { WaveformCacheRetention } from "../utils/waveformCacheRetention";
+import { TimelineMIDIClipPreview } from "./TimelineMIDIClipPreview";
+import { TimelineMIDIThumbnail } from "./TimelineMIDIThumbnail";
+import { indexWaveformSources } from "../utils/waveformSourceIndex";
 import { exportMIDISelection, selectedMIDIExportEntries } from "../utils/midiSelectionExport";
 import "./Timeline.css";
-import React, { useRef, useEffect, useState, useCallback, useMemo, useSyncExternalStore } from "react";
+import { TimelineClipDecoration } from "./TimelineClipDecoration";
+import { TimelineWaveform } from "./TimelineWaveform";
+import { TimelineGridLines, type TimelineGridStroke } from "./TimelineGridLines";
+import React, { useRef, useEffect, useLayoutEffect, useState, useReducer, useCallback, useMemo, useSyncExternalStore } from "react";
 import { Stage, Layer, Rect, Line, Text, Group, Circle, Shape } from "react-konva";
 import type Konva from "konva";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -26,7 +43,7 @@ import {
   getAutomationLaneOffset,
   BOTTOM_INTERACTION_BUFFER,
   DEFAULT_HORIZONTAL_SCROLLBAR_HEIGHT,
-  getTimelineRowMetrics,
+  getTimelineClipMetrics,
 } from "../store/useDAWStore";
 import {
   nativeBridge,
@@ -36,7 +53,7 @@ import {
   type MIDIExportOptions,
 } from "../services/NativeBridge";
 import { ContextMenu } from "./ContextMenu";
-import { getClipPlaybackGainEnvelope, interpolateClipGain, windowCrossfadeLayers } from "../utils/clipCrossfades";
+import { getClipPlaybackGainEnvelope, windowCrossfadeLayers } from "../utils/clipCrossfades";
 import { HorizontalScrollbar } from "./HorizontalScrollbar";
 import { MemoizedPlayhead as Playhead } from "./Playhead";
 import {
@@ -49,7 +66,7 @@ import {
 import { getRulerClickSnapTime } from "../utils/rulerClickSnap";
 import { getTimelineRulerDensity } from "../utils/timelineRulerDensity";
 import { getRulerDragZoom, resolveRulerDragAxis } from "../utils/timelineRulerDrag";
-import { planWaveformTiles, readWaveformTileWindow, type WaveformTileRequest } from "../utils/waveformTiles";
+import { planWaveformTiles, readWaveformTileWindow, pruneWaveformWindows, type WaveformTileRequest } from "../utils/waveformTiles";
 import {
   RecordingPreviewScheduler,
   recordingPeakX,
@@ -68,7 +85,6 @@ import {
 import {
   fadeInCurvePoints,
   fadeOutCurvePoints,
-  fadeCurve,
 } from "../utils/fadeUtils";
 import {
   getAutomationColor,
@@ -88,8 +104,7 @@ import { buildScrollbarOverview } from "../utils/scrollbarOverview";
 import { buildMIDIThumbnailBars, MIDIThumbnailIndex, sampleMIDIThumbnailBars } from "../utils/midiPreview";
 import { getMIDIClipSourceLoopLength, getVisibleMIDIEventsForClip, serializeMIDIClipsForBackend } from "../utils/midiClipSerialization";
 import {
-  buildTimelineClipHitMap,
-  findTimelineClipHit,
+  TimelineClipHitIndex,
 } from "../utils/timelineClipHitTest";
 import { shouldPreserveClipContextSelection } from "../utils/timelineClipContextSelection";
 import { getClipInpaintRange, type AIWorkflowId } from "../data/aiWorkflows";
@@ -143,7 +158,6 @@ import { activateAutomationLaneShortcutContext } from "../utils/automationShortc
 import { getShortcutPlatform } from "../utils/platform";
 import { resolveWheelGesture } from "../utils/wheelGestureResolver";
 import {
-  computeSpectrogramBandGeometry,
   computeWheelResizedSize,
   createWheelEditBurstController,
   DEFAULT_TIMELINE_VERTICAL_SCALE_VIEW,
@@ -198,8 +212,9 @@ import {
   reconcileTimelineTrackTopology,
 } from "../utils/timelineGestureUndo";
 import { midiExportOptions } from "../utils/midiExportOptions";
-import { getProjectEpoch } from "../utils/projectLifetime";
+import { getProjectActivation, getProjectEpoch } from "../utils/projectLifetime";
 import { WaveformRequestQueue } from "../utils/waveformRequestQueue";
+import { queryTimelineClips } from "../utils/timelineClipIndex";
 import { canEditSelectedCrossfade, midiJoinSelection, selectedCrossfadePairs } from "../store/actions/timelineEnhancements";
 
 // Constants
@@ -257,7 +272,6 @@ interface TimelineProps {
 }
 
 // Cache for waveform data to avoid re-fetching
-type WaveformCache = Map<string, WaveformPeak[]>;
 
 const AUDIO_RECORD_LOG_PREFIX = "[audio.record]";
 const EXTERNAL_MEDIA_EXTENSIONS = new Set([
@@ -333,7 +347,7 @@ const getExternalMediaKind = (file: { extension?: string; name: string }): Exter
 const normalizeExternalMIDIVelocity = (value: unknown, fallback = 80) => {
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) return fallback;
-  if (parsed > 0 && parsed <= 1) return Math.max(1, Math.min(127, Math.round(parsed * 127)));
+  if (parsed > 0 && parsed < 1) return Math.max(1, Math.min(127, Math.round(parsed * 127)));
   return Math.max(1, Math.min(127, Math.round(parsed)));
 };
 
@@ -349,7 +363,7 @@ const normalizeExternalMIDIEvents = (events: any[] = []): MIDIEvent[] =>
         return {
           timestamp,
           type: event.type,
-          note: Math.max(0, Math.min(127, Math.round(Number(event.note) || 60))),
+          note: Math.max(0, Math.min(127, Math.round(Number(event.note ?? 60)))),
           velocity: event.type === "noteOn" ? normalizeExternalMIDIVelocity(event.velocity) : 0,
           channel,
         } as MIDIEvent;
@@ -359,7 +373,7 @@ const normalizeExternalMIDIEvents = (events: any[] = []): MIDIEvent[] =>
         return {
           timestamp,
           type: "pitchBend",
-          value: Math.max(0, Math.min(16383, Math.round(Number(event.value) || 8192))),
+          value: Math.max(0, Math.min(16383, Math.round(Number(event.value ?? 8192)))),
           channel,
         } as MIDIEvent;
       }
@@ -845,12 +859,8 @@ const RecordingClipsLayer = React.memo(function RecordingClipsLayer({
     const track = tracks.find((candidate) => candidate.id === clip.trackId);
     const isMIDIRecordingTrack =
       track?.type === "midi" || track?.type === "instrument";
-    const rowMetrics = getTimelineRowMetrics(
-      track ?? {
-        type: "audio",
-        showAutomation: false,
-        automationLanes: [],
-      },
+    const rowMetrics = getTimelineClipMetrics(
+      track ?? {type: "audio"},
       trackHeight,
     );
     const clipY = trackY + rowMetrics.clipInsetY;
@@ -964,7 +974,7 @@ const RecordingClipsLayer = React.memo(function RecordingClipsLayer({
             )
           : renderRecordingWaveform()}
         {/* Recording indicator text */}
-        <Text
+        <Text perfectDrawEnabled={false}
           x={x + 5}
           y={clipY + 3}
           text="REC"
@@ -974,7 +984,7 @@ const RecordingClipsLayer = React.memo(function RecordingClipsLayer({
           listening={false}
         />
         {/* Recording indicator dot (pulsing effect via opacity) */}
-        <Circle
+        <Circle perfectDrawEnabled={false}
           x={x + 35}
           y={clipY + 8}
           radius={4}
@@ -996,6 +1006,78 @@ const RecordingClipsLayer = React.memo(function RecordingClipsLayer({
   </Layer>;
 });
 
+// React may retain the last queued update after it commits. Dispatching a
+// closure from a waveform request retains that request's render/store scope;
+// a module-owned reducer and action-free dispatch retain no project data.
+function advanceTimelineRender(version: number) { return version + 1; }
+
+const selectTimelineState = createStateKeySelector<ReturnType<typeof useDAWStore.getState>>()([
+  "recordingClips",
+  "audioConversionJobs",
+  "pixelsPerSecond",
+  "setZoom",
+  "seekTo",
+  "scrollX",
+  "scrollY",
+  "setScroll",
+  "trackHeight",
+  "setTrackHeight",
+  "selectedClipIds",
+  "selectClip",
+  "moveClipToTrack",
+  "setClipVolume",
+  "beginClipVolumeEdit",
+  "commitClipVolumeEdit",
+  "copyClip",
+  "cutClip",
+  "pasteClip",
+  "deleteClip",
+  "duplicateClip",
+  "duplicateClipsToPositions",
+  "repeatClip",
+  "clipboard",
+  "addTrack",
+  "importExternalMediaAtTimeline",
+  "importExternalMIDIAtTimeline",
+  "timeSignature",
+  "markers",
+  "regions",
+  "snapEnabled",
+  "snapType",
+  "gridSize",
+  "quantizePresetId",
+  "quantizePresets",
+  "timeSelection",
+  "setTimeSelection",
+  "clearTimeSelection",
+  "openPianoRoll",
+  "addMIDIClip",
+  "addEmptyClip",
+  "syncClipsWithBackend",
+  "projectRange",
+  "setProjectRange",
+  "deselectAllTracks",
+  "razorEdits",
+  "addRazorEdit",
+  "clearRazorEdits",
+  "toolMode",
+  "splitClipAtPosition",
+  "splitMIDIClipAtPosition",
+  "trackGroups",
+  "showCrosshair",
+  "setTrackWaveformZoom",
+  "slipEditClip",
+  "rippleMode",
+  "addClipGainPoint",
+  "moveClipGainPoint",
+  "removeClipGainPoint",
+  "mouseBehaviorProfileId",
+  "selectedAutomationTarget",
+  "keyboardShortcutProfileId",
+  "customShortcuts",
+  "globalLocked", "lockSettings",
+]);
+
 export function Timeline({
   tracks,
   masterAutomation,
@@ -1006,13 +1088,20 @@ export function Timeline({
   const containerRef = useRef<HTMLDivElement>(null);
   const timelineStageRef = useRef<Konva.Stage>(null);
   const [dimensions, setDimensions] = useState({ width: 800, height: 400, stickyHeaderHeight: 0 });
-  const [waveformCache, setWaveformCache] = useState<WaveformCache>(new Map());
-  const waveformWindows = useMemo(() => new Map<string, WaveformPeak[]>(), [waveformCache]);
-  const [waveformPreviewCache, setWaveformPreviewCache] = useState<WaveformCache>(new Map());
+  const [waveformStore] = useState(() => new WaveformCacheStore());
+  const [videoThumbnails]=useState(()=>new TimelineVideoThumbnails());
+  const [waveformRevision, refreshWaveforms] = useReducer(advanceTimelineRender, 0);
+  const setWaveformCache = useMemo(() => waveformStore.publisher(refreshWaveforms), [waveformStore]);
+  const waveformCache = waveformStore.cache;
+  const waveformRetentionRef = useRef(new WaveformCacheRetention());
+  const waveformSources = waveformStore.sources;
+  const waveformWindows = useMemo(() => new Map<string, WaveformData>(), []);
+  useEffect(() => { pruneWaveformWindows(waveformCache, waveformWindows); }, [waveformCache, waveformWindows, waveformRevision]);
+  const [waveformPreviewCache, setWaveformPreviewCache] = useState<Map<string, WaveformPeak[]>>(new Map());
   const [recordingWaveformStore] = useState(createRecordingWaveformStore);
   const midiThumbnailIndicesRef = useRef(new Map<string, MIDIThumbnailIndex>());
-  const midiVisibleEventsRef = useRef(new WeakMap<MIDIClip, MIDIEvent[]>());
-  const waveformArtworkRef = useRef(new Map<string, { key: string; clip: AudioClip; data?: WaveformPeak[]; preview?: WaveformPeak[]; shapes: React.ReactNode[] }>());
+  const midiClipPreviewCacheRef = useRef(new MIDIClipPreviewCache());
+  const midiLoopLengthsRef = useRef(new WeakMap<MIDIClip, number>());
   // Canvas-only per-track view state: these scale-strip gestures do not edit
   // project/audio data, so they intentionally stay outside command undo.
   const [waveformScaleViews, setWaveformScaleViews] = useState<Record<
@@ -1020,13 +1109,12 @@ export function Timeline({
     TimelineVerticalScaleView
   >>({});
   const waveformCacheRef = useRef(waveformCache);
-  waveformCacheRef.current = waveformCache;
 
   // Zooming flag — suppresses waveform fetches during active zoom
   const isZoomingRef = useRef(false);
   const ownsInlineRulerZoomRef = useRef(false);
   const zoomDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [, forceRender] = useState(0); // trigger re-render when zoom ends
+  const [, forceRender] = useReducer(advanceTimelineRender, 0);
 
   // Scrolling flag — suppresses waveform fetches during active scroll (like zoom debounce)
   const isScrollingRef = useRef(false);
@@ -1078,7 +1166,7 @@ export function Timeline({
           zoomDebounceRef.current = setTimeout(() => {
             isZoomingRef.current = false;
             zoomDebounceRef.current = null;
-            forceRender((n) => n + 1);
+            forceRender();
             void preview.poll();
           }, 200);
         }
@@ -1105,18 +1193,40 @@ export function Timeline({
   const waveformRequestTokensRef = useRef(new Map<string, symbol>());
   const waveformGenerationRef = useRef(new Map<string, number>());
   const waveformQueueRef = useRef(new WaveformRequestQueue());
-  const waveformCommitRef = useRef(new Map<string, { filePath: string; generation: number; peaks: WaveformPeak[] }>());
+  const waveformCommitRef = useRef(new Map<string, { filePath: string; generation: number; epoch: number; peaks: WaveformData }>());
   const waveformCommitFrameRef = useRef<number | null>(null);
   const waveformMountedRef = useRef(true);
   useEffect(() => {
     waveformMountedRef.current = true;
+    let epoch = getProjectEpoch();
+    const stop = useDAWStore.subscribe((state, previous) => {
+      if (state.recordingClips !== previous.recordingClips || state.recordingMIDIPreviews !== previous.recordingMIDIPreviews) {
+        // A nested store update can finish before this subscriber resumes.
+        // Retire against the live generation, never an older notification.
+        const latest = useDAWStore.getState();
+        const active = new Set(latest.recordingClips.map(clip =>
+          `recording:${clip.trackId}:${latest.recordingMIDIPreviews[clip.trackId]?.generation ?? 0}`));
+        for (const key of midiThumbnailIndicesRef.current.keys()) if (!active.has(key)) midiThumbnailIndicesRef.current.delete(key);
+      }
+      if (getProjectEpoch() === epoch) return;
+      epoch = getProjectEpoch();
+      videoThumbnails.clear();
+      waveformQueueRef.current.clear(); waveformCommitRef.current.clear();
+      inFlightRef.current.clear(); waveformRequestTokensRef.current.clear(); waveformGenerationRef.current.clear();
+      waveformWindows.clear(); waveformRetentionRef.current.clear(); midiThumbnailIndicesRef.current.clear();
+      midiClipPreviewCacheRef.current.clear(); midiLoopLengthsRef.current = new WeakMap();
+      setWaveformCache(new Map()); setWaveformPreviewCache(new Map());
+    });
     return () => {
+      stop();
       waveformMountedRef.current = false;
+      waveformStore.clear();
+      videoThumbnails.clear();
       waveformQueueRef.current.clear(); waveformCommitRef.current.clear();
       if (waveformCommitFrameRef.current !== null) cancelAnimationFrame(waveformCommitFrameRef.current);
       waveformCommitFrameRef.current = null;
     };
-  }, []);
+  }, [waveformWindows, waveformStore, setWaveformCache]);
 
   // Hovered automation point — for tooltip display
   const [hoveredAutoPoint, setHoveredAutoPoint] = useState<{
@@ -1774,79 +1884,15 @@ export function Timeline({
     removeClipGainPoint,
     mouseBehaviorProfileId,
     selectedAutomationTarget,
-    envelopesLocked,
-    itemsLocked,
+    globalLocked,
+    lockSettings,
     keyboardShortcutProfileId,
     customShortcuts,
   } = useDAWStore(
-    useShallow((state) => ({
-      recordingClips: state.recordingClips,
-      audioConversionJobs: state.audioConversionJobs,
-      pixelsPerSecond: state.pixelsPerSecond,
-      setZoom: state.setZoom,
-      seekTo: state.seekTo,
-      scrollX: state.scrollX,
-      scrollY: state.scrollY,
-      setScroll: state.setScroll,
-      trackHeight: state.trackHeight,
-      setTrackHeight: state.setTrackHeight,
-      selectedClipIds: state.selectedClipIds,
-      selectClip: state.selectClip,
-      moveClipToTrack: state.moveClipToTrack,
-      setClipVolume: state.setClipVolume,
-      beginClipVolumeEdit: state.beginClipVolumeEdit,
-      commitClipVolumeEdit: state.commitClipVolumeEdit,
-      copyClip: state.copyClip,
-      cutClip: state.cutClip,
-      pasteClip: state.pasteClip,
-      deleteClip: state.deleteClip,
-      duplicateClip: state.duplicateClip,
-      duplicateClipsToPositions: state.duplicateClipsToPositions,
-      repeatClip: state.repeatClip,
-      clipboard: state.clipboard,
-      addTrack: state.addTrack,
-      importExternalMediaAtTimeline: state.importExternalMediaAtTimeline,
-      importExternalMIDIAtTimeline: state.importExternalMIDIAtTimeline,
-      timeSignature: state.timeSignature,
-      markers: state.markers,
-      regions: state.regions,
-      snapEnabled: state.snapEnabled,
-      snapType: state.snapType,
-      gridSize: state.gridSize,
-      quantizePresetId: state.quantizePresetId,
-      quantizePresets: state.quantizePresets,
-      timeSelection: state.timeSelection,
-      setTimeSelection: state.setTimeSelection,
-      clearTimeSelection: state.clearTimeSelection,
-      openPianoRoll: state.openPianoRoll,
-      addMIDIClip: state.addMIDIClip,
-      addEmptyClip: state.addEmptyClip,
-      syncClipsWithBackend: state.syncClipsWithBackend,
-      projectRange: state.projectRange,
-      setProjectRange: state.setProjectRange,
-      deselectAllTracks: state.deselectAllTracks,
-      razorEdits: state.razorEdits,
-      addRazorEdit: state.addRazorEdit,
-      clearRazorEdits: state.clearRazorEdits,
-      toolMode: state.toolMode,
-      splitClipAtPosition: state.splitClipAtPosition,
-      splitMIDIClipAtPosition: state.splitMIDIClipAtPosition,
-      trackGroups: state.trackGroups,
-      showCrosshair: state.showCrosshair,
-      setTrackWaveformZoom: state.setTrackWaveformZoom,
-      slipEditClip: state.slipEditClip,
-      rippleMode: state.rippleMode,
-      addClipGainPoint: state.addClipGainPoint,
-      moveClipGainPoint: state.moveClipGainPoint,
-      removeClipGainPoint: state.removeClipGainPoint,
-      mouseBehaviorProfileId: state.mouseBehaviorProfileId,
-      selectedAutomationTarget: state.selectedAutomationTarget,
-      envelopesLocked: state.globalLocked || state.lockSettings.envelopes,
-      itemsLocked: state.globalLocked || state.lockSettings.items,
-      keyboardShortcutProfileId: state.keyboardShortcutProfileId,
-      customShortcuts: state.customShortcuts,
-    }))
+    useShallow(selectTimelineState)
   );
+  const envelopesLocked = globalLocked || lockSettings.envelopes;
+  const itemsLocked = globalLocked || lockSettings.items;
   const shortcut = useCallback(
     (actionId: string, fallback: string) => getDisplayEffectiveShortcut(actionId) ?? fallback,
     [customShortcuts, keyboardShortcutProfileId],
@@ -1854,12 +1900,12 @@ export function Timeline({
 
   // Use selectors for transport values - but NOT currentTime (causes 60fps re-renders)
   // currentTime is handled via Zustand subscribe for playhead animation only
-  const tempo = useDAWStore((state) => state.transport.tempo);
-  const loopEnabled = useDAWStore((state) => state.transport.loopEnabled);
-  const loopStart = useDAWStore((state) => state.transport.loopStart);
-  const loopEnd = useDAWStore((state) => state.transport.loopEnd);
-  const isPlaying = useDAWStore((state) => state.transport.isPlaying);
-  const isRecording = useDAWStore((state) => state.transport.isRecording);
+  const tempo = useDAWStore(useShallow((state) => state.transport.tempo));
+  const loopEnabled = useDAWStore(useShallow((state) => state.transport.loopEnabled));
+  const loopStart = useDAWStore(useShallow((state) => state.transport.loopStart));
+  const loopEnd = useDAWStore(useShallow((state) => state.transport.loopEnd));
+  const isPlaying = useDAWStore(useShallow((state) => state.transport.isPlaying));
+  const isRecording = useDAWStore(useShallow((state) => state.transport.isRecording));
   const [recordingExtentTime, setRecordingExtentTime] = useState(() => useDAWStore.getState().transport.currentTime);
   useEffect(() => {
     if (!isRecording) return;
@@ -1903,18 +1949,12 @@ export function Timeline({
     availableHeight,
     200,
   );
-  const timelineClipHitMap = useMemo(
-    () => buildTimelineClipHitMap({
-      tracks,
-      trackYs,
-      trackHeight,
-      pixelsPerSecond,
-      scrollX,
-    }),
-    [tracks, trackYs, trackHeight, pixelsPerSecond, scrollX],
-  );
-  const timelineClipHitMapRef = useRef(timelineClipHitMap);
-  timelineClipHitMapRef.current = timelineClipHitMap;
+  const [timelineClipHitIndex] = useState(() => new TimelineClipHitIndex());
+  useLayoutEffect(() => {
+    timelineClipHitIndex.update({ tracks, trackYs, trackHeight, pixelsPerSecond, scrollX,
+      viewport: { width: dimensions.width, top: scrollY, height: dimensions.height } });
+  }, [timelineClipHitIndex, tracks, trackYs, trackHeight, pixelsPerSecond, scrollX, scrollY, dimensions.width, dimensions.height]);
+  useLayoutEffect(() => () => timelineClipHitIndex.clear(), [timelineClipHitIndex]);
 
   // Refs for ruler drag to avoid stale closures in global listeners
   const projectRangeRef = useRef(projectRange);
@@ -2190,7 +2230,7 @@ export function Timeline({
       if (scrollDebounceRef.current) clearTimeout(scrollDebounceRef.current);
       scrollDebounceRef.current = setTimeout(() => {
         isScrollingRef.current = false;
-        forceRender((n) => n + 1);
+        forceRender();
       }, 200);
     },
     [scheduleRAF],
@@ -2223,6 +2263,22 @@ export function Timeline({
     workspace.addEventListener("scroll", handleScroll, { passive: true });
     return () => workspace.removeEventListener("scroll", handleScroll);
   }, [scheduleScroll]);
+
+  // Project recall/navigation can change the canvas offset without a DOM scroll
+  // event. Keep the native track controls aligned before paint, but never roll
+  // back a newer wheel/trackpad position that is already queued for the next RAF.
+  useLayoutEffect(() => {
+    const workspace = containerRef.current?.closest(".workspace");
+    if (!workspace) return;
+    const pending = pendingScrollRef.current;
+    if (pending && Math.abs(pending.y - scrollY) > 0.5) return;
+    if (Math.abs(workspace.scrollTop - scrollY) > 0.5) workspace.scrollTop = scrollY;
+    // Replacing/removing tracks may clamp the DOM even when it was already at
+    // zero, in which case the browser need not emit a scroll event.
+    if (Math.abs(workspace.scrollTop - scrollY) > 0.5) {
+      scheduleScroll(pending?.x ?? useDAWStore.getState().scrollX, workspace.scrollTop);
+    }
+  }, [scrollY, stageHeight, dimensions.height, scheduleScroll]);
 
   // Auto-scroll variant: batches via RAF like scheduleScroll but does NOT
   // suppress waveform fetches. Playback auto-scroll is incremental and
@@ -2430,7 +2486,7 @@ export function Timeline({
       trackIndex: hit.trackIndex,
       laneIndex: hit.laneIndex,
       laneTop: (trackYsRef.current[hit.trackIndex] ?? 0)
-        + trackHeightRef.current
+        + trackHeightRef.current * (hasLinkedVideoAudio(track) ? 2 : 1) + takeLaneHeight(track)
         + getAutomationLaneOffset(visibleLanes, hit.laneIndex),
       laneHeight,
     };
@@ -2510,7 +2566,7 @@ export function Timeline({
     const lane = visibleLanes[draw.laneIndex];
     if (!lane) return false;
     const laneTop = (trackYsRef.current[draw.trackIndex] ?? 0)
-      + trackHeightRef.current
+      + trackHeightRef.current * (hasLinkedVideoAudio(track) ? 2 : 1) + takeLaneHeight(track)
       + getAutomationLaneOffset(visibleLanes, draw.laneIndex);
     const nextPoint = automationPointFromStagePosition(
       stageX,
@@ -2887,12 +2943,12 @@ export function Timeline({
           : useDAWStore.getState().tracks.length;
       };
 
-      const dropEpoch = getProjectEpoch();
+      const dropActivation = getProjectActivation();
       const baseInsertIndex = actualInsertIndex(preview.target.kind === "insertTrack"
         ? preview.target.insertIndex : preview.target.trackIndex);
       void (async () => {
       for (let index = 0; index < mediaFiles.length; index++) {
-        if (getProjectEpoch() !== dropEpoch) return;
+        if (getProjectActivation() !== dropActivation) return;
         const file = mediaFiles[index];
         const mediaKind = getExternalMediaKind(file);
         const name = file.name.replace(/\.[^.]+$/, "") || file.name;
@@ -3299,8 +3355,8 @@ export function Timeline({
     if (gesture.copyOnDrag) {
       const targetTrack = latestTracks[Math.max(0, Math.min(targetTrackIdx, latestTracks.length - 1))];
       const targetMetrics = targetTrack
-        ? getTimelineRowMetrics(targetTrack, trackHeightRef.current)
-        : getTimelineRowMetrics(found.track, trackHeightRef.current);
+        ? getTimelineClipMetrics(targetTrack, trackHeightRef.current)
+        : getTimelineClipMetrics(found.track, trackHeightRef.current);
       snapGhostRef.current = {
         x: newStartTime * pps - scrollXRef.current,
         y: targetTrackY + targetMetrics.clipInsetY,
@@ -3337,8 +3393,8 @@ export function Timeline({
     if (snapActive && (edgeSnapMatch || Math.abs(timeDelta - rawTimeDelta) * pps > 0.1)) {
       const targetTrack = latestTracks[Math.max(0, Math.min(targetTrackIdx, latestTracks.length - 1))];
       const targetMetrics = targetTrack
-        ? getTimelineRowMetrics(targetTrack, trackHeightRef.current)
-        : getTimelineRowMetrics(found.track, trackHeightRef.current);
+        ? getTimelineClipMetrics(targetTrack, trackHeightRef.current)
+        : getTimelineClipMetrics(found.track, trackHeightRef.current);
       snapGhostRef.current = {
         x: newStartTime * pps - scrollXRef.current,
         y: targetTrackY + targetMetrics.clipInsetY,
@@ -3941,7 +3997,7 @@ export function Timeline({
       const trackHit = getTrackAtY(mouseY, tracksRef.current, trackYsRef.current, trackHeightRef.current);
       const hoveredTrack = trackHit ? tracksRef.current[trackHit.trackIndex] : undefined;
       const clipHit = stageY >= 0
-        ? findTimelineClipHit(timelineClipHitMapRef.current, stageX, mouseY)
+        ? timelineClipHitIndex.find(stageX, mouseY)
         : null;
       const declaredSubtarget = e.target instanceof Element
         ? e.target.closest<HTMLElement>("[data-wheel-subtarget]")?.dataset.wheelSubtarget
@@ -4845,7 +4901,7 @@ export function Timeline({
       const intersectingIds: string[] = [];
       const store = useDAWStore.getState();
       store.tracks.forEach((track, trackIndex) => {
-        const rowMetrics = getTimelineRowMetrics(track, trackHeightRef.current);
+        const rowMetrics = getTimelineClipMetrics(track, trackHeightRef.current);
         const clipTop = trackYsRef.current[trackIndex] + rowMetrics.clipInsetY;
         const clipBottom = clipTop + rowMetrics.clipHeight;
         if (clipBottom < top || clipTop > bottom) return; // skip entire track
@@ -5186,10 +5242,10 @@ export function Timeline({
         const y = trackYsRef.current[index] ?? 0;
         if (y + getEffectiveTrackHeight(track, trackHeightRef.current) < daw.scrollY
           || y > daw.scrollY + dimensions.height) continue;
-        for (const clip of track.clips) {
+        for (const clip of queryTimelineClips(track.clips, curTime, aheadTime)) {
           // Skip clips not in the look-ahead range
           if (clip.startTime > aheadTime || clip.startTime + clip.duration < curTime) continue;
-          if (!clip.filePath) continue;
+          if (!clip.filePath || (clip.linkedVideo && !showsLinkedAudio(clip))) continue;
 
           const fileSR = clip.sampleRate || 44100;
           const renderSpp = Math.max(1, fileSR / pps);
@@ -5238,37 +5294,34 @@ export function Timeline({
     void recordingPreviewRef.current!.poll();
   }, [isRecording, recordingClips, pixelsPerSecond, scrollX, dimensions.width]);
 
-  // Subscribe to peaksReady events from C++ — invalidate waveform cache and
-  // in-flight guards for the finished file so renderClip re-fetches fresh peaks.
+  // Invalidate source identities immediately, but publish one cache update per
+  // frame when many independent files finish together. Old async responses are
+  // rejected by generation even before the batched visual refresh runs.
   useEffect(() => {
+    const ready = new Set<string>();
+    let frame: number | null = null;
     const unsubscribe = nativeBridge.onPeaksReady((filePath: string) => {
       if (!filePath) return;
       waveformGenerationRef.current.set(filePath, (waveformGenerationRef.current.get(filePath) ?? 0) + 1);
-      // Clear in-flight guards so the file can be re-fetched
-      for (const key of [...inFlightRef.current]) {
-        if (key.startsWith(`${filePath}-`)) {
-          inFlightRef.current.delete(key);
-        }
+      for (const key of inFlightRef.current) {
+        if (key.startsWith(`${filePath}-`)) inFlightRef.current.delete(key);
       }
       for (const key of waveformRequestTokensRef.current.keys()) {
         if (key.startsWith(`${filePath}-`)) waveformRequestTokensRef.current.delete(key);
       }
-      // Clear cached (empty) waveform data to trigger re-fetch on next render
-      setWaveformCache((prev) => {
-        const next = new Map(prev);
-        for (const key of next.keys()) {
-          if (key.startsWith(`${filePath}-`)) {
-            next.delete(key);
-          }
-        }
-        return next;
+      ready.add(filePath);
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        const next = new Map(waveformCacheRef.current);
+        const bySource = indexWaveformSources(next);
+        for (const path of ready) for (const [key] of bySource.get(path) ?? []) next.delete(key);
+        ready.clear();
+        waveformRetentionRef.current.trim(next);
+        setWaveformCache(next);
       });
-      // Force a re-render even if no cache entries were cleared (initial fetch
-      // may have returned empty so nothing was stored). This guarantees renderClip
-      // re-runs and retries fetchWaveformData now that peaks are ready.
-      forceRender((n) => n + 1);
     });
-    return unsubscribe;
+    return () => { unsubscribe(); if (frame !== null) cancelAnimationFrame(frame); };
   }, []);
 
   const rulerDensity = useMemo(() => getTimelineRulerDensity(
@@ -5276,7 +5329,7 @@ export function Timeline({
   ), [pixelsPerSecond, tempo, timeSignature, scrollX, dimensions.width]);
 
   const gridLines = useMemo(() => {
-    const lines: React.ReactNode[] = [];
+    const lines: TimelineGridStroke[] = [];
     const beatsPerBar = timeSignature.numerator;
     const { secondsPerBeat, secondsPerBar, barStep } = rulerDensity;
     const visibleStartTime = Math.max(
@@ -5292,14 +5345,7 @@ export function Timeline({
       const barTime = bar * secondsPerBar;
       const barX = barTime * pixelsPerSecond - scrollX;
       lines.push(
-        <Line
-          key={`bar-${bar}`}
-          points={[barX, 0, barX, stageHeight]}
-          stroke="#ffffff"
-          strokeWidth={1}
-          opacity={0.15}
-          listening={false}
-        />,
+        { x: barX, stroke: "#ffffff", strokeWidth: 1, opacity: 0.15 },
       );
 
       if (rulerDensity.mode === "bar") continue;
@@ -5310,14 +5356,7 @@ export function Timeline({
         const beatX = beatTime * pixelsPerSecond - scrollX;
 
         if (beat > 0) lines.push(
-          <Line
-            key={`beat-${bar}-${beat}`}
-            points={[beatX, 0, beatX, stageHeight]}
-            stroke="#ffffff"
-            strokeWidth={0.5}
-            opacity={0.08}
-            listening={false}
-          />,
+          { x: beatX, stroke: "#ffffff", strokeWidth: 0.5, opacity: 0.08 },
         );
 
         if (rulerDensity.mode !== "division") continue;
@@ -5332,20 +5371,13 @@ export function Timeline({
           if (divisionTime > visibleEndTime) break;
           const divisionX = divisionTime * pixelsPerSecond - scrollX;
           lines.push(
-            <Line
-              key={`division-${bar}-${beat}-${division}`}
-              points={[divisionX, 0, divisionX, stageHeight]}
-              stroke="#ffffff"
-              strokeWidth={0.5}
-              opacity={0.04}
-              listening={false}
-            />,
+            { x: divisionX, stroke: "#ffffff", strokeWidth: 0.5, opacity: 0.04 },
           );
         }
       }
     }
 
-    return lines;
+    return <TimelineGridLines lines={lines} height={stageHeight} />;
   }, [
     dimensions.width,
     pixelsPerSecond,
@@ -5357,6 +5389,9 @@ export function Timeline({
   ]);
 
   const rulerMarks = useMemo(() => {
+    // The main workspace supplies its own ruler. Do not build an invisible
+    // duplicate on every horizontal scroll (standalone timelines still use it).
+    if (!showRuler) return [];
     const marks: React.ReactNode[] = [];
     const beatsPerBar = timeSignature.numerator;
     const { secondsPerBeat, secondsPerBar, barStep } = rulerDensity;
@@ -5373,7 +5408,7 @@ export function Timeline({
       if (barX >= -60 && barX <= dimensions.width + 60) {
         const showBarLabel = bar >= 0 && bar % rulerDensity.labelEveryBars === 0;
         marks.push(
-          <Line
+          <Line perfectDrawEnabled={false}
             key={`bar-line-${bar}`}
             points={[barX, showBarLabel ? 0 : 12, barX, RULER_HEIGHT]}
             stroke="#555"
@@ -5383,7 +5418,7 @@ export function Timeline({
 
         if (showBarLabel) {
           marks.push(
-            <Text
+            <Text perfectDrawEnabled={false}
               key={`bar-label-${bar}`}
               x={Math.round(barX) + 3}
               y={9}
@@ -5403,7 +5438,7 @@ export function Timeline({
         // Cull the beat independently of its subdivisions.
         if (beat > 0 && beatX >= -20 && beatX <= dimensions.width + 20) {
           marks.push(
-            <Line
+            <Line perfectDrawEnabled={false}
               key={`beat-line-${bar}-${beat}`}
               points={[beatX, 18, beatX, RULER_HEIGHT]}
               stroke="#444"
@@ -5413,7 +5448,7 @@ export function Timeline({
 
           if ((rulerDensity.mode === "beat" || rulerDensity.mode === "division") && beatX >= 0 && beatX <= dimensions.width) {
             marks.push(
-              <Text
+              <Text perfectDrawEnabled={false}
                 key={`beat-label-${bar}-${beat}`}
                 x={Math.round(beatX) + 2}
                 y={11}
@@ -5438,7 +5473,7 @@ export function Timeline({
           if (divisionX < -10 || divisionX > dimensions.width + 10) continue;
 
           marks.push(
-            <Line
+            <Line perfectDrawEnabled={false}
               key={`division-line-${bar}-${beat}-${division}`}
               points={[divisionX, 22, divisionX, RULER_HEIGHT]}
               stroke="#333"
@@ -5448,7 +5483,7 @@ export function Timeline({
 
           if (divisionX >= 0 && divisionX <= dimensions.width) {
             marks.push(
-              <Text
+              <Text perfectDrawEnabled={false}
                 key={`division-label-${bar}-${beat}-${division}`}
                 x={Math.round(divisionX) + 2}
                 y={20}
@@ -5464,6 +5499,7 @@ export function Timeline({
 
     return marks;
   }, [
+    showRuler,
     dimensions.width,
     pixelsPerSecond,
     rulerDensity,
@@ -5511,13 +5547,17 @@ export function Timeline({
       sourceRangeStartSample, sourceRangeEndSample } = tile;
     if (isZoomingRef.current || isScrollingRef.current) return;
     if (waveformCacheRef.current.has(cacheKey) || inFlightRef.current.has(cacheKey) || waveformCommitRef.current.has(cacheKey)) return;
-    const viewport = useDAWStore.getState(), epoch = getProjectEpoch();
+    // Only geometry belongs to a queued request. Holding the complete store
+    // snapshot here would also retain every source event in an old document.
+    const { pixelsPerSecond: requestedZoom, scrollX: requestedX, scrollY: requestedY } = useDAWStore.getState();
+    const epoch = getProjectEpoch();
     const generation = waveformGenerationRef.current.get(filePath) ?? 0;
+    const sourceRelevant = () => waveformMountedRef.current && getProjectEpoch() === epoch
+      && (waveformGenerationRef.current.get(filePath) ?? 0) === generation;
     const relevant = () => {
       const state = useDAWStore.getState();
-      return waveformMountedRef.current && getProjectEpoch() === epoch
-        && (waveformGenerationRef.current.get(filePath) ?? 0) === generation
-        && state.pixelsPerSecond === viewport.pixelsPerSecond && state.scrollX === viewport.scrollX && state.scrollY === viewport.scrollY
+      return sourceRelevant()
+        && state.pixelsPerSecond === requestedZoom && state.scrollX === requestedX && state.scrollY === requestedY
         && !isZoomingRef.current && !isScrollingRef.current;
     };
     waveformQueueRef.current.enqueue(`${cacheKey}@${generation}`, priority, async () => {
@@ -5532,32 +5572,28 @@ export function Timeline({
     };
     let waitingForPeaks = false;
     try {
-      const peaks = await nativeBridge.getWaveformPeaks(filePath, samplesPerPixel, startSample, numPixels, sourceRangeStartSample, sourceRangeEndSample);
-      if (!relevant()) return;
+      const peaks = await nativeBridge.getWaveformPeaks(filePath, samplesPerPixel, startSample, numPixels, sourceRangeStartSample, sourceRangeEndSample, true);
+      // Cancel obsolete queued work, but retain already completed source tiles
+      // across pans/zooms. Their keys include resolution and exact trim bounds;
+      // viewport movement does not invalidate audio. Source/project replacement
+      // still rejects the response before publication and again at commit.
+      if (!sourceRelevant()) return;
 
       if (peaks && peaks.length > 0) {
-        waveformCommitRef.current.set(cacheKey, { filePath, generation, peaks });
+        waveformCommitRef.current.set(cacheKey, { filePath, generation, epoch, peaks });
         if (waveformCommitFrameRef.current !== null) return;
         waveformCommitFrameRef.current = requestAnimationFrame(() => {
           waveformCommitFrameRef.current = null;
           if (!waveformMountedRef.current) return;
           const next = new Map(waveformCacheRef.current);
           for (const [key, pending] of waveformCommitRef.current) {
-            if ((waveformGenerationRef.current.get(pending.filePath) ?? 0) !== pending.generation) continue;
+            if (pending.epoch !== getProjectEpoch() || (waveformGenerationRef.current.get(pending.filePath) ?? 0) !== pending.generation) continue;
             next.delete(key); next.set(key, pending.peaks);
+            waveformRetentionRef.current.touch(key);
           }
           waveformCommitRef.current.clear();
-          // Bound retained source data rather than the number of variable-sized windows.
-          let bytes = 0;
-          for (const data of next.values()) bytes += data.length * (32 + (data[0]?.channels.length ?? 1) * 16);
-          while (bytes > 32 * 1024 * 1024 && next.size > 1) {
-            const oldest = next.keys().next().value;
-            if (!oldest) break;
-            const data = next.get(oldest)!;
-            bytes -= data.length * (32 + (data[0]?.channels.length ?? 1) * 16);
-            next.delete(oldest);
-          }
-          waveformCacheRef.current = next;
+          // Bound retained payloads using actual reads, not arrival order.
+          waveformRetentionRef.current.trim(next);
           setWaveformCache(next);
         });
         return;
@@ -5565,16 +5601,16 @@ export function Timeline({
       // Empty = peaks still generating async; retry after 2s and force a re-render
       waitingForPeaks = true;
       setTimeout(() => {
-        if (!waveformMountedRef.current || (waveformGenerationRef.current.get(filePath) ?? 0) !== generation) return;
+        if (!sourceRelevant()) return;
         release();
-        forceRender((n) => n + 1);
+        forceRender();
       }, 2000);
       return;
     } catch (e) {
       console.error("Failed to fetch waveform:", e);
     } finally {
       if (!waitingForPeaks) release();
-      if (!relevant() && waveformMountedRef.current && epoch === getProjectEpoch()) forceRender(n => n + 1);
+      if (!relevant() && waveformMountedRef.current && epoch === getProjectEpoch()) forceRender();
     }
     }, relevant);
   };
@@ -5596,24 +5632,24 @@ export function Timeline({
     trackY: number,
     trackColor: string,
     trackId: string,
-    isCopyPreview = false,
+    mode: "clip" | "linked-audio" | "copy" = "clip",
     previewTrack?: Track,
   ) => {
+    const passive = mode !== "clip";
     const track = previewTrack ?? tracks[trackIndex];
-    const rowMetrics = getTimelineRowMetrics(track, trackHeight);
+    const rowMetrics = getTimelineClipMetrics(track, trackHeight);
     const clipHeight = rowMetrics.clipHeight;
-    const waveformHeight = Math.max(8, clipHeight - 10);
     const isTrackMuted = !!track?.muted;
     let visualTrackY = trackY;
     const x = clip.startTime * pixelsPerSecond - scrollX;
     const width = clip.duration * pixelsPerSecond;
-    const isSelected = selectedClipIds.includes(clip.id);
+    const isSelected = selectedClipIds.includes(clip.id) && mode !== "linked-audio";
     const clipEditLocked = itemsLocked || Boolean(clip.locked);
     const isCut = clipboard.isCut && clipboard.clip?.id === clip.id; // Check if this clip is cut
 
     // During cross-track drag, visually offset clip to target track position
     // (actual move deferred to drag end to prevent Konva node unmount)
-    if (!isCopyPreview && !dragState.copyOnDrag && dragState.type === "move" && dragState.targetTrackIndex != null) {
+    if (!passive && !dragState.copyOnDrag && dragState.type === "move" && dragState.targetTrackIndex != null) {
       if (dragState.clipId === clip.id) {
         // Anchor clip — offset to pointer's target track
         if (dragState.targetTrackIndex !== trackIndex) {
@@ -5666,6 +5702,7 @@ export function Timeline({
       visibleEndSampleInFile + cacheSpp * 2, sourceStart, sourceEnd);
     let alignedStartSample = waveformTiles[0]?.startSample ?? visibleStartSampleInFile;
     let waveformData = isNarrowClip ? undefined : readWaveformTileWindow(waveformTiles, waveformCache, waveformWindows);
+    if (waveformData) for (const tile of waveformTiles) waveformRetentionRef.current.touch(tile.key);
     const previewWaveformData = isNarrowClip ? undefined : waveformPreviewCache.get(clip.filePath);
 
     if (!isNarrowClip && clip.filePath && !waveformData) {
@@ -5677,8 +5714,8 @@ export function Timeline({
     // resolution until the new window arrives. Never substitute invented peaks.
     if (!waveformData && !isNarrowClip) {
       let bestDistance = Infinity;
-      for (const [key, data] of waveformCache) {
-        if (!key.startsWith(`${clip.filePath}-`)) continue;
+      let fallbackKey: string | undefined;
+      for (const [key, data] of waveformSources.get(clip.filePath) ?? []) {
         const match = /-(\d+)-(\d+)(?:\|bounds:(\d+):(-?\d+))?$/.exec(key);
         if (!match) continue;
         const stride = Number(match[1]);
@@ -5694,259 +5731,21 @@ export function Timeline({
         const distance = Math.abs(Math.log2(stride / cacheSpp));
         if (distance >= bestDistance) continue;
         bestDistance = distance;
+        fallbackKey = key;
         waveformData = data;
         alignedStartSample = start;
         peakScale = renderSpp / stride;
       }
+      if (fallbackKey) waveformRetentionRef.current.touch(fallbackKey);
       if (waveformData && bestDistance < Infinity) {
         // peakScale retains the exact source-time mapping for this cached stride.
         cacheSpp = renderSpp / peakScale;
       }
     }
 
-    // Generate waveform points for Line drawing.
-    // Only renders the visible portion of the clip within the viewport,
-    // so large clips don't generate tens of thousands of off-screen points.
     const playbackGainEnvelope = getClipPlaybackGainEnvelope(clip);
-    const generateWaveformPoints = (): React.ReactNode[] => {
-      if (!waveformData || waveformData.length === 0) return [];
-
-      const numChannels = waveformData[0]?.channels?.length || 1;
-      const waveforms: React.ReactNode[] = [];
-
-      // Apply clip gain and per-track waveform vertical zoom to visualization
-      const baseGain = clip.volumeDB <= -60 ? 0 : Math.pow(10, clip.volumeDB / 20);
-      const trackWaveformZoom = tracks.find((t) => t.id === trackId)?.waveformZoom ?? 1.0;
-      const gainFactor = baseGain * trackWaveformZoom;
-
-      // waveformData starts at alignedStartSample (not sample 0).
-      // clipStartInData: offset (in peaks) from waveformData[0] to the clip's audio start.
-      // Can be negative when alignedStartSample > clipStartSampleInFile (clip starts before tile).
-      const clipStartSampleInFile = (clip.offset || 0) * fileSR;
-      const clipStartInData = (clipStartSampleInFile - alignedStartSample) / cacheSpp;
-      const totalAvailablePeaks = Math.max(0, waveformData.length - Math.max(0, clipStartInData));
-      // When clipStartInData < 0, the fetched data starts this many clip-pixels after pixel 0.
-      // totalClipPeaks must account for this offset so visibleEnd is computed correctly.
-      const dataStartInClipPx = clipStartInData < 0 ? Math.ceil(-clipStartInData / peakScale) : 0;
-      const totalClipPeaks = Math.min(Math.ceil(width), dataStartInClipPx + Math.ceil(totalAvailablePeaks / peakScale));
-
-      // Clamp to visible viewport: only iterate over pixels that are on screen
-      const visibleStart = Math.max(0, Math.floor(-x));
-      const visibleEnd = Math.min(totalClipPeaks, Math.ceil(dimensions.width - x));
-      if (visibleEnd <= visibleStart) return [];
-
-      // Render each channel separately
-      for (let ch = 0; ch < numChannels; ch++) {
-        const points: number[] = [];
-        const channelHeight = waveformHeight / numChannels;
-        const channelY = clipY + 5 + ch * channelHeight;
-        const centerY = channelY
-          + channelHeight / 2
-          + waveformScaleView.verticalOffset * (channelHeight / 2 - 2);
-        const halfHeight = channelHeight / 2 - 2;
-
-        // Draw top half (max values) — only visible peaks
-        for (let i = visibleStart; i < visibleEnd; i++) {
-          // dataIndex correctly maps pixel i → waveformData entry, accounting for
-          // both clip.offset and the tile-alignment gap (clipStartInData can be negative).
-          const dataIndex = Math.floor(clipStartInData + i * peakScale);
-          if (dataIndex < 0 || dataIndex >= waveformData.length) continue;
-          const channelData = waveformData[dataIndex]?.channels[ch];
-          if (!channelData) continue;
-          let maximum = channelData.max;
-          for (let bin = dataIndex + 1; bin < Math.min(waveformData.length, Math.ceil(clipStartInData + (i + 1) * peakScale)); bin++) {
-            maximum = Math.max(maximum, waveformData[bin]?.channels[ch]?.max ?? maximum);
-          }
-
-          // Per-pixel fade attenuation
-          const timeInClip = i / pixelsPerSecond;
-          let fadeMult = 1;
-          if (clip.fadeIn > 0 && timeInClip < clip.fadeIn) {
-            fadeMult *= fadeCurve(timeInClip / clip.fadeIn, clip.fadeInShape ?? 0);
-          }
-          if (clip.fadeOut > 0 && timeInClip > clip.duration - clip.fadeOut) {
-            fadeMult *= fadeCurve((clip.duration - timeInClip) / clip.fadeOut, clip.fadeOutShape ?? 0);
-          }
-          const pixelGain = gainFactor * fadeMult * interpolateClipGain(playbackGainEnvelope, timeInClip);
-
-          const px = x + i;
-          const scaledMax = Math.max(-1, Math.min(1, maximum * pixelGain));
-          const py = centerY - scaledMax * halfHeight;
-          points.push(px, py);
-        }
-
-        // Draw bottom half (min values, reversed) — only visible peaks
-        for (let i = visibleEnd - 1; i >= visibleStart; i--) {
-          const dataIndex = Math.floor(clipStartInData + i * peakScale);
-          if (dataIndex < 0 || dataIndex >= waveformData.length) continue;
-          const channelData = waveformData[dataIndex]?.channels[ch];
-          if (!channelData) continue;
-          let minimum = channelData.min;
-          for (let bin = dataIndex + 1; bin < Math.min(waveformData.length, Math.ceil(clipStartInData + (i + 1) * peakScale)); bin++) {
-            minimum = Math.min(minimum, waveformData[bin]?.channels[ch]?.min ?? minimum);
-          }
-
-          // Per-pixel fade attenuation
-          const timeInClip = i / pixelsPerSecond;
-          let fadeMult = 1;
-          if (clip.fadeIn > 0 && timeInClip < clip.fadeIn) {
-            fadeMult *= fadeCurve(timeInClip / clip.fadeIn, clip.fadeInShape ?? 0);
-          }
-          if (clip.fadeOut > 0 && timeInClip > clip.duration - clip.fadeOut) {
-            fadeMult *= fadeCurve((clip.duration - timeInClip) / clip.fadeOut, clip.fadeOutShape ?? 0);
-          }
-          const pixelGain = gainFactor * fadeMult * interpolateClipGain(playbackGainEnvelope, timeInClip);
-
-          const px = x + i;
-          const scaledMin = Math.max(-1, Math.min(1, minimum * pixelGain));
-          const py = centerY - scaledMin * halfHeight;
-          points.push(px, py);
-        }
-
-        if (points.length > 0) {
-          const waveColor = clip.color || trackColor;
-          waveforms.push(
-            <Line
-              key={`waveform-${clip.id}-ch${ch}`}
-              perfectDrawEnabled={false}
-              points={points}
-              fill={waveColor}
-              opacity={0.6}
-              closed
-              stroke={waveColor}
-              strokeWidth={1}
-              tension={0}
-              lineCap="round"
-              lineJoin="round"
-              listening={false}
-            />,
-          );
-        }
-      }
-
-      return waveforms;
-    };
-
-    // Spectral view: amplitude-based heat map rendering using existing peak data
-    const generateSpectralView = (): React.ReactNode[] => {
-      if (!waveformData || waveformData.length === 0) return [];
-      const shapes: React.ReactNode[] = [];
-      const wfHeight = waveformHeight;
-      const clipStartPeak = ((clip.offset || 0) * fileSR - alignedStartSample) / cacheSpp;
-      const totalAvailablePeaks = Math.max(0, waveformData.length - clipStartPeak);
-      const totalClipPeaks = Math.min(Math.ceil(width), Math.ceil(totalAvailablePeaks / peakScale));
-      const visibleStart = Math.max(0, Math.floor(-x));
-      const visibleEnd = Math.min(totalClipPeaks, Math.ceil(dimensions.width - x));
-      if (visibleEnd <= visibleStart) return [];
-      const BAND_COUNT = 8;
-      const bandGeometry = computeSpectrogramBandGeometry({
-        height: wfHeight,
-        bandCount: BAND_COUNT,
-        scale: waveformScaleView.spectrogramScale,
-        verticalOffset: waveformScaleView.verticalOffset,
-      });
-      const colWidth = Math.max(1, Math.ceil(4 / peakScale));
-      for (let i = visibleStart; i < visibleEnd; i += colWidth) {
-        const dataIndex = Math.floor(clipStartPeak + i * peakScale);
-        const peak = waveformData[dataIndex];
-        if (!peak) continue;
-        const amp = Math.min(1, Math.max(0, Math.abs(peak.channels[0]?.max ?? 0)));
-        const floorDb = Math.max(-120, Math.min(-20, waveformScaleView.spectrogramDbFloor));
-        const amplitudeDb = 20 * Math.log10(Math.max(0.000001, amp));
-        const visibleAmplitude = Math.max(0, Math.min(1, (amplitudeDb - floorDb) / -floorDb));
-        for (let b = 0; b < BAND_COUNT; b++) {
-          const geometry = bandGeometry[b];
-          if (!geometry || geometry.height <= 0) continue;
-          const bandAmp = Math.max(0, visibleAmplitude - b * 0.1) * (1 + b * 0.15);
-          const intensity = Math.min(1, bandAmp);
-          if (intensity < 0.02) continue;
-          const r = Math.round(intensity * 255);
-          const g = Math.round(Math.max(0, (1 - intensity) * 200));
-          const bv = Math.round((1 - intensity) * 180);
-          shapes.push(
-            <Rect
-              key={`spec-${clip.id}-${i}-${b}`}
-              x={x + i}
-              y={clipY + 5 + geometry.y}
-              width={colWidth}
-              height={geometry.height}
-              fill={`rgb(${r},${g},${bv})`}
-              opacity={intensity * 0.85}
-              listening={false}
-            />,
-          );
-        }
-      }
-      return shapes;
-    };
-
-    const generatePreviewWaveformPoints = (): React.ReactNode[] => {
-      if (!previewWaveformData || previewWaveformData.length === 0 || !clip.sourceLength) return [];
-      const numChannels = previewWaveformData[0]?.channels?.length || 1;
-      const waveforms: React.ReactNode[] = [];
-      const visibleStart = Math.max(0, Math.floor(-x));
-      const visibleEnd = Math.min(Math.ceil(width), Math.ceil(dimensions.width - x));
-      if (visibleEnd <= visibleStart) return [];
-
-      for (let ch = 0; ch < numChannels; ch += 1) {
-        const points: number[] = [];
-        const channelHeight = waveformHeight / numChannels;
-        const channelY = clipY + 5 + ch * channelHeight;
-        const centerY = channelY
-          + channelHeight / 2
-          + waveformScaleView.verticalOffset * (channelHeight / 2 - 2);
-        const halfHeight = channelHeight / 2 - 2;
-        for (let i = visibleStart; i < visibleEnd; i += 1) {
-          const sourceDuration = Math.max(clip.sourceLength || 0, (clip.offset || 0) + clip.duration);
-          const dataIndex = Math.min(previewWaveformData.length - 1,
-            Math.floor(((clip.offset || 0) + i / pixelsPerSecond) / sourceDuration * previewWaveformData.length));
-          const channelData = previewWaveformData[dataIndex]?.channels[ch];
-          if (!channelData) continue;
-          points.push(x + i, centerY - Math.max(-1, Math.min(1, channelData.max)) * halfHeight);
-        }
-        for (let i = visibleEnd - 1; i >= visibleStart; i -= 1) {
-          const sourceDuration = Math.max(clip.sourceLength || 0, (clip.offset || 0) + clip.duration);
-          const dataIndex = Math.min(previewWaveformData.length - 1,
-            Math.floor(((clip.offset || 0) + i / pixelsPerSecond) / sourceDuration * previewWaveformData.length));
-          const channelData = previewWaveformData[dataIndex]?.channels[ch];
-          if (!channelData) continue;
-          points.push(x + i, centerY - Math.max(-1, Math.min(1, channelData.min)) * halfHeight);
-        }
-        if (points.length > 0) {
-          waveforms.push(
-            <Line
-              key={`preview-waveform-${clip.id}-ch${ch}`}
-              perfectDrawEnabled={false}
-              points={points}
-              fill={clip.color || trackColor}
-              opacity={0.38}
-              closed
-              stroke={clip.color || trackColor}
-              strokeWidth={1}
-              listening={false}
-            />,
-          );
-        }
-      }
-      return waveforms;
-    };
-
-    const isSpectral = tracks.find((t) => t.id === trackId)?.spectralView;
-    // Skip expensive waveform generation during active zoom or for narrow clips — just show clip rect
-    const artworkKey = [x, width, clipY, clipHeight, dimensions.width, cacheSpp, alignedStartSample,
-      waveformScaleView.verticalOffset, waveformScaleView.spectrogramScale, waveformScaleView.spectrogramDbFloor,
-      track?.waveformZoom, isSpectral, isNarrowClip, trackColor].join(":");
-    const artwork = waveformArtworkRef.current.get(clip.id);
-    let waveformShapes: React.ReactNode[];
-    if (artwork?.key === artworkKey && artwork.clip === clip && artwork.data === waveformData
-      && artwork.preview === previewWaveformData) {
-      waveformShapes = artwork.shapes;
-    } else {
-      waveformShapes = isNarrowClip ? [] : waveformData
-        ? (isSpectral ? generateSpectralView() : generateWaveformPoints()) : generatePreviewWaveformPoints();
-      waveformArtworkRef.current.set(clip.id, { key: artworkKey, clip, data: waveformData, preview: previewWaveformData, shapes: waveformShapes });
-      if (waveformArtworkRef.current.size > 256) waveformArtworkRef.current.delete(waveformArtworkRef.current.keys().next().value!);
-    }
+    const clipGainLabelWidth = 48;
+    const showClipGainLabel = isSelected && width >= 100 && clipHeight >= 16;
 
     const EDGE_THRESHOLD = 8;
 
@@ -6321,9 +6120,10 @@ export function Timeline({
     return (
       <Group
         key={clip.id}
-        draggable={!isCopyPreview && !clipEditLocked}
-        listening={!isCopyPreview}
-        opacity={isCopyPreview ? 0.5 : 1}
+        name={mode === "linked-audio" ? `linked-waveform-${clip.id}` : undefined}
+        draggable={!passive && !clipEditLocked}
+        listening={!passive}
+        opacity={mode === "copy" ? 0.5 : 1}
         dragDistance={TIMELINE_CLIP_DRAG_THRESHOLD_PX}
         onDragStart={handleDragStart}
         onDragMove={handleDragMoveModified}
@@ -6342,38 +6142,20 @@ export function Timeline({
           return { x: 0, y: -scrollY };
         }}
       >
-        {/* Clip background with gradient-like layering */}
-        <Rect
-          x={x}
-          y={clipY}
-          width={width}
-          height={clipHeight}
-          fill={clip.color || trackColor}
-          opacity={clip.muted ? 0.1 : isTrackMuted ? 0.12 : isCut ? 0.1 : 0.18}
-          cornerRadius={4}
-          listening={false}
-        />
-        {/* Gradient highlight at top of clip */}
-        {!clip.muted && !isTrackMuted && !isCut && (
-          <Rect
-            x={x}
-            y={clipY}
-            width={width}
-            height={Math.min(12, clipHeight / 3)}
-            fill="#ffffff"
-            opacity={0.04}
-            cornerRadius={[4, 4, 0, 0]}
-            listening={false}
-          />
-        )}
-        {/* A neutral loading label never impersonates source waveform peaks. */}
-        {!clip.muted && !isNarrowClip && clip.filePath && waveformShapes.length === 0 && (
-          <Text x={Math.max(0, x) + 8} y={clipY + clipHeight / 2 - 5}
-            text="Loading waveform?" fontSize={10} fill="#9ca3af" listening={false} />
-        )}
-        {/* Waveform visualization */}
-        {!clip.muted && waveformShapes}
-        {clip.crossfadeLayers?.length ? <Line
+        <TimelineClipDecoration kind="audio-background" x={x} y={clipY} width={width} height={clipHeight}
+          color={clip.color || trackColor} baseOpacity={clip.muted ? 0.1 : isTrackMuted ? 0.12 : isCut ? 0.1 : 0.18}
+          highlight={!clip.muted && !isTrackMuted && !isCut} />
+        <Group x={x} y={clipY} listening={false}>
+          {!clip.muted && !isNarrowClip && clip.filePath && <TimelineWaveform
+            clip={clip} width={width} clipHeight={clipHeight} trackColor={trackColor}
+            trackWaveformZoom={track?.waveformZoom ?? 1} pixelsPerSecond={pixelsPerSecond}
+            fileSR={fileSR} cacheSpp={cacheSpp} alignedStartSample={alignedStartSample}
+            peakScale={peakScale} waveformData={waveformData} previewWaveformData={previewWaveformData}
+            waveformScaleView={waveformScaleView} isSpectral={!!track?.spectralView}
+            visibleStartPx={Math.max(0, Math.floor(-x))}
+            visibleEndPx={Math.min(Math.ceil(width), Math.ceil(dimensions.width - x))} />}
+        </Group>
+        {clip.crossfadeLayers?.length ? <Line perfectDrawEnabled={false}
           points={playbackGainEnvelope.flatMap(point => [x + point.time * pixelsPerSecond, clipY + clipHeight * (1 - Math.min(2, point.gain) / 2)])}
           stroke="#67e8f9" strokeWidth={1.5} opacity={0.85} listening={false}
         /> : null}
@@ -6390,7 +6172,7 @@ export function Timeline({
             points.push(px, py);
           }
           return (
-            <Line
+            <Line perfectDrawEnabled={false}
               key={`gain-env-${clip.id}`}
               points={points}
               stroke="#ffd700"
@@ -6460,14 +6242,14 @@ export function Timeline({
           ];
           return (
             <>
-              <Line
+              <Line perfectDrawEnabled={false}
                 points={fillPts}
                 fill="#000000"
                 opacity={0.3}
                 closed
                 listening={false}
               />
-              <Line
+              <Line perfectDrawEnabled={false}
                 points={curvePts}
                 stroke="#ffffff"
                 strokeWidth={1}
@@ -6492,14 +6274,14 @@ export function Timeline({
           ];
           return (
             <>
-              <Line
+              <Line perfectDrawEnabled={false}
                 points={fillPts}
                 fill="#000000"
                 opacity={0.3}
                 closed
                 listening={false}
               />
-              <Line
+              <Line perfectDrawEnabled={false}
                 points={curvePts}
                 stroke="#ffffff"
                 strokeWidth={1}
@@ -6512,7 +6294,7 @@ export function Timeline({
         {/* Muted clip dark overlay + diagonal stripes */}
         {(clip.muted || isTrackMuted) && (
           <>
-            <Rect
+            <Rect perfectDrawEnabled={false}
               x={x}
               y={clipY}
               width={width}
@@ -6557,7 +6339,7 @@ export function Timeline({
           </>
         )}
         {/* Clip border + interaction surface (must be topmost Rect to receive events) */}
-        <Rect
+        <Rect perfectDrawEnabled={false}
           x={x}
           y={clipY}
           width={width}
@@ -6588,18 +6370,11 @@ export function Timeline({
             });
           }}
         />
-        {/* Clip name */}
-        <Text
-          x={x + 5}
-          y={clipY + 3}
-          text={clip.locked ? `🔒 ${clip.muted ? "[M] " : ""}${clip.name}` : clip.muted ? `[M] ${clip.name}` : clip.name}
-          fontSize={10}
-          fill={clip.muted || isTrackMuted ? "#888" : "#fff"}
-          width={Math.max(0, width - 10)}
-          ellipsis={true}
-          wrap="none"
-          listening={false}
-        />
+        <Text name="timeline-audio-clip-name" perfectDrawEnabled={false} x={x + 5} y={clipY + 3}
+          text={clip.linkedVideo ? `Linked audio · ${clip.name}` : clip.locked ? `🔒 ${clip.muted ? "[M] " : ""}${clip.name}` : clip.muted ? `[M] ${clip.name}` : clip.name}
+          fontSize={10} fill={clip.muted || isTrackMuted ? "#888" : "#fff"}
+          width={Math.max(0, width - (showClipGainLabel ? clipGainLabelWidth + 16 : 10))}
+          ellipsis wrap="none" listening={false} />
         {/* Volume line - draggable for per-clip gain */}
         {isSelected &&
           (() => {
@@ -6652,7 +6427,7 @@ export function Timeline({
             return (
               <>
                 {/* Visible volume line */}
-                <Line
+                <Line perfectDrawEnabled={false}
                   points={[x, volumeY, x + width, volumeY]}
                   stroke="#ffaa00"
                   strokeWidth={2}
@@ -6660,7 +6435,7 @@ export function Timeline({
                   listening={false}
                 />
                 {/* Invisible wider hit area for dragging the volume line */}
-                <Rect
+                <Rect perfectDrawEnabled={false}
                   x={x}
                   y={volumeY - 6}
                   width={width}
@@ -6682,14 +6457,16 @@ export function Timeline({
                   })}
                   style={{ cursor: "ns-resize" }}
                 />
-                <Text
-                  x={x + 5}
-                  y={volumeY - 14}
+                {showClipGainLabel && <Text name="timeline-audio-gain-label" perfectDrawEnabled={false}
+                  x={x + width - clipGainLabelWidth - 8}
+                  y={clipY + 3}
+                  width={clipGainLabelWidth}
+                  align="right"
                   text={`${clip.volumeDB.toFixed(1)} dB`}
                   fontSize={9}
                   fill="#ffaa00"
                   listening={false}
-                />
+                />}
               </>
             );
           })()}
@@ -6867,12 +6644,12 @@ export function Timeline({
           })()}
         {/* Ripple editing indicator — shows arrow on clips that will shift */}
         {rippleMode !== "off" &&
-          !isCopyPreview && !dragState.copyOnDrag && dragState.type !== null &&
+          !passive && !dragState.copyOnDrag && dragState.type !== null &&
           dragState.clipId !== clip.id &&
           (rippleMode === "all_tracks" || dragState.trackIndex === trackIndex) &&
           clip.startTime >= dragState.originalStartTime && (
           <Group listening={false}>
-            <Rect
+            <Rect perfectDrawEnabled={false}
               x={x + 2}
               y={clipY + clipHeight - 13}
               width={16}
@@ -6881,7 +6658,7 @@ export function Timeline({
               opacity={0.5}
               cornerRadius={2}
             />
-            <Text
+            <Text perfectDrawEnabled={false}
               x={x + 3}
               y={clipY + clipHeight - 13}
               text={"\u2192"}
@@ -6911,7 +6688,11 @@ export function Timeline({
     let index = midiThumbnailIndicesRef.current.get(cacheId);
     if (!index) {
       index = new MIDIThumbnailIndex();
-      midiThumbnailIndicesRef.current.set(cacheId, index);
+      const state = useDAWStore.getState();
+      if (state.recordingClips.some(clip => cacheId ===
+        `recording:${clip.trackId}:${state.recordingMIDIPreviews[clip.trackId]?.generation ?? 0}`)) {
+        midiThumbnailIndicesRef.current.set(cacheId, index);
+      }
       if (midiThumbnailIndicesRef.current.size > 256) {
         midiThumbnailIndicesRef.current.delete(midiThumbnailIndicesRef.current.keys().next().value!);
       }
@@ -6927,33 +6708,9 @@ export function Timeline({
     // move historical notes. Completed clips use their entire source range.
     const minNote = activeNotes ? 0 : index.pitchRange.min;
     const maxNote = activeNotes ? 127 : index.pitchRange.max;
-    const noteRange = Math.max(1, maxNote - minNote);
-    const isNarrowMidi = width < 60;
-
-    return bars.map((bar, index) => {
-      const noteX = x + (bar.start / safeDuration) * width;
-      const noteWidth = Math.max(
-        isNarrowMidi ? 1 : 2,
-        ((Math.max(bar.end, bar.start) - bar.start) / safeDuration) * width,
-      );
-      const noteY = clipY + 5 + ((maxNote - bar.note) / noteRange) * (previewHeight - 4);
-      const noteHeight = isNarrowMidi
-        ? Math.max(1.5, Math.min(3, previewHeight / noteRange))
-        : Math.max(2, Math.min(previewHeight / noteRange, 4));
-
-      return (
-        <Rect
-          key={`midi-preview-${index}-${bar.note}-${bar.start}`}
-          x={noteX}
-          y={noteY}
-          width={isNarrowMidi ? Math.max(1, width * 0.05, noteWidth) : noteWidth}
-          height={noteHeight}
-          fill={clipColor}
-          opacity={isMuted ? (isNarrowMidi ? 0.45 : 0.4) : (isNarrowMidi ? 0.9 : 0.8)}
-          listening={false}
-        />
-      );
-    });
+    return <TimelineMIDIThumbnail bars={bars} x={x} y={clipY} width={width}
+      duration={safeDuration} height={previewHeight} minimum={minNote} maximum={maxNote}
+      color={clipColor} muted={isMuted} />;
   };
 
   // Render MIDI clip
@@ -6969,7 +6726,7 @@ export function Timeline({
     const track = previewTrack ?? tracks[_trackIndex];
     const x = clip.startTime * pixelsPerSecond - scrollX;
     const width = clip.duration * pixelsPerSecond;
-    const rowMetrics = getTimelineRowMetrics(track, trackHeight);
+    const rowMetrics = getTimelineClipMetrics(track, trackHeight);
     const clipHeight = rowMetrics.clipHeight;
     const previewHeight = Math.max(8, clipHeight - 10);
     const isTrackMuted = !!track?.muted;
@@ -6999,12 +6756,11 @@ export function Timeline({
     // Skip if clip is outside visible area
     if (x + width < 0 || x > dimensions.width) return null;
 
-    let visibleEvents = midiVisibleEventsRef.current.get(clip);
-    if (!visibleEvents) {
-      visibleEvents = getVisibleMIDIEventsForClip(clip);
-      midiVisibleEventsRef.current.set(clip, visibleEvents);
+    let sourceLoopLength = midiLoopLengthsRef.current.get(clip);
+    if (sourceLoopLength === undefined) {
+      sourceLoopLength = getMIDIClipSourceLoopLength(clip);
+      midiLoopLengthsRef.current.set(clip, sourceLoopLength);
     }
-    const sourceLoopLength = getMIDIClipSourceLoopLength(clip);
     const showLoopNotches = sourceLoopLength > 0 && clip.duration > sourceLoopLength + 0.000001;
     const loopPhase = showLoopNotches
       ? (((clip.offset || 0) % sourceLoopLength) + sourceLoopLength) % sourceLoopLength
@@ -7018,7 +6774,7 @@ export function Timeline({
         const notchX = x + notchTime * pixelsPerSecond;
         if (notchX >= x && notchX <= x + width) {
           loopNotches.push(
-            <Line
+            <Line perfectDrawEnabled={false}
               key={`midi-loop-notch-${clip.id}-${notchIndex}`}
               points={[notchX, clipY + 2, notchX, clipY + clipHeight - 2]}
               stroke="rgba(255,255,255,0.34)"
@@ -7267,7 +7023,7 @@ export function Timeline({
         dragBoundFunc={() => ({ x: 0, y: -scrollY })}
       >
         {/* Clip background */}
-        <Rect
+        <Rect perfectDrawEnabled={false}
           x={x}
           y={clipY}
           width={width}
@@ -7278,56 +7034,15 @@ export function Timeline({
           listening={false}
         />
         {/* Note preview */}
-        {renderCompactMIDIThumbnail(
-          visibleEvents,
-          clip.duration,
-          x,
-          width,
-          clipY,
-          previewHeight,
-          clip.color || trackColor,
-          isMuted,
-          undefined,
-          clip.id,
-        )}
+        <TimelineMIDIClipPreview clip={clip} cache={midiClipPreviewCacheRef.current} epoch={getProjectEpoch()}
+          x={x} y={clipY} width={width} height={previewHeight} viewportWidth={dimensions.width}
+          pixelsPerSecond={pixelsPerSecond} color={clip.color || trackColor} muted={isMuted} />
         {loopNotches}
-        {/* Clip border */}
-        <Rect
-          x={x}
-          y={clipY}
-          width={width}
-          height={clipHeight}
-          stroke={isSelected ? "#d9f4ff" : isMuted ? "#666" : "rgba(255,255,255,0.68)"}
-          strokeWidth={isSelected ? 1.5 : 0.75}
-          cornerRadius={3}
-          listening={false}
-        />
-        {width >= 18 && (
-          <>
-            <Rect
-              x={x}
-              y={clipY + 2}
-              width={4}
-              height={clipHeight - 4}
-              fill={isSelected ? "#d9f4ff" : "rgba(255,255,255,0.42)"}
-              cornerRadius={2}
-              opacity={isMuted ? 0.35 : 0.85}
-              listening={false}
-            />
-            <Rect
-              x={x + width - 4}
-              y={clipY + 2}
-              width={4}
-              height={clipHeight - 4}
-              fill={isSelected ? "#d9f4ff" : "rgba(255,255,255,0.42)"}
-              cornerRadius={2}
-              opacity={isMuted ? 0.35 : 0.85}
-              listening={false}
-            />
-          </>
-        )}
+        {/* Border and end-cap artwork share one noninteractive node. */}
+        <TimelineClipDecoration kind="midi-frame" x={x} y={clipY} width={width} height={clipHeight}
+          selected={isSelected} muted={isMuted} />
         {/* MIDI indicator — compact for narrow clips */}
-        <Text
+        <Text perfectDrawEnabled={false}
           x={x + (isNarrowMidi ? 2 : 5)}
           y={clipY + 3}
           text={isNarrowMidi ? "♪" : `♪ ${clip.name}`}
@@ -7339,7 +7054,7 @@ export function Timeline({
           listening={false}
         />
         {(clip.offset || 0) > 0.000001 && width >= 70 && (
-          <Text
+          <Text perfectDrawEnabled={false}
             x={x + 6}
             y={clipY + clipHeight - 14}
             text={`Source offset +${(clip.offset || 0).toFixed(2)}s`}
@@ -7348,7 +7063,7 @@ export function Timeline({
             listening={false}
           />
         )}
-        <Rect
+        <Rect perfectDrawEnabled={false}
           x={x}
           y={clipY}
           width={width}
@@ -7386,7 +7101,7 @@ export function Timeline({
           (rippleMode === "all_tracks" || dragState.trackIndex === _trackIndex) &&
           clip.startTime >= dragState.originalStartTime && (
           <Group listening={false}>
-            <Rect
+            <Rect perfectDrawEnabled={false}
               x={x + 2}
               y={trackY + trackHeight - 18}
               width={16}
@@ -7395,7 +7110,7 @@ export function Timeline({
               opacity={0.5}
               cornerRadius={2}
             />
-            <Text
+            <Text perfectDrawEnabled={false}
               x={x + 3}
               y={trackY + trackHeight - 18}
               text={"\u2192"}
@@ -7431,7 +7146,7 @@ export function Timeline({
     const endX = loopEnd * pixelsPerSecond - scrollX;
 
     return (
-      <Rect
+      <Rect perfectDrawEnabled={false}
         x={startX}
         y={0}
         width={endX - startX}
@@ -7451,7 +7166,7 @@ export function Timeline({
     const endX = timeSelection.end * pixelsPerSecond - scrollX;
 
     return (
-      <Rect
+      <Rect perfectDrawEnabled={false}
         x={startX}
         y={0}
         width={endX - startX}
@@ -7479,7 +7194,7 @@ export function Timeline({
     return visibleLanes.map((lane, laneIdx) => {
       const color = getAutomationColor(lane.param);
       const laneTop = trackY
-        + trackHeight
+        + trackHeight * (hasLinkedVideoAudio(track) ? 2 : 1) + takeLaneHeight(track)
         + getAutomationLaneOffset(visibleLanes, laneIdx);
       const laneH = getAutomationLaneHeight(lane);
       const laneBottom = laneTop + laneH;
@@ -7512,14 +7227,14 @@ export function Timeline({
       return (
         <Group key={`auto-${track.id}-${lane.id}`}>
           {/* Lane separator line */}
-          <Line
+          <Line perfectDrawEnabled={false}
             points={[0, laneTop, dimensions.width, laneTop]}
             stroke="#333"
             strokeWidth={0.5}
             listening={false}
           />
           {/* Lane background tint */}
-          <Rect
+          <Rect perfectDrawEnabled={false}
             x={0}
             y={laneTop}
             width={dimensions.width}
@@ -7529,7 +7244,7 @@ export function Timeline({
             listening={false}
           />
           {/* Lane label */}
-          <Text
+          <Text perfectDrawEnabled={false}
             x={4}
             y={laneTop + 3}
             text={laneLabel}
@@ -7540,7 +7255,7 @@ export function Timeline({
           />
           {/* Default baseline (shown when lane is empty) */}
           {lane.points.length === 0 && (
-            <Line
+            <Line perfectDrawEnabled={false}
               points={[0, defaultLineY, dimensions.width, defaultLineY]}
               stroke={color}
               strokeWidth={1}
@@ -7551,7 +7266,7 @@ export function Timeline({
           )}
           {/* Filled area under curve */}
           {fillPoints.length >= 6 && (
-            <Line
+            <Line perfectDrawEnabled={false}
               points={fillPoints}
               fill={color}
               opacity={0.1}
@@ -7561,7 +7276,7 @@ export function Timeline({
           )}
           {/* Smooth curve line */}
           {smoothPoints.length >= 4 && (
-            <Line
+            <Line perfectDrawEnabled={false}
               points={smoothPoints}
               stroke={color}
               strokeWidth={1.5}
@@ -7703,7 +7418,7 @@ export function Timeline({
                       cornerRadius={3}
                       opacity={0.95}
                     />
-                    <Text
+                    <Text perfectDrawEnabled={false}
                       x={px - 30}
                       y={py - 27}
                       width={60}
@@ -7733,13 +7448,13 @@ export function Timeline({
     return (
       <Group>
         {/* Master separator line + label */}
-        <Line
+        <Line perfectDrawEnabled={false}
           points={[0, masterY, dimensions.width, masterY]}
           stroke="#555"
           strokeWidth={1}
           listening={false}
         />
-        <Rect
+        <Rect perfectDrawEnabled={false}
           x={0}
           y={masterY}
           width={dimensions.width}
@@ -7748,7 +7463,7 @@ export function Timeline({
           opacity={0.3}
           listening={false}
         />
-        <Text
+        <Text perfectDrawEnabled={false}
           x={4}
           y={masterY + 4}
           text="Master"
@@ -7786,8 +7501,8 @@ export function Timeline({
 
           return (
             <Group key={`master-auto-${lane.id}`}>
-              <Line points={[0, laneTop, dimensions.width, laneTop]} stroke="#333" strokeWidth={0.5} listening={false} />
-              <Rect
+              <Line perfectDrawEnabled={false} points={[0, laneTop, dimensions.width, laneTop]} stroke="#333" strokeWidth={0.5} listening={false} />
+              <Rect perfectDrawEnabled={false}
                 x={0}
                 y={laneTop}
                 width={dimensions.width}
@@ -7811,15 +7526,15 @@ export function Timeline({
                   );
                 }}
               />
-              <Text x={4} y={laneTop + 3} text={laneLabel} fontSize={10} fill={color} opacity={0.6} listening={false} />
+              <Text perfectDrawEnabled={false} x={4} y={laneTop + 3} text={laneLabel} fontSize={10} fill={color} opacity={0.6} listening={false} />
               {lane.points.length === 0 && (
-                <Line points={[0, defaultLineY, dimensions.width, defaultLineY]} stroke={color} strokeWidth={1} dash={[4, 4]} opacity={0.3} listening={false} />
+                <Line perfectDrawEnabled={false} points={[0, defaultLineY, dimensions.width, defaultLineY]} stroke={color} strokeWidth={1} dash={[4, 4]} opacity={0.3} listening={false} />
               )}
               {fillPoints.length >= 6 && (
-                <Line points={fillPoints} fill={color} opacity={0.1} closed listening={false} />
+                <Line perfectDrawEnabled={false} points={fillPoints} fill={color} opacity={0.1} closed listening={false} />
               )}
               {smoothPoints.length >= 4 && (
-                <Line points={smoothPoints} stroke={color} strokeWidth={1.5} opacity={0.85} listening={false} />
+                <Line perfectDrawEnabled={false} points={smoothPoints} stroke={color} strokeWidth={1.5} opacity={0.85} listening={false} />
               )}
               {lane.points.map((point, pi) => {
                 const px = point.time * pixelsPerSecond - scrollX;
@@ -7938,7 +7653,7 @@ export function Timeline({
                     {isHovered && (
                       <Group listening={false}>
                         <Rect x={px - 30} y={py - 28} width={60} height={18} fill="#1a1a1a" stroke={color} strokeWidth={1} cornerRadius={3} opacity={0.95} />
-                        <Text x={px - 50} y={py - 27} width={100} height={18} text={nativeAutomationTooltip?.key === `${lane.id}:${point.value}` ? nativeAutomationTooltip.text : formatAutoValue(lane.param, point.value, lane.metadata)} fontSize={10} fontFamily="monospace" fill="#ffffff" align="center" verticalAlign="middle" />
+                        <Text perfectDrawEnabled={false} x={px - 50} y={py - 27} width={100} height={18} text={nativeAutomationTooltip?.key === `${lane.id}:${point.value}` ? nativeAutomationTooltip.text : formatAutoValue(lane.param, point.value, lane.metadata)} fontSize={10} fontFamily="monospace" fill="#ffffff" align="center" verticalAlign="middle" />
                       </Group>
                     )}
                   </React.Fragment>
@@ -7984,7 +7699,7 @@ export function Timeline({
   const renderSnapGridLines = () => {
     if (!snapEnabled) return null;
 
-    const gridLines: React.ReactNode[] = [];
+    const gridLines: TimelineGridStroke[] = [];
     const quantizePreset = getQuantizePresetById(quantizePresets, quantizePresetId);
     const visualGrid = resolveVisualGrid(tempo, timeSignature, gridSize, {
       quantizePreset,
@@ -7997,7 +7712,7 @@ export function Timeline({
     const startTime = scrollX / pixelsPerSecond;
     const endTime = (scrollX + dimensions.width) / pixelsPerSecond;
 
-    const pushGridLine = (time: number, key: string) => {
+    const pushGridLine = (time: number) => {
       if (time < 0) return;
       const x = time * pixelsPerSecond - scrollX;
 
@@ -8006,15 +7721,8 @@ export function Timeline({
       const barPosition = time / Math.max(0.000001, visualGrid.barInterval);
       const isBar = Math.abs(barPosition - Math.round(barPosition)) < 0.0001;
       gridLines.push(
-        <Line
-          key={key}
-          points={[x, 0, x, stageHeight]}
-          stroke="#10b981"
-          strokeWidth={isBar ? 0.75 : 0.5}
-          opacity={isBar ? 0.12 : 0.2}
-          dash={isBar ? [5, 5] : [4, 4]}
-          listening={false}
-        />
+        { x, stroke: "#10b981", strokeWidth: isBar ? 0.75 : 0.5,
+          opacity: isBar ? 0.12 : 0.2, dash: isBar ? [5, 5] : [4, 4] },
       );
     };
 
@@ -8025,7 +7733,7 @@ export function Timeline({
         const barTime = bar * visualGrid.barInterval;
         for (let division = 0; division < visualGrid.divisionsPerBar; division += 1) {
           const time = barTime + division * visualGrid.visualInterval;
-          pushGridLine(time, `snap-grid-bar-${bar}-${division}`);
+          pushGridLine(time);
         }
       }
     } else {
@@ -8033,11 +7741,11 @@ export function Timeline({
       const endIndex = Math.ceil(endTime / visualGrid.visualInterval);
 
       for (let index = startIndex; index <= endIndex; index += 1) {
-        pushGridLine(index * visualGrid.visualInterval, `snap-grid-${index}`);
+        pushGridLine(index * visualGrid.visualInterval);
       }
     }
 
-    return <Group>{gridLines}</Group>;
+    return <TimelineGridLines lines={gridLines} height={stageHeight} />;
   };
 
   // Render markers (just the lines in main stage - flags are in ruler)
@@ -8053,7 +7761,7 @@ export function Timeline({
           if (x < -20 || x > dimensions.width + 20) return null;
 
           return (
-            <Line
+            <Line perfectDrawEnabled={false}
               key={marker.id}
               points={[x, 0, x, stageHeight]}
               stroke={marker.color || "#eab308"}
@@ -8083,14 +7791,14 @@ export function Timeline({
           return (
             <Group key={region.id}>
               {/* Region borders in main stage */}
-              <Line
+              <Line perfectDrawEnabled={false}
                 points={[startX, 0, startX, stageHeight]}
                 stroke={region.color || "#06b6d4"}
                 strokeWidth={1}
                 opacity={0.5}
                 listening={false}
               />
-              <Line
+              <Line perfectDrawEnabled={false}
                 points={[endX, 0, endX, stageHeight]}
                 stroke={region.color || "#06b6d4"}
                 strokeWidth={1}
@@ -8113,8 +7821,8 @@ export function Timeline({
 
     return (
       <Group>
-        <Line points={[0, ghostY, dimensions.width, ghostY]} stroke="#38bdf8" strokeWidth={3} listening={false} />
-        <Rect
+        <Line perfectDrawEnabled={false} points={[0, ghostY, dimensions.width, ghostY]} stroke="#38bdf8" strokeWidth={3} listening={false} />
+        <Rect perfectDrawEnabled={false}
           x={0}
           y={ghostY}
           width={dimensions.width}
@@ -8123,7 +7831,7 @@ export function Timeline({
           opacity={0.05}
           listening={false}
         />
-        <Text
+        <Text perfectDrawEnabled={false}
           x={10}
           y={ghostY + 10}
           text={copyPreviewPlan?.newTracks.length || insertedMoveSourceIds.length > 1 ? `+ Create ${copyPreviewPlan?.newTracks.length || insertedMoveSourceIds.length} Tracks` : "+ Create New Track"}
@@ -8136,7 +7844,7 @@ export function Timeline({
   };
 
   // Calculate total timeline width for scrollbar
-  const calculateTotalWidth = useCallback(() => {
+  const totalTimelineWidth = useMemo(() => {
     const maxClipEnd = getTimelineVisibleContentEnd(
       tracks,
       recordingClips.length > 0
@@ -8148,7 +7856,6 @@ export function Timeline({
     return (maxClipEnd + TIMELINE_SCROLL_PADDING_SECONDS) * pixelsPerSecond;
   }, [tracks, recordingClips, pixelsPerSecond, recordingExtentTime]);
 
-  const totalTimelineWidth = calculateTotalWidth();
   const scrollbarOverview = useMemo(() => {
     if (!masterAutomation) return undefined;
 
@@ -8157,7 +7864,7 @@ export function Timeline({
       totalTimelineWidth / Math.max(1, pixelsPerSecond),
       waveformCache,
     );
-  }, [masterAutomation, pixelsPerSecond, totalTimelineWidth, tracks, waveformCache]);
+  }, [masterAutomation, pixelsPerSecond, totalTimelineWidth, tracks, waveformCache, waveformRevision]);
 
   const buildClipContextMenuItems = (menu: NonNullable<ClipContextMenuState>) => {
     const state = useDAWStore.getState();
@@ -8224,6 +7931,10 @@ export function Timeline({
         disabled: exportSelection.length === 0,
         onClick: () => { void exportMIDISelection(state, exportSelection); },
       }] : [{
+        label: "Use as voice reference…",
+        disabled: !audioClip?.filePath,
+        onClick: () => openSpeech({mode:"narrate",reference:{trackId:menu.trackId,clipId:menu.clipId}}),
+      }, {
         label: "Crossfade Selected Audio Clips",
         shortcut: shortcut("clip.crossfadeSelected", "Shift+X"),
         disabled: selectedCrossfadePairs(state).length === 0,
@@ -8534,6 +8245,7 @@ export function Timeline({
   return (
     <div
       ref={containerRef}
+      data-workspace-region="timeline" role="region" aria-label="Arrangement timeline" aria-describedby="arrangement-selection-summary" tabIndex={-1}
       className="timeline-container relative flex-1 min-w-0 bg-neutral-900 flex flex-col"
       onPointerDownCapture={() => activateShortcutContext({ kind: "timeline" })}
       onContextMenuCapture={() => activateShortcutContext({ kind: "timeline" })}
@@ -8563,7 +8275,7 @@ export function Timeline({
           >
             <Layer>
               {/* Ruler Background */}
-              <Rect
+              <Rect perfectDrawEnabled={false}
                 x={0}
                 y={0}
                 width={dimensions.width}
@@ -8579,7 +8291,7 @@ export function Timeline({
                   <>
                     {/* Highlight bar only when range is set */}
                     {hasRange && (
-                      <Rect
+                      <Rect perfectDrawEnabled={false}
                         x={rStartX}
                         y={0}
                         width={rEndX - rStartX}
@@ -8824,8 +8536,7 @@ export function Timeline({
           const pointerPos = stage.getPointerPosition();
           if (!pointerPos) return;
 
-          const clipHit = findTimelineClipHit(
-            timelineClipHitMap,
+          const clipHit = timelineClipHitIndex.find(
             pointerPos.x,
             pointerPos.y + scrollY,
           );
@@ -8854,7 +8565,7 @@ export function Timeline({
             listening={false} skips Konva hit-testing for every child, reducing event overhead. */}
         <Layer listening={false} offsetY={scrollY}>
           {/* Background fill */}
-          <Rect
+          <Rect perfectDrawEnabled={false}
             width={dimensions.width}
             height={stageHeight}
             fill="#121212"
@@ -8880,7 +8591,7 @@ export function Timeline({
             for (let i = firstBg; i <= lastBg; i++) {
               const effH = getEffectiveTrackHeight(tracks[i], trackHeight);
               bgs.push(
-                <Rect
+                <Rect perfectDrawEnabled={false}
                   key={`track-bg-${i}`}
                   x={0}
                   y={trackYs[i]}
@@ -8912,7 +8623,7 @@ export function Timeline({
               const gInfo = getTrackGroupInfo(tracks[i].id, trackGroups);
               if (!gInfo) continue;
               tints.push(
-                <Rect
+                <Rect perfectDrawEnabled={false}
                   key={`group-tint-${i}`}
                   x={0}
                   y={trackYs[i]}
@@ -8949,7 +8660,7 @@ export function Timeline({
         {/* Dynamic Layer: clips, playhead, selection rects, automation — changes during playback/editing */}
         <Layer offsetY={scrollY}>
           {/* Invisible full-stage rect for click/drag event detection */}
-          <Rect
+          <Rect perfectDrawEnabled={false}
             name="timeline-bg"
             width={dimensions.width}
             height={stageHeight}
@@ -8977,7 +8688,7 @@ export function Timeline({
               const track = tracks[i];
               const effH = getEffectiveTrackHeight(track, trackHeight);
               hitAreas.push(
-                <Rect
+                <Rect perfectDrawEnabled={false}
                   name="timeline-bg"
                   key={`track-hit-${i}`}
                   x={0}
@@ -9019,7 +8730,7 @@ export function Timeline({
                           });
                           if (useDAWStore.getState().globalLocked || useDAWStore.getState().lockSettings.envelopes) return;
                           const laneTop = trackYs[i]
-                            + trackHeight
+                            + trackHeight * (hasLinkedVideoAudio(track) ? 2 : 1) + takeLaneHeight(track)
                             + getAutomationLaneOffset(visibleLanes, hit.laneIndex);
                           const laneHeight = getAutomationLaneHeight(lane);
                           const localY = absoluteY - laneTop;
@@ -9071,9 +8782,6 @@ export function Timeline({
             }
             lastVisibleTrack = Math.min(tracks.length - 1, lastVisibleTrack + 1);
 
-            const isClipVisible = (clip: { startTime: number; duration: number }) =>
-              clip.startTime + clip.duration >= visibleStartTime && clip.startTime <= visibleEndTime;
-
             return tracks.map((track, i) => {
               // Skip tracks entirely outside vertical viewport
               if (i < firstVisibleTrack || i > lastVisibleTrack) return null;
@@ -9081,8 +8789,8 @@ export function Timeline({
               const trackY = trackYs[i];
 
               // Filter clips to only those visible in the horizontal viewport
-              const visibleClips = track.clips.filter(isClipVisible);
-              const visibleMidiClips = track.midiClips.filter(isClipVisible);
+              const visibleClips = queryTimelineClips(track.clips, visibleStartTime, visibleEndTime);
+              const visibleMidiClips = queryTimelineClips(track.midiClips, visibleStartTime, visibleEndTime);
 
               return (
                 <Group key={track.id}>
@@ -9094,7 +8802,12 @@ export function Timeline({
                     .filter((clip) => !selectedClipIds.includes(clip.id))
                     .concat(visibleClips.filter((clip) => selectedClipIds.includes(clip.id)))
                     .map((clip) =>
-                      renderClip(clip, i, trackY, track.color, track.id),
+                      clip.linkedVideo ? <LinkedVideoTimelineClip
+                        key={getProjectEpoch()+":"+clip.id} thumbnails={videoThumbnails} clip={clip} video={clip.linkedVideo}
+                        trackId={track.id} y={trackY} height={trackHeight} pps={pixelsPerSecond}
+                        scrollX={scrollX} scrollY={scrollY} viewportWidth={dimensions.width}
+                        audio={showsLinkedAudio(clip) ? renderClip(clip, i, trackY + trackHeight, track.color, track.id, "linked-audio") : null}
+                      /> : renderClip(clip, i, trackY, track.color, track.id),
                     )}
 
                   {/* Existing MIDI Clips */}
@@ -9118,7 +8831,7 @@ export function Timeline({
                           stroke="#4b5563"
                           strokeWidth={1}
                         />
-                        <Line
+                        <Line perfectDrawEnabled={false}
                           points={[
                             0,
                             trackY + trackHeight / 2 + scaleView.verticalOffset * trackHeight * 0.25,
@@ -9128,7 +8841,7 @@ export function Timeline({
                           stroke="#94a3b8"
                           strokeWidth={1}
                         />
-                        <Text
+                        <Text perfectDrawEnabled={false}
                           x={2}
                           y={trackY + 3}
                           width={TIMELINE_VERTICAL_SCALE_WIDTH - 4}
@@ -9137,7 +8850,7 @@ export function Timeline({
                           fill="#cbd5e1"
                           align="center"
                         />
-                        <Text
+                        <Text perfectDrawEnabled={false}
                           x={2}
                           y={trackY + trackHeight - 11}
                           width={TIMELINE_VERTICAL_SCALE_WIDTH - 4}
@@ -9178,13 +8891,13 @@ export function Timeline({
               const midi = sourceTrack.midiClips.find((clip) => clip.id === info.clipId);
               if (midi) return renderMIDIClip({ ...midi, startTime: info.originalStartTime + timeDelta }, info.sourceRowIndex, targetY, sourceTrack.color, sourceTrack.id, true, previewTrack);
               const audio = sourceTrack.clips.find((clip) => clip.id === info.clipId);
-              return audio ? renderClip({ ...audio, startTime: info.originalStartTime + timeDelta }, info.sourceRowIndex, targetY, sourceTrack.color, sourceTrack.id, true, previewTrack) : null;
+              return audio ? renderClip({ ...audio, startTime: info.originalStartTime + timeDelta }, info.sourceRowIndex, targetY, sourceTrack.color, sourceTrack.id, "copy", previewTrack) : null;
             });
           })()}
 
           {/* Snap ghost preview — semi-transparent rect at snapped position during drag */}
           {snapGhostRender?.visible && snapGhostRender.guideX !== undefined && (
-            <Line
+            <Line perfectDrawEnabled={false}
               points={[
                 snapGhostRender.guideX,
                 scrollY,
@@ -9246,7 +8959,7 @@ export function Timeline({
 
           {/* Split tool preview line */}
           {toolMode === "split" && splitPreviewX !== null && (
-            <Line
+            <Line perfectDrawEnabled={false}
               points={[splitPreviewX, 0, splitPreviewX, stageHeight]}
               stroke="#ffffff"
               strokeWidth={1}
@@ -9259,14 +8972,14 @@ export function Timeline({
           {/* Crosshair cursor (vertical + horizontal lines at mouse position) */}
           {showCrosshair && crosshairPos && (
             <>
-              <Line
+              <Line perfectDrawEnabled={false}
                 points={[crosshairPos.x, 0, crosshairPos.x, stageHeight]}
                 stroke="#0078d4"
                 strokeWidth={1}
                 opacity={0.4}
                 listening={false}
               />
-              <Line
+              <Line perfectDrawEnabled={false}
                 points={[0, crosshairPos.y, dimensions.width, crosshairPos.y]}
                 stroke="#0078d4"
                 strokeWidth={1}
@@ -9291,7 +9004,7 @@ export function Timeline({
             const target = externalMediaPreview.target;
             const targetTrack = target.kind === "existingTrack" ? tracks[target.trackIndex] : undefined;
             const rowMetrics = targetTrack
-              ? getTimelineRowMetrics(targetTrack, trackHeight)
+              ? getTimelineClipMetrics(targetTrack, trackHeight)
               : { clipInsetY: 6, clipHeight: Math.max(24, trackHeight - 12) };
             const targetY = target.kind === "existingTrack"
               ? (trackYs[target.trackIndex] ?? 0)
@@ -9306,7 +9019,7 @@ export function Timeline({
               return target.kind === "insertTrack"
                 ? (
                     <Group>
-                      <Line
+                      <Line perfectDrawEnabled={false}
                         points={[0, targetY, dimensions.width, targetY]}
                         stroke={externalMediaPreview.mediaKind === "midi" ? "#a78bfa" : "#67e8f9"}
                         strokeWidth={2}
@@ -9323,7 +9036,7 @@ export function Timeline({
             if (target.kind === "insertTrack") {
               const insertColor = externalMediaPreview.mediaKind === "midi" ? "#a78bfa" : "#67e8f9";
               previewShapes.push(
-                <Rect
+                <Rect perfectDrawEnabled={false}
                   key="external-insert-lane"
                   x={0}
                   y={Math.round(targetY) + 0.5}
@@ -9333,7 +9046,7 @@ export function Timeline({
                   opacity={0.08}
                   listening={false}
                 />,
-                <Line
+                <Line perfectDrawEnabled={false}
                   key="external-insert-line"
                   points={[0, Math.round(targetY) + 0.5, dimensions.width, Math.round(targetY) + 0.5]}
                   stroke={insertColor}
@@ -9342,7 +9055,7 @@ export function Timeline({
                   opacity={0.95}
                   listening={false}
                 />,
-                <Text
+                <Text perfectDrawEnabled={false}
                   key="external-insert-label"
                   x={10}
                   y={Math.round(targetY) + 8}
@@ -9375,7 +9088,7 @@ export function Timeline({
                   const normalizedNote = (bar.note - noteMin) / noteSpan;
                   const barY = contentTop + (1 - normalizedNote) * Math.max(0, contentHeight - 4);
                   previewShapes.push(
-                    <Rect
+                    <Rect perfectDrawEnabled={false}
                       key={`external-midi-note-${index}`}
                       x={barX}
                       y={barY}
@@ -9395,7 +9108,7 @@ export function Timeline({
                   const barX = x + i * (width / barCount) + 3;
                   const barY = contentTop + ((i * 7) % Math.max(8, contentHeight - 4));
                   previewShapes.push(
-                    <Rect
+                    <Rect perfectDrawEnabled={false}
                       key={`external-midi-skeleton-${i}`}
                       x={barX}
                       y={barY}
@@ -9458,7 +9171,7 @@ export function Timeline({
                 const pseudo = Math.abs(Math.sin((i + 1) * 1.873 + externalMediaPreview.name.length)) * 0.7 + 0.18;
                 const barHeight = waveformHeight * pseudo;
                 previewShapes.push(
-                  <Rect
+                  <Rect perfectDrawEnabled={false}
                     key={`external-wave-skeleton-${i}`}
                     x={x + i * barSpacing + (barSpacing - barWidth) / 2}
                     y={waveformTop + (waveformHeight - barHeight) / 2}
@@ -9490,7 +9203,7 @@ export function Timeline({
                   listening={false}
                 />
                 {previewShapes}
-                <Text
+                <Text perfectDrawEnabled={false}
                   x={Math.round(x) + 8}
                   y={Math.round(clipY) + 6}
                   text={externalMediaPreview.mediaKind === "midi" && (externalMediaPreview.midiTrackCount ?? 1) > 1
@@ -9532,7 +9245,7 @@ export function Timeline({
             const overlays: React.ReactNode[] = [];
             for (let trackIndex = firstVisibleTrack; trackIndex <= lastVisibleTrack; trackIndex += 1) {
               const track = tracks[trackIndex];
-              const rowMetrics = getTimelineRowMetrics(track, trackHeight);
+              const rowMetrics = getTimelineClipMetrics(track, trackHeight);
               const clipY = trackYs[trackIndex] + rowMetrics.clipInsetY;
               const clipHeight = rowMetrics.clipHeight;
 
@@ -9603,6 +9316,8 @@ export function Timeline({
           />
         </Layer>
       </Stage>
+      <TimelineTakeLanes tracks={tracks} trackYs={trackYs} trackHeight={trackHeight} scrollX={scrollX} scrollY={scrollY}
+        width={dimensions.width} height={Math.max(1, availableHeight)} pixelsPerSecond={pixelsPerSecond} />
       </div>
       </div>
 

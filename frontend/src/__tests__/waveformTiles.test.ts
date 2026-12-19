@@ -54,4 +54,36 @@ describe("canonical source waveform tiles", () => {
     expect(planWaveformTiles("source.wav", 0, 0, 100)).toEqual([]);
     expect(planWaveformTiles("source.wav", 64, 0, NaN)).toEqual([]);
   });
+
+  it("retains only the short clip's source bins without changing their grid or exact trim bounds", () => {
+    const start = 144033, end = 264111, stride = 512;
+    const [tile] = planWaveformTiles("trim.wav", stride, start, end, start, end);
+    expect(tile.startSample).toBe(Math.floor(start / stride) * stride);
+    expect(tile.numPixels).toBe(Math.ceil(end / stride) - Math.floor(start / stride));
+    expect(tile.numPixels).toBeLessThan(236);
+    expect(tile.sourceRangeStartSample).toBe(start);
+    expect(tile.sourceRangeEndSample).toBe(end);
+    expect(planWaveformTiles("trim.wav", stride, start + 20000, end - 20000, start, end)).toEqual([tile]);
+    // Excluding a neighbouring transient must not alias the old boundary tile.
+    expect(planWaveformTiles("trim.wav", stride, start + 1, end, start + 1, end)[0].key).not.toBe(tile.key);
+    expect(planWaveformTiles("trim.wav", stride, 0, start, start, end)).toEqual([]);
+  });
+
+  it("joins cropped boundary tiles without gaps and preserves every source peak", () => {
+    const stride = 64, start = 260033, end = 525111;
+    const requests = planWaveformTiles("trim.wav", stride, start, end, start, end);
+    expect(requests).toHaveLength(3);
+    const cache = new Map<string, WaveformPeak[]>();
+    for (let i = 0; i < requests.length; i++) {
+      const tile = requests[i];
+      if (i > 0) expect(tile.startSample).toBe(requests[i-1].startSample + requests[i-1].numPixels * stride);
+      cache.set(tile.key, Array.from({ length: tile.numPixels }, (_, j) => peak(tile.startSample + j * stride)));
+    }
+    const joined = readWaveformTileWindow(requests, cache, new Map())!;
+    const first = Math.floor(start / stride) * stride;
+    expect(joined).toEqual(Array.from({ length: Math.ceil((end - first) / stride) }, (_, j) => peak(first + j * stride)));
+    expect(requests[1].numPixels).toBe(WAVEFORM_TILE_PEAKS);
+    expect(requests[1].sourceRangeStartSample).toBe(0);
+    expect(requests[1].sourceRangeEndSample).toBe(-1);
+  });
 });

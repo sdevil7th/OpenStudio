@@ -28,10 +28,11 @@ export function HorizontalScrollbar({
 
   const maxScroll = Math.max(0, totalWidth - viewportWidth);
 
-  // Measure track width from the DOM — no magic-number padding offsets.
+  // ResizeObserver owns measurement. Reading clientWidth from render/thumb
+  // projection forces layout after every scroll update in the packaged WebView.
   const getTrackWidth = useCallback(() => {
-    return trackRef.current?.clientWidth ?? viewportWidth;
-  }, [viewportWidth]);
+    return trackWidth;
+  }, [trackWidth]);
 
   const getThumbWidth = useCallback(() => {
     const tw = getTrackWidth();

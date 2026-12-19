@@ -80,6 +80,34 @@ class GroupOffloadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "another hook owner"):
             GroupPlacement({"a": model}, "cpu")
 
+    def test_direct_groups_reuse_checkpoint_without_worker_archive(self):
+        from ai_group_offload import GroupPlacement
+        from ai_model_variants import MappedCheckpoint, _mapped_shards
+        from safetensors.torch import save_file
+        model = self.model(13)
+        value = self.torch.ones(2, 8)
+        expected = model(value).detach()
+        path = self.root / "weights.safetensors"
+        save_file(model.state_dict(), path)
+        original = path.read_bytes()
+        store = MappedCheckpoint()
+        model.load_state_dict(_mapped_shards(self.root, None, store), strict=True, assign=True)
+        model.requires_grad_(False)
+        store.bind(model)
+        owner = GroupPlacement({"transformer": model}, "cpu", disk=True, root=self.root,
+                               quota_bytes=1, checkpoint=store)
+        try:
+            self.assertIsNone(owner.directory)
+            for _ in range(2):
+                with owner.lease(), self.torch.inference_mode():
+                    self.torch.testing.assert_close(model(value), expected, atol=0, rtol=0)
+                self.assertTrue(all(p.data_ptr() in store.locations for p in model.parameters()))
+        finally:
+            owner.close()
+        self.assertFalse(store.files)
+        self.assertEqual(path.read_bytes(), original)
+        del owner, model
+
     def test_quota_failure_precedes_model_mutation(self):
         from ai_group_offload import GroupPlacement
         model = self.model(1)

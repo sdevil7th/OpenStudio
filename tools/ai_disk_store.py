@@ -13,6 +13,52 @@ import shutil
 import tempfile
 
 GIB = 1024**3
+STREAM_CHUNK_BYTES = 8 * 1024**2
+
+
+def _stream_bf16_weights(folder, output, targets):
+    """Copy validated safetensors into the bank without materializing a tensor.
+
+    Even a small slice can allocate the whole tensor on the Windows pread
+    backend. Use safetensors for layout validation and its physical key order,
+    then copy the contiguous payload through a single bounded buffer.
+    """
+    from safetensors import safe_open
+    index = folder / "model.safetensors.index.json"
+    if index.stat().st_size > 1024**2:
+        raise ValueError("Oversized language model shard index")
+    shards = json.loads(index.read_text(encoding="utf-8"))["weight_map"]
+    if not isinstance(shards, dict) or shards.keys() != targets.keys():
+        raise ValueError("Language model checkpoint does not match the expected parameters")
+    # Only open actual local children. Never resolve paths supplied by the index.
+    paths = {p.name: p for p in folder.glob("*.safetensors") if p.is_file() and not p.is_symlink()}
+    if set(shards.values()) != paths.keys():
+        raise ValueError("Unexpected or missing language model shards")
+    buffer = memoryview(bytearray(STREAM_CHUNK_BYTES))
+    for filename, path in sorted(paths.items()):
+        with path.open("rb", buffering=0) as source:
+            prefix = source.read(8)
+            length = int.from_bytes(prefix, "little")
+            if len(prefix) != 8 or not 2 <= length <= 16 * 1024**2:
+                raise ValueError("Invalid language model shard header")
+            source.seek(8 + length)
+            with safe_open(str(path), framework="pt", device="cpu", backend="pread") as shard:
+                names = shard.offset_keys()
+                if set(names) != {k for k, v in shards.items() if v == filename}:
+                    raise ValueError("Language model shard keys disagree with the index")
+                for name in names:
+                    tensor = shard.get_slice(name)
+                    offset, shape, remaining = targets[name]
+                    if tensor.get_dtype() != "BF16" or tuple(tensor.get_shape()) != tuple(shape):
+                        raise ValueError(f"Unexpected language model dtype or shape for {name}")
+                    output.seek(offset)
+                    while remaining:
+                        count = source.readinto(buffer[:remaining])
+                        if not count or output.write(buffer[:count]) != count:
+                            raise OSError(f"Incomplete language model transfer for {name}")
+                        remaining -= count
+            if source.read(1):
+                raise ValueError("Unexpected trailing language model data")
 
 
 def cache_root() -> Path:
@@ -63,7 +109,7 @@ class DiskWeightStore:
     session. No quantization or dtype conversion is performed.
     """
     def __init__(self, modules, *, root: Path | None = None, quota_bytes: int = 64*GIB,
-                 allow_device: bool = False):
+                 allow_device: bool = False, stream_from: Path | None = None):
         import torch
         self.root = (root or cache_root()).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
@@ -85,14 +131,23 @@ class DiskWeightStore:
                         self.aliases[id(weight)] = (weight, state)
         seen = set()
         size = 0
+        targets = {}
+        if stream_from is not None and (len(modules) != 1 or allow_device):
+            raise ValueError("Streaming requires a single empty CPU model")
         for module in modules:
-            for value in module.parameters():
+            for name, value in module.named_parameters(remove_duplicate=stream_from is None):
                 if id(value) in seen:
+                    if stream_from is not None:
+                        raise ValueError("Streaming does not support tied parameters")
                     continue
                 seen.add(id(value))
-                if (value.device.type != "cpu" and not allow_device) or value.is_quantized or not value.is_contiguous():
-                    raise ValueError("Disk backing requires contiguous, unquantized CPU parameters.")
                 size = (size + 63) // 64 * 64
+                if stream_from is not None:
+                    if not value.is_meta or value.dtype != torch.bfloat16 or not value.is_contiguous():
+                        raise ValueError("Streaming requires uninitialized BF16 parameters")
+                    targets[name] = (size, value.shape, value.numel() * value.element_size())
+                elif (value.device.type != "cpu" and not allow_device) or value.is_quantized or not value.is_contiguous():
+                    raise ValueError("Disk backing requires contiguous, unquantized CPU parameters.")
                 self.bindings.append((value, size, value.shape, value.dtype, value.numel()))
                 size += value.numel() * value.element_size()
         self.bytes = size
@@ -101,20 +156,30 @@ class DiskWeightStore:
             raise RuntimeError("Not enough app-cache quota or free disk space for immutable weight offload.")
         self.directory = Path(tempfile.mkdtemp(prefix=f"worker-{os.getpid()}-", dir=self.root)).resolve()
         import psutil
-        (self.directory / "owner.json").write_text(json.dumps({"kind": "openstudio-weight-store",
-            "pid": os.getpid(), "processBirth":psutil.Process().create_time(), "bytes": size}), encoding="utf-8")
         try:
+            (self.directory / "owner.json").write_text(json.dumps({"kind": "openstudio-weight-store",
+                "pid": os.getpid(), "processBirth":psutil.Process().create_time(), "bytes": size}), encoding="utf-8")
             with (self.directory / "weights.bin").open("w+b", buffering=0) as output:
                 output.truncate(size)
+                if stream_from is not None:
+                    _stream_bf16_weights(stream_from, output, targets)
                 # This app-owned file is immutable during inference. A shared
                 # mapping avoids reserving a model-sized Windows pagefile
                 # commitment for private copy-on-write pages we never modify.
                 self.mapping = torch.from_file(str(self.directory / "weights.bin"), shared=True,
                                                size=size, dtype=torch.uint8)
-                for value, offset, shape, dtype, count in self.bindings:
+                names = iter(targets)
+                for i, (value, offset, shape, dtype, count) in enumerate(self.bindings):
+                    if stream_from is None:
+                        output.seek(offset)
+                        value.detach().cpu().view(-1).view(torch.uint8).numpy().tofile(output)
+                    else:
+                        # Meta parameters cannot accept CPU storage via .data.
+                        parent, _, key = next(names).rpartition(".")
+                        value = torch.nn.Parameter(torch.empty(0, dtype=dtype), requires_grad=False)
+                        modules[0].get_submodule(parent).register_parameter(key, value)
+                        self.bindings[i] = (value, offset, shape, dtype, count)
                     self.offsets[id(value)] = (offset, count * value.element_size())
-                    output.seek(offset)
-                    value.detach().cpu().view(-1).view(torch.uint8).numpy().tofile(output)
                     value.data = self.mapping.narrow(0, offset, count * value.element_size()).view(dtype).view(shape)
                     self._rebind_aliases(value)
                 # Complete this component's writes before loading the next.
@@ -184,7 +249,8 @@ class DiskWeightStore:
             self.reader.close()
             self.reader = None
         for value, _, _, dtype, _ in self.bindings:
-            value.data = torch.empty(0, dtype=dtype)
+            if not value.is_meta:
+                value.data = torch.empty(0, dtype=dtype)
         for weight, state in self.aliases.values():
             weight.CB = None
             state.CB = None
@@ -212,14 +278,14 @@ class DiskWeightBank:
         self.by_parameter = {}
         self.bytes = 0
 
-    def add(self, model, *, allow_device=False):
+    def add(self, model, *, allow_device=False, stream_from=None):
         parameters = list(model.parameters())
         if any(id(value) in self.by_parameter for value in parameters):
             raise ValueError("Cross-component tied parameters require a specific storage adapter")
-        store = DiskWeightStore([model], root=self.root, allow_device=allow_device)
+        store = DiskWeightStore([model], root=self.root, allow_device=allow_device, stream_from=stream_from)
         self.stores.append(store)
         self.offsets.update(store.offsets)
-        self.by_parameter.update({id(value):store for value in parameters})
+        self.by_parameter.update(dict.fromkeys(store.offsets, store))
         self.bytes += store.bytes
         if allow_device:
             # Archiving parameters must also retire registered device buffers

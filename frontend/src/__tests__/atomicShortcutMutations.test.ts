@@ -1,8 +1,10 @@
+import { createMultipleTracks } from "../utils/trackCreation";
 import { appDialogs } from "../services/appDialogs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getRegisteredAction } from "../store/actionRegistry";
 import { commandManager } from "../store/commands";
 import { nativeBridge } from "../services/NativeBridge";
+import { isRenderBatchActive } from "../utils/renderBatch";
 import {
   createDefaultTrack,
   type AudioClip,
@@ -722,6 +724,25 @@ describe("selection semantics", () => {
 });
 
 describe("atomic selected-track shortcuts", () => {
+  it("inserts the requested type and prefix as one undoable batch and rejects invalid counts", async () => {
+    const add = vi.spyOn(nativeBridge, "addTrack").mockImplementation(async (id) => id ?? "");
+    vi.spyOn(nativeBridge, "removeTrack").mockResolvedValue(true);
+    for (const count of [0, 2.5, 129, NaN]) {
+      expect(await createMultipleTracks(count, "midi")).toEqual([]);
+    }
+    expect(add).not.toHaveBeenCalled();
+    const ids = await createMultipleTracks(2, "midi", "Keys");
+    expect(ids).toHaveLength(2);
+    expect(useDAWStore.getState().tracks.map(t => [t.name, t.type, t.inputType])).toEqual([
+      ["Keys 1", "midi", "midi"], ["Keys 2", "midi", "midi"],
+    ]);
+    expect(commandManager.getUndoStack()).toHaveLength(1);
+    useDAWStore.getState().undo();
+    await vi.waitFor(() => expect(useDAWStore.getState().tracks).toHaveLength(0));
+    useDAWStore.getState().redo();
+    await vi.waitFor(() => expect(useDAWStore.getState().tracks.map(t => t.id)).toEqual(ids));
+  });
+
   it("inserts multiple native tracks with one stable undo command", async () => {
     const addTrack = vi.spyOn(nativeBridge, "addTrack")
       .mockImplementation(async (explicitId) => explicitId || "generated-track");
@@ -793,9 +814,9 @@ describe("atomic selected-track shortcuts", () => {
     getRegisteredAction("track.toggleSelectedMute")!.execute();
     expect(useDAWStore.getState().tracks.map((track) => track.muted)).toEqual([true, true, false]);
     expect(commandManager.getUndoStack()).toHaveLength(1);
-    useDAWStore.getState().undo();
+    useDAWStore.getState().undo(); await commandManager.whenIdle();
     expect(useDAWStore.getState().tracks.map((track) => track.muted)).toEqual([false, false, true]);
-    useDAWStore.getState().redo();
+    useDAWStore.getState().redo(); await commandManager.whenIdle();
     expect(useDAWStore.getState().tracks.map((track) => track.muted)).toEqual([true, true, false]);
 
     const cases: Array<[string, keyof typeof first, boolean[]]> = [
@@ -813,7 +834,7 @@ describe("atomic selected-track shortcuts", () => {
           .toEqual(expected);
       });
       expect(commandManager.getUndoStack(), actionId).toHaveLength(1);
-      useDAWStore.getState().undo();
+      useDAWStore.getState().undo(); await commandManager.whenIdle();
       expect(commandManager.getUndoStack(), actionId).toHaveLength(0);
       if (actionId === "track.toggleSelectedMonitor") {
         await vi.waitFor(() => {
@@ -824,7 +845,7 @@ describe("atomic selected-track shortcuts", () => {
     }
   });
 
-  it("arms eligible linked tracks atomically while leaving record-safe tracks untouched", () => {
+  it("arms eligible linked tracks atomically while leaving record-safe tracks untouched", async () => {
     const first = createDefaultTrack("first", "First", "#111", "audio", []);
     const safe = createDefaultTrack("safe", "Safe", "#222", "audio", [first]);
     safe.recordSafe = true;
@@ -841,9 +862,11 @@ describe("atomic selected-track shortcuts", () => {
       }],
     });
     getRegisteredAction("track.toggleSelectedArm")!.execute();
+    await commandManager.whenIdle();
     expect(useDAWStore.getState().tracks.map((track) => track.armed)).toEqual([true, false]);
     expect(commandManager.getUndoStack()).toHaveLength(1);
     useDAWStore.getState().undo();
+    await commandManager.whenIdle();
     expect(useDAWStore.getState().tracks.map((track) => track.armed)).toEqual([false, false]);
   });
 
@@ -1001,9 +1024,11 @@ describe("atomic selected-track shortcuts", () => {
     expect(useDAWStore.getState().detachedPanels).not.toContain("midiEditor");
     expect(useDAWStore.getState().showPitchEditor).toBe(false);
     await vi.waitFor(() => expect(addTrack).toHaveBeenCalledWith("folder", "audio"));
+    await commandManager.whenIdle();
     expect(commandManager.getUndoStack()).toHaveLength(0);
 
     useDAWStore.getState().redo();
+    await commandManager.whenIdle();
     await vi.waitFor(() => expect(useDAWStore.getState().tracks.map((track) => track.id))
       .toEqual(["outside"]));
     expect(commandManager.getUndoStack()).toHaveLength(1);
@@ -1205,8 +1230,10 @@ describe("atomic selected-track shortcuts", () => {
       startTime: trackId === "audio" ? 1 : 2,
       duration: trackId === "audio" ? 2 : 3,
       sampleRate: 48000,
+      captureStage: "postInsert",
     }));
     const unfreezeTrack = vi.spyOn(nativeBridge, "unfreezeTrack").mockResolvedValue(true);
+    const setFreezePlayback = vi.spyOn(nativeBridge, "setTrackFreezePlayback").mockResolvedValue(true);
     const bypassTrackFX = vi.spyOn(nativeBridge, "bypassTrackFX").mockResolvedValue(true);
     const closeMidiEditorWindow = vi.spyOn(nativeBridge, "closeMidiEditorWindow").mockResolvedValue(true);
     const closePitchEditor = vi.fn(() => useDAWStore.setState({
@@ -1235,6 +1262,7 @@ describe("atomic selected-track shortcuts", () => {
     expect(await useDAWStore.getState().toggleSelectedTracksFreeze()).toBe(true);
     let state = useDAWStore.getState();
     expect(state.tracks.map((track) => track.frozen)).toEqual([true, true, false]);
+    expect(state.tracks.map((track) => track.freezeCaptureStage)).toEqual(["postInsert", "postInsert", undefined]);
     expect(state.tracks[0].clips[0]).toMatchObject({ id: "audio_freeze", filePath: "C:/freeze/audio.wav" });
     expect(state.tracks[1].clips[0]).toMatchObject({ id: "midi_freeze", filePath: "C:/freeze/midi.wav" });
     expect(state.tracks[1].midiClips).toEqual([]);
@@ -1243,10 +1271,11 @@ describe("atomic selected-track shortcuts", () => {
     expect(closeMidiEditorWindow).toHaveBeenCalledWith("windowed", "sourceFreeze");
     expect(closePitchEditor).toHaveBeenCalledTimes(1);
     expect(bypassTrackFX).toHaveBeenCalledWith("audio", 0, true);
+    expect(setFreezePlayback.mock.calls).toEqual([["audio", true], ["midi", true]]);
     expect(commandManager.getUndoStack()).toHaveLength(1);
 
     state.undo();
-    await vi.waitFor(() => expect(useDAWStore.getState().tracks[0].frozen).toBe(false));
+    expect(await commandManager.whenIdle()).toBe(true);
     state = useDAWStore.getState();
     expect(state.tracks[0].clips.map((clip) => clip.id)).toEqual(["pitch-source"]);
     expect(state.tracks[1].midiClips.map((clip) => clip.id)).toEqual(["midi-source"]);
@@ -1255,13 +1284,15 @@ describe("atomic selected-track shortcuts", () => {
     expect(state.showPitchEditor).toBe(false);
     expect(unfreezeTrack).toHaveBeenCalledWith("audio");
     expect(bypassTrackFX).toHaveBeenCalledWith("audio", 0, false);
+    expect(state.tracks[0].freezeCaptureStage).toBeUndefined();
+    expect(setFreezePlayback.mock.calls.slice(-2)).toEqual([["audio", false], ["midi", false]]);
 
     state.redo();
-    await vi.waitFor(() => expect(
-      freezeTrack.mock.calls.filter(([trackId]) => trackId === "audio"),
-    ).toHaveLength(2));
+    expect(await commandManager.whenIdle()).toBe(true);
     expect(useDAWStore.getState().tracks[0].frozen).toBe(true);
-    expect(useDAWStore.getState().tracks[0].clips[0].id).toBe("audio_freeze");
+    expect(useDAWStore.getState().tracks[0].clips[0]).toMatchObject({ id: "audio_freeze", filePath: "C:/freeze/audio.wav" });
+    expect(setFreezePlayback.mock.calls.slice(-2)).toEqual([["audio", true], ["midi", true]]);
+    expect(freezeTrack.mock.calls).toEqual([["audio"], ["midi"]]);
   });
 
   it("captures freeze targets at invocation and leaves an empty selection as a true no-op", async () => {
@@ -1323,6 +1354,62 @@ describe("atomic selected-track shortcuts", () => {
     expect(useDAWStore.getState().tracks[0].clips.map((clip) => clip.id)).toEqual(["first-clip"]);
     expect(useDAWStore.getState().tracks[1].midiClips.map((clip) => clip.id)).toEqual(["second-clip"]);
     expect(commandManager.getUndoStack()).toHaveLength(0);
+  });
+
+  it("prevents a rolling punch-in while Freeze owns the live graph and releases it after failure", async () => {
+    const source = createDefaultTrack("source", "Piano", "#111", "audio", []);
+    source.clips = [audioClip("phrase")];
+    const input = createDefaultTrack("input", "Guitar", "#222", "audio", [source]);
+    input.armed = true;
+    const showToast = vi.fn();
+    useDAWStore.setState({
+      tracks: [source, input], showToast,
+      transport: { ...originalState.transport, isPlaying: true },
+    });
+    vi.spyOn(nativeBridge, "getTrackInputFX").mockResolvedValue([]);
+    vi.spyOn(nativeBridge, "getTrackFX").mockResolvedValue([]);
+    const punch = vi.spyOn(nativeBridge, "setTransportRecording").mockResolvedValue(true);
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const freeze = vi.spyOn(nativeBridge, "freezeTrack").mockImplementation(async () => {
+      await pending;
+      return { success: false, error: "Render failed" };
+    });
+    const result = useDAWStore.getState().toggleSelectedTracksFreeze([source.id]);
+    try {
+      await vi.waitFor(() => expect(freeze).toHaveBeenCalledOnce());
+      await useDAWStore.getState().record();
+      expect(punch).not.toHaveBeenCalled();
+      expect(showToast).toHaveBeenCalledWith(expect.stringContaining("render"), "info");
+      expect(useDAWStore.getState().transport.isRecording).toBe(false);
+    } finally {
+      finish();
+      await result;
+    }
+    expect(await result).toBe(false);
+    expect(isRenderBatchActive()).toBe(false);
+  });
+
+  it("waits for clip publication before asking native Freeze to capture audio", async () => {
+    const track = createDefaultTrack("freeze-gain", "Freeze gain", "#111", "audio", []);
+    track.clips = [audioClip("gain-source", { volumeDB: -9 })];
+    let finishClipSync!: () => void;
+    const clipSync = new Promise<void>(resolve => { finishClipSync = resolve; });
+    const syncClipsWithBackend = vi.fn<() => Promise<void>>().mockResolvedValue(undefined).mockReturnValueOnce(clipSync);
+    const freeze = vi.spyOn(nativeBridge, "freezeTrack").mockResolvedValue({
+      success: true, filePath: "C:/freeze/with-gain.wav", duration: 1, sampleRate: 48_000, captureStage: "postInsert",
+    });
+    vi.spyOn(nativeBridge, "getTrackInputFX").mockResolvedValue([]);
+    vi.spyOn(nativeBridge, "getTrackFX").mockResolvedValue([]);
+    useDAWStore.setState({ tracks: [track], syncClipsWithBackend });
+
+    const pending = useDAWStore.getState().toggleSelectedTracksFreeze([track.id]);
+    await vi.waitFor(() => expect(syncClipsWithBackend).toHaveBeenCalledTimes(1));
+    expect(freeze).not.toHaveBeenCalled();
+    finishClipSync();
+    expect(await pending).toBe(true);
+    expect(freeze).toHaveBeenCalledTimes(1);
+    expect(syncClipsWithBackend).toHaveBeenCalledTimes(2);
   });
 });
 

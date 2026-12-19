@@ -1,16 +1,28 @@
 #if defined(__APPLE__)
-#include "RuntimeLocation.h"
+// Import Security before any JUCE headers bring system types into a namespace.
 #include <TargetConditionals.h>
 #if TARGET_OS_OSX
 #include <Security/Security.h>
 #endif
 #endif
 
+#include "ProductionTools.h"
+#include "DrumPatternPreview.h"
+#include "AudioWarp.h"
+#include "TakeCompBounce.h"
+#include "GrooveDocumentIO.h"
+#if defined(__APPLE__)
+#include "RuntimeLocation.h"
+#endif
+
 #include "MainComponent.h"
+#include "VoiceReferenceRecorder.h"
+#include "ProjectMedia.h"
 #include "WindowsPackage.h"
 #include "UpdateInstaller.h"
 #include "CrashDiagnostics.h"
 #include "ProjectFileStore.h"
+#include "ProjectTabSession.h"
 #include "ApplicationLaunchState.h"
 #include "FFmpegLocator.h"
 #include "AudioFileConversion.h"
@@ -2095,37 +2107,58 @@ juce::File findTone3000SecretTool()
     return {};
 }
 
+// Worker thread only. JUCE's Linux ChildProcess forks the whole DAW.
+// A background session lookup can then stall live audio on every lane.
+// OwnedChildProcess uses posix_spawn and a nonblocking output pipe.
+bool collectTone3000ToolOutput(const juce::StringArray& command,
+                               juce::String& output, int& exitCode)
+{
+    output.clear();
+    exitCode = -1;
+    OwnedChildProcess process;
+    // Never combine diagnostic text on stderr with a successful lookup.
+    if (!process.start(command, juce::ChildProcess::wantStdOut))
+        return false;
+
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 30000.0;
+    juce::MemoryOutputStream bytes;
+    char chunk[4096];
+    while (!isTone3000TaskCancelled() && juce::Time::getMillisecondCounterHiRes() < deadline)
+    {
+        // Observe exit before the read so a final write cannot be lost
+        // between observing an empty pipe and observing process exit.
+        const bool running = process.isRunning();
+        const int count = process.readProcessOutput(chunk, sizeof(chunk));
+        if (count > 0)
+        {
+            if (bytes.getDataSize() + static_cast<size_t>(count) > 4u * 1024u * 1024u
+                || !bytes.write(chunk, static_cast<size_t>(count)))
+                break;
+            continue;
+        }
+        if (!running)
+        {
+            exitCode = static_cast<int>(process.getExitCode());
+            if (exitCode == 0)
+                output = bytes.toUTF8();
+            return true;
+        }
+        juce::Thread::sleep(10);
+    }
+    process.terminateAndWait();
+    return true;
+}
+
 bool runTone3000SecretTool(const juce::StringArray& arguments,
                            juce::String& output,
                            int& exitCode)
 {
     const auto tool = findTone3000SecretTool();
-    if (! tool.existsAsFile())
+    if (!tool.existsAsFile())
         return false;
-    juce::StringArray command;
-    command.add(tool.getFullPathName());
-    for (const auto& argument : arguments)
-        command.add(argument);
-    juce::ChildProcess process;
-    if (! process.start(command))
-        return false;
-    const auto deadline =
-        juce::Time::getMillisecondCounterHiRes() + 30000.0;
-    while (process.isRunning()
-           && juce::Time::getMillisecondCounterHiRes() < deadline
-           && ! isTone3000TaskCancelled())
-    {
-        juce::Thread::sleep(25);
-    }
-    if (process.isRunning())
-    {
-        process.kill();
-        exitCode = -1;
-        return true;
-    }
-    exitCode = process.getExitCode();
-    output = process.readAllProcessOutput();
-    return true;
+    juce::StringArray command { tool.getFullPathName() };
+    command.addArray(arguments);
+    return collectTone3000ToolOutput(command, output, exitCode);
 }
 
 bool runTone3000SecretToolWithInput(const juce::StringArray& arguments,
@@ -5282,6 +5315,21 @@ juce::var runNAMCatalogNativeRegressionImpl()
     }
 
 #if JUCE_LINUX
+    {
+        // Synthetic child output only. Never consult a user's keyring.
+        juce::String output;
+        int status = -1;
+        const bool drained = collectTone3000ToolOutput(
+            { "/usr/bin/printf", "%65536s", "fixture" }, output, status)
+            && status == 0 && output.length() == 65536 && output.endsWith("fixture");
+        const bool absent = collectTone3000ToolOutput({ "/bin/false" }, output, status)
+            && status == 1 && output.isEmpty();
+        const bool unavailable = !collectTone3000ToolOutput(
+            { "/nonexistent/openstudio-fixture" }, output, status)
+            && status == -1 && output.isEmpty();
+        addCheck("linux_catalog_tool_output", drained && absent && unavailable,
+                 "Spawn and drain a large reply, preserve missing-item status and reject a missing executable without reusing output.");
+    }
     {
         // A second JUCE lock object in this process cannot prove POSIX lock
         // contention. Use a child holding the real F_SETLK lock on a unique
@@ -8593,12 +8641,6 @@ juce::var runNAMLibraryReliabilityRegressionImpl()
 
 [[maybe_unused]] bool isLocalFrontendDevServerReachable()
 {
-    if (juce::SystemStats::getEnvironmentVariable ("OPENSTUDIO_FORCE_PACKAGED_FRONTEND", {}).trim() == "1")
-    {
-        juce::Logger::writeToLog("OPENSTUDIO_FORCE_PACKAGED_FRONTEND=1; loading the packaged frontend.");
-        return false;
-    }
-
     int statusCode = 0;
     auto input = juce::URL("http://127.0.0.1:5183/").createInputStream(
         juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
@@ -9367,11 +9409,19 @@ juce::WebBrowserComponent::NativeFunction MainComponent::deferNativeMutation(
     const juce::String& name, juce::WebBrowserComponent::NativeFunction callback)
 {
     deferredNativeFunctionNames.add(juce::var(name));
-    return [this, callback = std::move(callback)] (const juce::Array<juce::var>& args,
+    const bool tracePreview = name == "setAutomationPreview" && juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_PREVIEW_RESPONSE_TRACE", {}) == "1";
+    return [this, tracePreview, callback = std::move(callback)] (const juce::Array<juce::var>& args,
         juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+        if (tracePreview) juce::Logger::writeToLog("Preview response review receive " + juce::String(juce::Time::getMillisecondCounterHiRes(), 3));
         messageMutations.enqueue(namModelMutationStateLock, mediaOperations.token(),
-            [callback, args, completion = std::move(completion)] () mutable {
-                callback(args, std::move(completion));
+            [callback, args, tracePreview, completion = std::move(completion)] () mutable {
+                if (!tracePreview) { callback(args, std::move(completion)); return; }
+                juce::Logger::writeToLog("Preview response review dispatch " + juce::String(juce::Time::getMillisecondCounterHiRes(), 3));
+                callback(args, [completion = std::move(completion)](juce::var result) mutable {
+                    juce::Logger::writeToLog("Preview response review complete " + juce::String(juce::Time::getMillisecondCounterHiRes(), 3)
+                        + " " + juce::JSON::toString(result, true));
+                    completion(std::move(result));
+                });
             });
     };
 }
@@ -9446,9 +9496,7 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
 
                                if (state == "boot-started")
                                {
-                                   safeThis->frontendStartupState = FrontendStartupState::bootStarted;
-                                   safeThis->frontendStartupDetail = detail;
-                                   juce::Logger::writeToLog("Frontend startup state: boot-started" + (detail.isNotEmpty() ? " - " + detail : ""));
+                                   safeThis->markFrontendStartupStarted(detail);
                                }
                                else if (state == "boot-ready")
                                {
@@ -9536,16 +9584,22 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                                    // a browser deadline would report failure while the valid output is still being written.
                                    // Update deadlines include native preparation/download limits and verification time.
                                     const DIALOG_FUNCTIONS = ['showRenderSaveDialog', 'showSaveDialog', 'showOpenDialog', 'showImportFilesDialog', 'showOpenFileDialog', 'showDirectoryDialog', 'openAudioDeviceControlPanel'];
-                                   const LONG_RUNNING_FUNCTIONS = ['startAIGeneration', 'refreshNAMCatalog', 'installDownloadedUpdate'];
+                                   const LONG_RUNNING_FUNCTIONS = ['startAIGeneration', 'refreshNAMCatalog', 'installDownloadedUpdate', 'manageAceMusic', 'releaseIdleAIMemory'];
                                    // Device application may wait for microphone consent. A browser-only
                                    // timeout must not unlock the form while the native transaction continues.
-                                   const NO_TIMEOUT_FUNCTIONS = ['scanForPlugins', 'renderProject', 'renderProjectWithDither', 'freezeTrack', 'applyAudioDeviceSetup'];
+                                   // Recording start/stop can prepare or drain durable disk writes.
+                                   // Their native transaction must finish before the UI consumes completed
+                                   // takes; a browser timeout cannot cancel it and used to orphan the result.
+                                   // Completed-take reads consume their native queues. They must
+                                   // also retain the reply if another operation delays dispatch.
+                                   const NO_TIMEOUT_FUNCTIONS = ['finishLauncherCapture', 'getLauncherCapture', 'discardLauncherCapture', 'durableRenderQueue', 'scanForPlugins', 'renderProject', 'renderProjectWithDither', 'bounceTakeComp', 'freezeTrack', 'applyAudioDeviceSetup', 'setTransportStateWithToken', 'setTransportPlaying', 'setTransportRecording', 'setTransportPosition', 'getLastCompletedClips', 'getLastCompletedMIDIClips'];
                                    // These bindings can wait behind a duration-dependent offline transaction.
                                    // Rejecting them on a browser deadline would leave a live native mutation
                                    // that applies after the caller has already rolled back or reported failure.
                                    const deferredFunctions = window.__JUCE__.initialisationData?.__openStudioDeferredMutationFunctions?.[0] || [];
                                     const timeoutMs = name === 'getAIGenerationPreflight' ? 45000
                                        : name === 'downloadUpdate' ? 900000
+                                       : (name === 'workRecovery' && args[0] === 'discover') ? 120000
                                        : name === 'checkForUpdates' ? 60000
                                        : (DIALOG_FUNCTIONS.indexOf(name) >= 0 || LONG_RUNNING_FUNCTIONS.indexOf(name) >= 0) ? 300000 : 15000;
                                    const timeout = NO_TIMEOUT_FUNCTIONS.indexOf(name) >= 0 || deferredFunctions.indexOf(name) >= 0
@@ -9586,6 +9640,13 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                          juce::ignoreUnused(args);
                          // Return the current audio setup as a JSON object
                          completion (audioEngine.getAudioDeviceSetup());
+                    })
+                    .withNativeFunction ("getAudioMonitoringMode", [this] (const auto&, auto completion) {
+                         completion(audioEngine.getAudioMonitoringMode());
+                    })
+                    .withNativeFunction ("setAudioMonitoringMode", [this] (const auto& args, auto completion) {
+                         completion(args.size() == 1 && args[0].isString()
+                                    && audioEngine.setAudioMonitoringMode(args[0].toString()));
                     })
                     .withNativeFunction ("getNAMRackOversamplingFactor", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                          juce::ignoreUnused(args);
@@ -9689,9 +9750,7 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
 
                        if (state == "boot-started")
                        {
-                           frontendStartupState = FrontendStartupState::bootStarted;
-                           frontendStartupDetail = detail;
-                           juce::Logger::writeToLog("Frontend startup state: boot-started" + (detail.isNotEmpty() ? " - " + detail : ""));
+                           markFrontendStartupStarted(detail);
                        }
                        else if (state == "boot-ready")
                        {
@@ -9749,17 +9808,17 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                        if (args.size() == 2) {
                            juce::String trackId = args[0].toString();
                            bool armed = args[1];
-                           audioEngine.setTrackRecordArm(trackId, armed);
-                           completion(true);
+                           audioEngine.setTrackRecordArmAsync(trackId, armed, std::move(completion));
                        } else {
                            completion(false);
                        }
                    })
                    .withNativeFunction ("setTrackInputMonitoring", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
-                       if (args.size() == 2) {
+                       if (args.size() == 2 || (args.size() == 3 && args[2].isBool())) {
                            juce::String trackId = args[0].toString();
                            bool enabled = args[1];
-                           audioEngine.setTrackInputMonitoringAsync(trackId, enabled, std::move(completion));
+                           audioEngine.setTrackInputMonitoringAsync(trackId, enabled, std::move(completion),
+                               args.size() == 3 ? std::optional<bool>(static_cast<bool>(args[2])) : std::nullopt);
                        } else {
                            completion(false);
                        }
@@ -9843,7 +9902,8 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                            bool playing = args[0];
                            OPENSTUDIO_LOG_AUDIO_BRIDGE("setTransportPlaying playing=" + juce::String(playing ? "true" : "false"));
                            audioEngine.setTransportPlaying(playing);
-                           completion(true);
+                           if (playing) completion(true);
+                           else audioEngine.setTransportRecordingAsync(false, std::move(completion));
                        } else {
                            completion(false);
                        }
@@ -9894,18 +9954,33 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                        }
                        const bool wasRolling = audioEngine.isTransportPlaying();
                        const double stoppedPosition = audioEngine.getTransportPosition();
-                       if (action == "position") audioEngine.setTransportPosition(static_cast<double>(args[1]));
-                       else
+                       if (action == "position")
                        {
-                           audioEngine.setTransportPlaying(static_cast<bool>(args[1]));
-                           // Finalize recording before waiting for browser edits. A new
-                           // Play may supersede this Stop while that drain is pending.
-                           if (!static_cast<bool>(args[1])) audioEngine.setTransportRecording(false);
+                           const juce::Component::SafePointer<MainComponent> safe(this);
+                           audioEngine.setTransportPositionAsync(static_cast<double>(args[1]),
+                               [safe, sequence, token, completion = std::move(completion)](bool success) mutable {
+                                   if (!safe) { completion(false); return; }
+                                   if (success && safe->transportRequestSequence == sequence) safe->transportRequestToken = token;
+                                   completion(success);
+                               }, [safe, sequence] { return safe && safe->transportRequestSequence == sequence; });
+                           return;
                        }
+                       audioEngine.setTransportPlaying(static_cast<bool>(args[1]));
                        transportRequestToken = token;
-                       if (action == "playing" && !static_cast<bool>(args[1]))
+                       if (!static_cast<bool>(args[1]))
                        {
-                           flushEditorsAfterTransportStop(token, sequence, wasRolling, stoppedPosition, std::move(completion));
+                           // Capture automation at Stop, while file finalization
+                           // proceeds independently. A late disk reply must not
+                           // collect edits from a subsequent Play/Record session.
+                           auto remaining = std::make_shared<int>(2);
+                           auto succeeded = std::make_shared<bool>(true);
+                           auto finish = [remaining, succeeded, completion = std::move(completion)](bool success) mutable {
+                               *succeeded = *succeeded && success;
+                               if (--*remaining == 0) completion(*succeeded);
+                           };
+                           audioEngine.setTransportRecordingAsync(false, finish);
+                           flushEditorsAfterTransportStop(token, sequence, wasRolling, stoppedPosition,
+                               [finish](juce::var success) mutable { finish(static_cast<bool>(success)); });
                        }
                        else completion(true);
                    })
@@ -9916,6 +9991,10 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                    })
 
                    // Punch In/Out (Phase 3.1)
+                   .withNativeFunction ("configureRecordingCycle", [this](const juce::Array<juce::var>& args, auto completion) {
+                        if (args.size() != 3) { completion("Invalid recording cycle."); return; }
+                        completion(audioEngine.configureRecordingCycle(static_cast<bool>(args[0]), static_cast<double>(args[1]), static_cast<double>(args[2])));
+                   })
                    .withNativeFunction ("setPunchRange", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                        if (args.size() == 3) {
                            double startTime = (double)args[0];
@@ -10225,6 +10304,18 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                             completion(false);
                         }
                     })
+                    .withNativeFunction ("getProjectPluginWindows", [this] (const juce::Array<juce::var>&, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        auto result = audioEngine.getOpenPluginEditors();
+                        const auto browsers = windowCallbacks.getProjectPluginWindows ? windowCallbacks.getProjectPluginWindows() : juce::var();
+                        if (auto* values = browsers.getArray()) for (const auto& value : *values) result.getArray()->add(value);
+                        completion(result);
+                    })
+                    .withNativeFunction ("manageProjectPluginWindow", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (args.size() != 2 || (args[1].toString() != "close" && args[1].toString() != "focus")) { completion(false); return; }
+                        const auto id = args[0].toString(); const bool close = args[1].toString() == "close";
+                        completion(id.startsWith("native:") ? audioEngine.managePluginEditor(id, close)
+                            : windowCallbacks.manageProjectPluginWindow && windowCallbacks.manageProjectPluginWindow(id, close));
+                    })
                     .withNativeFunction ("closeAllPluginWindows", [this] (const juce::Array<juce::var>&, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         audioEngine.closeAllPluginWindows();
                         completion(true);
@@ -10326,13 +10417,13 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                         });
                     })
                     .withNativeFunction ("getBuiltInFXPresetData", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
-                        if (args.size() != 2)
+                        if (args.size() < 2 || args.size() > 3)
                         {
                             completion(juce::String());
                             return;
                         }
                         completion(audioEngine.getBuiltInFXPresetData(
-                            args[0].toString(), args[1].toString()));
+                            args[0].toString(), args[1].toString(), args.size() == 3 && static_cast<bool>(args[2])));
                     })
                     .withNativeFunction ("saveBuiltInFXPresetData", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         if (args.size() != 3)
@@ -10897,8 +10988,7 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                        if (args.size() == 1) {
                            double seconds = args[0];
                            OPENSTUDIO_LOG_AUDIO_BRIDGE("setTransportPosition seconds=" + juce::String(seconds, 3));
-                           audioEngine.setTransportPosition(seconds);
-                           completion(true);
+                           audioEngine.setTransportPositionAsync(seconds, std::move(completion));
                        } else {
                            completion(false);
                        }
@@ -10993,7 +11083,10 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                    .withNativeFunction ("getLastCompletedClips", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         juce::ignoreUnused(args);
                         OPENSTUDIO_LOG_AUDIO_BRIDGE("getLastCompletedClips");
-                        auto clips = audioEngine.getLastCompletedClips();
+                        const juce::Component::SafePointer<MainComponent> safe(this);
+                        audioEngine.whenRecordingFinalized([safe, completion = std::move(completion)]() mutable {
+                            if (!safe) { completion(juce::Array<juce::var>()); return; }
+                        auto clips = safe->audioEngine.getLastCompletedClips();
                         juce::Array<juce::var> clipArray;
                         
                         for (const auto& clip : clips)
@@ -11003,14 +11096,19 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                             clipObj->setProperty("filePath", clip.file.getFullPathName());
                             clipObj->setProperty("startTime", clip.startTime);
                             clipObj->setProperty("duration", clip.duration);
+                            clipObj->setProperty("sourceOffset", clip.sourceOffset);
                             clipArray.add(clipObj);
                         }
                         
                         completion(clipArray);
+                        });
                     })
                     .withNativeFunction ("getLastCompletedMIDIClips", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         juce::ignoreUnused(args);
-                        auto clips = audioEngine.getLastCompletedMIDIClips();
+                        const juce::Component::SafePointer<MainComponent> safe(this);
+                        audioEngine.whenRecordingFinalized([safe, completion = std::move(completion)]() mutable {
+                            if (!safe) { completion(juce::Array<juce::var>()); return; }
+                        auto clips = safe->audioEngine.getLastCompletedMIDIClips();
                         juce::Array<juce::var> clipArray;
 
                         for (const auto& clip : clips)
@@ -11019,56 +11117,15 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                             clipObj->setProperty("trackId", clip.trackId);
                             clipObj->setProperty("startTime", clip.startTime);
                             clipObj->setProperty("duration", clip.duration);
-                            if (clip.midiFile.existsAsFile())
+                            if (clip.midiFile != juce::File())
                                 clipObj->setProperty("filePath", clip.midiFile.getFullPathName());
 
-                            // Serialize MIDI events as JSON array
-                            juce::Array<juce::var> eventsArray;
-                            for (const auto& evt : clip.events)
-                            {
-                                juce::DynamicObject* evtObj = new juce::DynamicObject();
-                                evtObj->setProperty("timestamp", evt.timestamp);
-
-                                if (evt.message.isNoteOn())
-                                {
-                                    evtObj->setProperty("type", "noteOn");
-                                    evtObj->setProperty("note", evt.message.getNoteNumber());
-                                    evtObj->setProperty("velocity", evt.message.getVelocity());
-                                    evtObj->setProperty("channel", evt.message.getChannel());
-                                }
-                                else if (evt.message.isNoteOff())
-                                {
-                                    evtObj->setProperty("type", "noteOff");
-                                    evtObj->setProperty("note", evt.message.getNoteNumber());
-                                    evtObj->setProperty("velocity", 0);
-                                    evtObj->setProperty("channel", evt.message.getChannel());
-                                }
-                                else if (evt.message.isController())
-                                {
-                                    evtObj->setProperty("type", "cc");
-                                    evtObj->setProperty("controller", evt.message.getControllerNumber());
-                                    evtObj->setProperty("value", evt.message.getControllerValue());
-                                    evtObj->setProperty("channel", evt.message.getChannel());
-                                }
-                                else if (evt.message.isPitchWheel())
-                                {
-                                    evtObj->setProperty("type", "pitchBend");
-                                    evtObj->setProperty("value", evt.message.getPitchWheelValue());
-                                    evtObj->setProperty("channel", evt.message.getChannel());
-                                }
-                                else
-                                {
-                                    continue;  // Skip unsupported event types
-                                }
-
-                                eventsArray.add(evtObj);
-                            }
-                            clipObj->setProperty("events", eventsArray);
-
+                            clipObj->setProperty("events", MIDIRecorder::serializeClipEvents(clip.events));
                             clipArray.add(clipObj);
                         }
 
                         completion(clipArray);
+                        });
                     })
                    // Waveform Visualization
                    .withNativeFunction ("cancelClipTempoAnalysis", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
@@ -11238,11 +11295,15 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                                 + " file=" + filePath
                                 + " start=" + juce::String(startTime, 3)
                                 + " duration=" + juce::String(duration, 3));
-                            audioEngine.addPlaybackClip(trackId, filePath, startTime, duration, offset, volumeDB, fadeIn, fadeOut, clipId,
+                            if(args.size()>13 && args[13].isObject()){
+                                completion(audioEngine.getPlaybackEngine().addClipIfCurrent(juce::File(filePath),startTime,duration,trackId,offset,volumeDB,fadeIn,fadeOut,clipId,
+                                    {},-1,static_cast<int>(args[11]),static_cast<int>(args[12]),args[13]));
+                                return;
+                            }
+                            completion(audioEngine.addPlaybackClip(trackId, filePath, startTime, duration, offset, volumeDB, fadeIn, fadeOut, clipId,
                                                         pitchCorrectionSourceFilePath, pitchCorrectionSourceOffset,
                                                         args.size() > 11 ? static_cast<int>(args[11]) : 0,
-                                                        args.size() > 12 ? static_cast<int>(args[12]) : 0);
-                            completion(true);
+                                                        args.size() > 12 ? static_cast<int>(args[12]) : 0));
                         } else {
                             completion(false);
                         }
@@ -11271,8 +11332,7 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                         if (args.size() >= 1 && args[0].isString())
                         {
                             OPENSTUDIO_LOG_AUDIO_BRIDGE("addPlaybackClipsBatch");
-                            audioEngine.addPlaybackClipsBatch (args[0].toString());
-                            completion (true);
+                            completion(audioEngine.addPlaybackClipsBatch(args[0].toString()));
                         }
                         else
                             completion (false);
@@ -12176,6 +12236,65 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                             completion(false);
                         }
                     })
+                    .withNativeFunction ("readGrooveDocument", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (args.size() != 1 || !args[0].isString() || !juce::File::isAbsolutePath(args[0].toString())) { completion(juce::var()); return; }
+                        const auto file = juce::File(args[0].toString());
+                        mediaOperations.addJob([file, completion = mediaOperations.guardCompletion(std::move(completion))]() {
+                            const auto result = GrooveDocumentIO::read(file);
+                            juce::MessageManager::callAsync([completion, result] { (*completion)(result); });
+                        });
+                    })
+                    .withNativeFunction ("userLibraryRequest", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (args.size() != 1 || args[0].getDynamicObject() == nullptr) { completion(juce::var()); return; }
+                        if (args[0]["action"].toString() == "cancel") { userLibraryCatalog->cancel(); completion(true); return; }
+                        mediaOperations.addJob([catalog = userLibraryCatalog, input = args[0], queuedGeneration = userLibraryCatalog->currentGeneration(), completion = mediaOperations.guardCompletion(std::move(completion))]() {
+                            const auto result = catalog->request(input, queuedGeneration);
+                            juce::MessageManager::callAsync([completion, result] { (*completion)(result); });
+                        });
+                    })
+                    .withNativeFunction ("setProjectDocumentContext", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (!isMainWindow() || args.size() != 2 || !args[0].isString() || args[0].toString().length() > 128 || !args[1].isBool()) { completion(false); return; }
+                        bool success = audioEngine.setProjectTransitionSuspended(static_cast<bool>(args[1]));
+                        if (success && static_cast<bool>(args[1]) && windowCallbacks.retireProjectDocumentWindows)
+                            success = windowCallbacks.retireProjectDocumentWindows();
+                        if (success) projectDocumentContext = args[0].toString();
+                        completion(success);
+                    })
+                    .withNativeFunction ("fileExists", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (args.size() != 1 || !args[0].isString() || args[0].toString().length() > 32768 || !juce::File::isAbsolutePath(args[0].toString())) { completion(false); return; }
+                        const auto file = juce::File(args[0].toString());
+                        const juce::Component::SafePointer<MainComponent> safe(this);
+                        projectFilePool.addJob([file, completion, safe] {
+                            const bool exists = file.existsAsFile();
+                            juce::MessageManager::callAsync([exists, completion, safe] { if (safe && !safe->secondaryWindowClosing) completion(exists); });
+                        });
+                    })
+                    .withNativeFunction ("cancelDurableRender", [this] (const juce::Array<juce::var>&, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (!isMainWindow()) { completion(false); return; }
+                        durableRenderQueue.cancel(); completion(true);
+                    })
+                    .withNativeFunction ("durableRenderQueue", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (!isMainWindow() || args.size() != 2 || !args[0].isString() || !args[1].isObject()) { completion(false); return; }
+                        const auto action=args[0].toString(); const auto request=args[1].clone();
+                        const auto catalog=action=="enqueue" ? audioEngine.getAvailablePlugins() : juce::var();
+                        const juce::Component::SafePointer<MainComponent> safe(this);
+                        const auto alive=mediaOperations.token();
+                        projectFilePool.addJob([this,action,request,catalog,safe,alive,completion] {
+                            const auto result=durableRenderQueue.run(action,request,audioEngine,catalog,[alive]{return MessageThreadLifetime::accepts(alive);});
+                            juce::MessageManager::callAsync([safe,result,completion]{if(safe&&!safe->secondaryWindowClosing)completion(result);});
+                        });
+                    })
+                    .withNativeFunction ("projectTabSession", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (!isMainWindow() || args.size() != 2 || !args[0].isString() || !args[1].isString()) { completion(false); return; }
+                        const auto action = args[0].toString(), json = args[1].toString();
+                        if ((action != "read" && action != "write") || json.getNumBytesAsUTF8() > ProjectTabSession::maximumBytes) { completion(false); return; }
+                        const auto file = ProjectTabSession::storageFile();
+                        const juce::Component::SafePointer<MainComponent> safe(this);
+                        projectFilePool.addJob([file, action, json, completion, safe] {
+                            const juce::var result = action == "read" ? juce::var(ProjectTabSession::read(file)) : juce::var(ProjectTabSession::write(file, json).wasOk());
+                            juce::MessageManager::callAsync([result, completion, safe] { if (safe && !safe->secondaryWindowClosing) completion(result); });
+                        });
+                    })
                     .withNativeFunction ("saveJsonDocumentToFile", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         if (args.size() != 2 || !args[0].isString() || !args[1].isString()
                             || !juce::File::isAbsolutePath(args[0].toString()))
@@ -12219,9 +12338,11 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                         const auto action = args[0].toString();
                         const auto id = args.size() > 1 ? args[1].toString() : juce::String();
                         const auto payload = args.size() > 2 ? args[2] : juce::var();
-                        auto* journal = &workRecovery; // mediaOperations joins before member retirement.
-                        mediaOperations.addJob([journal, action, id, payload, alive = mediaOperations.token(),
-                            completion = mediaOperations.guardCompletion(std::move(completion))]() {
+                        // Journal discovery can inspect hundreds of old sessions.
+                        // It must not block picture/capability/import requests.
+                        auto* journal = &workRecovery; // recoveryOperations joins before member retirement.
+                        recoveryOperations.addJob([journal, action, id, payload, alive = recoveryOperations.token(),
+                            completion = recoveryOperations.guardCompletion(std::move(completion))]() {
                             juce::var result;
                             if (action == "discover") {
                                 juce::Array<juce::var> entries;
@@ -12236,7 +12357,11 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                             else if (action == "repair") result = RecordingRecovery::repair(id, [alive] { return MessageThreadLifetime::accepts(alive); });
                             else if (action == "dismiss") result = RecoveryJournal::dismiss(id);
                             else if (action == "createAI") result = journal->create("ai", payload);
+                            else if (action == "createStem") result = journal->create("stem", payload);
+                            else if (action == "historyStem") result = journal->aiHistory(id, "stem");
+                            else if (action == "historyAI") result = journal->aiHistory(id);
                             else if (action == "updateAI") result = journal->update(id, payload);
+                            else if (action == "updateStem") result = journal->update(id, payload);
                             else result = false;
                             juce::MessageManager::callAsync([completion, result] { (*completion)(result); });
                         });
@@ -12255,7 +12380,7 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                                 juce::FileInputStream input(file);
                                 if (!input.openedOk()) error = "Project file could not be opened: " + input.getStatus().getErrorMessage();
                                 else {
-                                    json = input.readEntireStreamAsString();
+                                    json = ProjectMedia::resolveRelativePaths(input.readEntireStreamAsString(), file);
                                     if (json.isEmpty()) error = "Project file is empty or unreadable";
                                     else if (!hasBoundedJsonEnvelope(json)) error = "Project JSON exceeds supported nesting or size, or is incomplete";
                                 }
@@ -12302,7 +12427,7 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                             juce::File file(filePath);
                             
                             if (file.existsAsFile() && file.getSize() <= 256 * 1024 * 1024) {
-                                juce::String jsonContent = file.loadFileAsString();
+                                juce::String jsonContent = ProjectMedia::resolveRelativePaths(file.loadFileAsString(), file);
                                 if (!hasBoundedJsonEnvelope(jsonContent)) { completion(""); return; }
                                 juce::Logger::writeToLog("Project loaded from: " + filePath + " (" + juce::String(jsonContent.length()) + " chars)");
                                 completion(jsonContent);
@@ -12349,6 +12474,9 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                     .withNativeFunction ("completePitchRegressionJob", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         const auto result = args.size() > 0 ? args[0] : juce::var();
                         completion(completePitchRegressionJob(result));
+                    })
+                    .withNativeFunction ("fxRackOperation", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        completion(args.size() == 3 ? audioEngine.fxRackOperation(args[0],args[1].toString(),args[2]) : juce::var());
                     })
                     .withNativeFunction ("getPluginState", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         // Get plugin state as base64 string
@@ -12780,9 +12908,13 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                             }
                         });
                     })
+                    .withNativeFunction ("cancelAudioRender", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        completion(args.size() == 1 && args[0].isString() && audioRenderJob != nullptr
+                                   && args[0].toString() == audioRenderJobId && audioRenderJob->cancel());
+                    })
                     .withNativeFunction ("renderProject", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         // Render/Export project to audio file
-                        // Args: [source, startTime, endTime, filePath, format, sampleRate, bitDepth, channels, normalize, addTail, tailLength, includeMetronome?, includedClipIds?]
+                        // Args: [source, startTime, endTime, filePath, format, sampleRate, bitDepth, channels, normalize, addTail, tailLength, includeMetronome?, includedClipIds?, metadata?, jobId?]
                         if (args.size() >= 11) {
                             juce::String source = args[0].toString();
                             double startTime = (double)args[1];
@@ -12804,24 +12936,16 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                                         includedClipIds.addIfNotAlreadyThere(id.toString());
                             }
 
-                            // Run on background thread to avoid blocking message thread
-                            mediaOperations.addJob([this, source, startTime, endTime, filePathArg, format,
+                            const juce::var metadata = args.size() >= 14 ? args[13] : juce::var();
+                            const juce::var jobId = args.size() >= 15 ? args[14] : juce::var();
+                            queueAudioRender(jobId, [this, source, startTime, endTime, filePathArg, format,
                                          sampleRate, bitDepth, channels, normalizeArg, addTail, tailLength,
-                                         includeMetronome, includedClipIds,
-                                         alive = mediaOperations.token(),
-                                         completion = mediaOperations.guardCompletion(std::move(completion))]() {
-                                const juce::ScopedLock processMutationLock(namModelMutationStateLock);
-                                bool success = audioEngine.renderProject(
+                                         includeMetronome, includedClipIds, metadata](const auto& keepRunning, const auto& beginPublication) {
+                                return audioEngine.renderProject(
                                     source, startTime, endTime, filePathArg, format,
                                     sampleRate, bitDepth, channels, normalizeArg, addTail, tailLength,
-                                    includeMetronome, includedClipIds,
-                                    [alive] { return MessageThreadLifetime::accepts(alive); });
-                                // Call completion on the message thread to avoid crash
-                                // (WebView callbacks must not be invoked from background threads)
-                                juce::MessageManager::callAsync([completion, success]() {
-                                    (*completion)(success);
-                                });
-                            });
+                                    includeMetronome, includedClipIds, keepRunning, metadata, 0, beginPublication);
+                            }, std::move(completion));
                         } else {
                             juce::Logger::writeToLog("renderProject: Invalid args count: " + juce::String(args.size()));
                             completion(false);
@@ -12972,7 +13096,7 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                         }
                     })
                     .withNativeFunction ("renderProjectWithDither", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
-                        // Args: [source, startTime, endTime, filePath, format, sampleRate, bitDepth, channels, normalize, addTail, tailLength, ditherType, includeMetronome?, includedClipIds?]
+                        // Args: [source, startTime, endTime, filePath, format, sampleRate, bitDepth, channels, normalize, addTail, tailLength, ditherType, includeMetronome?, includedClipIds?, metadata?, jobId?]
                         if (args.size() >= 12) {
                             juce::String source = args[0].toString();
                             double startTime = (double)args[1];
@@ -12995,19 +13119,16 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                                         includedClipIds.addIfNotAlreadyThere(id.toString());
                             }
 
-                            mediaOperations.addJob([this, source, startTime, endTime, filePathArg, format,
+                            const juce::var metadata = args.size() >= 15 ? args[14] : juce::var();
+                            const juce::var jobId = args.size() >= 16 ? args[15] : juce::var();
+                            queueAudioRender(jobId, [this, source, startTime, endTime, filePathArg, format,
                                          sampleRate, bitDepth, channels, normalizeArg, addTail, tailLength, ditherType,
-                                         includeMetronome, includedClipIds,
-                                         completion = mediaOperations.guardCompletion(std::move(completion))]() {
-                                const juce::ScopedLock processMutationLock(namModelMutationStateLock);
-                                bool success = audioEngine.renderProjectWithDither(
+                                         includeMetronome, includedClipIds, metadata](const auto& keepRunning, const auto& beginPublication) {
+                                return audioEngine.renderProjectWithDither(
                                     source, startTime, endTime, filePathArg, format,
                                     sampleRate, bitDepth, channels, normalizeArg, addTail, tailLength, ditherType,
-                                    includeMetronome, includedClipIds);
-                                juce::MessageManager::callAsync([completion, success]() {
-                                    (*completion)(success);
-                                });
-                            });
+                                    includeMetronome, includedClipIds, metadata, keepRunning, beginPublication);
+                            }, std::move(completion));
                         } else {
                             completion(false);
                         }
@@ -13028,6 +13149,95 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                         } else {
                             completion(juce::String());
                         }
+                    })
+                    .withNativeFunction ("renderDrumPatternPreview", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (args.size() != 5 || !args[4].isObject()) { completion(juce::var()); return; }
+                        const auto requestId = args[0].toString(), trackId = args[1].toString();
+                        auto instrument = audioEngine.snapshotDrumPatternInstrument(trackId, static_cast<int>(args[2]), args[3].toString());
+                        const auto request = args[4].clone(); const auto artifact = std::make_shared<juce::File>();
+                        juce::Component::SafePointer<MainComponent> safeThis(this);
+                        drumPatternPreviewQueue.submit(requestId, [instrument, request, artifact](const std::atomic<bool>& cancelled) {
+                            auto result = DrumPatternPreview::render(instrument, request, cancelled);
+                            if (static_cast<bool>(result["success"])) *artifact = juce::File(result["filePath"].toString());
+                            return result;
+                        }, [safeThis, artifact, completion, alive = mediaOperations.token()](juce::var result) {
+                            if (static_cast<bool>(result["cancelled"]) && artifact->existsAsFile()) DrumPatternPreview::discard(artifact->getFullPathName());
+                            if (safeThis == nullptr || !MessageThreadLifetime::accepts(alive)) { if (artifact->existsAsFile()) DrumPatternPreview::discard(artifact->getFullPathName()); return; }
+                            juce::MessageManager::callAsync([safeThis, artifact, result, completion, alive]() mutable {
+                                if (safeThis != nullptr && MessageThreadLifetime::accepts(alive)) completion(result);
+                                else if (artifact->existsAsFile()) DrumPatternPreview::discard(artifact->getFullPathName());
+                            });
+                        });
+                    })
+                    .withNativeFunction ("cancelDrumPatternPreview", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (!args.isEmpty()) drumPatternPreviewQueue.cancel(args[0].toString()); completion(true);
+                    })
+                    .withNativeFunction ("discardDrumPatternPreview", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (args.isEmpty()) { completion(false); return; }
+                        const auto path = args[0].toString();
+                        mediaOperations.addJob([path, completion = mediaOperations.guardCompletion(std::move(completion))]() {
+                            // The preview worker retires its stopped reader asynchronously.
+                            bool removed = false;
+                            for (int attempt = 0; attempt < 15 && !removed; ++attempt) {
+                                removed = DrumPatternPreview::discard(path);
+                                if (!removed) juce::Thread::sleep(20);
+                            }
+                            juce::MessageManager::callAsync([completion, removed]() { (*completion)(removed); });
+                        });
+                    })
+                    .withNativeFunction ("bounceTakeComp", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (args.size() < 2 || !args[1].isObject()) { completion(juce::var()); return; }
+                        const auto requestId = args[0].toString(); const auto request = args[1].clone();
+                        const auto artifact = std::make_shared<juce::File>();
+                        juce::Component::SafePointer<MainComponent> safeThis(this);
+                        takeCompBounceQueue.submit(requestId, [request, artifact](const std::atomic<bool>& cancelled) {
+                            auto result = TakeCompBounce::process(request, cancelled);
+                            if (static_cast<bool>(result["success"]) && result["filePath"].toString().isNotEmpty()) *artifact = juce::File(result["filePath"].toString());
+                            return result;
+                        }, [safeThis, artifact, completion, alive = mediaOperations.token()](juce::var result) {
+                            if (static_cast<bool>(result["cancelled"])) {
+                                if (artifact->existsAsFile()) TakeCompBounce::discard(artifact->getFullPathName());
+                                if (auto* object = result.getDynamicObject()) object->setProperty("error", "Comp bounce cancelled.");
+                            }
+                            if (safeThis == nullptr || !MessageThreadLifetime::accepts(alive)) { if (artifact->existsAsFile()) TakeCompBounce::discard(artifact->getFullPathName()); return; }
+                            juce::MessageManager::callAsync([safeThis, artifact, result, completion, alive]() mutable {
+                                if (safeThis != nullptr && MessageThreadLifetime::accepts(alive)) completion(result);
+                                else if (artifact->existsAsFile()) TakeCompBounce::discard(artifact->getFullPathName());
+                            });
+                        });
+                    })
+                    .withNativeFunction ("cancelTakeCompBounce", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (!args.isEmpty()) takeCompBounceQueue.cancel(args[0].toString()); completion(true);
+                    })
+                    .withNativeFunction ("discardTakeCompBounce", [] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        completion(!args.isEmpty() && TakeCompBounce::discard(args[0].toString()));
+                    })
+                    .withNativeFunction ("processAudioWarp", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (args.size() < 2 || !args[1].isObject()) { completion(juce::var()); return; }
+                        const auto requestId = args[0].toString(); const auto request = args[1].clone();
+                        const auto artifact = std::make_shared<juce::File>();
+                        juce::Component::SafePointer<MainComponent> safeThis(this);
+                        audioWarpQueue.submit(requestId, [request, artifact](const std::atomic<bool>& cancelled) {
+                            auto result = AudioWarp::process(request, cancelled);
+                            if (static_cast<bool>(result["success"]) && result["filePath"].toString().isNotEmpty()) *artifact = juce::File(result["filePath"].toString());
+                            return result;
+                        }, [safeThis, artifact, completion, alive = mediaOperations.token()](juce::var result) {
+                            if (static_cast<bool>(result["cancelled"])) {
+                                if (artifact->existsAsFile()) AudioWarp::discard(artifact->getFullPathName());
+                                if (auto* object = result.getDynamicObject()) object->setProperty("error", "Audio warp cancelled.");
+                            }
+                            if (safeThis == nullptr || !MessageThreadLifetime::accepts(alive)) { if (artifact->existsAsFile()) AudioWarp::discard(artifact->getFullPathName()); return; }
+                            juce::MessageManager::callAsync([safeThis, artifact, result, completion, alive]() mutable {
+                                if (safeThis != nullptr && MessageThreadLifetime::accepts(alive)) completion(result);
+                                else if (artifact->existsAsFile()) AudioWarp::discard(artifact->getFullPathName());
+                            });
+                        });
+                    })
+                    .withNativeFunction ("cancelAudioWarp", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (!args.isEmpty()) audioWarpQueue.cancel(args[0].toString()); completion(true);
+                    })
+                    .withNativeFunction ("discardAudioWarp", [] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        completion(!args.isEmpty() && AudioWarp::discard(args[0].toString()));
                     })
                     .withNativeFunction ("detectTransients", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         // Phase 9B: Detect transients in an audio file
@@ -13313,68 +13523,36 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                             completion(juce::Array<juce::var>());
                         }
                     })
-                    .withNativeFunction ("previewAudioFile", [] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
-                        // Preview an audio file through the output device (not through the track graph)
-                        if (args.size() >= 1 && args[0].isString()) {
-                            juce::String filePath = args[0].toString();
-                            // For now, just log - full preview would require a separate AudioSource
-                            juce::Logger::writeToLog("previewAudioFile: " + filePath);
-                            completion(true);
-                        } else {
-                            completion(false);
-                        }
+                    .withNativeFunction ("previewAudioFile", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (args.size() < 2) { completion(juce::var()); return; }
+                        completion(audioEngine.mediaPreview.start(args[1].toString(), args[0].toString(),
+                            args.size() > 2 ? static_cast<double>(args[2]) : 0.0,
+                            args.size() > 3 ? static_cast<double>(args[3]) : -1.0,
+                            args.size() > 4 && args[4].isBool() && static_cast<bool>(args[4])));
                     })
-                    .withNativeFunction ("stopPreview", [] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
-                        juce::ignoreUnused(args);
-                        juce::Logger::writeToLog("stopPreview called");
-                        completion(true);
+                    .withNativeFunction ("stopPreview", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        completion(audioEngine.mediaPreview.stop(args.isEmpty() ? juce::String() : args[0].toString()));
                     })
-                    .withNativeFunction ("cleanProjectDirectory", [] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
-                        // Args: [projectDir, referencedFilesArray]
-                        // Returns: { orphanedFiles: Array<{path, size}>, totalSize }
-                        if (args.size() >= 2 && args[0].isString() && args[1].isArray()) {
-                            juce::String projectDir = args[0].toString();
-                            auto* refArray = args[1].getArray();
-
-                            // Build set of referenced file paths (normalized)
-                            std::set<juce::String> referencedPaths;
-                            if (refArray) {
-                                for (const auto& ref : *refArray) {
-                                    referencedPaths.insert(juce::File(ref.toString()).getFullPathName().toLowerCase());
-                                }
-                            }
-
-                            juce::File dir(projectDir);
-                            auto allFiles = dir.findChildFiles(juce::File::findFiles, true);
-
-                            juce::Array<juce::var> orphanedFiles;
-                            juce::int64 totalSize = 0;
-
-                            for (const auto& file : allFiles) {
-                                juce::String normalized = file.getFullPathName().toLowerCase();
-                                // Skip project files (.osproj, .json)
-                                juce::String ext = file.getFileExtension().toLowerCase();
-                                if (ext == ".osproj" || ext == ".json" || ext == ".bak") continue;
-
-                                if (referencedPaths.find(normalized) == referencedPaths.end()) {
-                                    auto* obj = new juce::DynamicObject();
-                                    obj->setProperty("path", file.getFullPathName());
-                                    obj->setProperty("size", (juce::int64)file.getSize());
-                                    orphanedFiles.add(juce::var(obj));
-                                    totalSize += file.getSize();
-                                }
-                            }
-
-                            auto* resultObj = new juce::DynamicObject();
-                            resultObj->setProperty("orphanedFiles", orphanedFiles);
-                            resultObj->setProperty("totalSize", totalSize);
-                            completion(juce::var(resultObj));
-                        } else {
-                            auto* resultObj = new juce::DynamicObject();
-                            resultObj->setProperty("orphanedFiles", juce::Array<juce::var>());
-                            resultObj->setProperty("totalSize", 0);
-                            completion(juce::var(resultObj));
-                        }
+                    .withNativeFunction ("getMediaPreviewState", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        completion(audioEngine.mediaPreview.status(args.isEmpty() ? juce::String() : args[0].toString()));
+                    })
+                    .withNativeFunction ("seekMediaPreview", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (args.size() < 2) { completion(juce::var()); return; }
+                        completion(audioEngine.mediaPreview.seek(args[0].toString(), static_cast<double>(args[1])));
+                    })
+                    .withNativeFunction ("setMediaPreviewVolume", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (args.size() < 2) { completion(juce::var()); return; }
+                        completion(audioEngine.mediaPreview.setVolume(args[0].toString(), static_cast<float>(args[1])));
+                    })
+                    .withNativeFunction ("cleanProjectDirectory", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (args.size() < 2 || !juce::File::isAbsolutePath(args[0].toString()) || !args[1].isArray()) { completion(juce::var()); return; }
+                        const auto directory = juce::File(args[0].toString()); juce::StringArray references;
+                        for (const auto& path : *args[1].getArray()) if (juce::File::isAbsolutePath(path.toString())) references.add(path.toString());
+                        juce::Component::SafePointer<MainComponent> safe(this);
+                        projectFilePool.addJob([directory, references, completion, safe] {
+                            const auto result = ProjectMedia::unusedFiles(directory, references);
+                            juce::MessageManager::callAsync([safe, result, completion] { if (safe != nullptr) completion(result); });
+                        });
                     })
                     .withNativeFunction ("deleteFiles", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         juce::ignoreUnused(this);
@@ -13469,8 +13647,16 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                         const auto trackId = args[0].toString(), clipId = args[1].toString();
                         const auto expected = juce::File(args[2].toString()), replacement = juce::File(args[3].toString()), immutable = juce::File(args[4].toString());
                         const double originalOffset = static_cast<double>(args[5]);
+                        const auto replacementOffset = args.size() >= 8 ? std::optional<double>(static_cast<double>(args[6])) : std::nullopt;
+                        const auto expectedOffset = args.size() >= 8 ? std::optional<double>(static_cast<double>(args[7])) : std::nullopt;
+                        juce::uint64 expectedSerial = 0;
+                        for (const auto& clip : audioEngine.getPlaybackEngine().getClipSnapshot())
+                            if (clip.trackId == trackId && clip.clipId == clipId && clip.audioFile == expected
+                                && (!expectedOffset || std::abs(clip.offset - *expectedOffset) < 1.0e-9))
+                            { expectedSerial = clip.publicationSerial; break; }
+                        if (expectedSerial == 0) { completion(false); return; }
                         juce::Component::SafePointer<MainComponent> safeThis(this);
-                        mediaOperations.addJob([safeThis, trackId, clipId, expected, replacement, immutable, originalOffset, alive = mediaOperations.token(),
+                        mediaOperations.addJob([safeThis, trackId, clipId, expected, replacement, immutable, originalOffset, replacementOffset, expectedOffset, expectedSerial, alive = mediaOperations.token(),
                             completion = mediaOperations.guardCompletion(std::move(completion))]() {
                             if (safeThis == nullptr) return;
                             const auto publicationLease = [safeThis, alive, clipId]() -> std::shared_ptr<void> {
@@ -13485,7 +13671,7 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                                 return lease;
                             };
                             const bool success = safeThis->audioEngine.getPlaybackEngine().replaceClipSourcePreservingTimeline(trackId, clipId,
-                                expected, replacement, immutable, originalOffset, [alive] { return MessageThreadLifetime::accepts(alive); }, publicationLease);
+                                expected, replacement, immutable, originalOffset, [alive] { return MessageThreadLifetime::accepts(alive); }, publicationLease, replacementOffset, expectedOffset, expectedSerial);
                             juce::MessageManager::callAsync([completion, success] { (*completion)(success); });
                         });
                     })
@@ -13920,7 +14106,7 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                     })
                     // ========== Phase 3.13: Freeze Track ==========
                     .withNativeFunction ("freezeTrack", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
-                        // Args: [trackId] -> returns { success, filePath, duration, sampleRate, startTime }
+                        // Returns the rendered file, timeline range and capture stage.
                         if (args.size() >= 1 && args[0].isString()) {
                             juce::String trackId = args[0].toString();
                             mediaOperations.addJob([this, trackId,
@@ -13945,6 +14131,10 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                             completion(false);
                         }
                     })
+                    .withNativeFunction ("setTrackFreezePlayback", deferNativeMutation("setTrackFreezePlayback", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        completion(args.size() == 2 && args[0].isString() && args[1].isBool()
+                            && audioEngine.setTrackFreezePlayback(args[0].toString(), static_cast<bool>(args[1])));
+                    }))
                     // ========== Phase 4.3: Built-in Effects ==========
                     .withNativeFunction ("addTrackBuiltInFX", deferNativeMutation("addTrackBuiltInFX", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         // Args: [trackId, effectName, isInputFX?]
@@ -13974,6 +14164,128 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                         completion(audioEngine.getAvailableBuiltInFX());
                     })
                     // ========== Phase 3.14: Session Interchange (AAF/RPP/EDL) ==========
+                    .withNativeFunction ("productionLibrary", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (args.size() != 2 || !args[1].isObject()) { completion(false); return; }
+                        const auto action = args[0].toString(); const auto options = args[1].clone();
+                        if (action.startsWith("voiceMic"))
+                        {
+                            if (!voiceReferenceRecorder)
+                                voiceReferenceRecorder = std::make_unique<VoiceReferenceRecorder>(audioEngine.getDeviceManager());
+                            if (action == "voiceMicAudition")
+                            {
+                                const auto key=options["session"].toString();
+                                if (!voiceReferenceRecorder->reserveAudition(key))
+                                {
+                                    completion(VoiceReferenceRecorder::fail("Stop the current take before listening."));
+                                    return;
+                                }
+                                auto done=mediaOperations.guardCompletion(std::move(completion));
+                                auto safe=juce::Component::SafePointer<MainComponent>(this);
+                                mediaOperations.addJob([options, key, done, safe] {
+                                    std::shared_ptr<VoiceReferenceRecorder::Take> sound;
+                                    try
+                                    {
+                                        sound=std::make_shared<VoiceReferenceRecorder::Take>(0.0,0);
+                                        sound->rate=VoiceCloning::loadAudition(VoiceCloning::referenceDirectory(),options,sound->samples);
+                                        sound->length=sound->samples.getNumSamples();
+                                    }
+                                    catch (...) { sound.reset(); }
+                                    juce::MessageManager::callAsync([safe,key,done,sound] {
+                                        if (safe && safe->voiceReferenceRecorder)
+                                            (*done)(safe->voiceReferenceRecorder->publishAudition(key,sound));
+                                        else (*done)(false);
+                                    });
+                                });
+                                return;
+                            }
+                            if (action != "voiceMicSave")
+                            {
+                                completion(voiceReferenceRecorder->handle(action, options));
+                                return;
+                            }
+                            const auto session = options["session"].toString();
+                            const auto recording = voiceReferenceRecorder->beginSave(session);
+                            if (!recording)
+                            {
+                                completion(VoiceReferenceRecorder::fail("Stop the microphone and review the excerpt before saving it."));
+                                return;
+                            }
+                            auto done = mediaOperations.guardCompletion(std::move(completion));
+                            auto safe = juce::Component::SafePointer<MainComponent>(this);
+                            mediaOperations.addJob([recording, options, session, done, safe] {
+                                const auto result = recording->save(options);
+                                juce::MessageManager::callAsync([safe, session, done, result] {
+                                    if (safe && safe->voiceReferenceRecorder)
+                                        safe->voiceReferenceRecorder->finishSave(session, static_cast<bool>(result["success"]));
+                                    (*done)(result);
+                                });
+                            });
+                            return;
+                        }
+                        if (action == "videoThumbnailBatchCancel")
+                        {
+                            const auto job = thumbnailBatchJobs.find(options["requestId"].toString());
+                            if (job != thumbnailBatchJobs.end()) job->second->store(true);
+                            completion(job != thumbnailBatchJobs.end());
+                            return;
+                        }
+                        if (action == "videoThumbnailBatch")
+                        {
+                            const auto id = options["requestId"].toString();
+                            const auto replyError = [](const juce::String& reason) {
+                                juce::var result(new juce::DynamicObject());
+                                result.getDynamicObject()->setProperty("success", false);
+                                result.getDynamicObject()->setProperty("error", reason);
+                                return result;
+                            };
+                            if (id.length() != 36 || !id.containsOnly("0123456789abcdef-") || juce::Uuid(id).toDashedString() != id
+                                || thumbnailBatchJobs.size() >= 16 || thumbnailBatchJobs.count(id))
+                            {
+                                completion(replyError("Invalid, duplicate or unavailable video thumbnail request."));
+                                return;
+                            }
+                            auto cancellation = std::make_shared<std::atomic<bool>>(false);
+                            thumbnailBatchJobs.emplace(id, cancellation);
+                            auto done = thumbnailOperations.guardCompletion(
+                                juce::WebBrowserComponent::NativeFunctionCompletion(
+                                    [this, id, cancellation, replyError, completion = std::move(completion)](juce::var result) {
+                                        thumbnailBatchJobs.erase(id);
+                                        completion(cancellation->load() ? replyError("Video thumbnail request retired.") : std::move(result));
+                                    }));
+                            thumbnailOperations.addJob([options, cancellation, done] {
+                                auto result = ProductionTools::library("videoThumbnailBatch", options, cancellation.get());
+                                juce::MessageManager::callAsync([done, result = std::move(result)] { (*done)(result); });
+                            });
+                            return;
+                        }
+                        if (action == "videoPlaybackFrame") {
+                            const double position=audioEngine.getTransportPosition();
+                            const double timelineStart=static_cast<double>(options["timelineStart"]), length=static_cast<double>(options["clipDuration"]), offset=static_cast<double>(options["sourceOffset"]);
+                            if(!std::isfinite(timelineStart)||!std::isfinite(length)||!std::isfinite(offset)||timelineStart<0||length<=0||offset<0||position<timelineStart||position>=timelineStart+length) {
+                                auto* result=new juce::DynamicObject(); result->setProperty("success",true); result->setProperty("ready",false); result->setProperty("outside",true); result->setProperty("transportTime",position); completion(juce::var(result)); return;
+                            }
+                            options.getDynamicObject()->setProperty("time",position-timelineStart+offset);
+                            options.getDynamicObject()->setProperty("transportTime",position);
+                            options.getDynamicObject()->setProperty("stoppedSample",!audioEngine.isTransportPlaying() && !audioEngine.isTransportRecording());
+                        }
+                        auto& operations = action == "videoFrame" && static_cast<bool>(options["thumbnail"]) ? thumbnailOperations : mediaOperations;
+                        operations.addJob([action, options, completion = operations.guardCompletion(std::move(completion))] {
+                            const auto result = ProductionTools::library(action, options);
+                            juce::MessageManager::callAsync([completion, result] { (*completion)(result); });
+                        });
+                    })
+                    .withNativeFunction ("sessionInterchange", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        completion(args.size() == 2 && args[0].isString() && args[1].isObject()
+                            ? sessionExchange.request(args[0].toString(), args[1],
+                                [this, alive = mediaOperations.token()](const juce::String& source, double start, double end, const juce::File& file, const std::atomic<bool>& cancelled, const juce::var& items) {
+                                    juce::StringArray ids;
+                                    if (auto* list = items.getArray()) for (const auto& item : *list) ids.add(item["clipId"].toString());
+                                    const juce::ScopedLock processMutationLock(namModelMutationStateLock);
+                                    if (cancelled.load() || !MessageThreadLifetime::accepts(alive)) return false;
+                                    return audioEngine.renderProject(source, start, end, file.getFullPathName(), "wav", 48000, 32, 2,
+                                        false, false, 0, false, ids, [alive, &cancelled] { return !cancelled.load() && MessageThreadLifetime::accepts(alive); }, {}, 0, {}, items);
+                                }) : juce::var(false));
+                    })
                     .withNativeFunction ("importSession", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         // Args: [filePath] -> returns session data as JSON or error
                         if (args.size() >= 1 && args[0].isString()) {
@@ -14077,27 +14389,88 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                             completion(juce::var(false));
                         }
                     })
+                    .withNativeFunction ("advanceClipLauncherReview", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (!juce::JUCEApplication::getCommandLineParameters().contains("--ui-performance-review")
+                            || args.size() != 2 || !args[0].isString() || !juce::File::isAbsolutePath(args[0].toString())
+                            || !args[1].isInt() || static_cast<int>(args[1]) < 1 || static_cast<int>(args[1]) > 256
+                            || audioEngine.getDeviceManager().getCurrentAudioDevice() != nullptr) { completion(juce::var()); return; }
+                        const auto file = juce::File(args[0].toString()); const int blocks = static_cast<int>(args[1]);
+                        mediaOperations.addJob([this, file, blocks, completion = mediaOperations.guardCompletion(std::move(completion))] {
+                            const auto result = audioEngine.advanceClipLauncherReview(file, blocks);
+                            juce::MessageManager::callAsync([completion, result] { (*completion)(result); });
+                        });
+                    })
+                    .withNativeFunction ("configureClipLauncher", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (args.size() != 2 || !args[1].isObject()) { completion(juce::var()); return; }
+                        clipLauncherRequest = args[0].toString(); const auto id = clipLauncherRequest; const auto request = args[1].clone();
+                        audioEngine.getTriggerEngine().stopAll();
+                        auto prepared = std::make_shared<std::shared_ptr<TriggerEngine::Grid>>();
+                        juce::Component::SafePointer<MainComponent> safe(this);
+                        clipLauncherQueue.submit(id, [request, prepared](const std::atomic<bool>& cancelled) {
+                            juce::String error; *prepared = TriggerEngine::prepare(request, cancelled, error); auto* result = new juce::DynamicObject(); result->setProperty("success", *prepared != nullptr); result->setProperty("error", error); return juce::var(result);
+                        }, [safe, prepared, completion, id, alive = mediaOperations.token()](juce::var result) {
+                            juce::MessageManager::callAsync([safe, prepared, completion, id, result, alive]() mutable {
+                                if (safe == nullptr || !MessageThreadLifetime::accepts(alive)) return;
+                                if (safe->clipLauncherRequest != id || static_cast<bool>(result["cancelled"])) { auto* rejected = new juce::DynamicObject(); rejected->setProperty("success", false); rejected->setProperty("cancelled", true); completion(juce::var(rejected)); return; }
+                                juce::String error;
+                                if (*prepared && !safe->audioEngine.publishClipLauncher(*prepared, id, error)) { result.getDynamicObject()->setProperty("success", false); result.getDynamicObject()->setProperty("error", error); }
+                                completion(result);
+                            });
+                        });
+                    })
+                    .withNativeFunction ("resetClipLauncher", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        juce::ignoreUnused(args); clipLauncherQueue.cancel(clipLauncherRequest); clipLauncherRequest.clear(); audioEngine.getTriggerEngine().reset(); completion(true);
+                    })
+                    .withNativeFunction ("setClipLauncherQuantize", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        const int value = args.isEmpty() ? -1 : static_cast<int>(args[0]); if (value < 0 || value > 5) { completion(false); return; } audioEngine.getTriggerEngine().setQuantize(static_cast<TriggerQuantizeMode>(value)); completion(true);
+                    })
+                    .withNativeFunction ("startLauncherCapture", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) { completion(!args.isEmpty() && audioEngine.getTriggerEngine().startCapture(args[0].toString())); })
+                    .withNativeFunction ("finishLauncherCapture", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        juce::ignoreUnused(args);audioEngine.getTriggerEngine().finishCapture();
+                        mediaOperations.addJob([this,completion=mediaOperations.guardCompletion(std::move(completion))]{const auto capture=audioEngine.getTriggerEngine().getCapture();juce::MessageManager::callAsync([completion,capture]{(*completion)(capture);});});
+                    })
+                    .withNativeFunction ("getLauncherCapture", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        const bool retainFiles=!args.isEmpty()&&static_cast<bool>(args[0]);
+                        mediaOperations.addJob([this, retainFiles, completion = mediaOperations.guardCompletion(std::move(completion))] {
+                            const auto result = audioEngine.getTriggerEngine().getCapture(retainFiles);
+                            juce::MessageManager::callAsync([completion,result] { (*completion)(result); });
+                        });
+                    })
+                    .withNativeFunction ("discardLauncherCapture", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if(args.isEmpty()){completion(false);return;}const auto id=args[0].toString();const bool keepFiles=args.size()>1&&static_cast<bool>(args[1]);
+                        mediaOperations.addJob([this,id,keepFiles,completion=mediaOperations.guardCompletion(std::move(completion))]{const bool ok=audioEngine.getTriggerEngine().discardCapture(id,keepFiles);juce::MessageManager::callAsync([completion,ok]{(*completion)(ok);});});
+                    })
+                    .withNativeFunction ("stopLauncherTrack", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) { completion(!args.isEmpty() && audioEngine.getTriggerEngine().stopTrack(static_cast<int>(args[0]))); })
                     // ========== Phase 4.1: Clip Launch / Trigger ==========
                     .withNativeFunction ("triggerSlot", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
-                        if (args.size() >= 2) {
-                            audioEngine.getTriggerEngine().triggerSlot((int)args[0], (int)args[1]);
-                            completion(juce::var(true));
+                        if (args.size() >= 2 && (args.size() < 3 || args[2].toString() == clipLauncherRequest)) {
+                            if(audioEngine.getTriggerEngine().hasStretchPrototype()){
+                                const int lane=static_cast<int>(args[0]),scene=static_cast<int>(args[1]);const auto expected=clipLauncherRequest;const double now=audioEngine.getTransportPosition();
+                                mediaOperations.addJob([this,lane,scene,expected,now,alive=mediaOperations.token(),completion=mediaOperations.guardCompletion(std::move(completion))]{
+                                    const bool accepted=audioEngine.getTriggerEngine().prepareStretchLaunch(lane,scene,false,now,expected,[alive]{return MessageThreadLifetime::accepts(alive);});
+                                    juce::MessageManager::callAsync([completion,accepted]{(*completion)(accepted);});
+                                });
+                            }else completion(audioEngine.getTriggerEngine().triggerSlot((int)args[0], (int)args[1]));
                         } else {
                             completion(juce::var(false));
                         }
                     })
                     .withNativeFunction ("stopSlot", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
-                        if (args.size() >= 2) {
-                            audioEngine.getTriggerEngine().stopSlot((int)args[0], (int)args[1]);
-                            completion(juce::var(true));
+                        if (args.size() >= 2 && (args.size() < 3 || args[2].toString() == clipLauncherRequest)) {
+                            completion(audioEngine.getTriggerEngine().stopSlot((int)args[0], (int)args[1]));
                         } else {
                             completion(juce::var(false));
                         }
                     })
                     .withNativeFunction ("triggerScene", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
-                        if (args.size() >= 1) {
-                            audioEngine.getTriggerEngine().triggerScene((int)args[0]);
-                            completion(juce::var(true));
+                        if (args.size() >= 1 && (args.size() < 2 || args[1].toString() == clipLauncherRequest)) {
+                            if(audioEngine.getTriggerEngine().hasStretchPrototype()){
+                                const int scene=static_cast<int>(args[0]);const auto expected=clipLauncherRequest;const double now=audioEngine.getTransportPosition();
+                                mediaOperations.addJob([this,scene,expected,now,alive=mediaOperations.token(),completion=mediaOperations.guardCompletion(std::move(completion))]{
+                                    const bool accepted=audioEngine.getTriggerEngine().prepareStretchLaunch(0,scene,true,now,expected,[alive]{return MessageThreadLifetime::accepts(alive);});
+                                    juce::MessageManager::callAsync([completion,accepted]{(*completion)(accepted);});
+                                });
+                            }else completion(audioEngine.getTriggerEngine().triggerScene((int)args[0]));
                         } else {
                             completion(juce::var(false));
                         }
@@ -14110,17 +14483,14 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                     .withNativeFunction ("setSlotClip", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         // Args: [trackIndex, slotIndex, filePath, duration]
                         if (args.size() >= 4 && args[2].isString()) {
-                            audioEngine.getTriggerEngine().setSlotClip((int)args[0], (int)args[1],
-                                args[2].toString(), (double)args[3]);
-                            completion(juce::var(true));
+                            completion(audioEngine.getTriggerEngine().setSlotClip((int)args[0], (int)args[1], args[2].toString(), (double)args[3]));
                         } else {
                             completion(juce::var(false));
                         }
                     })
                     .withNativeFunction ("clearSlot", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         if (args.size() >= 2) {
-                            audioEngine.getTriggerEngine().clearSlot((int)args[0], (int)args[1]);
-                            completion(juce::var(true));
+                            completion(audioEngine.getTriggerEngine().clearSlot((int)args[0], (int)args[1]));
                         } else {
                             completion(juce::var(false));
                         }
@@ -14176,25 +14546,26 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                     .withNativeFunction ("openVideoFile", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         // Args: [filePath] -> returns JSON with width, height, duration, fps, audioPath
                         if (args.size() >= 1 && args[0].isString()) {
-                            juce::String filePath = args[0].toString();
-                            juce::File audioDir = juce::File(filePath).getParentDirectory();
-
-                            auto& vr = audioEngine.getVideoReader();
-                            bool ok = vr.openFile(filePath, audioDir);
-
-                            juce::DynamicObject::Ptr result = new juce::DynamicObject();
-                            if (ok) {
-                                auto& info = vr.getInfo();
-                                result->setProperty("width", info.width);
-                                result->setProperty("height", info.height);
-                                result->setProperty("duration", info.duration);
-                                result->setProperty("fps", info.fps);
-                                result->setProperty("filePath", info.filePath);
-                                result->setProperty("audioPath", info.audioPath);
-                            } else {
-                                result->setProperty("error", "Failed to open video file");
-                            }
-                            completion(juce::var(result.get()));
+                            mediaOperations.addJob([this, filePath = args[0].toString(),
+                                done = mediaOperations.guardCompletion(std::move(completion))] {
+                                auto& reader = audioEngine.getVideoReader();
+                                auto audioDir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                                    .getChildFile("OpenStudio/VideoImports/Legacy");
+                                juce::var result(new juce::DynamicObject());
+                                auto* fields = result.getDynamicObject();
+                                if (reader.openFile(filePath, audioDir)) {
+                                    const auto& info = reader.getInfo();
+                                    fields->setProperty("width", info.width);
+                                    fields->setProperty("height", info.height);
+                                    fields->setProperty("duration", info.duration);
+                                    fields->setProperty("fps", info.fps);
+                                    fields->setProperty("filePath", info.filePath);
+                                    fields->setProperty("audioPath", info.audioPath);
+                                } else {
+                                    fields->setProperty("error", "Failed to open video file");
+                                }
+                                juce::MessageManager::callAsync([done, result] { (*done)(result); });
+                            });
                         } else {
                             completion(juce::var());
                         }
@@ -14205,16 +14576,20 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                             double timePos = (double)args[0];
                             int w = args.size() >= 2 ? (int)args[1] : 320;
                             int h = args.size() >= 3 ? (int)args[2] : 180;
-                            juce::String frame = audioEngine.getVideoReader().getFrameAtTime(timePos, w, h);
-                            completion(juce::var(frame));
+                            mediaOperations.addJob([this, timePos, w, h, done = mediaOperations.guardCompletion(std::move(completion))] {
+                                auto frame = audioEngine.getVideoReader().getFrameAtTime(timePos, w, h);
+                                juce::MessageManager::callAsync([done, frame] { (*done)(juce::var(frame)); });
+                            });
                         } else {
                             completion(juce::String(""));
                         }
                     })
                     .withNativeFunction ("closeVideoFile", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         juce::ignoreUnused(args);
-                        audioEngine.getVideoReader().closeFile();
-                        completion(juce::var(true));
+                        mediaOperations.addJob([this, done = mediaOperations.guardCompletion(std::move(completion))] {
+                            audioEngine.getVideoReader().closeFile();
+                            juce::MessageManager::callAsync([done] { (*done)(juce::var(true)); });
+                        });
                     })
                     .withNativeFunction ("exportDDP", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         // Args: [sourceWavPath, outputDir, tracksJSON, catalogNumber?]
@@ -14944,22 +15319,42 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                             completion(juce::String("A"));
                         }
                     })
+                    .withNativeFunction ("collectProjectMedia", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (args.size() != 4 || !juce::File::isAbsolutePath(args[2].toString()) || (args[1].toString().isNotEmpty() && !juce::File::isAbsolutePath(args[1].toString()))) { completion(juce::var()); return; }
+                        const auto json = args[0].toString(), source = args[1].toString(), parent = args[2].toString(), name = args[3].toString();
+                        const juce::Component::SafePointer<MainComponent> safeThis(this);
+                        projectFilePool.addJob([safeThis, completion, json, source, parent, name] {
+                            const auto result = ProjectMedia::collect(json, source.isEmpty() ? juce::File() : juce::File(source), juce::File(parent), name);
+                            juce::MessageManager::callAsync([safeThis, completion, result] { if (safeThis && !safeThis->secondaryWindowClosing) completion(result); });
+                        });
+                    })
+                    .withNativeFunction ("findProjectMediaCandidates", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (args.size() != 2 || !juce::File::isAbsolutePath(args[0].toString()) || !args[1].isArray()) { completion(juce::var()); return; }
+                        juce::StringArray names; for (const auto& name : *args[1].getArray()) names.add(name.toString());
+                        const auto directory = juce::File(args[0].toString()); const juce::Component::SafePointer<MainComponent> safeThis(this);
+                        projectFilePool.addJob([safeThis, completion, directory, names] {
+                            const auto result = ProjectMedia::findCandidates(directory, names);
+                            juce::MessageManager::callAsync([safeThis, completion, result] { if (safeThis && !safeThis->secondaryWindowClosing) completion(result); });
+                        });
+                    })
                     // Session Archive (Phase 20.5)
                     .withNativeFunction ("archiveSession", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
-                        if (args.size() >= 2) {
-                            bool ok = audioEngine.archiveSession(args[0].toString(), args[1].toString());
-                            completion(ok);
-                        } else {
-                            completion(false);
-                        }
+                        if (args.size() != 2 || !juce::File::isAbsolutePath(args[0].toString()) || !juce::File::isAbsolutePath(args[1].toString())) { completion(false); return; }
+                        const auto source = juce::File(args[0].toString()), output = juce::File(args[1].toString());
+                        const juce::Component::SafePointer<MainComponent> safeThis(this);
+                        projectFilePool.addJob([safeThis, completion, source, output] {
+                            const bool success = ProjectMedia::archive(source, output);
+                            juce::MessageManager::callAsync([safeThis, completion, success] { if (safeThis && !safeThis->secondaryWindowClosing) completion(success); });
+                        });
                     })
                     .withNativeFunction ("unarchiveSession", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
-                        if (args.size() >= 2) {
-                            bool ok = audioEngine.unarchiveSession(args[0].toString(), args[1].toString());
-                            completion(ok);
-                        } else {
-                            completion(false);
-                        }
+                        if (args.size() != 2 || !juce::File::isAbsolutePath(args[0].toString()) || !juce::File::isAbsolutePath(args[1].toString())) { completion(false); return; }
+                        const auto source = juce::File(args[0].toString()), output = juce::File(args[1].toString());
+                        const juce::Component::SafePointer<MainComponent> safeThis(this);
+                        projectFilePool.addJob([safeThis, completion, source, output] {
+                            const bool success = ProjectMedia::unarchive(source, output);
+                            juce::MessageManager::callAsync([safeThis, completion, success] { if (safeThis && !safeThis->secondaryWindowClosing) completion(success); });
+                        });
                     })
                     // Phase Correlation Meter (Phase 20.10)
                     .withNativeFunction ("getPhaseCorrelation", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
@@ -16232,7 +16627,12 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                         completion(audioEngine.resetAiTools());
                     })
                     .withNativeFunction ("releaseIdleAIMemory", [this] (const juce::Array<juce::var>&, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
-                        completion(audioEngine.releaseIdleAIMemory());
+                        // A managed Flash service can take seconds to close its
+                        // model workers. Complete only after retirement, off the UI thread.
+                        aiPreflightOperations.addJob([this, reply = aiPreflightOperations.guardCompletion(std::move(completion))] {
+                            auto result = audioEngine.releaseIdleAIMemory();
+                            juce::MessageManager::callAsync([reply, result] { (*reply)(result); });
+                        });
                     })
                     .withNativeFunction ("separateStemsAsync", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         if (args.size() >= 3)
@@ -16243,13 +16643,32 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                     .withNativeFunction ("getStemSeparationProgress", [this] (const juce::Array<juce::var>&, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         completion(audioEngine.getStemSeparationProgress());
                     })
-                    .withNativeFunction ("cancelStemSeparation", [this] (const juce::Array<juce::var>&, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
-                        audioEngine.cancelStemSeparation();
-                        completion(juce::var());
+                    .withNativeFunction ("cancelStemSeparation", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        completion(audioEngine.cancelStemSeparation(args.isEmpty() ? juce::String() : args[0].toString()));
                     })
                     .withNativeFunction ("cancelAiToolsInstall", [this] (const juce::Array<juce::var>&, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         audioEngine.cancelAiToolsInstall();
                         completion(juce::var());
+                    })
+                    .withNativeFunction ("manageAceMusic", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (args.size() != 2 || !args[0].isString() || !args[1].isBool()) { completion(juce::var()); return; }
+                        const auto action = args[0].toString();
+                        if (action != "choose")
+                        {
+                            completion(audioEngine.manageAceMusic(action, static_cast<bool>(args[1])));
+                            return;
+                        }
+                        // Only a native picker can supply a destination. A project or WebView
+                        // message must never be able to select an executable or arbitrary path.
+                        fileChooser = std::make_unique<juce::FileChooser>("Select the ACE-Music folder or its parent",
+                            juce::File::getSpecialLocation(juce::File::userHomeDirectory), "*", true);
+                        const juce::Component::SafePointer<MainComponent> safe(this);
+                        fileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                            [safe, completion](const juce::FileChooser& fc) {
+                                if (safe == nullptr) return;
+                                const auto folder = fc.getResult();
+                                completion(safe->audioEngine.manageAceMusic(folder.isDirectory() ? "choose" : "status", false, folder));
+                            });
                     })
                     .withNativeFunction ("getAIGenerationPreflight", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         if (args.size() != 3) { completion(juce::var()); return; }
@@ -16261,6 +16680,17 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                                 [alive] { return !MessageThreadLifetime::accepts(alive); });
                             juce::MessageManager::callAsync([reply, result] { (*reply)(result); });
                         });
+                    })
+                    .withNativeFunction ("localAssistant", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (args.size() != 2) { completion(juce::var()); return; }
+                        if (args[0].toString() == "models")
+                        {
+                            aiPreflightOperations.addJob([reply = aiPreflightOperations.guardCompletion(std::move(completion))] {
+                                const auto result = LocalAssistant::discover();
+                                juce::MessageManager::callAsync([reply, result] { (*reply)(result); });
+                            });
+                        }
+                        else completion(audioEngine.localAssistantOperation(args[0].toString(), args[1].toString()));
                     })
                     .withNativeFunction ("startAIGeneration", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         if (args.size() >= 4)
@@ -16451,18 +16881,22 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
         bool loadedFrontend = false;
 
        #if JUCE_DEBUG
-        if (juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_FORCE_PACKAGED_UI", "0") != "1"
-            && isLocalFrontendDevServerReachable())
+        const bool forcePackaged = juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_FORCE_PACKAGED_UI", {}) == "1"
+            || juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_FORCE_PACKAGED_FRONTEND", {}).trim() == "1";
+        const bool launcherVerified = juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_LAUNCHER_VERIFIED_VITE", {}) == "1";
+        if (!forcePackaged && (launcherVerified || isLocalFrontendDevServerReachable()))
         {
             const auto frontendUrl = appendFrontendStartupQuery("http://127.0.0.1:5183", windowRole, startupMode, windowInstanceId);
-            juce::Logger::writeToLog("Loading frontend from 127.0.0.1:5183");
+            juce::Logger::writeToLog(launcherVerified ? "Loading launcher-verified Vite frontend from 127.0.0.1:5183"
+                                                      : "Loading frontend from 127.0.0.1:5183");
             beginFrontendStartupWatchdog(frontendUrl);
             webView.goToURL(frontendUrl);
             loadedFrontend = true;
         }
         else
         {
-            juce::Logger::writeToLog("127.0.0.1:5183 is unreachable; falling back to the packaged frontend.");
+            juce::Logger::writeToLog(forcePackaged ? "Packaged frontend selected by environment override."
+                                                    : "No OpenStudio Vite frontend detected; loading packaged UI.");
         }
        #endif
 
@@ -16792,7 +17226,10 @@ MainComponent::~MainComponent()
     for (const auto& entry : toneSearchRequests) entry.second->cancel();
 
     messageMutations.cancel();
+    for (const auto& job : thumbnailBatchJobs) job.second->store(true);
+    thumbnailOperations.cancelPending();
     mediaOperations.cancelPending();
+    recoveryOperations.cancelPending();
     aiPreflightOperations.cancelPending();
     aiPreflightOperations.shutdown();
     const auto drain = [](juce::ThreadPool& pool, const char* stage) {
@@ -16837,9 +17274,15 @@ MainComponent::~MainComponent()
     drain(fullClipHQPool, "full-clip rendering");
     drain(polyAnalysisBridgePool, "polyphonic analysis");
     tempoAnalysisQueue.shutdown();
+    drumPatternPreviewQueue.shutdown();
+    clipLauncherQueue.shutdown();
+    audioWarpQueue.shutdown();
+    takeCompBounceQueue.shutdown();
     drain(mediaPreviewPool, "media preview");
     OpenStudioCrashDiagnostics::recordBreadcrumb("shutdown_wait", "media render and analysis");
     mediaOperations.shutdown();
+    thumbnailOperations.shutdown();
+    recoveryOperations.shutdown();
     drain(projectFilePool, "project file writes");
     drain(clipPeakAnalysisPool, "peak analysis");
     drain(pluginScanPool, "plugin scanning");
@@ -17115,14 +17558,20 @@ void MainComponent::broadcastEventToRole(WindowRole role, const juce::String& ev
 
 void MainComponent::emitFrontendEvent(const juce::String& eventId, const juce::var& payload)
 {
-    if (secondaryWindowClosing)
-        return;
-
     if (auto* messageManager =
             juce::MessageManager::getInstanceWithoutCreating();
         messageManager != nullptr
         && messageManager->isThisTheMessageThread())
     {
+        if (secondaryWindowClosing)
+            return;
+
+        // Only these broadcasts have retained copies for startup hydration.
+        // A visible browser can still be on its initial blank document.
+        if (!FrontendStartup::canReceiveLiveSnapshot(frontendStartupState)
+            && (eventId == "mixerUISync" || eventId == "midiEditorUISync"))
+            return;
+
         webView.emitEventIfBrowserIsVisible(
             eventId,
             payload);
@@ -17132,8 +17581,66 @@ void MainComponent::emitFrontendEvent(const juce::String& eventId, const juce::v
     juce::Component::SafePointer<MainComponent> safeThis(this);
     juce::MessageManager::callAsync([safeThis, eventId, payload]()
     {
-        if (safeThis != nullptr && ! safeThis->secondaryWindowClosing)
-            safeThis->webView.emitEventIfBrowserIsVisible(eventId, payload);
+        if (safeThis != nullptr)
+            safeThis->emitFrontendEvent(eventId, payload);
+    });
+}
+
+void MainComponent::queueAudioRender(const juce::var& requestedJobId, AudioRenderWork render,
+                                     juce::WebBrowserComponent::NativeFunctionCompletion completion)
+{
+    if (!requestedJobId.isVoid() && !requestedJobId.isString())
+    {
+        completion(false);
+        return;
+    }
+    const auto jobId = requestedJobId.toString();
+    std::shared_ptr<AudioRenderCancellation> job;
+    if (jobId.isNotEmpty())
+    {
+        if (audioRenderJob || jobId.length() > 64 || !jobId.containsOnly("0123456789abcdef-"))
+        {
+            completion(false);
+            return;
+        }
+        job = std::make_shared<AudioRenderCancellation>();
+        audioRenderJobId = jobId;
+        audioRenderJob = job;
+    }
+
+    const auto lifetime = mediaOperations.token();
+    const juce::Component::SafePointer<MainComponent> safe(this);
+    mediaOperations.addJob([this, safe, job, lifetime, render = std::move(render),
+                            completion = mediaOperations.guardCompletion(std::move(completion))]
+    {
+        const auto keepRunning = [job, lifetime] {
+            return MessageThreadLifetime::accepts(lifetime) && (!job || job->isRunning());
+        };
+        std::function<bool()> beginPublication;
+        if (job)
+            beginPublication = [job] { return job->beginPublication(); };
+
+        bool success = false;
+        try
+        {
+            const juce::ScopedLock processMutationLock(namModelMutationStateLock);
+            if (keepRunning()) success = render(keepRunning, beginPublication);
+        }
+        catch (...)
+        {
+            juce::Logger::writeToLog("Audio render aborted by an unexpected native error.");
+        }
+        if (job) job->finish();
+
+        juce::MessageManager::callAsync([safe, job, success, completion] {
+            if (safe == nullptr) return;
+            if (job && safe->audioRenderJob == job)
+            {
+                safe->audioRenderJob.reset();
+                safe->audioRenderJobId.clear();
+            }
+            (*completion)(success);
+        });
     });
 }
 
@@ -17219,6 +17726,14 @@ void MainComponent::showStartupOverlay(const juce::String& title, const juce::St
 void MainComponent::hideStartupOverlay()
 {
     startupStatusMessage.setVisible(false);
+}
+
+void MainComponent::markFrontendStartupStarted(const juce::String& detail)
+{
+    if (!FrontendStartup::acceptBootStarted(frontendStartupState, secondaryWindowClosing))
+        return;
+    frontendStartupDetail = detail;
+    juce::Logger::writeToLog("Frontend startup state: boot-started" + (detail.isNotEmpty() ? " - " + detail : ""));
 }
 
 void MainComponent::markFrontendStartupReady(const juce::String& detail)
@@ -17684,6 +18199,8 @@ void MainComponent::timerCallback()
         if (const auto* items = edits.getArray(); items && !items->isEmpty())
             webView.emitEventIfBrowserIsVisible("pluginParameterEditBatch", edits);
         const auto failures = audioEngine.takeRecordingWriteFailures();
+        const auto streaming = audioEngine.getPlaybackEngine().takeStreamingCapacityStatus();
+        if (streaming.isObject()) webView.emitEventIfBrowserIsVisible("streamingCapacity", streaming);
         if (failures.size() > 0)
         {
             OpenStudioCrashDiagnostics::recordBreadcrumb("recording_disk_failure", juce::JSON::toString(failures));
@@ -17692,9 +18209,12 @@ void MainComponent::timerCallback()
     }
     if (faultGeneration != lastProcessorFaultGeneration)
     {
-        lastProcessorFaultGeneration = faultGeneration;
         audioEngine.reportStageProcessorFaults();
-        webView.emitEventIfBrowserIsVisible("processorFaultsChanged", {});
+        if (frontendStartupState == FrontendStartupState::ready)
+        {
+            lastProcessorFaultGeneration = faultGeneration;
+            webView.emitEventIfBrowserIsVisible("processorFaultsChanged", {});
+        }
     }
 
     if (startupWatchdogActive && frontendStartupState != FrontendStartupState::ready)
@@ -17723,6 +18243,15 @@ void MainComponent::timerCallback()
             showStartupFallback("OpenStudio timed out while starting its interface.", detail, startupRepairAction != StartupRepairAction::none);
         }
     }
+
+    if (isMainWindow())
+        audioEngine.pollStemSeparationRecovery();
+
+    // A visible WKWebView can still be loading the JUCE backend. Keep native
+    // maintenance and the startup watchdog running, but wait for this document
+    // before building snapshots or consuming the first AI status update.
+    if (frontendStartupState != FrontendStartupState::ready)
+        return;
 
     if (isMainWindow())
     {
@@ -17754,6 +18283,7 @@ void MainComponent::timerCallback()
                     + "|" + obj->getProperty("errorCode").toString()
                     + "|" + obj->getProperty("statusWarning").toString()
                     + "|" + obj->getProperty("statusWarningCode").toString()
+                    + "|" + obj->getProperty("storage").getProperty("checkedAt", 0).toString()
                     + "|" + obj->getProperty("installSessionId").toString()
                     + "|" + juce::String(installInProgress ? 1 : 0)
                     + "|" + juce::String(static_cast<double>(obj->getProperty("elapsedMs")));
@@ -17812,6 +18342,7 @@ void MainComponent::timerCallback()
         juce::var meterData(
             new juce::DynamicObject());
         auto* obj = meterData.getDynamicObject();
+        obj->setProperty("projectDocumentContext", projectDocumentContext);
 
         obj->setProperty(
             "trackLevels",

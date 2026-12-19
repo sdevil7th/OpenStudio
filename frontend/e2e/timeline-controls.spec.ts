@@ -40,14 +40,18 @@ for (const [name, run] of [
 async function ready(page: Page) {
   await page.goto("/?platform=windows&windowChrome=native");
   await expect(page.getByText("Starting OpenStudio...", { exact: true })).toBeHidden();
-  await page.evaluate(async () => {
-    const source = await (await fetch("/src/App.tsx")).text();
-    const storeUrl = source.match(/from "([^"]*useDAWStore\.ts[^"]*)"/)?.[1];
-    if (!storeUrl) throw new Error("App store import was not found");
-    const { useDAWStore: store, createDefaultTrack } = await import(/* @vite-ignore */ storeUrl) as typeof import("../src/store/useDAWStore");
-    const commandsUrl = "/src/store/commands/index.ts";
-    const { commandManager } = await import(/* @vite-ignore */ commandsUrl) as typeof import("../src/store/commands");
+  await page.locator('[aria-label="Main workspace"]').waitFor();
+  const source = await (await page.request.get("/src/App.tsx")).text();
+  const storeUrl = source.match(/from "([^"]*useDAWStore\.ts[^"]*)"/)?.[1];
+  if (!storeUrl) throw new Error("App store import was not found");
+  await page.addScriptTag({ type: "module", content: `
+    import { useDAWStore as store, createDefaultTrack } from ${JSON.stringify(storeUrl)};
+    import { commandManager } from "/src/store/commands/index.ts";
     window.__timelineControlsQA = { store, createDefaultTrack, commandManager };
+  ` });
+  await page.waitForFunction(() => Boolean(window.__timelineControlsQA));
+  await page.evaluate(() => {
+    const { store, createDefaultTrack } = window.__timelineControlsQA;
     const track = createDefaultTrack("ruler-track", "Ruler track", "#4361ee", "audio", []);
     store.setState({
       tracks: [track], selectedClipIds: [], selectedClipId: null, showMixer: false, showGettingStarted: false,

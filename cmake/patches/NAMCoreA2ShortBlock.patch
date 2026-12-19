@@ -1,0 +1,155 @@
+--- a/NAM/wavenet/a2_fast.cpp
++++ b/NAM/wavenet/a2_fast.cpp
+@@ -25,6 +25,13 @@
+ 
+   #include <Eigen/Dense>
+ 
++  // OpenStudio: baseline MSVC x64 uses SSE2 without fused operations.
++  #if defined(_MSC_VER) && defined(_M_X64) && !defined(_M_ARM64EC) && !defined(__clang__) && !defined(__AVX__)
++    #include <intrin.h>
++    #include <immintrin.h>
++    #define OPENSTUDIO_A2_SSE2_TILES 1
++  #endif
++
+   #include "../dsp.h"
+ 
+ namespace nam
+@@ -36,6 +43,70 @@
+ 
+ namespace
+ {
++
++#if defined(OPENSTUDIO_A2_SSE2_TILES)
++// Check OS support for XMM and YMM context switching once, off the audio
++// thread. Keep the surrounding translation unit and fallback at baseline.
++const bool useShortBlockAVX = [] {
++    int cpu[4]{};
++    __cpuid(cpu, 1);
++    constexpr int osxsaveAndAVX = (1 << 27) | (1 << 28);
++    return (cpu[2] & osxsaveAndAVX) == osxsaveAndAVX && (_xgetbv(0) & 6) == 6;
++}();
++
++// Six independent frames hide the add dependency. Explicit multiply then
++// add preserves the SSE2 dot product. The remainder never reads padding.
++__declspec(noinline) void addEightAVX(const float* a, const float* x, float* y, int frames) noexcept
++{
++    constexpr int tile = 6;
++    for (; frames >= tile; frames -= tile, x += tile * 8, y += tile * 8)
++    {
++        __m256 sums[tile]{};
++        for (int k = 0; k < 8; ++k)
++        {
++            const auto w = _mm256_loadu_ps(a + 8 * k);
++            for (int j = 0; j < tile; ++j)
++                sums[j] = _mm256_add_ps(sums[j], _mm256_mul_ps(w, _mm256_broadcast_ss(x + 8 * j + k)));
++        }
++        for (int j = 0; j < tile; ++j)
++            _mm256_storeu_ps(y + 8 * j, _mm256_add_ps(_mm256_loadu_ps(y + 8 * j), sums[j]));
++    }
++    for (; frames > 0; --frames, x += 8, y += 8)
++    {
++        auto sum = _mm256_setzero_ps();
++        for (int k = 0; k < 8; ++k)
++            sum = _mm256_add_ps(sum, _mm256_mul_ps(_mm256_loadu_ps(a + 8 * k), _mm256_broadcast_ss(x + k)));
++        _mm256_storeu_ps(y, _mm256_add_ps(_mm256_loadu_ps(y), sum));
++    }
++    _mm256_zeroupper();
++}
++
++// A is column-major 8x8. Each column of x and y contains one frame.
++// Accumulate a complete dot product before adding y, as in the Eigen
++// product. Keep the reduction order stable across frames and channels.
++template<int Frames>
++inline void addEightTile(const float* a, const float* x, float* y) noexcept
++{
++    __m128 lo[Frames]{}, hi[Frames]{};
++    for (int k = 0; k < 8; ++k)
++    {
++        const auto a0 = _mm_loadu_ps(a + 8 * k);
++        const auto a1 = _mm_loadu_ps(a + 8 * k + 4);
++        for (int j = 0; j < Frames; ++j)
++        {
++            const auto v = _mm_set1_ps(x[8 * j + k]);
++            lo[j] = _mm_add_ps(lo[j], _mm_mul_ps(a0, v));
++            hi[j] = _mm_add_ps(hi[j], _mm_mul_ps(a1, v));
++        }
++    }
++    for (int j = 0; j < Frames; ++j)
++    {
++        auto* out = y + j * 8;
++        _mm_storeu_ps(out, _mm_add_ps(_mm_loadu_ps(out), lo[j]));
++        _mm_storeu_ps(out + 4, _mm_add_ps(_mm_loadu_ps(out + 4), hi[j]));
++    }
++}
++#endif
+ 
+ // =============================================================================
+ // A2FastModel<Channels>
+@@ -555,19 +626,9 @@
+   }
+   else
+   {
+-    // Use Eigen's tuned 8x8 × 8xN GEMM for the whole block at once. Unlike a
+-    // small-tile version, this hits Eigen's actual GEMM kernel (tuned for
+-    // inner dimensions of ~64) rather than its tiny-matrix fallback path.
+-    //
+-    // Compile-time improvements over the generic WaveNet path:
+-    //   - Channels and Bottleneck are template constants (no dynamic shape).
+-    //   - Per-layer buffers are pre-sized at SetMaxBufferSize; nothing resizes
+-    //     during process().
+-    //   - No FiLM / gating / head1x1 / grouped-conv branches.
+-    //   - No virtual dispatch / conditional on optional layer features.
+-    //   - All conv + post-conv ops operate on the full block — even the
+-    //     mixin, bias, activation, and 1x1 residual are Eigen block ops so
+-    //     they vectorize the same way the GEMMs do.
++    // A2 standard has eight channels. Keep Eigen for large blocks and
++    // other targets. Small MSVC blocks can skip general matrix packing.
++    static_assert(Channels == 8);
+     using MatCC = Eigen::Matrix<float, Channels, Channels>;
+     using MatCDyn = Eigen::Matrix<float, Channels, Eigen::Dynamic>;
+     using VecC = Eigen::Matrix<float, Channels, 1>;
+@@ -583,6 +644,26 @@
+     Eigen::Map<MatCDyn> hsum_block(_head_sum.data(), Channels, num_frames);
+     Eigen::Map<MatCDyn> lin_block(_layer_in.data(), Channels, num_frames);
+ 
++    const auto addProduct = [num_frames](auto& dst, const auto& weights, const auto& input) {
++      #if defined(OPENSTUDIO_A2_SSE2_TILES)
++      if (num_frames <= 128)
++      {
++        if (useShortBlockAVX)
++        {
++          addEightAVX(weights.data(), input.data(), dst.data(), num_frames);
++          return;
++        }
++        int f = 0;
++        for (; f + 4 <= num_frames; f += 4)
++          addEightTile<4>(weights.data(), input.data() + 8 * f, dst.data() + 8 * f);
++        for (; f < num_frames; ++f)
++          addEightTile<1>(weights.data(), input.data() + 8 * f, dst.data() + 8 * f);
++        return;
++      }
++      #endif
++      dst.noalias() += weights * input;
++    };
++
+     ztile.setZero();
+ 
+     // Conv: one 8x8 × 8xN GEMM per tap.
+@@ -591,7 +672,7 @@
+       const int tap_base = tap_base_phys(K - 1 - k);
+       Eigen::Map<const MatCC> W(&L.conv_w[static_cast<size_t>(k) * Channels * Channels]);
+       Eigen::Map<const MatCDyn> input_block(&L.history[static_cast<size_t>(tap_base) * Channels], Channels, num_frames);
+-      ztile.noalias() += W * input_block;
++      addProduct(ztile, W, input_block);
+     }
+ 
+     // Post-conv: bias, mixin, LeakyReLU, head_sum, 1x1 residual — all block ops.
+@@ -599,7 +680,7 @@
+     ztile.noalias() += mixin_vec * cond_row; // rank-1 outer product
+     ztile = (ztile.array() < 0.0f).select(ztile.array() * kLeakySlope, ztile.array());
+     hsum_block += ztile;
+-    lin_block.noalias() += l1x1_mat * ztile; // 8x8 × 8xN GEMM
++    addProduct(lin_block, l1x1_mat, ztile);
+     lin_block.colwise() += l1x1_b_vec;
+   }
+ }

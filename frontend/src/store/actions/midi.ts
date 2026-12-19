@@ -847,6 +847,7 @@ export const midiActions = (set: SetFn, get: GetFn) => ({
     },
 
     addMIDIClip: (trackId, startTime, duration = 4) => {
+      if (get().tracks.find(t => t.id === trackId)?.linkedVideoOwner) return "";
       const clipId = crypto.randomUUID();
       const state = get();
       const track = state.tracks.find((t) => t.id === trackId);
@@ -1891,174 +1892,6 @@ export const midiActions = (set: SetFn, get: GetFn) => ({
       set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
     },
 
-    toggleStep: (pitch, step) => {
-      const s = get();
-      if (s.globalLocked || s.lockSettings?.items) return;
-      const oldSteps = s.stepSequencer.steps;
-      const oldValue = oldSteps[pitch]?.[step] ?? false;
-      const newValue = !oldValue;
-      const newSteps = oldSteps.map((row, r) =>
-        r === pitch ? row.map((v, c) => (c === step ? newValue : v)) : row,
-      );
-
-      set({
-        stepSequencer: { ...s.stepSequencer, steps: newSteps },
-        isModified: true,
-      });
-
-      commandManager.push({
-        type: "step_sequencer_toggle",
-        description: `Toggle step [${pitch}, ${step}] ${newValue ? "on" : "off"}`,
-        timestamp: Date.now(),
-        execute: () => set({ stepSequencer: { ...get().stepSequencer, steps: newSteps } }),
-        undo: () => set({ stepSequencer: { ...get().stepSequencer, steps: oldSteps } }),
-      });
-      set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
-    },
-
-    setStepVelocity: (pitch, step, velocity) => {
-      const s = get();
-      if (s.globalLocked || s.lockSettings?.items) return;
-      const newVelocities = s.stepSequencer.velocities.map((row, r) =>
-        r === pitch ? row.map((v, c) => (c === step ? Math.max(0, Math.min(127, velocity)) : v)) : row,
-      );
-      set({ stepSequencer: { ...s.stepSequencer, velocities: newVelocities } });
-    },
-
-    setStepCount: (count) => {
-      const clamped = Math.max(4, Math.min(64, count));
-      const s = get();
-      const { steps, velocities, pitchCount } = s.stepSequencer;
-
-      const newSteps = Array.from({ length: pitchCount }, (_, r) => {
-        const existing = steps[r] || [];
-        return Array.from({ length: clamped }, (_, c) => existing[c] ?? false);
-      });
-      const newVelocities = Array.from({ length: pitchCount }, (_, r) => {
-        const existing = velocities[r] || [];
-        return Array.from({ length: clamped }, (_, c) => existing[c] ?? 100);
-      });
-
-      set({
-        stepSequencer: { ...s.stepSequencer, stepCount: clamped, steps: newSteps, velocities: newVelocities },
-      });
-    },
-
-    setStepSize: (size) => {
-      set((s) => ({
-        stepSequencer: { ...s.stepSequencer, stepSize: size },
-      }));
-    },
-
-    clearStepSequencer: () => {
-      const s = get();
-      if (s.globalLocked || s.lockSettings?.items) return;
-      const oldSteps = s.stepSequencer.steps;
-      const oldVelocities = s.stepSequencer.velocities;
-      const { stepCount, pitchCount } = s.stepSequencer;
-
-      const emptySteps = Array.from({ length: pitchCount }, () => Array(stepCount).fill(false));
-      const defaultVelocities = Array.from({ length: pitchCount }, () => Array(stepCount).fill(100));
-
-      set({
-        stepSequencer: { ...s.stepSequencer, steps: emptySteps, velocities: defaultVelocities },
-        isModified: true,
-      });
-
-      commandManager.push({
-        type: "step_sequencer_clear",
-        description: "Clear step sequencer",
-        timestamp: Date.now(),
-        execute: () => set({ stepSequencer: { ...get().stepSequencer, steps: emptySteps, velocities: defaultVelocities } }),
-        undo: () => set({ stepSequencer: { ...get().stepSequencer, steps: oldSteps, velocities: oldVelocities } }),
-      });
-      set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
-    },
-
-    generateMIDIClipFromSteps: () => {
-      const s = get();
-      if (s.globalLocked || s.lockSettings?.items) return "";
-      const { steps, velocities, stepCount, stepSize, pitchCount } = s.stepSequencer;
-      const tempo = s.transport.tempo;
-      let beatsPerStep = 0.25;
-      if (stepSize === "1/8") beatsPerStep = 0.5;
-      else if (stepSize === "1/4") beatsPerStep = 1;
-      else if (stepSize === "1/16") beatsPerStep = 0.25;
-      const stepDurationSec = (60 / tempo) * beatsPerStep;
-      const events: any[] = [];
-      const basePitch = 60 - Math.floor(pitchCount / 2);
-
-      for (let row = 0; row < pitchCount; row++) {
-        for (let col = 0; col < stepCount; col++) {
-          if (steps[row]?.[col]) {
-            const time = col * stepDurationSec;
-            const note = basePitch + (pitchCount - 1 - row);
-            const vel = velocities[row]?.[col] ?? 100;
-            events.push({ timestamp: time, type: "noteOn", note, velocity: vel });
-            events.push({ timestamp: time + stepDurationSec * 0.9, type: "noteOff", note, velocity: 0 });
-          }
-        }
-      }
-
-      const totalDuration = stepCount * stepDurationSec;
-      const selectedTrackId = s.selectedTrackId;
-      if (!selectedTrackId) return;
-
-      const track = s.tracks.find((t) => t.id === selectedTrackId);
-      if (!track || track.frozen || (track.type !== "midi" && track.type !== "instrument")) return "";
-
-      const clipId = crypto.randomUUID();
-      const midiClip = {
-        id: clipId,
-        name: "Step Pattern",
-        startTime: s.transport.currentTime,
-        duration: totalDuration,
-        offset: 0,
-        sourceStart: 0,
-        sourceLength: totalDuration,
-        loopEnabled: true,
-        loopOffset: 0,
-        loopLength: totalDuration,
-        events,
-        ccEvents: [],
-        color: track.color || "#4361ee",
-      };
-      const newMidiClips = [...(track.midiClips || []), midiClip];
-      set({
-        tracks: s.tracks.map((t) =>
-          t.id === selectedTrackId ? { ...t, midiClips: newMidiClips } : t,
-        ),
-        isModified: true,
-      });
-      scheduleMIDITrackSync(get, selectedTrackId, false);
-
-      commandManager.push({
-        type: "step_sequencer_generate",
-        description: "Generate MIDI clip from step sequencer",
-        timestamp: Date.now(),
-        execute: () => {
-          set({
-            tracks: get().tracks.map((t) =>
-              t.id === selectedTrackId ? { ...t, midiClips: [...(t.midiClips || []), midiClip] } : t,
-            ),
-          });
-          scheduleMIDITrackSync(get, selectedTrackId, false);
-        },
-        undo: () => {
-          set({
-            tracks: get().tracks.map((t) =>
-              t.id === selectedTrackId ? { ...t, midiClips: (t.midiClips || []).filter((c) => c.id !== clipId) } : t,
-            ),
-          });
-          scheduleMIDITrackSync(get, selectedTrackId, false);
-        },
-      });
-      set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
-    },
-
-    toggleStepSequencer: () =>
-      set((s) => ({ showStepSequencer: !s.showStepSequencer })),
-
     toggleStepInput: () => set((s) => ({
       stepInputEnabled: !s.stepInputEnabled,
       stepInputPosition: !s.stepInputEnabled ? 0 : s.stepInputPosition,
@@ -2160,36 +1993,6 @@ export const midiActions = (set: SetFn, get: GetFn) => ({
 
       setClipPatch(set, pianoRollTrackId, clipId, { events: newEvents });
       pushEventsUndoCommand(set, get, pianoRollTrackId, clipId, oldEvents, newEvents, "Invert MIDI note pitches", "midi_invert");
-      scheduleMIDITrackSync(get, pianoRollTrackId, true);
-    },
-
-    setNoteExpression: (clipId, noteId, expr) => {
-      const { pianoRollTrackId } = get();
-      if (!pianoRollTrackId) return;
-      const clip = getEditableClip(get, pianoRollTrackId, clipId);
-      if (!clip) return;
-      const parsed = parseNoteIdentity(noteId);
-      if (!parsed) return;
-
-      const oldEvents = cloneEvents(clip.events);
-      const newEvents = sortMIDIEvents(clip.events.map((event) => {
-        if (
-          event.type === "noteOn" &&
-          event.note === parsed.note &&
-          Math.abs(event.timestamp - parsed.timestamp) < 0.001
-        ) {
-          return {
-            ...event,
-            pitchBend: expr.pitchBend !== undefined ? Math.max(-1, Math.min(1, expr.pitchBend)) : event.pitchBend,
-            pressure: expr.pressure !== undefined ? Math.max(0, Math.min(1, expr.pressure)) : event.pressure,
-            slide: expr.slide !== undefined ? Math.max(0, Math.min(1, expr.slide)) : event.slide,
-          };
-        }
-        return { ...event };
-      }));
-
-      setClipPatch(set, pianoRollTrackId, clipId, { events: newEvents });
-      pushEventsUndoCommand(set, get, pianoRollTrackId, clipId, oldEvents, newEvents, "Set note expression", "note_expression");
       scheduleMIDITrackSync(get, pianoRollTrackId, true);
     },
 

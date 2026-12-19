@@ -6,10 +6,24 @@ import trackHeaderSource from "../components/AITrackHeader.tsx?raw";
 import workflowModalSource from "../components/AIWorkflowModal.tsx?raw";
 
 describe("AI clip generation modal", () => {
-  it("requires direction prompts for Stable Audio source workflows", () => {
+  const source = { id: "clip", filePath: "source.wav", name: "Source", startTime: 10, duration: 8, offset: 3,
+    color: "#fff", volumeDB: 0, fadeIn: 0, fadeOut: 0 };
+  it("uses the captured inpaint selection rather than stale parameter fields", () => {
+    const request = buildAIClipGenerationRequestParams({ params: { inpaint_start: 0, inpaint_end: 8, repainting_start: 0, repainting_end: 8 },
+      modelId: STABLE_AUDIO_3_MODEL_ID, sourceTrack: { id: "track", name: "Source" }, sourceClip: source,
+      workflowRange: { start: 2, end: 5 }, extensionDuration: 20, transportTempo: 120, timeSignature: { numerator: 4, denominator: 4 } });
+    expect(request).toMatchObject({ inpaint_start: 2, inpaint_end: 5, repainting_start: 2, repainting_end: 5,
+      source: { clipOffset: 3, clipDuration: 8, inpaintRange: { start: 2, end: 5 } } });
+  });
+  it("keeps target-time ACE timing when arrangement context is enabled", () => {
+    const request = buildAIClipGenerationRequestParams({ params: { useArrangementContext: true, bpm: 60, timesignature: "3/4" },
+      modelId: ACE_STEP_MODEL_ID, sourceTrack: { id: "track", name: "Source" }, sourceClip: source,
+      workflowRange: null, extensionDuration: 20, transportTempo: 120, timeSignature: { numerator: 4, denominator: 4 } });
+    expect(request).toMatchObject({ bpm: 60, timesignature: "3/4" });
+  });
+  it("retains direction guidance for Stable Audio source workflows", () => {
     expect(modalSource).toContain("stableSourcePromptMissing");
     expect(modalSource).toContain("Stable Audio source workflows need a direction prompt.");
-    expect(modalSource).toContain("disabled={!sourceClip || (isModelReady && (inpaintSelectionMissing || stableSourcePromptMissing))}");
   });
 
   it("does not render misleading ETA or remaining-time text", () => {

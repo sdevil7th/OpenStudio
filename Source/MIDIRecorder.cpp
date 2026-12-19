@@ -1,86 +1,76 @@
 #include "MIDIRecorder.h"
 
+struct MIDIRecorder::PendingRecordings
+{
+    std::map<juce::String, ActiveMIDIRecording> takes;
+};
+
+
+MIDIRecorder::ActiveMIDIRecording::ActiveMIDIRecording()
+{
+    incoming.reserve(1024);
+    batch.reserve(1024);
+}
+
 void MIDIRecorder::startRecording(const juce::String& trackId, double sampleRate)
 {
-    const juce::ScopedLock sl(recLock);
-
-    // Stop any existing recording for this track
-    auto it = activeRecordings.find(trackId);
-    if (it != activeRecordings.end())
-    {
-        it->second.isActive = false;
-        activeRecordings.erase(it);
-    }
-
-    ActiveMIDIRecording& state = activeRecordings[trackId];
+    // Prepare allocations and retire a previous take off the driver lock.
+    std::map<juce::String, ActiveMIDIRecording> prepared;
+    auto& state = prepared[trackId];
     state.trackId = trackId;
-    state.events.clear();
-    state.events.reserve(1024);  // Pre-allocate for typical session
-    state.previewNoteEvents.clear();
-    state.previewNoteEvents.reserve(1024);
-    state.activeHeldNotes.clear();
-    state.startTime = 0.0;
     state.sampleRate = sampleRate;
     state.generation = nextPreviewGeneration.fetch_add(1, std::memory_order_relaxed);
-    state.isActive = true;
-
+    {
+        const juce::ScopedLock sl(recLock);
+        auto previous = activeRecordings.extract(trackId);
+        activeRecordings.insert(prepared.extract(trackId));
+        if (previous) prepared.insert(std::move(previous));
+    }
     juce::Logger::writeToLog("MIDIRecorder: Started recording track " + trackId);
 }
 
 void MIDIRecorder::recordEvent(const juce::String& trackId, double timeInSeconds, const juce::MidiMessage& message)
 {
-    // Use TryLock — drop events if map is being modified (start/stop).
-    // This is extremely rare and losing a single event during start/stop is acceptable.
-    const juce::ScopedTryLock stl(recLock);
-    if (!stl.isLocked())
-        return;
-
+    // Only MIDI driver threads and the virtual keyboard produce events.
+    // Serialise those producers, never skip a hit when another port is active.
+    const juce::ScopedLock sl(recLock);
     auto it = activeRecordings.find(trackId);
-    if (it == activeRecordings.end() || !it->second.isActive.load())
-        return;
-
+    if (it == activeRecordings.end()) return;
     auto& state = it->second;
+    state.incoming.emplace_back(juce::jmax(0.0, timeInSeconds - state.startTime), message);
+}
 
-    // Convert absolute time to time relative to recording start
-    double relativeTime = timeInSeconds - state.startTime;
-    if (relativeTime < 0.0)
-        relativeTime = 0.0;
+void MIDIRecorder::ActiveMIDIRecording::appendBatch(bool updatePreview)
+{
+    for (auto& event : batch)
+    {
+        if (updatePreview)
+        {
+            if (event.message.isNoteOnOrOff()) previewNoteIndices.push_back(events.size());
+            updateHeldNotes(event);
+        }
+        events.push_back(std::move(event));
+    }
+    batch.clear();
+}
 
-    state.events.emplace_back(relativeTime, message);
-
+void MIDIRecorder::ActiveMIDIRecording::updateHeldNotes(const MIDIEvent& event)
+{
+    const auto& message = event.message;
     if (message.isNoteOn())
     {
-        state.previewNoteEvents.emplace_back(relativeTime, message);
-        state.activeHeldNotes.push_back(HeldPreviewNote {
-            message.getNoteNumber(),
-            juce::jlimit(1, 16, message.getChannel()),
-            relativeTime,
-        });
+        activeHeldNotes.push_back({ message.getNoteNumber(), message.getChannel(), event.timestamp });
     }
     else if (message.isNoteOff())
     {
-        state.previewNoteEvents.emplace_back(relativeTime, message);
-
-        for (auto itHeld = state.activeHeldNotes.rbegin(); itHeld != state.activeHeldNotes.rend(); ++itHeld)
-        {
-            if (itHeld->note == message.getNoteNumber()
-                && itHeld->channel == juce::jlimit(1, 16, message.getChannel()))
-            {
-                state.activeHeldNotes.erase(std::next(itHeld).base());
-                break;
-            }
-        }
+        const auto found = std::find_if(activeHeldNotes.rbegin(), activeHeldNotes.rend(),
+            [&](const auto& held) { return held.note == message.getNoteNumber() && held.channel == message.getChannel(); });
+        if (found != activeHeldNotes.rend()) activeHeldNotes.erase(std::next(found).base());
     }
     else if (message.isAllNotesOff() || message.isAllSoundOff())
     {
-        const int channel = juce::jlimit(1, 16, message.getChannel());
-        state.activeHeldNotes.erase(
-            std::remove_if(state.activeHeldNotes.begin(), state.activeHeldNotes.end(),
-                [channel](const HeldPreviewNote& heldNote)
-                {
-                    return heldNote.channel == channel;
-                }),
-            state.activeHeldNotes.end());
+        activeHeldNotes.erase(std::remove_if(activeHeldNotes.begin(), activeHeldNotes.end(),
+            [&](const auto& held) { return held.channel == message.getChannel(); }), activeHeldNotes.end());
     }
 }
 
@@ -101,58 +91,55 @@ bool MIDIRecorder::isRecording(const juce::String& trackId) const
         return false;
 
     auto it = activeRecordings.find(trackId);
-    return it != activeRecordings.end() && it->second.isActive.load();
+    return it != activeRecordings.end();
+}
+
+MIDIRecorder::Pending MIDIRecorder::detachRecordings()
+{
+    auto detached = std::make_shared<PendingRecordings>();
+    const juce::ScopedLock sl(recLock);
+    detached->takes.swap(activeRecordings);
+    return detached->takes.empty() ? Pending() : detached;
 }
 
 std::vector<MIDIRecorder::CompletedMIDIRecording> MIDIRecorder::stopAllRecordings(const juce::File& outputFolder, double tempo)
 {
-    std::map<juce::String, ActiveMIDIRecording> recordingsToFinalize;
-    {
-        const juce::ScopedLock sl(recLock);
-        for (auto& [trackId, state] : activeRecordings)
-        {
-            juce::ignoreUnused(trackId);
-            state.isActive = false;
-        }
-        recordingsToFinalize.swap(activeRecordings);
-    }
-
-    return finalizeDetachedRecordings(recordingsToFinalize, outputFolder, tempo);
+    return finalizeRecordings(detachRecordings(), outputFolder, tempo);
 }
 
-std::vector<MIDIRecorder::CompletedMIDIRecording> MIDIRecorder::rolloverRecordings(
-    const std::vector<juce::String>& trackIds,
-    double sampleRate,
-    double newStartTime,
-    const juce::File& outputFolder,
-    double tempo)
+MIDIRecorder::Pending MIDIRecorder::detachForRollover(
+    const std::vector<juce::String>& trackIds, double sampleRate, double newStartTime)
 {
     std::map<juce::String, ActiveMIDIRecording> replacementRecordings;
     for (const auto& trackId : trackIds)
     {
         auto& state = replacementRecordings[trackId];
         state.trackId = trackId;
-        state.events.reserve(1024);
-        state.previewNoteEvents.reserve(1024);
         state.startTime = newStartTime;
         state.sampleRate = sampleRate;
         state.generation = nextPreviewGeneration.fetch_add(1, std::memory_order_relaxed);
-        state.isActive = true;
     }
-
-    std::map<juce::String, ActiveMIDIRecording> recordingsToFinalize;
+    auto detached = std::make_shared<PendingRecordings>();
     {
         const juce::ScopedLock sl(recLock);
-        for (auto& [trackId, state] : activeRecordings)
-        {
-            juce::ignoreUnused(trackId);
-            state.isActive = false;
-        }
-        recordingsToFinalize.swap(activeRecordings);
+        detached->takes.swap(activeRecordings);
         activeRecordings.swap(replacementRecordings);
     }
+    return detached;
+}
 
-    return finalizeDetachedRecordings(recordingsToFinalize, outputFolder, tempo);
+std::vector<MIDIRecorder::CompletedMIDIRecording> MIDIRecorder::rolloverRecordings(
+    const std::vector<juce::String>& trackIds, double sampleRate, double newStartTime,
+    const juce::File& outputFolder, double tempo)
+{
+    return finalizeRecordings(detachForRollover(trackIds, sampleRate, newStartTime), outputFolder, tempo);
+}
+
+std::vector<MIDIRecorder::CompletedMIDIRecording> MIDIRecorder::finalizeRecordings(
+    Pending recordings, const juce::File& outputFolder, double tempo)
+{
+    if (!recordings) return {};
+    return finalizeDetachedRecordings(recordings->takes, outputFolder, tempo);
 }
 
 std::vector<MIDIRecorder::CompletedMIDIRecording> MIDIRecorder::finalizeDetachedRecordings(
@@ -163,6 +150,9 @@ std::vector<MIDIRecorder::CompletedMIDIRecording> MIDIRecorder::finalizeDetached
     std::vector<CompletedMIDIRecording> completed;
     for (auto& [trackId, state] : recordings)
     {
+        // A take may finish before its first preview, or between polls.
+        state.batch.swap(state.incoming);
+        state.appendBatch(false);
         if (state.events.empty())
             continue;
 
@@ -188,8 +178,7 @@ std::vector<MIDIRecorder::CompletedMIDIRecording> MIDIRecorder::finalizeDetached
         // Export to .mid file for persistence
         if (outputFolder.exists() || outputFolder.createDirectory())
         {
-            auto timestamp = juce::Time::getCurrentTime().toMilliseconds();
-            auto filename = "Track_" + trackId + "_MIDI_" + juce::String(timestamp) + ".mid";
+            auto filename = "Track_" + trackId + "_MIDI_" + juce::Uuid().toString() + ".mid";
             auto midiFile = outputFolder.getChildFile(filename);
 
             MIDIClip tempClip("Recording", 0.0, duration);
@@ -215,29 +204,85 @@ std::vector<MIDIRecorder::CompletedMIDIRecording> MIDIRecorder::finalizeDetached
     return completed;
 }
 
+juce::Array<juce::var> MIDIRecorder::serializeClipEvents(const std::vector<MIDIEvent>& events)
+{
+    juce::Array<juce::var> result;
+    result.ensureStorageAllocated(static_cast<int>(events.size()));
+    for (const auto& event : events)
+    {
+        const auto& message = event.message;
+        if (message.getChannel() <= 0) continue; // SysEx is retained only in the raw .mid file.
+        juce::var item(new juce::DynamicObject());
+        auto& obj = *item.getDynamicObject();
+        obj.setProperty("timestamp", event.timestamp);
+        obj.setProperty("channel", message.getChannel());
+        if (message.isNoteOnOrOff())
+        {
+            obj.setProperty("type", message.isNoteOn() ? "noteOn" : "noteOff");
+            obj.setProperty("note", message.getNoteNumber());
+            obj.setProperty("velocity", message.getVelocity());
+            if (message.isNoteOff()) obj.setProperty("releaseVelocity", message.getVelocity());
+        }
+        else if (message.isController())
+        {
+            obj.setProperty("type", "cc");
+            obj.setProperty("controller", message.getControllerNumber());
+            obj.setProperty("value", message.getControllerValue());
+        }
+        else if (message.isPitchWheel())
+        {
+            obj.setProperty("type", "pitchBend");
+            obj.setProperty("value", message.getPitchWheelValue());
+        }
+        else if (message.isAftertouch())
+        {
+            obj.setProperty("type", "polyPressure");
+            obj.setProperty("note", message.getNoteNumber());
+            obj.setProperty("value", message.getAfterTouchValue());
+        }
+        else if (message.isChannelPressure())
+        {
+            obj.setProperty("type", "channelPressure");
+            obj.setProperty("value", message.getChannelPressureValue());
+        }
+        else if (message.isProgramChange())
+        {
+            obj.setProperty("type", "programChange");
+            obj.setProperty("value", message.getProgramChangeNumber());
+        }
+        else continue;
+        result.add(std::move(item));
+    }
+    return result;
+}
+
 std::vector<MIDIRecorder::LivePreviewSnapshot> MIDIRecorder::getLivePreviewSnapshots(
-    const std::vector<LivePreviewRequest>& requests) const
+    const std::vector<LivePreviewRequest>& requests)
 {
     std::vector<LivePreviewSnapshot> snapshots;
-
-    const juce::ScopedTryLock stl(recLock);
-    if (!stl.isLocked())
-        return snapshots;
 
     snapshots.reserve(requests.size());
 
     for (const auto& request : requests)
     {
+        // Start, Stop, rollover and preview are serial message-thread operations.
+        // Drivers only access incoming and startTime while holding recLock.
         auto it = activeRecordings.find(request.trackId);
-        if (it == activeRecordings.end() || !it->second.isActive.load())
-            continue;
-
-        const auto& state = it->second;
+        if (it == activeRecordings.end()) continue;
+        auto& state = it->second;
+        {
+            const juce::ScopedLock sl(recLock);
+            state.batch.swap(state.incoming);
+        }
+#if JUCE_DEBUG
+        if (previewBatchProbe) previewBatchProbe();
+#endif
+        state.appendBatch(true);
         LivePreviewSnapshot snapshot;
         snapshot.trackId = request.trackId;
         snapshot.generation = state.generation;
         snapshot.recordingStartTime = state.startTime;
-        snapshot.totalEventCount = static_cast<int>(state.previewNoteEvents.size());
+        snapshot.totalEventCount = static_cast<int>(state.previewNoteIndices.size());
 
         int copyStartIndex = 0;
         if (request.generation == state.generation)
@@ -245,7 +290,7 @@ std::vector<MIDIRecorder::LivePreviewSnapshot> MIDIRecorder::getLivePreviewSnaps
 
         snapshot.deltaEvents.reserve(static_cast<size_t>(juce::jmax(0, snapshot.totalEventCount - copyStartIndex)));
         for (int eventIndex = copyStartIndex; eventIndex < snapshot.totalEventCount; ++eventIndex)
-            snapshot.deltaEvents.push_back(state.previewNoteEvents[static_cast<size_t>(eventIndex)]);
+            snapshot.deltaEvents.push_back(state.events[state.previewNoteIndices[static_cast<size_t>(eventIndex)]]);
 
         snapshot.activeNotes.reserve(state.activeHeldNotes.size());
         for (const auto& heldNote : state.activeHeldNotes)
@@ -264,13 +309,11 @@ std::vector<MIDIRecorder::LivePreviewSnapshot> MIDIRecorder::getLivePreviewSnaps
 
 void MIDIRecorder::stopRecording(const juce::String& trackId)
 {
-    const juce::ScopedLock sl(recLock);
-
-    auto it = activeRecordings.find(trackId);
-    if (it != activeRecordings.end())
+    decltype(activeRecordings)::node_type retired;
     {
-        it->second.isActive = false;
-        activeRecordings.erase(it);
-        juce::Logger::writeToLog("MIDIRecorder: Stopped recording track " + trackId);
+        const juce::ScopedLock sl(recLock);
+        retired = activeRecordings.extract(trackId);
     }
+    if (retired)
+        juce::Logger::writeToLog("MIDIRecorder: Stopped recording track " + trackId);
 }

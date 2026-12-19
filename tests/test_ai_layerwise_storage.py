@@ -42,6 +42,39 @@ class LayerwiseStorageTests(unittest.TestCase):
                 distribution.return_value.read_text.return_value = json.dumps(origin)
                 validate_fp8_device(self.runtime(), "cuda:0")
 
+    def test_windows_wheel_requires_reviewed_receipt_and_paired_versions(self):
+        digest = "8afb8ff1b09d693854de0412d8bdc94fc9e6e6e4efefb2386c616f64a4dc9ac6"
+        pins = {"transformers": "5.27.1", "huggingface-hub": "2.8.0",
+                "accelerate": "1.14.0", "safetensors": "0.8.0"}
+        receipt = {"archive_info": {"hashes": {"sha256": digest}}}
+        with patch("ai_layerwise_storage.sys.platform", "win32"), patch(
+                "ai_layerwise_storage.metadata.distribution") as distribution, patch(
+                "ai_layerwise_storage.metadata.version", side_effect=pins.__getitem__):
+            dist = distribution.return_value
+            dist.version = "0.43.0"
+            for rejected in (None, "{}", json.dumps({"archive_info":{"hashes":{"sha256":"wrong"}}})):
+                dist.read_text.return_value = rejected
+                with self.assertRaisesRegex(ValueError, "reviewed Diffusers"):
+                    validate_fp8_device(self.runtime(), "cuda:0")
+            dist.read_text.return_value = json.dumps(receipt)
+            self.assertEqual(validate_fp8_device(self.runtime(), "cuda:0"), "stable-audio-fp8-storage-v2")
+            for name in pins:
+                with self.subTest(name=name), patch.dict(pins, {name: "other"}), self.assertRaises(ValueError):
+                    validate_fp8_device(self.runtime(), "cuda:0")
+            with self.assertRaisesRegex(ValueError, "2.10.0"):
+                validate_fp8_device(self.runtime(version="2.11.0+cu128"), "cuda:0")
+            dist.version = "0.43.1"
+            with self.assertRaisesRegex(ValueError, "reviewed Diffusers"):
+                validate_fp8_device(self.runtime(), "cuda:0")
+
+    def test_forward_checks_unquantized_parameters_too(self):
+        fp8 = NS(dtype="torch.float8_e4m3fn", numel=lambda: 16, element_size=lambda: 1)
+        boundary = NS(dtype="torch.float16", numel=lambda: 8, element_size=lambda: 2)
+        model = NS(parameters=lambda: iter([fp8, boundary]))
+        details = {"parameterBytesByDtype":{"torch.float8_e4m3fn":16, "torch.bfloat16":16}}
+        with self.assertRaisesRegex(RuntimeError, "not restored"):
+            verify_fp8_storage(model, details)
+
     def test_forward_must_restore_fp8_before_publishing_output(self):
         parameter = NS(dtype="torch.float8_e4m3fn", numel=lambda: 16, element_size=lambda: 1)
         model = NS(parameters=lambda: iter([parameter]))

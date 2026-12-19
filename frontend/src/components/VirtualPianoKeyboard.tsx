@@ -12,6 +12,10 @@ interface PianoKey {
   offset: number; // Horizontal offset for positioning
 }
 
+const whiteKeySpacing = 40;
+const whiteKeyGap = 2;
+const blackKeyWidth = 28;
+
 /**
  * Virtual Piano Keyboard Component
  * Provides an on-screen piano keyboard for MIDI input
@@ -35,7 +39,6 @@ export function VirtualPianoKeyboard() {
     const blackKeys = [1, 3, 6, 8, 10]; // Indices of black keys in an octave
 
     let whiteKeyIndex = 0;
-    const whiteKeyWidth = 40;
 
     for (let i = 0; i < octaves * notesPerOctave; i++) {
       const noteInOctave = i % notesPerOctave;
@@ -45,9 +48,9 @@ export function VirtualPianoKeyboard() {
       let offset: number;
       if (isBlack) {
         // Black keys are positioned between white keys
-        offset = whiteKeyIndex * whiteKeyWidth - whiteKeyWidth / 4;
+        offset = whiteKeyIndex * whiteKeySpacing - (blackKeyWidth + whiteKeyGap) / 2;
       } else {
-        offset = whiteKeyIndex * whiteKeyWidth;
+        offset = whiteKeyIndex * whiteKeySpacing;
         whiteKeyIndex++;
       }
 
@@ -133,7 +136,7 @@ export function VirtualPianoKeyboard() {
 
   const whiteKeys = keys.filter((k) => !k.isBlack);
   const blackKeys = keys.filter((k) => k.isBlack);
-  const totalWidth = whiteKeys.length * 40;
+  const totalWidth = whiteKeys.length * whiteKeySpacing - whiteKeyGap;
 
   const midiTrack = getMidiTrack();
 
@@ -166,9 +169,9 @@ export function VirtualPianoKeyboard() {
       </div>
 
       {/* Piano Keyboard */}
-      <div className="flex-1 flex items-end justify-center overflow-x-auto p-4">
+      <div className="flex-1 flex items-start overflow-x-auto px-4 py-3">
         <div
-          className="relative select-none"
+          className="relative mx-auto shrink-0 select-none"
           style={{ width: `${totalWidth}px`, height: "120px" }}
         >
           {/* White Keys */}
@@ -182,7 +185,7 @@ export function VirtualPianoKeyboard() {
               }`}
               style={{
                 left: `${key.offset}px`,
-                width: "38px",
+                width: `${whiteKeySpacing - whiteKeyGap}px`,
                 height: "120px",
               }}
               onMouseDown={() => handleMouseDown(key.note)}
@@ -199,14 +202,14 @@ export function VirtualPianoKeyboard() {
           {blackKeys.map((key) => (
             <div
               key={key.note}
-              className={`absolute bottom-0 border border-neutral-900 rounded-b cursor-pointer transition-colors z-10 ${
+              className={`absolute top-0 border border-neutral-900 rounded-b cursor-pointer transition-colors z-10 ${
                 activeNotes.has(key.note)
                   ? "bg-blue-600"
                   : "bg-neutral-900 hover:bg-neutral-700"
               }`}
               style={{
                 left: `${key.offset}px`,
-                width: "28px",
+                width: `${blackKeyWidth}px`,
                 height: "80px",
               }}
               onMouseDown={() => handleMouseDown(key.note)}

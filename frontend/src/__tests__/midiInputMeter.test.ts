@@ -74,10 +74,11 @@ describe("raw MIDI input metering", () => {
 
   it("captures filtered armed input before monitoring and emits it in the batched meter event", () => {
     const normalizedAudioEngineSource = normalizeSourceText(audioEngineSource);
-    const inputRouting = normalizedAudioEngineSource.slice(
-      normalizedAudioEngineSource.indexOf("// MIDI device callbacks must not walk"),
-    );
-    expect(inputRouting).toContain("if (track->getRecordArmed())\n            track->registerMIDIInputActivity(message);");
+    const start = normalizedAudioEngineSource.indexOf("// MIDI device callbacks must not walk");
+    expect(start).toBeGreaterThan(0);
+    const inputRouting = normalizedAudioEngineSource.slice(start, normalizedAudioEngineSource.indexOf("\n}", start));
+    // Cleanup sent on removal must not look like another real pad hit.
+    expect(inputRouting).toMatch(/if\s*\(!disconnectRelease && track->getRecordArmed\(\)\)\s*track->registerMIDIInputActivity\(message\);/);
     expect(inputRouting).toContain("for (const auto& entry : routing->tracks)");
     expect(inputRouting.indexOf("track->registerMIDIInputActivity(message)")).toBeLessThan(
       inputRouting.indexOf("track->getInputMonitoring()"),

@@ -23,8 +23,18 @@ test.beforeEach(async ({ page }) => {
       return false;
     };
     nativeBridge.importMediaFile = async () => { qa.imported++; return { filePath: "C:/Recovery/repair.wav", duration: 12.5, sampleRate: 48000, numChannels: 1, format: "wav" }; };
-    nativeBridge.previewAudioFile = async () => true;
-    nativeBridge.stopPreview = async () => true;
+    const stopped = { state: "stopped", path: "", position: 0, duration: 0, volumeDb: -12, error: "" };
+    const previews = new Map<string, typeof stopped>();
+    nativeBridge.previewAudioFile = async (path: string, owner: string) => {
+      const playing = { ...stopped, state: "playing", path, duration: 12.5 };
+      previews.set(owner, playing);
+      return playing;
+    };
+    nativeBridge.getMediaPreviewState = async (owner: string) => previews.get(owner) ?? stopped;
+    nativeBridge.stopPreview = async (owner: string) => {
+      if (previews.delete(owner)) (window as any).__previewStops = ((window as any).__previewStops ?? 0) + 1;
+      return stopped;
+    };
     window.dispatchEvent(new Event("openstudio:discover-recovery"));
   });
 });
@@ -57,12 +67,7 @@ test("interrupted recording preview, one-step import and undo are reachable at c
 });
 
 test("dismissing a previewed recovery item stops its audio before closing", async ({ page }) => {
-  await page.evaluate(async () => {
-    const url = "/src/services/NativeBridge.ts";
-    const { nativeBridge } = await import(/* @vite-ignore */ url);
-    (window as any).__previewStops = 0;
-    nativeBridge.stopPreview = async () => { ++(window as any).__previewStops; return true; };
-  });
+  await page.evaluate(() => { (window as any).__previewStops = 0; });
   const dialog = page.getByRole("dialog", { name: "Recover an interrupted session" });
   await dialog.getByRole("button", { name: "Preview copy" }).click();
   await expect(dialog.getByRole("button", { name: "Stop preview" })).toBeVisible();

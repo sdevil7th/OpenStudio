@@ -3,12 +3,14 @@
 #include "ProcessorSafety.h"
 #include "PluginParameterCapture.h"
 #include <atomic>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <limits>
 #include <map>
 #include <set>
 #include <thread>
+#include <stdexcept>
 
 #ifdef _WIN32
   #ifndef NOMINMAX
@@ -175,6 +177,7 @@ public:
     clap_host_t host {};
     const clap_plugin_t* plugin = nullptr; // Main-thread lifecycle only.
     std::atomic<bool> flushRequested { false }, callbackRequested { false }, restartRequested { false };
+    std::atomic<bool> tailChanged { false }, latencyChanged { false };
     std::atomic<uint32_t> rescanFlags { 0 };
     // CLAP declares clear() main-thread-only. Coalesce requests until the
     // callback try-lock succeeds; clearing references does not restart DSP.
@@ -210,6 +213,18 @@ public:
                     return context(h).unregisterTimer(timerId);
                 }
             };
+            static const clap_host_note_ports_t notes {
+                [](const clap_host_t*) -> uint32_t { return CLAP_NOTE_DIALECT_MIDI | CLAP_NOTE_DIALECT_MIDI_MPE; },
+                [](const clap_host_t* h, uint32_t flags) {
+                    if (flags & CLAP_NOTE_PORTS_RESCAN_ALL) context(h).restartRequested.store(true);
+                }
+            };
+            static const clap_host_tail_t tail {
+                [](const clap_host_t* h) { context(h).tailChanged.store(true, std::memory_order_release); }
+            };
+            static const clap_host_latency_t latency {
+                [](const clap_host_t* h) { context(h).latencyChanged.store(true, std::memory_order_release); }
+            };
             // Embedded editors keep their plugin-reported size. Fixed-size
             // editors still require the GUI callbacks to be advertised.
             static const clap_host_gui_t gui {
@@ -222,6 +237,9 @@ public:
             if (id != nullptr && std::strcmp(id, CLAP_EXT_PARAMS) == 0) return &parameters;
             if (id != nullptr && std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) == 0) return &timers;
             if (id != nullptr && std::strcmp(id, CLAP_EXT_GUI) == 0) return &gui;
+            if (id != nullptr && std::strcmp(id, CLAP_EXT_NOTE_PORTS) == 0) return &notes;
+            if (id != nullptr && std::strcmp(id, CLAP_EXT_TAIL) == 0) return &tail;
+            if (id != nullptr && std::strcmp(id, CLAP_EXT_LATENCY) == 0) return &latency;
             return nullptr;
         };
         startTimer(0, 30);
@@ -493,11 +511,15 @@ public:
     double getNativeMinimum() const { return rangeMin; }
     double getNativeMaximum() const { return rangeMax; }
     uint64_t getReferenceGeneration() const { return referenceGeneration.load(std::memory_order_acquire); }
-    void clearReferences()
+    void discardPendingEvents()
     {
         pending.store(false, std::memory_order_release);
         automationQueued = false;
         publishGesture(false);
+    }
+    void clearReferences()
+    {
+        discardPendingEvents();
         referenceGeneration.fetch_add(1, std::memory_order_release);
     }
     void updateInfo(const clap_param_info_t& info)
@@ -569,18 +591,19 @@ private:
 class CLAPPluginInstance : public juce::AudioPluginInstance
 {
 public:
+    #include "CLAPPortSupport.inc"
     CLAPPluginInstance(LibHandle lib, const clap_plugin_t* plugin,
-                       juce::PluginDescription description, std::unique_ptr<CLAPHostContext> context)
-        : juce::AudioPluginInstance(BusesProperties()
-              .withInput("Input", juce::AudioChannelSet::stereo(), true)
-              .withOutput("Output", juce::AudioChannelSet::stereo(), true))
+                       juce::PluginDescription description, std::unique_ptr<CLAPHostContext>& context)
+        : juce::AudioPluginInstance(createBuses(plugin))
         , libHandle(lib)
         , clapPlugin(plugin)
         , pluginDescription(std::move(description))
-        , hostContext(std::move(context))
+        , hostContext(context.get())
     {
         if (clapPlugin)
         {
+            declaredLayout = getBusesLayout();
+            scanNotePorts();
             // Discover parameters
             const auto* candidateParams = static_cast<const clap_plugin_params_t*>(
                 clapPlugin->get_extension(clapPlugin, CLAP_EXT_PARAMS));
@@ -609,6 +632,7 @@ public:
             }
 
             inContext.midiEvents.reserve(maxMidiEvents);
+            inContext.sysexEvents.reserve(maxMidiEvents);
             inContext.parameterEvents.reserve(static_cast<size_t>(clapParams.size()) + CLAPAutomationInputQueue::capacity);
             inContext.headers.reserve(maxMidiEvents + static_cast<size_t>(clapParams.size()) + CLAPAutomationInputQueue::capacity);
 
@@ -630,7 +654,7 @@ public:
         hostContext->poll = [this](uint32_t flags, bool restart)
         {
             const juce::ScopedTryLock guard(getCallbackLock());
-            if (!guard.isLocked())
+            if (!guard.isLocked() || isNonRealtime())
             {
                 hostContext->rescanFlags.fetch_or(flags);
                 if (restart) hostContext->restartRequested.store(true);
@@ -662,7 +686,13 @@ public:
                 const auto blockSize = currentBlockSize;
                 releaseResources();
                 if (flags & CLAP_PARAM_RESCAN_ALL) rescanParameters(true);
-                if (resume) prepareToPlay(sampleRate, blockSize);
+                if (resume) {
+                    try { prepareToPlay(sampleRate, blockSize); }
+                    catch (const std::exception& error) {
+                        restartFailed.store(true, std::memory_order_release);
+                        logClapDiagnostic("Restart rejected for " + pluginDescription.name + ": " + juce::String(error.what()));
+                    }
+                }
             }
             else if (flags & CLAP_PARAM_RESCAN_INFO) rescanParameters(false);
             if (flags & CLAP_PARAM_RESCAN_TEXT)
@@ -675,7 +705,15 @@ public:
                         parameter->publishNativeValue(value, false);
                 }
             if (!activated) flushParameterRequests();
+            if (hostContext->latencyChanged.exchange(false) && activated) refreshReportedLatency();
+            if (hostContext->tailChanged.exchange(false)) {
+                refreshReportedTail();
+                updateHostDisplay(juce::AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
+            }
         };
+        // Transfer only after every throwing initialization step. On failure
+        // the factory still owns the host through plugin->destroy().
+        ownedHostContext = std::move(context);
     }
 
     ~CLAPPluginInstance() override
@@ -714,28 +752,53 @@ public:
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override
     {
+        try { prepareProcessing(sampleRate, samplesPerBlock); }
+        catch (const std::exception& error) {
+            restartFailed.store(true, std::memory_order_release);
+            if (isNonRealtime()) throw;
+            // Device changes and insertion have no exception-return contract.
+            // Keep the processor faulted for the existing processing boundary,
+            // rather than unwinding through a device callback/control bridge.
+            logClapDiagnostic("Preparation rejected for " + pluginDescription.name + ": " + juce::String(error.what()));
+        }
+    }
+
+    void prepareProcessing(double sampleRate, int samplesPerBlock)
+    {
         if (!clapPlugin) return;
         if (activated) releaseResources();
+        if (!std::isfinite(sampleRate) || sampleRate <= 0 || samplesPerBlock <= 0)
+            throw std::runtime_error("Invalid CLAP processing configuration");
+        scanNotePorts();
+        prepareAudioPorts(samplesPerBlock);
+        if (const auto* render = static_cast<const clap_plugin_render_t*>(clapPlugin->get_extension(clapPlugin, CLAP_EXT_RENDER))) {
+            if (isNonRealtime() && render->has_hard_realtime_requirement && render->has_hard_realtime_requirement(clapPlugin))
+                throw std::runtime_error("CLAP plugin requires realtime processing; offline render is unavailable");
+            if (!render->set || !render->set(clapPlugin, isNonRealtime() ? CLAP_RENDER_OFFLINE : CLAP_RENDER_REALTIME))
+                throw std::runtime_error("CLAP plugin rejected the requested render mode");
+        }
 
         if (!clapPlugin->activate(clapPlugin,
                                   sampleRate,
-                                  static_cast<uint32_t>(samplesPerBlock),
+                                  1,
                                   static_cast<uint32_t>(samplesPerBlock)))
         {
-            logClapDiagnostic("Activation failed for: " + pluginDescription.name);
-            return;
+            throw std::runtime_error("CLAP activation failed");
         }
 
         if (!clapPlugin->start_processing(clapPlugin))
         {
             clapPlugin->deactivate(clapPlugin);
-            logClapDiagnostic("Processing startup failed for: " + pluginDescription.name);
-            return;
+            throw std::runtime_error("CLAP processing startup failed");
         }
 
         currentSampleRate = sampleRate;
         currentBlockSize = samplesPerBlock;
         activated = true;
+        restartFailed.store(false, std::memory_order_release);
+        hostContext->latencyChanged.store(false);
+        refreshReportedLatency();
+        refreshReportedTail();
     }
 
     void releaseResources() override
@@ -744,48 +807,44 @@ public:
         clapPlugin->stop_processing(clapPlugin);
         clapPlugin->deactivate(clapPlugin);
         activated = false;
+        automationInput.size = 0;
+        for (auto* parameter : clapParams) parameter->finishAutomationBlock();
         for (auto* parameter : clapParams) parameter->publishGesture(false);
     }
 
     void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) override
     {
+        if (restartFailed.load(std::memory_order_acquire)) throw std::runtime_error("CLAP restart failed; reload the plugin");
         if (!clapPlugin || !activated)
             return;
-        flushParameterRequests();
-
         const int numSamples = buffer.getNumSamples();
         const int numCh = buffer.getNumChannels();
-        if (numSamples == 0 || numCh == 0) return;
-
-        // Build CLAP audio buffers
-        float* channelPtrs[2] = { nullptr, nullptr };
-        for (int ch = 0; ch < juce::jmin(numCh, 2); ++ch)
-            channelPtrs[ch] = buffer.getWritePointer(ch);
-        // If mono input, duplicate to second channel pointer
-        if (numCh == 1)
-            channelPtrs[1] = channelPtrs[0];
-
-        clap_audio_buffer_t inputBuf{};
-        inputBuf.data32 = channelPtrs;
-        inputBuf.data64 = nullptr;
-        inputBuf.channel_count = 2;
-        inputBuf.latency = 0;
-        inputBuf.constant_mask = 0;
-
-        clap_audio_buffer_t outputBuf{};
-        outputBuf.data32 = channelPtrs; // In-place processing
-        outputBuf.data64 = nullptr;
-        outputBuf.channel_count = 2;
-        outputBuf.latency = 0;
-        outputBuf.constant_mask = 0;
+        if (numSamples == 0) return;
+        if (numSamples > currentBlockSize) throw std::runtime_error("CLAP block exceeds prepared capacity");
+        generatedMidi.clear(); outputBytes = 0; outputOverflow = false;
+        if (resetPending.exchange(false, std::memory_order_acq_rel)) {
+            if (clapPlugin->reset) clapPlugin->reset(clapPlugin);
+            if (producesMidi()) appendOutputPanic();
+        }
+        flushParameterRequests();
+        for (int channel = 0; channel < getTotalNumInputChannels(); ++channel) {
+            if (channel < numCh) inputAudio.copyFrom(channel, 0, buffer, channel, 0, numSamples);
+            else inputAudio.clear(channel, 0, numSamples);
+        }
+        outputAudio.clear(0, numSamples);
+        // The plugin writes through prepared raw pointers. JUCE cannot observe
+        // those writes and otherwise copyFrom can treat a full block as silent.
+        outputAudio.setNotClear();
+        for (auto& port : inputPorts) port.constant_mask = 0;
+        for (auto& port : outputPorts) port.constant_mask = 0;
 
         clap_process_t process{};
         process.steady_time = -1;
         process.frames_count = (uint32_t)numSamples;
-        process.audio_inputs = &inputBuf;
-        process.audio_outputs = &outputBuf;
-        process.audio_inputs_count = 1;
-        process.audio_outputs_count = 1;
+        process.audio_inputs = inputPorts.data();
+        process.audio_outputs = outputPorts.data();
+        process.audio_inputs_count = static_cast<uint32_t>(inputPorts.size());
+        process.audio_outputs_count = static_cast<uint32_t>(outputPorts.size());
         process.in_events = nullptr;
         process.out_events = nullptr;
 
@@ -796,10 +855,7 @@ public:
         transport.header.type = CLAP_EVENT_TRANSPORT;
         transport.header.flags = 0;
 
-        uint32_t transportFlags = CLAP_TRANSPORT_HAS_SECONDS_TIMELINE
-                                | CLAP_TRANSPORT_HAS_BEATS_TIMELINE
-                                | CLAP_TRANSPORT_HAS_TEMPO
-                                | CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
+        uint32_t transportFlags = 0;
 
         if (auto* currentPlayHead = getPlayHead())
         {
@@ -807,11 +863,11 @@ public:
             if (position.hasValue())
             {
                 auto info = *position;
-                const double seconds = info.getTimeInSeconds().orFallback(0.0);
-                const double bpm = info.getBpm().orFallback(120.0);
-                const auto timeSig = info.getTimeSignature().orFallback(juce::AudioPlayHead::TimeSignature { 4, 4 });
-                const double ppq = info.getPpqPosition().orFallback(seconds * (bpm / 60.0));
-                const double barStart = info.getPpqPositionOfLastBarStart().orFallback(0.0);
+                const auto toTicks = [](double value, double factor) {
+                    const auto scaled = static_cast<long double>(value) * factor;
+                    return std::isfinite(value) && scaled > static_cast<long double>(INT64_MIN)
+                        && scaled < static_cast<long double>(INT64_MAX);
+                };
 
                 if (info.getIsPlaying())
                     transportFlags |= CLAP_TRANSPORT_IS_PLAYING;
@@ -820,17 +876,33 @@ public:
                 if (info.getIsLooping())
                     transportFlags |= CLAP_TRANSPORT_IS_LOOP_ACTIVE;
 
+                if (const auto value = info.getTimeInSeconds(); value.hasValue() && toTicks(*value, CLAP_SECTIME_FACTOR)) {
+                    transportFlags |= CLAP_TRANSPORT_HAS_SECONDS_TIMELINE;
+                    transport.song_pos_seconds = static_cast<clap_sectime>(std::llround(*value * CLAP_SECTIME_FACTOR));
+                }
+                if (const auto value = info.getPpqPosition(); value.hasValue() && toTicks(*value, CLAP_BEATTIME_FACTOR)) {
+                    transportFlags |= CLAP_TRANSPORT_HAS_BEATS_TIMELINE;
+                    transport.song_pos_beats = static_cast<clap_beattime>(std::llround(*value * CLAP_BEATTIME_FACTOR));
+                }
+                if (const auto value = info.getBpm(); value.hasValue() && std::isfinite(*value) && *value > 0) {
+                    transportFlags |= CLAP_TRANSPORT_HAS_TEMPO; transport.tempo = *value;
+                }
+                if (const auto value = info.getTimeSignature(); value.hasValue() && value->numerator > 0
+                    && value->denominator > 0 && value->numerator <= 65535 && value->denominator <= 65535) {
+                    transportFlags |= CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
+                    transport.tsig_num = static_cast<uint16_t>(value->numerator);
+                    transport.tsig_denom = static_cast<uint16_t>(value->denominator);
+                }
+                if (const auto value = info.getPpqPositionOfLastBarStart(); value.hasValue() && toTicks(*value, CLAP_BEATTIME_FACTOR))
+                    transport.bar_start = static_cast<clap_beattime>(std::llround(*value * CLAP_BEATTIME_FACTOR));
+                if (const auto value = info.getBarCount(); value.hasValue())
+                    transport.bar_number = static_cast<int32_t>(juce::jlimit<int64_t>(INT32_MIN, INT32_MAX, *value));
+                if (const auto value = info.getLoopPoints(); value.hasValue() && toTicks(value->ppqStart, CLAP_BEATTIME_FACTOR)
+                    && toTicks(value->ppqEnd, CLAP_BEATTIME_FACTOR)) {
+                    transport.loop_start_beats = static_cast<clap_beattime>(std::llround(value->ppqStart * CLAP_BEATTIME_FACTOR));
+                    transport.loop_end_beats = static_cast<clap_beattime>(std::llround(value->ppqEnd * CLAP_BEATTIME_FACTOR));
+                }
                 transport.flags = transportFlags;
-                transport.song_pos_seconds = static_cast<clap_sectime>(std::llround(seconds * CLAP_SECTIME_FACTOR));
-                transport.song_pos_beats = static_cast<clap_beattime>(std::llround(ppq * CLAP_BEATTIME_FACTOR));
-                transport.tempo = bpm;
-                transport.tempo_inc = 0.0;
-                transport.bar_start = static_cast<clap_beattime>(std::llround(barStart * CLAP_BEATTIME_FACTOR));
-                transport.bar_number = (timeSig.numerator > 0 && timeSig.denominator > 0)
-                    ? static_cast<int32_t>(std::floor(barStart / (timeSig.numerator * (4.0 / timeSig.denominator))))
-                    : 0;
-                transport.tsig_num = static_cast<uint16_t>(juce::jlimit(1, 64, timeSig.numerator));
-                transport.tsig_denom = static_cast<uint16_t>(juce::jlimit(1, 64, timeSig.denominator));
             }
             else
             {
@@ -845,6 +917,7 @@ public:
         process.transport = &transport;
 
         inContext.midiEvents.clear();
+        inContext.sysexEvents.clear();
         inContext.parameterEvents.clear();
         inContext.headers.clear();
         for (auto* parameter : clapParams)
@@ -867,20 +940,28 @@ public:
         automationInput.size = 0;
         for (auto* parameter : clapParams) parameter->finishAutomationBlock();
 
+        bool inputOverflow = false;
+        size_t inputBytes = 0;
         for (const auto metadata : midiMessages)
         {
-            if (inContext.midiEvents.size() >= maxMidiEvents)
+            if (!acceptsMidi()) break;
+            if (inContext.midiEvents.size() + inContext.sysexEvents.size() >= maxMidiEvents
+                || inputBytes + static_cast<size_t>(metadata.numBytes) > maxOutputBytes)
             {
                 droppedMidiEvents.fetch_add(1, std::memory_order_relaxed);
-                continue;
+                inputOverflow = true; break;
             }
-            const auto& message = metadata.getMessage();
-            if (message.isSysEx())
-                continue;
-
-            const int rawSize = message.getRawDataSize();
-            if (rawSize <= 0 || rawSize > 3)
-                continue;
+            if (metadata.samplePosition < 0 || metadata.samplePosition >= numSamples) { ++droppedMidiEvents; continue; }
+            const int rawSize = metadata.numBytes;
+            if (rawSize >= 2 && metadata.data[0] == 0xf0 && metadata.data[rawSize - 1] == 0xf7) {
+                clap_event_midi_sysex_t event {}; event.header.size = sizeof(event);
+                event.header.time = static_cast<uint32_t>(metadata.samplePosition); event.header.type = CLAP_EVENT_MIDI_SYSEX;
+                event.port_index = static_cast<uint16_t>(inputNotePort); event.buffer = metadata.data;
+                event.size = static_cast<uint32_t>(rawSize); inContext.sysexEvents.push_back(event);
+                inContext.headers.push_back({ &inContext.sysexEvents.back().header, inContext.headers.size() });
+                inputBytes += static_cast<size_t>(rawSize); continue;
+            }
+            if (rawSize <= 0 || rawSize > 3 || shortMidiSize(metadata.data, rawSize) != rawSize) { ++droppedMidiEvents; continue; }
 
             clap_event_midi_t event {};
             event.header.size = sizeof(clap_event_midi_t);
@@ -888,12 +969,25 @@ public:
             event.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
             event.header.type = CLAP_EVENT_MIDI;
             event.header.flags = 0;
-            event.port_index = 0;
+            event.port_index = static_cast<uint16_t>(inputNotePort);
             std::memset(event.data, 0, sizeof(event.data));
-            std::memcpy(event.data, message.getRawData(), static_cast<size_t>(rawSize));
+            std::memcpy(event.data, metadata.data, static_cast<size_t>(rawSize));
 
             inContext.midiEvents.push_back(event);
             inContext.headers.push_back({ &inContext.midiEvents.back().header, inContext.headers.size() });
+            inputBytes += static_cast<size_t>(rawSize);
+        }
+        if (inputOverflow) {
+            // A lost Note Off must not leave a voice latched. Retire this burst
+            // and release channels instead of delivering an arbitrary prefix.
+            inContext.headers.resize(inContext.parameterEvents.size());
+            inContext.midiEvents.clear(); inContext.sysexEvents.clear();
+            for (int channel = 0; channel < 16; ++channel) for (int cc : {64, 66, 120, 123}) {
+                clap_event_midi_t event {}; event.header.size = sizeof(event); event.header.type = CLAP_EVENT_MIDI;
+                event.port_index = static_cast<uint16_t>(inputNotePort); event.data[0] = static_cast<uint8_t>(0xb0 + channel);
+                event.data[1] = static_cast<uint8_t>(cc); inContext.midiEvents.push_back(event);
+                inContext.headers.push_back({ &inContext.midiEvents.back().header, inContext.headers.size() });
+            }
         }
 
         clap_input_events_t inEvents{};
@@ -915,12 +1009,12 @@ public:
 
         struct OutputEventsContext
         {
-            juce::MidiBuffer* midiBuffer = nullptr;
             int maxSamples = 0;
             CLAPPluginInstance* owner = nullptr;
+            uint32_t lastTime = 0;
         };
 
-        OutputEventsContext outContext { &midiMessages, numSamples, this };
+        OutputEventsContext outContext { numSamples, this, 0 };
         clap_output_events_t outEvents{};
         outEvents.ctx = &outContext;
         outEvents.try_push = [](const clap_output_events_t* events, const clap_event_header_t* header) -> bool {
@@ -929,10 +1023,12 @@ public:
                 return false;
 
             auto* ctx = static_cast<OutputEventsContext*>(events->ctx);
-            if (ctx == nullptr || ctx->midiBuffer == nullptr)
+            if (ctx == nullptr || ctx->owner == nullptr || header->time >= static_cast<uint32_t>(ctx->maxSamples)
+                || header->time < ctx->lastTime)
                 return false;
 
-            const int sampleOffset = juce::jlimit(0, juce::jmax(0, ctx->maxSamples - 1), static_cast<int>(header->time));
+            const int sampleOffset = static_cast<int>(header->time);
+            ctx->lastTime = header->time;
 
             switch (header->type)
             {
@@ -946,49 +1042,107 @@ public:
                 case CLAP_EVENT_MIDI:
                 {
                     if (header->size < sizeof(clap_event_midi_t)) return false;
-                    auto* midi = reinterpret_cast<const clap_event_midi_t*>(header);
-                    ctx->midiBuffer->addEvent(juce::MidiMessage(midi->data, 3), sampleOffset);
-                    return true;
+                    const auto* midi = reinterpret_cast<const clap_event_midi_t*>(header);
+                    if (midi->port_index != ctx->owner->outputNotePort
+                        || !(ctx->owner->outputNoteDialects & (CLAP_NOTE_DIALECT_MIDI | CLAP_NOTE_DIALECT_MIDI_MPE))) return false;
+                    const int length = shortMidiSize(midi->data);
+                    return length > 0 && ctx->owner->appendGeneratedMidi(midi->data, length, sampleOffset);
+                }
+                case CLAP_EVENT_MIDI_SYSEX:
+                {
+                    if (header->size < sizeof(clap_event_midi_sysex_t)) return false;
+                    const auto* midi = reinterpret_cast<const clap_event_midi_sysex_t*>(header);
+                    if (midi->port_index != ctx->owner->outputNotePort || !midi->buffer || midi->size < 2
+                        || midi->size > maxOutputBytes - 8
+                        || !(ctx->owner->outputNoteDialects & (CLAP_NOTE_DIALECT_MIDI | CLAP_NOTE_DIALECT_MIDI_MPE))
+                        || midi->buffer[0] != 0xf0 || midi->buffer[midi->size - 1] != 0xf7) return false;
+                    return ctx->owner->appendGeneratedMidi(midi->buffer, static_cast<int>(midi->size), sampleOffset);
                 }
                 case CLAP_EVENT_NOTE_ON:
-                {
-                    if (header->size < sizeof(clap_event_note_t)) return false;
-                    auto* note = reinterpret_cast<const clap_event_note_t*>(header);
-                    ctx->midiBuffer->addEvent(
-                        juce::MidiMessage::noteOn(
-                            juce::jlimit(1, 16, static_cast<int>(note->channel) + 1),
-                            juce::jlimit(0, 127, static_cast<int>(note->key)),
-                            static_cast<juce::uint8>(juce::jlimit(0, 127, static_cast<int>(std::round(note->velocity * 127.0))))),
-                        sampleOffset);
-                    return true;
-                }
                 case CLAP_EVENT_NOTE_OFF:
                 case CLAP_EVENT_NOTE_CHOKE:
                 {
                     if (header->size < sizeof(clap_event_note_t)) return false;
-                    auto* note = reinterpret_cast<const clap_event_note_t*>(header);
-                    ctx->midiBuffer->addEvent(
-                        juce::MidiMessage::noteOff(
-                            juce::jlimit(1, 16, static_cast<int>(note->channel) + 1),
-                            juce::jlimit(0, 127, static_cast<int>(note->key))
-                        ),
-                        sampleOffset);
-                    return true;
+                    const auto* note = reinterpret_cast<const clap_event_note_t*>(header);
+                    // MIDI 1 cannot address a CLAP voice ID or native per-note
+                    // expression. Reject it rather than releasing another voice.
+                    if (ctx->owner->outputNotePort < 0 || !(ctx->owner->outputNoteDialects & CLAP_NOTE_DIALECT_CLAP)
+                        || (note->port_index != ctx->owner->outputNotePort && note->port_index != -1)
+                        || note->note_id != -1 || note->channel < -1 || note->channel > 15 || note->key < -1 || note->key > 127)
+                        return false;
+                    if (header->type == CLAP_EVENT_NOTE_ON) {
+                        if (note->port_index < 0 || note->channel < 0 || note->key < 0 || !std::isfinite(note->velocity)
+                            || note->velocity < 0 || note->velocity > 1) return false;
+                        const auto message = juce::MidiMessage::noteOn(note->channel + 1, note->key,
+                            static_cast<juce::uint8>(juce::jlimit(1, 127, static_cast<int>(std::round(note->velocity * 127)))));
+                        return ctx->owner->appendGeneratedMidi(message.getRawData(), message.getRawDataSize(), sampleOffset);
+                    }
+                    if (header->type == CLAP_EVENT_NOTE_OFF && (!std::isfinite(note->velocity) || note->velocity < 0 || note->velocity > 1)) return false;
+                    // MIDI 1 cannot choke one key independently of its pedal
+                    // and release state. Only channel-wide choke is lossless.
+                    if (header->type == CLAP_EVENT_NOTE_CHOKE && note->key >= 0) return false;
+                    bool accepted = true;
+                    for (int channel = 0; channel < 16; ++channel) {
+                        if (note->channel >= 0 && note->channel != channel) continue;
+                        if (note->key < 0) {
+                            const auto message = juce::MidiMessage::controllerEvent(channel + 1,
+                                header->type == CLAP_EVENT_NOTE_CHOKE ? 120 : 123, 0);
+                            accepted = ctx->owner->appendGeneratedMidi(message.getRawData(), message.getRawDataSize(), sampleOffset) && accepted;
+                        } else {
+                            const auto velocity = header->type == CLAP_EVENT_NOTE_OFF ? note->velocity : 0.0;
+                            const auto message = juce::MidiMessage::noteOff(channel + 1, note->key,
+                                static_cast<juce::uint8>(std::round(velocity * 127)));
+                            accepted = ctx->owner->appendGeneratedMidi(message.getRawData(), message.getRawDataSize(), sampleOffset) && accepted;
+                        }
+                    }
+                    return accepted;
                 }
                 default:
-                    return true;
+                    return false;
             }
         };
         process.out_events = &outEvents;
 
-        clapPlugin->process(clapPlugin, &process);
+        const auto status = clapPlugin->process(clapPlugin, &process);
+        if (status == CLAP_PROCESS_ERROR) {
+            buffer.clear(); midiMessages.clear(); resetPending.store(true, std::memory_order_release);
+            throw std::runtime_error("CLAP process reported an error");
+        }
+        if (!outputPorts.empty()) {
+            buffer.clear();
+            for (int channel = 0; channel < juce::jmin(numCh, getTotalNumOutputChannels()); ++channel)
+                buffer.copyFrom(channel, 0, outputAudio, channel, 0, numSamples);
+        }
+        if (producesMidi()) {
+            if (outputOverflow) { appendOutputPanic(); resetPending.store(true, std::memory_order_release); ++droppedMidiEvents; }
+            // An output-capable plugin owns this stream, including an empty
+            // result from a MIDI filter. Never append an implicit input echo.
+            midiMessages.clear();
+            midiMessages.addEvents(generatedMidi, 0, numSamples, 0);
+        }
     }
 
-    double getTailLengthSeconds() const override { return 0.0; }
+    double getTailLengthSeconds() const override { return reportedTailSeconds.load(std::memory_order_acquire); }
+
+    // Only control-side lifecycle/polling calls query the plugin. Audio-thread
+    // host notifications above publish flags, never enter plugin code or JUCE.
+    void refreshReportedLatency()
+    {
+        const auto* latency = static_cast<const clap_plugin_latency_t*>(clapPlugin->get_extension(clapPlugin, CLAP_EXT_LATENCY));
+        setLatencySamples(latency && latency->get ? static_cast<int>(juce::jmin(latency->get(clapPlugin), uint32_t(INT_MAX))) : 0);
+    }
+    void refreshReportedTail()
+    {
+        const auto* tail = static_cast<const clap_plugin_tail_t*>(clapPlugin->get_extension(clapPlugin, CLAP_EXT_TAIL));
+        const uint32_t samples = tail && tail->get ? tail->get(clapPlugin) : 0;
+        reportedTailSeconds.store(samples >= static_cast<uint32_t>(INT32_MAX)
+            ? std::numeric_limits<double>::infinity() : samples / currentSampleRate, std::memory_order_release);
+    }
 
     void rescanParameters(bool topology)
     {
         if (!paramsExt || !paramsExt->count || !paramsExt->get_info) return;
+        if (topology) automationInput.size = 0;
         if (topology) for (auto* parameter : clapParams) parameter->retire();
         const auto count = juce::jmin(uint32_t(65536), paramsExt->count(clapPlugin));
         for (uint32_t index = 0; index < count; ++index)
@@ -1032,8 +1186,8 @@ public:
         paramsExt->flush(clapPlugin, &input, &output);
     }
 
-    bool acceptsMidi() const override { return true; }
-    bool producesMidi() const override { return true; }
+    bool acceptsMidi() const override { return inputNotePort >= 0; }
+    bool producesMidi() const override { return outputNotePort >= 0; }
 
     juce::AudioProcessorEditor* createEditor() override
     {
@@ -1054,27 +1208,61 @@ public:
 
     void getStateInformation(juce::MemoryBlock& destData) override
     {
+        destData.reset();
+        const juce::ScopedLock guard(getCallbackLock());
         if (!clapPlugin) return;
         auto* stateExt = (const clap_plugin_state_t*)clapPlugin->get_extension(clapPlugin, CLAP_EXT_STATE);
         if (!stateExt || !stateExt->save) return;
-        destData.reset();
-
+        if (paramsExt && paramsExt->flush) {
+            // A save can occur before the next audio block. Deliver pending
+            // host knob values under the callback lock before asking for state.
+            std::vector<clap_event_param_value_t> values;
+            values.reserve(static_cast<size_t>(clapParams.size()));
+            for (auto* parameter : clapParams) {
+                clap_event_param_value_t event {};
+                if (parameter->takePendingValue(event)) values.push_back(event);
+            }
+            if (!values.empty()) {
+                const clap_input_events_t input { &values,
+                    [](const clap_input_events_t* list) -> uint32_t {
+                        return static_cast<uint32_t>(static_cast<const std::vector<clap_event_param_value_t>*>(list->ctx)->size());
+                    },
+                    [](const clap_input_events_t* list, uint32_t index) -> const clap_event_header_t* {
+                        const auto& pending = *static_cast<const std::vector<clap_event_param_value_t>*>(list->ctx);
+                        return index < pending.size() ? &pending[index].header : nullptr;
+                    } };
+                const clap_output_events_t output { this,
+                    [](const clap_output_events_t* list, const clap_event_header_t* event) {
+                        if (!event || event->size < sizeof(clap_event_header_t) || event->space_id != CLAP_CORE_EVENT_SPACE_ID
+                            || (event->type != CLAP_EVENT_PARAM_VALUE && event->type != CLAP_EVENT_PARAM_GESTURE_BEGIN
+                                && event->type != CLAP_EVENT_PARAM_GESTURE_END)) return false;
+                        return static_cast<CLAPPluginInstance*>(list->ctx)->publishParameterEvent(event, false);
+                    } };
+                paramsExt->flush(clapPlugin, &input, &output);
+            }
+        }
         // Use a stream to capture state
-        struct StreamCtx { juce::MemoryBlock* block; };
-        StreamCtx ctx{ &destData };
+        juce::MemoryBlock staged;
+        struct StreamCtx { juce::MemoryBlock* block; bool failed = false; };
+        StreamCtx ctx{ &staged };
 
         clap_ostream_t stream{};
         stream.ctx = &ctx;
         stream.write = [](const clap_ostream_t* s, const void* buffer, uint64_t size) -> int64_t {
             auto* c = (StreamCtx*)s->ctx;
+            constexpr uint64_t maxStateBytes = 64ULL * 1024 * 1024;
+            if (size > maxStateBytes || c->block->getSize() > maxStateBytes - size || (size > 0 && buffer == nullptr)) {
+                c->failed = true; return -1;
+            }
             c->block->append(buffer, (size_t)size);
             return (int64_t)size;
         };
-        stateExt->save(clapPlugin, &stream);
+        if (stateExt->save(clapPlugin, &stream) && !ctx.failed) destData.swapWith(staged);
     }
 
     void setStateInformation(const void* data, int sizeInBytes) override
     {
+        const juce::ScopedLock guard(getCallbackLock());
         if (!clapPlugin) return;
         auto* stateExt = (const clap_plugin_state_t*)clapPlugin->get_extension(clapPlugin, CLAP_EXT_STATE);
         if (!stateExt || !stateExt->load || data == nullptr || sizeInBytes <= 0) return;
@@ -1086,19 +1274,24 @@ public:
         stream.ctx = &ctx;
         stream.read = [](const clap_istream_t* s, void* buffer, uint64_t size) -> int64_t {
             auto* c = (StreamCtx*)s->ctx;
-            auto toRead = juce::jmin((int)size, c->size - c->pos);
+            const auto toRead = static_cast<int>(juce::jmin(size, static_cast<uint64_t>(c->size - c->pos)));
             if (toRead <= 0) return 0;
+            if (!buffer) return -1;
             std::memcpy(buffer, (const char*)c->data + c->pos, (size_t)toRead);
             c->pos += toRead;
             return (int64_t)toRead;
         };
-        if (stateExt->load(clapPlugin, &stream) && paramsExt && paramsExt->get_value)
-            for (auto* parameter : clapParams)
-            {
+        if (stateExt->load(clapPlugin, &stream)) {
+            automationInput.size = 0;
+            for (auto* parameter : clapParams) {
+                parameter->discardPendingEvents();
                 double value = 0;
-                if (paramsExt->get_value(clapPlugin, parameter->getClapId(), &value))
+                if (paramsExt && paramsExt->get_value && paramsExt->get_value(clapPlugin, parameter->getClapId(), &value))
                     parameter->restoreNativeValue(value);
             }
+            resetPending.store(true, std::memory_order_release);
+            refreshReportedTail();
+        }
     }
 
     juce::Array<juce::var> takeParameterClears()
@@ -1107,7 +1300,7 @@ public:
         juce::Array<juce::var> result; result.swapWith(parameterClears); return result;
     }
 private:
-    bool publishParameterEvent(const clap_event_header_t* header)
+    bool publishParameterEvent(const clap_event_header_t* header, bool record = true)
     {
         if (header->type == CLAP_EVENT_PARAM_VALUE)
         {
@@ -1118,7 +1311,7 @@ private:
                 return true;
             if (const auto found = parametersById.find(event.param_id); found != parametersById.end())
                 {
-                    found->second->publishNativeValue(event.value, (header->flags & CLAP_EVENT_DONT_RECORD) == 0);
+                    found->second->publishNativeValue(event.value, record && (header->flags & CLAP_EVENT_DONT_RECORD) == 0);
                     return true;
                 }
         }
@@ -1138,6 +1331,7 @@ private:
     struct InputEventsContext
     {
         std::vector<clap_event_midi_t> midiEvents;
+        std::vector<clap_event_midi_sysex_t> sysexEvents;
         std::vector<clap_event_param_value_t> parameterEvents;
         struct Header { const clap_event_header_t* header; size_t order; };
         std::vector<Header> headers;
@@ -1153,9 +1347,12 @@ private:
     juce::Array<juce::var> parameterClears;
     juce::PluginDescription pluginDescription;
     std::atomic<bool> activated { false };
+    std::atomic<bool> restartFailed { false };
     double currentSampleRate = 44100.0;
+    std::atomic<double> reportedTailSeconds { 0.0 };
     int currentBlockSize = 512;
-    std::unique_ptr<CLAPHostContext> hostContext;
+    CLAPHostContext* hostContext = nullptr;
+    std::unique_ptr<CLAPHostContext> ownedHostContext;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CLAPPluginInstance)
 };
@@ -1165,6 +1362,7 @@ private:
 //==============================================================================
 
 #include "CLAPAutomationRegression.inc"
+#include "CLAPReviewRegression.inc"
 
 void flushOpenStudioCLAPParameterEvents(juce::AudioProcessor* processor, ProcessorSafety* safety)
 {
@@ -1272,9 +1470,19 @@ juce::StringArray CLAPPluginFormat::searchPathsForPlugins(const juce::FileSearch
 void CLAPPluginFormat::findAllTypesForFile(juce::OwnedArray<juce::PluginDescription>& results,
                                             const juce::String& fileOrIdentifier)
 {
+    juce::String ignored;
+    findAllTypesWithDiagnostics(results, fileOrIdentifier, ignored);
+}
+
+void CLAPPluginFormat::findAllTypesWithDiagnostics(juce::OwnedArray<juce::PluginDescription>& results,
+                                                     const juce::String& fileOrIdentifier,
+                                                     juce::String& error)
+{
+    error.clear();
     juce::File file(fileOrIdentifier);
     if (!file.existsAsFile())
     {
+        error = "The CLAP file is missing.";
         logClapDiagnostic("Scan skipped because the file does not exist: " + fileOrIdentifier);
         return;
     }
@@ -1284,6 +1492,11 @@ void CLAPPluginFormat::findAllTypesForFile(juce::OwnedArray<juce::PluginDescript
     LibHandle lib = loadLib(fileOrIdentifier, loadError);
     if (!lib)
     {
+        error = "Unable to load the CLAP module.";
+        const auto detail = loadError.replace(fileOrIdentifier, file.getFileName())
+                                     .replaceCharacters("\r\n\t", "   ").trim().substring(0, 400);
+        if (detail.isNotEmpty() && !detail.containsAnyOf("/\\"))
+            error += " " + detail;
         logClapDiagnostic("Failed to load '" + fileOrIdentifier + "': "
                           + (loadError.isNotEmpty() ? loadError : "unknown loader error"));
         return;
@@ -1292,6 +1505,7 @@ void CLAPPluginFormat::findAllTypesForFile(juce::OwnedArray<juce::PluginDescript
     auto* entry = (const clap_plugin_entry_t*)getSymbol(lib, "clap_entry");
     if (!entry)
     {
+        error = "Missing clap_entry symbol.";
         logClapDiagnostic("Missing clap_entry symbol in: " + fileOrIdentifier);
         freeLib(lib);
         return;
@@ -1299,6 +1513,7 @@ void CLAPPluginFormat::findAllTypesForFile(juce::OwnedArray<juce::PluginDescript
 
     if (!clap_version_is_compatible(entry->clap_version))
     {
+        error = "Incompatible CLAP version.";
         logClapDiagnostic("Incompatible CLAP version in: " + fileOrIdentifier);
         freeLib(lib);
         return;
@@ -1306,6 +1521,7 @@ void CLAPPluginFormat::findAllTypesForFile(juce::OwnedArray<juce::PluginDescript
 
     if (entry->init == nullptr || entry->deinit == nullptr || entry->get_factory == nullptr)
     {
+        error = "Incomplete CLAP entry callbacks.";
         logClapDiagnostic("Incomplete CLAP entry callbacks in: " + fileOrIdentifier);
         freeLib(lib);
         return;
@@ -1313,6 +1529,7 @@ void CLAPPluginFormat::findAllTypesForFile(juce::OwnedArray<juce::PluginDescript
 
     if (!entry->init(fileOrIdentifier.toRawUTF8()))
     {
+        error = "CLAP entry initialization failed.";
         logClapDiagnostic("CLAP entry initialization failed for: " + fileOrIdentifier);
         freeLib(lib);
         return;
@@ -1321,10 +1538,12 @@ void CLAPPluginFormat::findAllTypesForFile(juce::OwnedArray<juce::PluginDescript
     auto* factory = (const clap_plugin_factory_t*)entry->get_factory(CLAP_PLUGIN_FACTORY_ID);
     if (factory == nullptr)
     {
+        error = "No plugin factory was exposed.";
         logClapDiagnostic("No plugin factory was exposed by: " + fileOrIdentifier);
     }
     else if (factory->get_plugin_count == nullptr || factory->get_plugin_descriptor == nullptr)
     {
+        error = "Incomplete plugin factory callbacks.";
         logClapDiagnostic("Incomplete plugin factory callbacks in: " + fileOrIdentifier);
     }
     else
@@ -1534,8 +1753,16 @@ void CLAPPluginFormat::createPluginInstance(const juce::PluginDescription& desc,
 
     // Note: we do NOT call entry->deinit() here because the plugin is still alive.
     // The CLAPPluginInstance destructor handles cleanup.
-    auto instance = std::make_unique<CLAPPluginInstance>(lib,
-                                                         clapPlugin,
-                                                         std::move(instanceDescription), std::move(host));
+    std::unique_ptr<CLAPPluginInstance> instance;
+    try {
+        instance = std::make_unique<CLAPPluginInstance>(lib, clapPlugin,
+            std::move(instanceDescription), host);
+    } catch (const std::exception& error) {
+        // A rejected plugin may still call its host while being destroyed.
+        host->stop();
+        clapPlugin->destroy(clapPlugin); entry->deinit(); freeLib(lib);
+        callback(nullptr, "CLAP initialization rejected: " + juce::String(error.what()));
+        return;
+    }
     callback(std::move(instance), {});
 }

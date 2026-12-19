@@ -5,6 +5,10 @@
   },
   "include": [
     "support/*.ts",
+    "ui-audit-regressions.spec.ts",
+    "modal-sizing.spec.ts",
+    "dubbing-editor.spec.ts",
+    "indic-speech.spec.ts",
     "editor-gesture-regressions.spec.ts",
     "timeline-controls.spec.ts",
     "mixer-entry-resize.spec.ts",

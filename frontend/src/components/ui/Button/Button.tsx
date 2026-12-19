@@ -50,7 +50,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
       variant = 'default',
       size = 'md',
       shape = 'default',
-      active = false,
+      active,
       loading = false,
       disabled = false,
       children,
@@ -111,11 +111,12 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         onClick={handleClick}
         title={title}
         type="button"
-        aria-pressed={active ? true : undefined}
+        aria-pressed={rest.role === "tab" || active === undefined ? undefined : active}
         {...rest}
+        aria-busy={loading ? true : rest["aria-busy"]}
       >
         {loading ? (
-          <span className="animate-spin">⏳</span>
+          <><span aria-hidden="true" className="animate-spin">⏳</span><span className="sr-only">{children}</span></>
         ) : (
           <>
             {/* Icon on left or icon only */}

@@ -1,3 +1,7 @@
+import {openSpeech} from "../services/openSpeech";
+import { requestWorkspaceFocus, workspaceRegionAvailable } from "../utils/workspaceNavigation";
+import { WeakLastValue } from "../utils/weakLastValue";
+import { queryTimelineClips } from "../utils/timelineClipIndex";
 import { exportMIDISelection } from "../utils/midiSelectionExport";
 import { importMediaWithDialog } from "../services/mediaImport";
 import { appDialogs } from "../services/appDialogs";
@@ -7,14 +11,20 @@ import { appDialogs } from "../services/appDialogs";
  */
 
 import { useAppUpdateStore } from "./appUpdateStore";
+import { canToggleInputMonitor } from "./audioMonitoring";
 import { nativeBridge } from "../services/NativeBridge";
 import { commandManager } from "./commands";
+import { awaitingRecordedSelection, queueRecordedDelete } from "../utils/recordingStop";
+import { isClipEditLocked } from "../utils/clipEditLock";
+import { usePitchEditorStore } from "./pitchEditorStore";
 import { canEditSelectedCrossfade, canJoinSelectedMIDIClips, selectedCrossfadePairs } from "./actions/timelineEnhancements";
 import {
+  THEME_PRESETS,
   getMinimumVisibleTrackHeight,
   useDAWStore,
   type AudioClip,
   type MIDIClip,
+  type ProjectTemplate,
 } from "./useDAWStore";
 import { formatShortcut, getShortcutPlatform } from "../utils/platform";
 import { createTrackOfType } from "../utils/trackCreation";
@@ -37,6 +47,7 @@ import {
   getProfileActionScopeAdditions,
 } from "../utils/shortcutProfiles";
 import { resolveCustomShortcutBindings } from "../utils/customShortcutProfiles";
+import { customActionProblem } from "../utils/customActions";
 import { parseMIDINotePairs } from "../utils/midiNotes";
 import {
   getActiveShortcutContext,
@@ -90,10 +101,18 @@ export type DeferredActionReason =
   | "requires_undo_support"
   | "not_implemented";
 
+export const THEME_ACTION_IDS: Readonly<Record<string,string>> = {
+  dark:"options.themeDark", light:"options.themeLight", midnight:"options.themeMidnight",
+  "high-contrast":"options.themeHighContrast", "reaper-gray":"options.themeReaperGray",
+};
+
 export interface ActionDef {
   id: string;
   name: string;
   category: string;
+  description?: string;
+  keywords?: readonly string[];
+  unavailableReason?: string;
   shortcut?: string;
   shortcutScope?: ActionShortcutScope;
   /**
@@ -106,7 +125,17 @@ export interface ActionDef {
   shortcutAliases?: string[];
   shortcutWhen?: ActionShortcutWhen;
   canHandleShortcut?: () => boolean;
-  execute: () => void;
+  execute: () => unknown;
+}
+
+// Menus and the palette retain the editor that opened them without moving
+// keyboard focus away from their own search/navigation controls.
+let invocationContext: EditShortcutContext | undefined;
+function actionContext(): EditShortcutContext { return invocationContext ?? getActiveShortcutContext(); }
+function inActionContext<T>(context: EditShortcutContext | undefined, operation: () => T): T {
+  const previous = invocationContext;
+  invocationContext = context ?? previous;
+  try { return operation(); } finally { invocationContext = previous; }
 }
 
 /**
@@ -200,7 +229,7 @@ export function registerScopedActionExecutor(
 
 /** Check active-instance capability without executing an editor command. */
 export function hasActiveScopedActionExecutor(actionId: string): boolean {
-  const key = shortcutContextKey(getActiveShortcutContext());
+  const key = shortcutContextKey(actionContext());
   const ownsAction = (ownerKey: string) => (scopedActionExecutors.get(ownerKey) || []).some((registration) => (
     registration.supportedActionIds?.has(actionId) === true
   ));
@@ -210,7 +239,7 @@ export function hasActiveScopedActionExecutor(actionId: string): boolean {
   return key !== "application" && ownsAction("application");
 }
 
-function executeScopedAction(context: EditShortcutContext, actionId: string): ShortcutHandlerResult {
+export function executeScopedAction(context: EditShortcutContext, actionId: string): ShortcutHandlerResult {
   const registrations = scopedActionExecutors.get(shortcutContextKey(context));
   if (!registrations) return "unmatched";
   for (let index = registrations.length - 1; index >= 0; index -= 1) {
@@ -221,7 +250,7 @@ function executeScopedAction(context: EditShortcutContext, actionId: string): Sh
 }
 
 export function executeActiveScopedAction(actionId: string): ShortcutHandlerResult {
-  const context = getActiveShortcutContext();
+  const context = actionContext();
   const scopedResult = executeScopedAction(context, actionId);
   if (scopedResult !== "unmatched" || context.kind === "application") return scopedResult;
 
@@ -365,6 +394,12 @@ function shortcutConditionsOverlap(a?: ActionShortcutWhen, b?: ActionShortcutWhe
  */
 export function getRegisteredActions(): ActionDef[] {
   const s = () => useDAWStore.getState();
+  const chooseTemplate = async () => {
+    const context = actionContext();
+    const template = await chooseByNumber("Choose project template (enter number):", [...s().projectTemplates], item => item.name);
+    if (template) return invokeRegisteredAction("file.loadTemplate", context, {kind:"template",template});
+    return false;
+  };
   const transposeSelectedMidiNotes = async () => {
     const state = s();
     if (!state.pianoRollTrackId || !state.pianoRollClipId || state.selectedNoteIds.length === 0) return;
@@ -403,15 +438,33 @@ export function getRegisteredActions(): ActionDef[] {
       : state.selectedTrackId ? [state.selectedTrackId] : [];
     return ids.filter((id, index) => ids.indexOf(id) === index);
   };
+  type RegistryState = ReturnType<typeof useDAWStore.getState>;
+  type ClipSelection = { ids: string[]; primary: string | null;
+    entries: Array<{ track: RegistryState["tracks"][number] } & ({ clip: AudioClip; kind: "audio" } | { clip: MIDIClip; kind: "midi" })> };
+  const clipSelectionCache = new WeakLastValue<RegistryState["tracks"], ClipSelection>();
   const selectedTimelineClips = () => {
     const state = s();
+    const cached = clipSelectionCache.get(state.tracks);
+    if (cached && cached.ids === state.selectedClipIds && cached.primary === state.selectedClipId) return cached.entries;
     const ids = state.selectedClipIds.length > 0
       ? state.selectedClipIds
       : state.selectedClipId ? [state.selectedClipId] : [];
-    return state.tracks.flatMap((track) => [
-      ...track.clips.map((clip) => ({ track, clip, kind: "audio" as const })),
-      ...track.midiClips.map((clip) => ({ track, clip, kind: "midi" as const })),
-    ]).filter((entry) => ids.includes(entry.clip.id));
+    const selected = new Set(ids), entries: ClipSelection["entries"] = [];
+    if (selected.size) for (const track of state.tracks) {
+      for (const clip of track.clips) if (selected.has(clip.id)) entries.push({ track, clip, kind: "audio" });
+      for (const clip of track.midiClips) if (selected.has(clip.id)) entries.push({ track, clip, kind: "midi" });
+    }
+    clipSelectionCache.set(state.tracks, { ids: state.selectedClipIds, primary: state.selectedClipId, entries });
+    return entries;
+  };
+  const primaryAudioCache = new WeakLastValue<RegistryState["tracks"], { id: string | null; exists: boolean }>();
+  const hasPrimaryAudioClip = () => {
+    const { tracks, selectedClipId } = s();
+    const cached = primaryAudioCache.get(tracks);
+    if (cached && cached.id === selectedClipId) return cached.exists;
+    const exists = selectedClipId !== null && tracks.some(track => track.clips.some(clip => clip.id === selectedClipId));
+    primaryAudioCache.set(tracks, { id: selectedClipId, exists });
+    return exists;
   };
   const canSplitAtTimeSelection = () => {
     const state = s();
@@ -445,10 +498,16 @@ export function getRegisteredActions(): ActionDef[] {
         : crossings;
     return candidates.some(({ clip, frozen }) => !frozen && !clip.locked);
   };
+  const splitAtCursorCache = new WeakLastValue<RegistryState["tracks"], {
+    time: number; clips: string[]; primary: string | null; tracks: string[]; available: boolean;
+  }>();
   const canSplitAtCurrentTime = () => {
     const state = s();
     const splitTime = state.transport.currentTime;
     if (state.globalLocked || state.lockSettings.items || !Number.isFinite(splitTime)) return false;
+    const cached = splitAtCursorCache.get(state.tracks);
+    if (cached && cached.time === splitTime && cached.clips === state.selectedClipIds
+      && cached.primary === state.selectedClipId && cached.tracks === state.selectedTrackIds) return cached.available;
     const selectedClipIds = new Set(
       state.selectedClipIds.length > 0
         ? state.selectedClipIds
@@ -456,8 +515,8 @@ export function getRegisteredActions(): ActionDef[] {
     );
     const selectedTrackIds = new Set(state.selectedTrackIds);
     const crossings = state.tracks.flatMap((track) => [
-      ...track.clips.map((clip) => ({ clip, trackId: track.id, frozen: track.frozen })),
-      ...track.midiClips.map((clip) => ({ clip, trackId: track.id, frozen: track.frozen })),
+      ...queryTimelineClips(track.clips, splitTime, splitTime).map((clip) => ({ clip, trackId: track.id, frozen: track.frozen })),
+      ...queryTimelineClips(track.midiClips, splitTime, splitTime).map((clip) => ({ clip, trackId: track.id, frozen: track.frozen })),
     ]).filter(({ clip }) => (
       splitTime > clip.startTime + 0.000001
       && splitTime < clip.startTime + clip.duration - 0.000001
@@ -469,7 +528,10 @@ export function getRegisteredActions(): ActionDef[] {
       : selectedTrackCrossings.length > 0
         ? selectedTrackCrossings
         : crossings;
-    return candidates.some(({ clip, frozen }) => !frozen && !clip.locked);
+    const available = candidates.some(({ clip, frozen }) => !frozen && !clip.locked);
+    splitAtCursorCache.set(state.tracks, { time: splitTime, clips: state.selectedClipIds,
+      primary: state.selectedClipId, tracks: state.selectedTrackIds, available });
+    return available;
   };
   const hasFiniteTimeSelection = () => {
     const selection = s().timeSelection;
@@ -480,12 +542,12 @@ export function getRegisteredActions(): ActionDef[] {
       && Math.abs(selection.end - selection.start) > 0.000001
     );
   };
+  const extentCache = new WeakLastValue<RegistryState["tracks"], number>();
   const hasTimelineProjectExtent = () => {
     const state = s();
-    return getTimelineVisibleContentEnd(
-      state.tracks,
-      state.recordingClips.length > 0 ? state.transport.currentTime : undefined,
-    ) > 0.000001;
+    let end = extentCache.get(state.tracks);
+    if (end === undefined) { end = getTimelineVisibleContentEnd(state.tracks); extentCache.set(state.tracks, end); }
+    return Math.max(end, state.recordingClips.length > 0 ? state.transport.currentTime : 0) > 0.000001;
   };
   const canNudgeSelectedClips = (direction: "left" | "right", fine = false) => {
     const state = s();
@@ -595,14 +657,17 @@ export function getRegisteredActions(): ActionDef[] {
     );
     return resolveAdjacentGridLineTime(state.transport.currentTime, interval, direction);
   };
+  const boundaryCache = new WeakLastValue<RegistryState["tracks"], { markers: RegistryState["markers"];
+    selection: RegistryState["timeSelection"]; times: number[] }>();
   const adjacentTimelineBoundary = (direction: NavigationDirection) => {
     const state = s();
-    const times = collectTimelineBoundaryTimes({
-      tracks: state.tracks,
-      markers: state.markers,
-      timeSelection: state.timeSelection,
-    });
-    return resolveAdjacentTimelineBoundary(state.transport.currentTime, times, direction);
+    let cached = boundaryCache.get(state.tracks);
+    if (!cached || cached.markers !== state.markers || cached.selection !== state.timeSelection) {
+      cached = { markers: state.markers, selection: state.timeSelection,
+        times: collectTimelineBoundaryTimes({ tracks: state.tracks, markers: state.markers, timeSelection: state.timeSelection }) };
+      boundaryCache.set(state.tracks, cached);
+    }
+    return resolveAdjacentTimelineBoundary(state.transport.currentTime, cached.times, direction);
   };
   const orderedTimelineClipIds = () => {
     const state = s();
@@ -1077,8 +1142,8 @@ export function getRegisteredActions(): ActionDef[] {
     { id: "tools.smartTool", name: "Smart Tool", category: "Tools", shortcut: "Y", shortcutScope: "timeline", execute: () => s().setToolMode("smart") },
 
     // ===== Edit =====
-    { id: "edit.undo", name: "Undo", category: "Edit", shortcut: "Ctrl+Z", shortcutScope: "contextual", canHandleShortcut: () => s().canUndo, execute: () => s().undo() },
-    { id: "edit.redo", name: "Redo", category: "Edit", shortcut: "Ctrl+Shift+Z", shortcutAliases: ["Ctrl+Y"], shortcutScope: "contextual", canHandleShortcut: () => s().canRedo, execute: () => s().redo() },
+    { id: "edit.undo", name: "Undo", category: "Edit", shortcut: "Ctrl+Z", shortcutScope: "contextual", canHandleShortcut: () => actionContext().kind === "pitch_editor" ? usePitchEditorStore.getState().undoStack.length > 0 : s().canUndo, execute: () => { if (actionContext().kind === "pitch_editor") usePitchEditorStore.getState().undo(); else s().undo(); } },
+    { id: "edit.redo", name: "Redo", category: "Edit", shortcut: "Ctrl+Shift+Z", shortcutAliases: ["Ctrl+Y"], shortcutScope: "contextual", canHandleShortcut: () => actionContext().kind === "pitch_editor" ? usePitchEditorStore.getState().redoStack.length > 0 : s().canRedo, execute: () => { if (actionContext().kind === "pitch_editor") usePitchEditorStore.getState().redo(); else s().redo(); } },
     { id: "edit.cut", name: "Cut Selected Clips", category: "Edit", shortcut: "Ctrl+X", shortcutScope: "timeline", canHandleShortcut: () => {
       const state = s();
       return !state.globalLocked
@@ -1089,6 +1154,7 @@ export function getRegisteredActions(): ActionDef[] {
     { id: "edit.paste", name: "Paste Clips", category: "Edit", shortcut: "Ctrl+V", shortcutScope: "timeline", canHandleShortcut: canPasteTimelineClips, execute: () => s().pasteClips() },
     { id: "edit.delete", name: "Delete Selected", category: "Edit", shortcut: "Delete", shortcutAliases: ["Backspace"], shortcutScope: "timeline", canHandleShortcut: () => {
       const state = s();
+      if (awaitingRecordedSelection()) return !isClipEditLocked(state);
       if (state.razorEdits.length > 0) {
         return canDeleteRazorEditContent(state);
       }
@@ -1104,6 +1170,7 @@ export function getRegisteredActions(): ActionDef[] {
       return false;
     }, execute: () => {
       const state = s();
+      if (queueRecordedDelete(state)) return;
       if (state.razorEdits.length > 0) state.deleteRazorEditContent();
       else if (state.selectedClipIds.length > 0 || state.selectedClipId) state.deleteSelectedClips();
       else if (state.timeSelection) state.deleteWithinTimeSelection();
@@ -1172,7 +1239,7 @@ export function getRegisteredActions(): ActionDef[] {
       && entry.clip.importStatus !== "preparingPlayback"
     ));
     }, execute: () => { void s().normalizeSelectedClips(); } },
-    { id: "edit.deleteRazorContent", name: "Delete Razor Edit Content", category: "Edit", execute: () => s().deleteRazorEditContent() },
+    { id: "edit.deleteRazorContent", name: "Delete Razor Edit Content", category: "Edit", canHandleShortcut: () => canDeleteRazorEditContent(s()), execute: () => s().deleteRazorEditContent() },
     { id: "edit.clearRazorEdits", name: "Clear Razor Edits", category: "Edit", execute: () => s().clearRazorEdits() },
     { id: "edit.muteClips", name: "Toggle Clip Mute", category: "Edit", shortcut: "U", shortcutScope: "timeline", canHandleShortcut: () => {
       const state = s();
@@ -1218,21 +1285,10 @@ export function getRegisteredActions(): ActionDef[] {
       const state = s();
       state.createFolderTrack(`Folder ${state.tracks.filter((t: any) => t.isFolder).length + 1}`);
     }},
-    { id: "insert.multipleTracks", name: "Insert Multiple Tracks...", category: "Insert", canHandleShortcut: () => !s().globalLocked, execute: async () => {
-      const countInput = (await appDialogs.prompt("How many tracks to insert?", "4"));
-      if (countInput === null) return;
-      const count = Math.min(100, Math.max(1, Math.floor(Number(countInput) || 1)));
-      const typeInput = (await appDialogs.prompt("Track type? (audio / midi)", "audio"));
-      if (typeInput === null) return;
-      const trackType = typeInput.trim().toLowerCase() === "midi" ? "midi" : "audio";
-      const state = s();
-      const startingCount = state.tracks.length;
-      void state.addTracksBatch(Array.from({ length: count }, (_, index) => ({
-          id: crypto.randomUUID(),
-          name: `${trackType === "midi" ? "MIDI" : "Audio"} ${startingCount + index + 1}`,
-          type: trackType,
-      })));
-    }},
+    { id: "insert.multipleTracks", name: "Insert Multiple Tracks...", category: "Insert",
+      canHandleShortcut: () => !s().globalLocked,
+      execute: () => { executeScopedAction({ kind: "application" }, "insert.multipleTracks"); },
+    },
     { id: "insert.emptyMidiClip", name: "Insert Empty MIDI Clip", category: "Insert", shortcutScope: "timeline", canHandleShortcut: () => {
       const state = s();
       return !state.globalLocked && !state.lockSettings.items && state.tracks.some((track) => (
@@ -1355,20 +1411,18 @@ export function getRegisteredActions(): ActionDef[] {
     { id: "project.compare", name: "Compare with Saved Version", category: "File", execute: () => { void s().compareWithSavedProject(); } },
     { id: "file.saveNewVersion", name: "Save New Version", category: "File", execute: () => { void s().saveNewVersion(); } },
     { id: "file.openRecent", name: "Open Recent Project...", category: "File", canHandleShortcut: () => s().recentProjects.length > 0, execute: async () => {
-      const state = s();
-      const projectPath = (await chooseByNumber("Open recent project (enter number):", state.recentProjects, (path) => path.split(/[/\\]/).pop() || path));
-      if (projectPath) void state.requestOpenProject(projectPath);
+      const context = actionContext();
+      const path = await chooseByNumber("Open recent project (enter number):", [...s().recentProjects], path => path.split(/[/\\]/).pop() || path);
+      if (path) return invokeRegisteredAction("file.openRecent", context, {kind:"recentProject",path});
+      return false;
     }},
     { id: "file.clearRecentProjects", name: "Clear Recent Projects", category: "File", canHandleShortcut: () => s().recentProjects.length > 0, execute: () => s().clearRecentProjects() },
-    { id: "file.loadTemplate", name: "New Project from Template...", category: "File", canHandleShortcut: () => s().projectTemplates.length > 0, execute: async () => {
-      const state = s();
-      const choice = (await chooseByNumber("Choose project template (enter number):", state.projectTemplates.map((template, index) => ({ template, index })), ({ template }) => template.name));
-      if (choice) void state.requestLoadTemplate(choice.index);
-    }},
+    { id: "file.loadTemplate", name: "New Project from Template...", category: "File", canHandleShortcut: () => s().projectTemplates.length > 0 && !s().transport.isRecording && !s().projectRestoreError, execute: chooseTemplate },
     { id: "file.deleteTemplate", name: "Delete Project Template...", category: "File", canHandleShortcut: () => s().projectTemplates.length > 0, execute: async () => {
-      const state = s();
-      const choice = (await chooseByNumber("Delete project template (enter number):", state.projectTemplates.map((template, index) => ({ template, index })), ({ template }) => template.name));
-      if (choice && (await appDialogs.confirm(`Delete template "${choice.template.name}"?`))) state.deleteTemplate(choice.index);
+      const context = actionContext();
+      const template = await chooseByNumber("Delete template (enter number):", [...s().projectTemplates], item => item.name);
+      if (template) return invokeRegisteredAction("file.deleteTemplate", context, {kind:"template",template});
+      return false;
     }},
 
     // ===== Options =====
@@ -1597,11 +1651,24 @@ export function getRegisteredActions(): ActionDef[] {
         if (entry?.kind === "audio") void s().reverseClip(entry.clip.id);
       },
     },
-    { id: "edit.dynamicSplit", name: "Dynamic Split...", category: "Edit", execute: () => s().openDynamicSplit() },
+    { id: "edit.dynamicSplit", name: "Dynamic Split...", category: "Edit", canHandleShortcut: () => selectedTimelineClips().some(entry => entry.kind === "audio" && entry.clip.id === s().selectedClipId), execute: () => s().openDynamicSplit() },
     { id: "options.resetMetronomeSounds", name: "Reset Metronome Sounds", category: "Options", execute: () => { void s().resetMetronomeSounds(); } },
 
     // ===== Phase 10: Render Pipeline =====
     { id: "file.regionRenderMatrix", name: "Region Render Matrix...", category: "File", execute: () => s().toggleRegionRenderMatrix() },
+
+    { id: "edit.takeComp", name: "Take Lanes & Comping...", category: "Edit",
+      canHandleShortcut: hasPrimaryAudioClip,
+      execute: () => s().openTakeCompEditor() },
+    { id: "view.composition", name: "Composition & Expression...", category: "MIDI", execute: () => s().openCompositionEditor() },
+    { id: "view.chordTrack", name: "Toggle Chord Track Lane", category: "View", execute: () => s().toggleChordTrack() },
+    { id: "midi.articulations", name: "MIDI Articulations...", category: "MIDI", execute: () => s().openCompositionEditor("articulations") },
+    { id: "midi.noteExpression", name: "MIDI Note Expression...", category: "MIDI", execute: () => s().openCompositionEditor("expression") },
+    { id: "edit.drumPattern", name: "Edit Selected Drum Pattern...", category: "Edit", canHandleShortcut: () => selectedTimelineClips().some(entry => entry.kind === "midi" && !!entry.clip.drumPattern), execute: () => s().openDrumPatternClip() },
+    { id: "edit.audioWarp", name: "Audio Warp & Grooves...", category: "Edit",
+      canHandleShortcut: hasPrimaryAudioClip,
+      execute: () => s().openAudioWarpEditor() },
+    { id: "edit.grooveExchange", name: "Groove Exchange...", category: "Edit", execute: () => s().openGrooveExchange() },
 
     // ===== Phase 11: Routing & Mixing =====
     { id: "view.routingMatrix", name: "Routing Matrix", category: "View", execute: () => s().toggleRoutingMatrix() },
@@ -1657,11 +1724,7 @@ export function getRegisteredActions(): ActionDef[] {
 
     // ===== Phase 14: Theming & Customization =====
     { id: "view.themeEditor", name: "Theme Editor...", category: "View", execute: () => s().toggleThemeEditor() },
-    { id: "options.themeDark", name: "Theme: Dark", category: "Options", execute: () => s().setTheme("dark") },
-    { id: "options.themeLight", name: "Theme: Light", category: "Options", execute: () => s().setTheme("light") },
-    { id: "options.themeMidnight", name: "Theme: Midnight", category: "Options", execute: () => s().setTheme("midnight") },
-    { id: "options.themeHighContrast", name: "Theme: High Contrast", category: "Options", execute: () => s().setTheme("high-contrast") },
-    { id: "options.themeReaperGray", name: "Theme: REAPER Gray", category: "Options", execute: () => s().setTheme("reaper-gray") },
+    ...THEME_PRESETS.map(preset => ({id: THEME_ACTION_IDS[preset.name], name: `Theme: ${preset.label}`, category: "Options", execute: () => s().setTheme(preset.name)})),
     { id: "options.resetMouseModifiers", name: "Reset Mouse Modifiers", category: "Options", execute: () => s().resetMouseModifiers() },
 
     // ===== Phase 15: Platform & Extensibility =====
@@ -1669,6 +1732,10 @@ export function getRegisteredActions(): ActionDef[] {
     { id: "view.scriptEditor", name: "Toggle Script Editor", category: "View", execute: () => s().toggleScriptEditor() },
     { id: "view.toolbarEditor", name: "Toolbar Editor...", category: "View", execute: () => s().toggleToolbarEditor() },
     { id: "file.newTab", name: "New Project Tab", category: "File", execute: () => s().addProjectTab() },
+    { id: "file.openTab", name: "Open Project in New Tab…", category: "File", execute: () => s().openProjectTab() },
+    { id: "file.closeTab", name: "Close Project Tab", category: "File", execute: () => s().closeProjectTab(s().activeTabId) },
+    { id: "file.saveTabSession", name: "Save Tab Session", category: "File", execute: () => s().saveProjectTabSession() },
+    { id: "file.restoreTabSession", name: "Restore Tab Session", category: "File", execute: () => s().restoreProjectTabSession() },
 
     // ===== Phase 16: Pro Audio & Compatibility =====
     { id: "file.ddpExport", name: "DDP Disc Image Export...", category: "File", execute: () => s().toggleDDPExport() },
@@ -1743,13 +1810,31 @@ export function getRegisteredActions(): ActionDef[] {
       const id = crypto.randomUUID();
       state.addTrack({ id, name: `Bus ${state.tracks.filter((t: any) => t.type === "bus").length + 1}`, type: "bus" });
     }},
-    { id: "view.mediaPool", name: "Toggle Media Pool", category: "View", execute: () => s().toggleMediaPool() },
+    {id:"view.workspaceNavigator",name:"Navigate Workspace & Clips",category:"View",description:"Keyboard access to workspace panels, tracks and audio/MIDI arrangement clips",execute:()=>s().toggleWorkspaceNavigator()},
+    {id:"file.starterLibrary",name:"Starter Library — Stock Sounds & Sessions",category:"File",description:"Local audio folders, favourites/tags and original MIDI sounds/sessions; insert new tracks or open a new project",execute:()=>s().toggleStarterLibrary()},
+    {id:"view.aiHistory",name:"AI Alternatives & History",category:"View",description:"Compare A/B generated candidates, attach takes, reuse seeds and recover project-linked generation history",execute:()=>s().toggleAIHistory()},
+    {id:"file.importAAF",name:"Import AAF Audio Session",category:"File",description:"Review, relink and map supported AAF audio tracks before undoable insertion",execute:()=>s().openInterchange("import")},
+    {id:"file.exportAAF",name:"Export AAF Audio Session",category:"File",description:"Review audio-only interchange omissions and create a consolidated embedded PCM AAF package",execute:()=>s().openInterchange("export")},
+    {id:"view.stemHistory",name:"Stem Results & History",category:"View",description:"Preview, insert, replace and recover project-linked stem separation results",execute:()=>s().openStemHistory()},
+    { id: "view.production.lyrics", name: "Speech & Voices", category: "View", description: "Text to speech · Narrate a script and insert it at the playhead", keywords: ["tts","voiceover","my voice","voice cloning","text-to-speech","narration"], execute: () => openSpeech({mode:"narrate"}) },
+    { id: "view.production.dialogue", name: "Dialogue & Dubbing", category: "View", description: "Dub to picture, translate dialogue and review subtitles", keywords: ["voiceover","dub video"], execute: () => openSpeech({mode:"dub"}) },
+    { id:"clip.voiceReference", name:"Use as voice reference",category:"Item",keywords:["my voice","clone","tts"],execute:()=>{
+      const state=s();
+      const track=state.tracks.find(t=>t.clips.some(clip=>clip.id===state.selectedClipId));
+      if(track && state.selectedClipId)openSpeech({mode:"narrate",reference:{trackId:track.id,clipId:state.selectedClipId}});
+    },canHandleShortcut:()=>!!s().selectedClipId && s().tracks.some(t=>t.clips.some(c=>c.id===s().selectedClipId)) },
+    ...([{ id: "versions", name: "Project Versions & Review" }, { id: "score", name: "Score Exchange" }, { id: "delivery", name: "Video & Export" }] as const).map(tab => ({ id: "view.production." + tab.id, name: tab.name, category: "View", execute: () => useDAWStore.setState({ productionPanel: tab.id }) })),
+    {id:"view.localAssistant",name:"Local Assistant",category:"View",description:"Review bounded project organization proposals from an optional local model",execute:()=>s().toggleLocalAssistant()},
+    ...(["tracks","timeline","transport","midi","mixer","toolbar"] as const).map(region=>({id:`view.focus.${region}`,name:`Focus ${region==="tracks"?"Track Controls":region==="midi"?"MIDI Editor":region==="toolbar"?"Main Toolbar":region[0].toUpperCase()+region.slice(1)}`,category:"View",canHandleShortcut:()=>getActiveShortcutContext().kind!=="modal"&&workspaceRegionAvailable(region),execute:()=>requestWorkspaceFocus(region)})),
+    { id: "view.mediaPool", name: "Project Manager / Media Pool", description: "Search project tracks, media, groups, FX and floating editors; relink or collect audio", category: "View", execute: () => s().toggleMediaPool() },
 
     // ===== Sprint 20: Cross-Platform + Accessibility =====
     { id: "view.loudnessMeter", name: "Toggle Loudness Meter", category: "View", execute: () => s().toggleLoudnessMeter() },
     { id: "view.phaseCorrelation", name: "Toggle Phase Correlation Meter", category: "View", execute: () => s().togglePhaseCorrelation() },
     { id: "file.archiveSession", name: "Archive Session...", category: "File", execute: () => { void s().archiveSession(); } },
-    { id: "file.newFromTemplate", name: "New from Template...", category: "File", execute: () => s().toggleProjectTemplates() },
+    { id: "file.newFromTemplate", name: "New from Template...", category: "File", canHandleShortcut: () => s().projectTemplates.length > 0 && !s().transport.isRecording && !s().projectRestoreError, execute: chooseTemplate },
+    { id: "file.discoverRecovery", name: "Check Interrupted Session Recovery", category: "File", execute: () => window.dispatchEvent(new Event("openstudio:discover-recovery")) },
+    { id: "view.customActions", name: "Custom Actions...", category: "Actions", description: "Build a bounded sequence of arrangement edits with one Undo step.", execute: () => s().toggleCustomActions() },
 
     // ===== Track / TCP / Mixer Selection =====
     { id: "track.selectAll", name: "Select All Tracks", category: "Track", shortcut: "Ctrl+A", shortcutScope: "track_control_panel", shortcutScopes: ["track_control_panel", "mixer"], execute: () => s().selectAllTracks() },
@@ -1757,7 +1842,12 @@ export function getRegisteredActions(): ActionDef[] {
     { id: "track.moveSelectedUp", name: "Move Selected Tracks Up", category: "Track", shortcutScope: "track_control_panel", shortcutScopes: ["track_control_panel", "mixer"], canHandleShortcut: () => s().canMoveSelectedTracks("up"), execute: () => { s().moveSelectedTracks("up"); } },
     { id: "track.moveSelectedDown", name: "Move Selected Tracks Down", category: "Track", shortcutScope: "track_control_panel", shortcutScopes: ["track_control_panel", "mixer"], canHandleShortcut: () => s().canMoveSelectedTracks("down"), execute: () => { s().moveSelectedTracks("down"); } },
     { id: "track.groupSelectedIntoFolder", name: "Group Selected Tracks into Folder", category: "Track", shortcutScope: "track_control_panel", shortcutScopes: ["track_control_panel", "mixer", "timeline"], canHandleShortcut: () => s().canGroupSelectedTracksIntoFolder(), execute: () => { s().groupSelectedTracksIntoFolder(); } },
-    { id: "track.deleteSelected", name: "Delete Selected Tracks", category: "Track", shortcut: "Delete", shortcutScope: "track_control_panel", shortcutScopes: ["track_control_panel", "mixer"], canHandleShortcut: () => !s().globalLocked && selectedTrackIds().length > 0, execute: () => { void s().deleteSelectedTracks(); } },
+    { id: "track.deleteSelected", name: "Delete Selected Tracks", category: "Track", shortcut: "Delete", shortcutScope: "track_control_panel", shortcutScopes: ["track_control_panel", "mixer"],
+      canHandleShortcut: () => awaitingRecordedSelection() ? !isClipEditLocked(s()) : !s().globalLocked && selectedTrackIds().length > 0,
+      execute: () => {
+        const state = s();
+        if (!queueRecordedDelete(state)) void state.deleteSelectedTracks();
+      } },
     { id: "track.toggleSelectedMute", name: "Mute / Unmute Selected Tracks", category: "Track", shortcut: "M", shortcutScope: "track_control_panel", shortcutScopes: ["track_control_panel", "mixer"], canHandleShortcut: () => selectedTrackIds().length > 0, execute: () => { s().toggleSelectedTracksMute(); } },
     { id: "track.toggleSelectedSolo", name: "Solo / Unsolo Selected Tracks", category: "Track", shortcut: "S", shortcutScope: "track_control_panel", shortcutScopes: ["track_control_panel", "mixer"], canHandleShortcut: () => selectedTrackIds().length > 0, execute: () => { s().toggleSelectedTracksSolo(); } },
     { id: "track.duplicateSelected", name: "Duplicate Selected Tracks", category: "Track", shortcutScope: "track_control_panel", shortcutScopes: ["track_control_panel", "mixer"], canHandleShortcut: () => !s().globalLocked && selectedTrackIds().length > 0, execute: () => {
@@ -1811,7 +1901,10 @@ export function getRegisteredActions(): ActionDef[] {
       if (trackId) void state.consolidateTrack(trackId);
     }},
     { id: "track.toggleSelectedFxBypass", name: "Bypass / Enable Selected Track FX", category: "Track", shortcutScope: "track_control_panel", shortcutScopes: ["track_control_panel", "mixer", "plugin"], canHandleShortcut: () => selectedTrackIds().length > 0, execute: () => { s().toggleSelectedTracksFXBypass(); } },
-    { id: "track.toggleSelectedMonitor", name: "Toggle Selected Track Input Monitoring", category: "Track", shortcutScope: "track_control_panel", shortcutScopes: ["track_control_panel", "mixer"], canHandleShortcut: () => selectedTrackIds().length > 0, execute: () => { void s().toggleSelectedTracksMonitor(); } },
+    { id: "track.toggleSelectedMonitor", name: "Toggle Selected Track Input Monitoring", category: "Track", shortcutScope: "track_control_panel", shortcutScopes: ["track_control_panel", "mixer"], canHandleShortcut: () => {
+      const selected = new Set(selectedTrackIds());
+      return s().tracks.some(track => selected.has(track.id) && canToggleInputMonitor(track));
+    }, execute: () => { void s().toggleSelectedTracksMonitor(); } },
     { id: "track.toggleSelectedAutomationRead", name: "Toggle Selected Track Automation Read", category: "Automation", shortcutScope: "automation", shortcutScopes: ["automation", "track_control_panel", "mixer"], canHandleShortcut: () => canEditAutomationSettings() && selectedTrackIds().some((id) => {
       const track = s().tracks.find((candidate) => candidate.id === id);
       return Boolean(track && (track.automationLanes.length > 0 || track.automationWriteEnabled));
@@ -2124,13 +2217,13 @@ export function getRegisteredActions(): ActionDef[] {
     activeEditorAction("pitch.tool.split", "Pitch Editor: Split Tool", "Pitch Editor Tools", "6", "pitch_editor"),
 
     // ===== Polyphonic Pitch Detection (Phase 6) =====
-    { id: "edit.extractMidi", name: "Convert Audio to MIDI", category: "Edit", execute: () => {
+    { id: "edit.extractMidi", name: "Convert Audio to MIDI", category: "Edit", canHandleShortcut: () => !s().globalLocked && selectedTimelineClips().some(entry => entry.kind === "audio"), execute: () => {
       const state = s();
-      const clipId = state.selectedClipIds[0];
+      const clipId = selectedTimelineClips().find(entry => entry.kind === "audio")?.clip.id;
       if (!clipId) return;
       const track = state.tracks.find((t: any) => t.clips.some((c: any) => c.id === clipId));
       if (!track || track.type === "midi") return;
-      void state.convertAudioClipToMIDI(track.id, clipId);
+      return state.convertAudioClipToMIDI(track.id, clipId);
     }},
 
     // ===== Sprint 21: Timeline Interaction =====
@@ -2237,8 +2330,40 @@ export function getRegisteredActions(): ActionDef[] {
     }},
   ];
 
-  return actions.map(withResolvedShortcutScope);
+  actions.push(...s().customActions.map(macro => ({
+    id: `custom.${macro.id}`, name: macro.name, category: "Custom Actions", shortcut: macro.shortcut,
+    description: `${macro.steps.length} arrangement steps with one Undo. Playback must be stopped.`,
+    unavailableReason: customActionProblem(macro) || "Stop playback and select unlocked clips compatible with the first step.",
+    canHandleShortcut: () => {
+      const first = actions.find(action => action.id === macro.steps[0]);
+      return windowRole === "main" && !customActionProblem(macro) && !s().transport.isPlaying && !s().transport.isRecording
+        && !!first && actionShortcutConditionIsActive(first) && (!first.canHandleShortcut || first.canHandleShortcut());
+    },
+    execute: () => s().executeCustomAction(macro.id, actionContext()),
+  })));
+  return actions.map(action => {
+    const resolved = withResolvedShortcutScope(action);
+    const originalCheck = resolved.canHandleShortcut;
+    return { ...resolved, ...ACTION_HELP[action.id],
+      description: ACTION_HELP[action.id]?.description ?? action.description ?? `${action.category}: ${action.name.replace(/\.\.\.$/, "")}.`,
+      canHandleShortcut: () => !s().isProjectLoading && (!s().historyBusy || commandManager.isBatchStep()) && actionShortcutConditionIsActive(resolved) && (!originalCheck || originalCheck()) };
+  });
 }
+
+const ACTION_HELP: Record<string, Pick<ActionDef, "description" | "keywords" | "unavailableReason">> = {
+  "edit.undo": { description: "Undo the latest edit in the originating editor. Native session changes finish before history advances.", keywords: ["history", "revert"], unavailableReason: "No edits to undo in this editor." },
+  "edit.redo": { description: "Reapply the next undone edit in the originating editor.", keywords: ["history", "restore"], unavailableReason: "No edits to redo in this editor." },
+  "edit.splitAtCursor": { description: "Split unlocked selected clips where the playhead crosses them.", keywords: ["cut", "slice", "razor"], unavailableReason: "Place the playhead inside an unlocked selected clip." },
+  "edit.splitAtSelection": { description: "Split selected clips at both edges of the time selection.", keywords: ["slice", "range"] },
+  "edit.audioWarp": { description: "Edit timing anchors, tempo mapping and grooves for the selected audio clip.", keywords: ["stretch", "quantize", "timing"] },
+  "edit.grooveExchange": { description: "Import, export and preview timing/velocity grooves; apply to a MIDI clip or audio anchors.", keywords: ["groove", "swing", "quantize", "velocity"] },
+  "edit.takeComp": { description: "Choose and combine recorded takes for a selected audio clip.", keywords: ["comping", "lanes"] },
+  "view.mediaExplorer": { description: "Browse, audition and import audio without placing it on the timeline.", keywords: ["preview", "samples", "browser"] },
+  "view.clipLauncher": { description: "Launch routed clips and scenes on the musical grid; capture a performance into the arrangement.", keywords: ["session", "live", "scenes"] },
+  "file.saveAsTemplate": { description: "Save the track layout, routing, instruments and effects without arrangement clips.", keywords: ["preset", "session", "layout"] },
+  "file.newFromTemplate": { description: "Replace the session with a saved layout. Undo restores the previous document and native state.", keywords: ["preset", "layout", "history"] },
+  "view.toggleUndoHistory": { description: "Show actionable session history and display-only entries from earlier sessions.", keywords: ["revert", "redo", "previous"] },
+};
 
 const DEFERRED_ACTIONS: readonly DeferredActionDef[] = [];
 
@@ -2285,25 +2410,116 @@ export function getActionShortcutConflicts(): ActionShortcutConflict[] {
   return conflicts.sort((a, b) => `${a.scope}:${a.shortcut}:${a.actionIds.join(":")}`.localeCompare(`${b.scope}:${b.shortcut}:${b.actionIds.join(":")}`));
 }
 
+// Index definitions only. All selection, transport, scope and history checks
+// still run at lookup/use time. Custom action edits replace the array.
+const definitionsByMacroList = new WeakLastValue<
+  ReturnType<typeof useDAWStore.getState>["customActions"], Map<string, ActionDef>
+>();
+
 export function getRegisteredAction(actionId: string): ActionDef | undefined {
-  return getRegisteredActions().find((action) => action.id === actionId);
+  const macros = useDAWStore.getState().customActions;
+  let index = definitionsByMacroList.get(macros);
+  if (!index) {
+    index = new Map();
+    for (const action of getRegisteredActions()) {
+      if (!index.has(action.id)) index.set(action.id, action);
+    }
+    definitionsByMacroList.set(macros, index);
+  }
+  return index.get(actionId);
 }
 
-/** Execute one registry command while preserving a focused surface's chord ownership on no-op. */
-export function executeAvailableRegisteredAction(actionId: string): ShortcutHandlerResult {
-  const action = getRegisteredAction(actionId);
-  if (!action || (action.canHandleShortcut && !action.canHandleShortcut())) {
-    return "claimed_noop";
+export function actionShortcutConditionIsActive(action: ActionDef): boolean {
+  const state = useDAWStore.getState();
+  switch (action.shortcutWhen) {
+    case "transport_running":
+      return state.transport.isPlaying || state.transport.isRecording;
+    case "transport_stopped":
+      return !state.transport.isPlaying && !state.transport.isRecording;
+    case "step_input_enabled":
+      return state.stepInputEnabled;
+    case "step_input_disabled":
+      return !state.stepInputEnabled;
+    case "always":
+    case undefined:
+      return true;
   }
-  action.execute();
-  return "handled";
+}
+
+
+export type RegisteredActionParameters =
+  | { kind: "recentProject"; path: string }
+  | { kind: "template"; template: ProjectTemplate }
+  | { kind: "toolbar"; id: string };
+
+function parameterizedAction(id: string, parameters?: RegisteredActionParameters): ActionDef | undefined {
+  const action = getRegisteredAction(id);
+  if (!action || !parameters) return action;
+  const state = () => useDAWStore.getState();
+  switch (parameters.kind) {
+    case "recentProject":
+      return id === "file.open" || id === "file.openRecent" ? { ...action, canHandleShortcut: () => action.canHandleShortcut?.() !== false && state().recentProjects.includes(parameters.path),
+        execute: () => state().requestOpenProject(parameters.path) } : undefined;
+    case "toolbar":
+      return id === "view.customToolbar" ? { ...action, canHandleShortcut: () => action.canHandleShortcut?.() !== false && state().customToolbars.some(item => item.id === parameters.id),
+        execute: () => state().toggleToolbarVisibility(parameters.id) } : undefined;
+    case "template": {
+      const index = () => state().projectTemplates.indexOf(parameters.template);
+      if (id === "file.newFromTemplate" || id === "file.loadTemplate") return { ...action, canHandleShortcut: () => action.canHandleShortcut?.() !== false && index() >= 0,
+        execute: () => state().requestLoadTemplate(index()) };
+      if (id === "file.deleteTemplate") return { ...action, canHandleShortcut: () => index() >= 0, execute: async () => {
+        if (!await appDialogs.confirm(`Delete template "${parameters.template.name}"?`)) return false;
+        if (!getRegisteredActionAvailability(id, undefined, parameters).enabled) throw new Error("The selected template or session changed while the confirmation was open.");
+        state().deleteTemplate(index()); return true;
+      } };
+      return undefined;
+    }
+  }
+}
+
+export function getRegisteredActionAvailability(actionId: string, context?: EditShortcutContext, parameters?: RegisteredActionParameters): { enabled: boolean; reason: string } {
+  return getActionAvailability(parameterizedAction(actionId, parameters), context);
+}
+
+export function getActionAvailability(action: ActionDef | undefined, context?: EditShortcutContext): { enabled: boolean; reason: string } {
+  return inActionContext(context, () => {
+    const state = useDAWStore.getState();
+    if (!action) return { enabled: false, reason: "This command is unavailable." };
+    if (state.isProjectLoading || (state.historyBusy && !commandManager.isBatchStep())) return { enabled: false, reason: "Wait for the current session operation to finish." };
+    if (!actionShortcutConditionIsActive(action)) return { enabled: false, reason: "This command is unavailable in the current transport or step-input mode." };
+    if (action.canHandleShortcut && !action.canHandleShortcut()) return { enabled: false, reason: action.unavailableReason ?? "Select compatible content or focus this command's editor first. Check editing locks." };
+    return { enabled: true, reason: "" };
+  });
+}
+
+/** Recheck at invocation, so an open menu cannot act on stale enablement. */
+export function invokeRegisteredAction(actionId: string, context?: EditShortcutContext, parameters?: RegisteredActionParameters): unknown {
+  return inActionContext(context, () => {
+    const availability = getRegisteredActionAvailability(actionId, context, parameters);
+    if (!availability.enabled) throw new Error(availability.reason);
+    return parameterizedAction(actionId, parameters)!.execute();
+  });
+}
+
+export function executeAvailableRegisteredAction(actionId: string, context?: EditShortcutContext, parameters?: RegisteredActionParameters): ShortcutHandlerResult {
+  return inActionContext(context, () => {
+    if (!getRegisteredActionAvailability(actionId, context, parameters).enabled) return "claimed_noop";
+    const action = getRegisteredAction(actionId)!;
+    let result: unknown;
+    try { result = invokeRegisteredAction(actionId, context, parameters); }
+    catch (error) { useDAWStore.getState().showToast(`Could not complete ${action.name}: ${String(error)}`, "error"); return "claimed_noop"; }
+    if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+      void Promise.resolve(result).catch(error => useDAWStore.getState().showToast(`Could not complete ${action.name}: ${String(error)}`, "error"));
+    }
+    return "handled";
+  });
 }
 
 export function getActionShortcut(actionId: string): string | undefined {
   return getRegisteredAction(actionId)?.shortcut;
 }
 
-export function getEffectiveActionShortcut(actionId: string): string | undefined {
+export function getEffectiveActionShortcut(actionId: string, action?: ActionDef): string | undefined {
   const state = useDAWStore.getState();
   const platform = getShortcutPlatform();
   const customShortcuts = resolveCustomShortcutBindings(
@@ -2324,7 +2540,7 @@ export function getEffectiveActionShortcut(actionId: string): string | undefined
   // to the factory shortcut.
   if (profileShortcuts !== undefined) return profileShortcuts[0] ?? "";
 
-  return getActionShortcut(actionId);
+  return action?.id === actionId ? action.shortcut : getActionShortcut(actionId);
 }
 
 /** Platform-formatted shortcut for display (e.g. "Cmd+Z" on Mac, "Ctrl+Z" on Windows). */
@@ -2334,8 +2550,8 @@ export function getDisplayShortcut(actionId: string): string | undefined {
 }
 
 /** Platform-formatted effective shortcut (custom override + platform formatting) for display. */
-export function getDisplayEffectiveShortcut(actionId: string): string | undefined {
-  const s = getEffectiveActionShortcut(actionId);
+export function getDisplayEffectiveShortcut(actionId: string, action?: ActionDef): string | undefined {
+  const s = getEffectiveActionShortcut(actionId, action);
   if (s === undefined) return undefined;
   return s ? formatShortcut(s) : "";
 }

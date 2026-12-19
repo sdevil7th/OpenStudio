@@ -564,8 +564,10 @@ bool IsolatedPlugin::openRemoteEditor()
 {
 #if JUCE_WINDOWS
     AllowSetForegroundWindow(processId());
-#endif
+    return impl->transact(showEditor, GetCurrentProcessId());
+#else
     return impl->transact(showEditor);
+#endif
 }
 void IsolatedPlugin::closeRemoteEditor() { impl->transact(hideEditor, 0, 2000); }
 bool IsolatedPlugin::remoteEditorIsOpen() const { return isHealthy() && impl->shared->editorVisible.load() != 0; }

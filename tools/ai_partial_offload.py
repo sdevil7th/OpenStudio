@@ -162,19 +162,77 @@ class Int8StagePlacement:
             self.disk_store = None
 
 
+# Diffusers 0.43.0 masks every row except EOS 151670 and audio codes
+# 151675..168058 before guidance. Keep aligned boundaries around that range.
+_AUDIO_ROWS = (151552, 168192)
+_ENCODER_SHA256 = "7de402ef2aabadefb37fc9530f09b9d0d359c82bac64eafea9df0ae6aada7b48"
+
+
+def minimax_vocab_savings(lm):
+    """Only called for the config-verified, disk-streamed Original checkpoint."""
+    import hashlib
+    from pathlib import Path
+    import torch
+    try:
+        from diffusers.modular_pipelines.minimax_music3 import encoders
+        if hashlib.sha256(Path(encoders.__file__).read_bytes()).hexdigest() != _ENCODER_SHA256:
+            return 0
+    except (ImportError, OSError, TypeError):
+        return 0
+    embed, head = lm.model.embed_tokens, lm.lm_head
+    if (type(embed) is not torch.nn.Embedding or type(head) is not torch.nn.Linear
+            or head.bias is not None or embed.max_norm is not None
+            or embed.weight.data_ptr() == head.weight.data_ptr()
+            or any(w.shape != (200000, 4096) or w.device.type != "cpu" or w.dtype != torch.bfloat16
+                   for w in (embed.weight, head.weight))):
+        return 0
+    start, end = _AUDIO_ROWS
+    return (2 * head.out_features - (end - start)) * head.in_features * head.weight.element_size()
+
+
+def _audio_vocabulary(embed, head, device):
+    import torch
+    start, end = _AUDIO_ROWS
+
+    class HostLookup(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            # Qwen infers its execution device from its first parameter,
+            # including when no decoder blocks fit. Keep the mmap unregistered.
+            self.weight = torch.nn.Parameter(torch.empty(0, dtype=embed.weight.dtype, device=device),
+                                             requires_grad=False)
+
+        def forward(self, ids):
+            return embed(ids.cpu()).to(device)
+
+    class AudioHead(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(head.weight.detach()[start:end].to(device), requires_grad=False)
+
+        def forward(self, hidden):
+            # Preserve the full sampling shape, token IDs and RNG consumption.
+            values = torch.nn.functional.linear(hidden, self.weight)
+            return torch.nn.functional.pad(values, (start, head.out_features - end), value=-float("inf"))
+
+    return HostLookup().eval(), AudioHead().eval()
+
+
 class PartialStagePlacement:
-    def __init__(self, pipe, plan, device, *, disk_backed=False, cache_root=None, disk_store=None):
+    def __init__(self, pipe, plan, device, *, disk_backed=False, cache_root=None, disk_store=None, transfer=None):
         import torch
         from accelerate.hooks import ModelHook, add_hook_to_module
         self.pipe, self.plan = pipe, plan
+        self.transfer = transfer
         self.device = torch.device(device)
         self.blocks = list(pipe.language_model.model.layers)
+        self.original_vocab = None
         self.stage = None
         self.handles = []
         self.cpu_weights = {}
         self.loaded = set()
         self.transfer_bytes = 0
-        self.stream = torch.cuda.Stream(device=self.device) if plan.use_stream else None
+        self.stream = torch.cuda.Stream(device=self.device) if plan.use_stream and transfer is None else None
         self.events = {}
         self.staging = {}
         self.host_staging = {}
@@ -189,17 +247,8 @@ class PartialStagePlacement:
         if disk_backed and self.disk_store is None:
             from ai_disk_store import DiskWeightStore
             self.disk_store = DiskWeightStore(self.models.values(), root=cache_root)
-        for index, block in enumerate(self.blocks):
-            if index < plan.resident_blocks:
-                continue
-            values = list(block.parameters()) + list(block.buffers())
-            self.cpu_weights[index] = []
-            for value in values:
-                source = value.detach().cpu()
-                self.cpu_weights[index].append((value, source))
-                value.data = source
-            self.handles.append(block.register_forward_pre_hook(self._before(index)))
-            self.handles.append(block.register_forward_hook(self._after(index), always_call=True))
+        for index in range(plan.resident_blocks, len(self.blocks)):
+            self._offload_block(index)
 
         # Retain the original immutable CPU storage for resident components too.
         # Returning these stages with model.to('cpu') alone allocates a fresh
@@ -224,6 +273,32 @@ class PartialStagePlacement:
         for name, model in self.models.items():
             stage = "ar" if name in {"language_model", "rvq_depth_decoder"} else name
             add_hook_to_module(model, StageHook(stage))
+
+    def _offload_block(self, index):
+        if self.transfer is not None:
+            return
+        block = self.blocks[index]
+        self.cpu_weights[index] = []
+        for value in list(block.parameters()) + list(block.buffers()):
+            source = value.detach().cpu()
+            self.cpu_weights[index].append((value, source))
+            value.data = source
+        self.handles.append(block.register_forward_pre_hook(self._before(index)))
+        self.handles.append(block.register_forward_hook(self._after(index), always_call=True))
+
+    def reduce_residency(self, plan):
+        """Extend the offloaded suffix only at an idle request boundary."""
+        if (self.stage is not None or self.loaded or self.staging or self.events
+                or self.disk_store is None or plan.use_stream != self.plan.use_stream
+                or plan.vocab_savings_bytes != self.plan.vocab_savings_bytes
+                or plan.reason != "fits" or not 0 <= plan.resident_blocks < self.plan.resident_blocks):
+            return False
+        # release() already restored the original file-backed CPU views.
+        # Existing hooks and the two staging slots stay under the same owner.
+        for index in range(plan.resident_blocks, self.plan.resident_blocks):
+            self._offload_block(index)
+        self.plan = plan
+        return True
 
     def _upload(self, index):
         import torch
@@ -302,13 +377,20 @@ class PartialStagePlacement:
         if stage == "ar":
             # Move only non-block components and the selected resident prefix.
             lm = self.pipe.language_model
+            if self.plan.vocab_savings_bytes:
+                self.original_vocab = (lm.model.embed_tokens, lm.lm_head)
+                lm.model.embed_tokens, lm.lm_head = _audio_vocabulary(*self.original_vocab, self.device)
             for name, child in lm.model.named_children():
-                if name != "layers":
+                if name != "layers" and not (self.original_vocab and name == "embed_tokens"):
                     self._move(child)
-            self._move(lm.lm_head)
-            for block in self.blocks[:self.plan.resident_blocks]:
-                self._move(block)
+            if self.original_vocab is None:
+                self._move(lm.lm_head)
+            if self.transfer is None:
+                for block in self.blocks[:self.plan.resident_blocks]:
+                    self._move(block)
             self._move(self.pipe.rvq_depth_decoder)
+            if self.transfer is not None:
+                self.transfer.activate(self)
         else:
             self._move(self.models[stage])
 
@@ -319,6 +401,8 @@ class PartialStagePlacement:
             module.to(self.device)
 
     def release(self):
+        if self.transfer is not None:
+            self.transfer.release()
         if self.stream is not None:
             for event in self.reuse_events.values():
                 self.stream.wait_event(event)
@@ -332,6 +416,10 @@ class PartialStagePlacement:
         self.staging.clear()
         self.host_staging.clear()
         self.host_reuse_events.clear()
+        if self.original_vocab is not None:
+            lm = self.pipe.language_model
+            lm.model.embed_tokens, lm.lm_head = self.original_vocab
+            self.original_vocab = None
         if self.stage == "ar":
             names = ("language_model", "rvq_depth_decoder")
         elif self.stage is not None:
@@ -343,6 +431,12 @@ class PartialStagePlacement:
                 value.data = source
             # Parameters are already on CPU; this moves any small buffers.
             self.models[name].to("cpu")
+        if self.transfer is not None and self.stage in {"ar", "transformer"}:
+            # The diffusion transformer and packed slabs need different
+            # allocation sizes. Release idle segments at both boundaries
+            # to avoid WDDM paging and a multi-GB idle worker cache.
+            import torch
+            torch.cuda.empty_cache()
         self.stage = None
 
     def close(self):

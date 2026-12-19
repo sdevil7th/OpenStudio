@@ -1,3 +1,6 @@
+#if defined(_WIN32)
+ #include <winsock2.h>
+#endif
 #include "ExpectedWavFailureLog.h"
 #include "RuntimeLocation.h"
 #include "AudioDeviceConfigurationRegression.h"
@@ -10,15 +13,18 @@
 #include "BuiltInEffects2.h"
 #include "AudioRecorder.h"
 #include "ProjectFileStore.h"
+#include "FrontendStartupState.h"
 #include "MessageThreadLifetime.h"
 #include "ControlSurfaceMidiInbox.h"
 #include "AITrackEngine.h"
+#include "AIWorkerProtocol.h"
 #include "AIManagedRuntime.h"
 #include "AIRuntimeMaintenance.h"
 #include "AIRuntimeMaintenanceWindow.h"
 #include "ApplicationLaunchState.h"
 #include "AIStemWorkspace.h"
 #include "AIResourceCoordinator.h"
+#include "LocalAssistant.h"
 #include "RecordingWriterSafety.h"
 #include "OwnedBackgroundTasks.h"
 #include "AudioFileConversionRegression.h"
@@ -41,6 +47,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "AIWorkerCancellationFixture.h"
 #else
 #include <sys/stat.h>
 #include <unistd.h>
@@ -155,6 +162,49 @@ int RuntimeSafetyRegression::run(const juce::File& directory)
         passed = passed && success;
     };
     juce::MidiBuffer midi;
+    {
+        using State = FrontendStartup::State;
+        bool initialAccepted = true, terminalPreserved = true;
+        for (const auto initial : { State::idle, State::navigationStarted, State::bootStarted }) {
+            auto state = initial;
+            initialAccepted = FrontendStartup::acceptBootStarted(state, false)
+                && state == State::bootStarted && initialAccepted;
+        }
+        for (const auto terminal : { State::ready, State::failed, State::timedOut }) {
+            auto state = terminal;
+            terminalPreserved = !FrontendStartup::acceptBootStarted(state, false)
+                && state == terminal && terminalPreserved;
+        }
+        auto closing = State::navigationStarted;
+        check("startup_accepts_initial_progress", initialAccepted);
+        check("retained_snapshots_require_a_booted_bridge",
+              !FrontendStartup::canReceiveLiveSnapshot(State::idle)
+              && !FrontendStartup::canReceiveLiveSnapshot(State::navigationStarted)
+              && FrontendStartup::canReceiveLiveSnapshot(State::bootStarted)
+              && FrontendStartup::canReceiveLiveSnapshot(State::ready)
+              && !FrontendStartup::canReceiveLiveSnapshot(State::failed)
+              && !FrontendStartup::canReceiveLiveSnapshot(State::timedOut));
+        check("late_boot_started_preserves_terminal_startup_state", terminalPreserved);
+        check("closing_window_rejects_initial_startup_report",
+            !FrontendStartup::acceptBootStarted(closing, true) && closing == State::navigationStarted);
+    }
+    {
+        const auto target = directory.getChildFile("strict-publication.osproj");
+        const juce::String original = "{\"tracks\":[],\"projectName\":\"Retained session\"}";
+        bool saved = ProjectFileStore::save(target, original, false, 3).wasOk();
+        bool rejected = true, recoveryRejected = true;
+        ProjectFileStore::RecoverySession recovery(directory.getChildFile("strict-recovery"));
+        const auto documentId = juce::Uuid().toString();
+        for (const auto* malformed : { "{\"tracks\":[]} trailing", "{\"tracks\":[]} {\"tracks\":[]}",
+                "{\"tracks\":[],\"name\":'single quotes'}", "{\"tracks\":[],\"value\":01}",
+                "{\"tracks\":[],\"value\":NaN}" }) {
+            rejected = ProjectFileStore::save(target, malformed, false, 3).failed()
+                && target.loadFileAsString() == original && rejected;
+            recoveryRejected = recovery.write(documentId, "", malformed, 3).failed() && recoveryRejected;
+        }
+        check("invalid_json_cannot_replace_saved_project", saved && rejected);
+        check("recovery_publication_rejects_non_json_documents", recoveryRejected);
+    }
     {
         const auto output = directory.getChildFile("stem-workspaces");
         output.createDirectory();
@@ -356,6 +406,57 @@ int RuntimeSafetyRegression::run(const juce::File& directory)
             maintenance.evaluateRuntimeMaintenance(staleProbe, {}).getProperty("state", "").toString() == "recheck");
     }
     {
+        const auto local = juce::JSON::parse(R"({"name":"fixture:latest","size":1024,"digest":"fixture","details":{"format":"gguf"}})");
+        check("assistant_local_model_receipt_required", LocalAssistant::isLocalModel(local)
+            && !LocalAssistant::isLocalModel(juce::JSON::parse(R"({"name":"fixture","size":0,"digest":"x","details":{"format":"gguf"}})")));
+        auto remote = juce::JSON::parse(juce::JSON::toString(local));
+        remote.getDynamicObject()->setProperty("remote_host", "https://remote.invalid");
+        check("assistant_remote_model_rejected", !LocalAssistant::isLocalModel(remote));
+        const auto body = LocalAssistant::makeRequest("fixture:latest", "Rename T1", juce::JSON::parse(R"({"tracks":[{"ref":"T1","name":"Audio"}]})"));
+        check("assistant_bounded_cpu_unload_policy", !static_cast<bool>(body["stream"]) && static_cast<int>(body["keep_alive"]) == 0
+            && static_cast<int>(body["options"]["num_ctx"]) == 4096 && static_cast<int>(body["options"]["num_predict"]) == 1024
+            && static_cast<int>(body["options"]["num_gpu"]) == 0 && !body.hasProperty("tools"));
+        LocalAssistant assistant;
+        std::atomic<int> chats { 0 };
+        assistant.qualificationTransport = [&chats, local](const juce::String& path, const juce::var&) {
+            if (path == "/api/tags") {
+                auto result = std::make_unique<juce::DynamicObject>();
+                result->setProperty("models", juce::Array<juce::var>{ local }); return juce::var(result.release());
+            }
+            if (path == "/api/show") return juce::JSON::parse(R"({"details":{"format":"gguf"},"model_info":{"general.architecture":"fixture"}})");
+            ++chats;
+            return juce::JSON::parse(R"({"done":true,"message":{"content":"{\"summary\":\"Test\",\"actions\":[]}"}})");
+        };
+        const auto id = juce::Uuid().toDashedString();
+        auto request = juce::JSON::parse(R"({"model":"fixture:latest","prompt":"Organize","context":{"tracks":[]}})");
+        request.getDynamicObject()->setProperty("requestId", id);
+        check("assistant_rejects_invalid_request_without_dispatch", !assistant.start("{}") && !assistant.isRunning());
+        const bool started = assistant.start(juce::JSON::toString(request));
+        for (int i = 0; i < 2000 && assistant.isRunning(); ++i) juce::Thread::sleep(1);
+        const auto proposal = assistant.poll();
+        check("assistant_worker_returns_only_owned_proposal", started && chats.load() == 1
+            && proposal.getProperty("state", "").toString() == "done" && proposal["requestId"].toString() == id
+            && !static_cast<bool>(proposal["running"]));
+        check("assistant_cancel_cannot_target_completed_or_foreign_request", !assistant.cancel(juce::Uuid().toString()) && !assistant.cancel(id));
+        LocalAssistant cancelling;
+        cancelling.qualificationTransport = [&cancelling, local](const juce::String& path, const juce::var&) {
+            if (path == "/api/tags") {
+                auto result = std::make_unique<juce::DynamicObject>();
+                result->setProperty("models", juce::Array<juce::var>{ local }); return juce::var(result.release());
+            }
+            if (path == "/api/show") return juce::JSON::parse(R"({"details":{"format":"gguf"},"model_info":{}})");
+            for (int i = 0; i < 2000 && !cancelling.stopped.load(); ++i) juce::Thread::sleep(1);
+            return juce::JSON::parse(R"({"done":true,"message":{"content":"late"}})");
+        };
+        cancelling.start(juce::JSON::toString(request));
+        for (int i = 0; i < 2000 && cancelling.poll()["state"].toString() != "planning"; ++i) juce::Thread::sleep(1);
+        check("assistant_single_owner_and_cancel_id_guard", cancelling.isRunning() && !cancelling.start(juce::JSON::toString(request))
+            && !cancelling.cancel(juce::Uuid().toString()) && cancelling.cancel(id));
+        for (int i = 0; i < 2000 && cancelling.isRunning(); ++i) juce::Thread::sleep(1);
+        check("assistant_cancellation_discards_late_content", cancelling.poll()["state"].toString() == "cancelled"
+            && cancelling.poll()["content"].toString().isEmpty());
+    }
+    {
         AIResourceCoordinator resources;
         using Owner = AIResourceCoordinator::Owner;
         const auto first = resources.begin(Owner::generation);
@@ -372,6 +473,15 @@ int RuntimeSafetyRegression::run(const juce::File& directory)
         resources.confirmIdleGenerationReleased();
         check("acknowledged_idle_release_updates_owner", ! static_cast<bool>(resources.snapshot().getProperty("generationWorkerWarm", true)));
         resources.finish(second);
+        const auto speech = resources.begin(Owner::speech);
+        check("speech_excludes_concurrent_model_loads", speech != 0
+            && resources.snapshot()["owner"].toString() == "speech"
+            && resources.begin(Owner::generation) == 0 && resources.begin(Owner::separation) == 0
+            && resources.begin(Owner::installation) == 0 && resources.finish(speech));
+        const auto assistantToken = resources.begin(Owner::assistant);
+        check("assistant_shares_native_ai_resource_ownership", assistantToken != 0
+            && resources.snapshot()["owner"].toString() == "assistant" && resources.begin(Owner::generation) == 0
+            && resources.begin(Owner::installation) == 0 && resources.finish(assistantToken));
         std::atomic<int> winners { 0 };
         std::vector<std::thread> contenders;
         for (int i = 0; i < 8; ++i) contenders.emplace_back([&] { if (resources.begin(Owner::generation) != 0) ++winners; });
@@ -388,6 +498,22 @@ int RuntimeSafetyRegression::run(const juce::File& directory)
         check("verified_runtime_candidate_marker_is_resolved", AIManagedRuntime::getActiveStemRuntimeRoot(data) == candidate);
         data.getChildFile("stem-runtime-active.txt").replaceWithText("../" + candidateName);
         check("runtime_candidate_marker_cannot_escape_parent", AIManagedRuntime::getActiveStemRuntimeRoot(data) == data.getChildFile("stem-runtime"));
+       #if JUCE_WINDOWS
+        const auto audioBase = data.getChildFile("diffusers-audio-runtime");
+        const auto audioSlot = AIManagedRuntime::audioReleaseRoot(audioBase);
+        const auto audioMarker = AIManagedRuntime::audioReleaseMarker(audioBase);
+        audioSlot.getChildFile("Scripts").createDirectory();
+        audioBase.getChildFile(".openstudio-diffusers-audio-ready-v1").replaceWithText("ready");
+        audioSlot.getChildFile("Scripts/python.exe").replaceWithText("fixture");
+        audioSlot.getChildFile("pyvenv.cfg").replaceWithText("fixture");
+        check("audio_upgrade_keeps_legacy_while_staging", AIManagedRuntime::activeAudioRoot(audioBase) == audioBase);
+        audioMarker.replaceWithText("partial");
+        check("audio_upgrade_rejects_incomplete_receipt", AIManagedRuntime::activeAudioRoot(audioBase) == audioBase);
+        audioMarker.replaceWithText("ready\n", false, false, "\n");
+        check("audio_upgrade_selects_verified_slot", AIManagedRuntime::activeAudioRoot(audioBase) == audioSlot);
+        audioSlot.getChildFile("pyvenv.cfg").deleteFile();
+        check("audio_upgrade_falls_back_if_venv_missing", AIManagedRuntime::activeAudioRoot(audioBase) == audioBase);
+       #endif
         const auto compiler = data.getChildFile("compiler-runtime");
         const auto slotName = "compiler-runtime-" + juce::String::repeatedString("b", 32);
         const auto slot = compiler.getChildFile(slotName);
@@ -698,6 +824,33 @@ int RuntimeSafetyRegression::run(const juce::File& directory)
             check("instrument_removal_retires_automation", track.findPluginAutomationRoute("plugin_instrument_0_0") == nullptr
                 && track.getNumTrackFX() == 2);
         }
+    }
+    {
+        StemSeparator separator;
+        StemSeparator::RuntimeCapabilities capabilities;
+        capabilities.musicGenerationReady = true;
+        capabilities.musicGenerationLayoutValid = true;
+        capabilities.musicGenerationAvailableProfiles.add("ace-diffusers");
+        const auto executable = OpenStudioRuntime::executableFile();
+        const auto refresh = [&]
+        {
+            return separator.buildAiToolsStatus(executable, executable, executable, capabilities, {}, true, true);
+        };
+        const auto ready = refresh();
+        check("ai_first_probe_reports_ready_music_without_second_refresh",
+              ready.message == "AI tools are ready." && ready.stepLabel == ready.message
+              && ready.activityLines.size() == 1 && ready.activityLines[0] == ready.message
+              && ready.installedFeatures.contains("audioGeneration"));
+        separator.lastAiToolsStatus = ready;
+        capabilities.musicGenerationReady = false;
+        capabilities.musicGenerationStatusMessage = "ACE-Step model files are missing.";
+        capabilities.musicGenerationFailureCode = "music_generation_model_missing";
+        const auto missing = refresh();
+        check("ai_refresh_retires_previous_music_readiness_and_publishes_reason",
+              missing.available && missing.installedFeatures.contains("stemSeparation")
+              && !missing.installedFeatures.contains("audioGeneration")
+              && missing.message == capabilities.musicGenerationStatusMessage
+              && missing.musicGenerationFailureCode == capabilities.musicGenerationFailureCode);
     }
     {
         StemSeparator separator;
@@ -1400,6 +1553,12 @@ int RuntimeSafetyRegression::run(const juce::File& directory)
         const juce::File snapshot(entries[0].getProperty("path", "").toString());
         check("discovered_snapshot_is_loadable_project", snapshot.existsAsFile()
             && juce::JSON::parse(snapshot).getProperty("tracks", {}).isArray());
+        const auto malformedLatest = snapshot.getSiblingFile("snapshot.osproj.recovery-2.osproj");
+        const bool wroteMalformed = malformedLatest.replaceWithText(snapshot.loadFileAsString() + " trailing garbage")
+            && malformedLatest.setLastModificationTime(juce::Time::getCurrentTime() + juce::RelativeTime::seconds(5));
+        const auto afterCorruption = observer.discover();
+        check("recovery_falls_back_when_newest_generation_is_invalid_json", wroteMalformed
+            && afterCorruption.size() == 1 && afterCorruption[0]["path"].toString() == snapshot.getFullPathName());
         check("dismissal_retains_recovery_bytes", observer.dismiss(abandonedId + "/" + documentId).wasOk()
             && observer.discover().size() == 0 && snapshot.existsAsFile());
         {
@@ -1537,7 +1696,45 @@ int RuntimeSafetyRegression::run(const juce::File& directory)
             "OPENSTUDIO_PROCESS_ENV_TEST", "missing") == original);
     }
 #if JUCE_WINDOWS
-    for (const bool readRequest : { false, true })
+    const bool restrictedLoopback = juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_QA_ALLOW_RESTRICTED_LOOPBACK", {}) == "1"
+        && AIWorkerCancellationFixture::policyDeniesLoopback();
+    if (restrictedLoopback)
+    {
+        for (const bool awaitingAck : { false, true })
+        {
+            AITrackEngine generation;
+            AIWorkerCancellationFixture::Pipe pipe;
+            const auto request = juce::String::repeatedString("x", awaitingAck ? 512 : 4 * 1024 * 1024);
+            int payloadBytes = 0;
+            bool written = false, acknowledged = false;
+            std::atomic<bool> returned { false };
+            if (pipe.opened())
+                generation.generationThread_ = std::thread([&] {
+                    juce::var message(new juce::DynamicObject());
+                    message.getDynamicObject()->setProperty("command", "generate");
+                    message.getDynamicObject()->setProperty("params", request);
+                    written = AIWorkerProtocol::writeFramedJson(pipe, message, 10000, payloadBytes, generation.stopRequested_);
+                    if (written)
+                    {
+                        int ackBytes = 0;
+                        acknowledged = !AIWorkerProtocol::readFramedJson(pipe, 10000, ackBytes, generation.stopRequested_).isVoid();
+                    }
+                    returned = true;
+                });
+            const bool stalled = pipe.opened() && (awaitingAck ? pipe.stalledRead : pipe.stalledWrite).wait(10000);
+            const bool active = stalled && !returned.load();
+            const auto start = juce::Time::getMillisecondCounterHiRes();
+            generation.cancel();
+            const auto elapsed = juce::Time::getMillisecondCounterHiRes() - start;
+            check(awaitingAck ? "ai_cancel_bounds_missing_acknowledgement" : "ai_cancel_bounds_backpressured_framed_request",
+                  active && returned.load() && written == awaitingAck && !acknowledged && elapsed < 2000.0
+                  && pipe.peerReceivedRequest(awaitingAck, payloadBytes, request));
+            auto* result = checks.getLast().getDynamicObject();
+            result->setProperty("elapsedMs", elapsed);
+            result->setProperty("transport", "windows-named-pipe");
+        }
+    }
+    else for (const bool readRequest : { false, true })
     {
         AITrackEngine generation;
         juce::StreamingSocket listener;
@@ -1708,12 +1905,40 @@ int RuntimeSafetyRegression::run(const juce::File& directory)
         AITrackEngine probe;
         const auto invalid = probe.getGenerationPreflight("unknown-model", "text-to-audio", "{}", [] { return false; });
         check("hardware_preflight_rejects_unknown_model_without_inference", invalid["status"].toString() == "unavailable");
+        const juce::String flash = "ace-music-v1-flash";
+        const auto rejectedSetup = probe.manageAceMusic("install", false, {}, false);
+        check("flash_install_requires_consent", rejectedSetup["state"].toString() == "error"
+              && !probe.flashTransitionActive() && !probe.flashResident());
+        check("flash_launch_requires_consent", probe.manageAceMusic("start", false, {}, false)["state"].toString() == "error");
+        check("flash_refuses_unknown_operation", probe.manageAceMusic("exec", true, {}, false)["state"].toString() == "error");
+        check("flash_setup_respects_resource_owner", static_cast<bool>(probe.manageAceMusic("start", true, {}, true)["busy"])
+              && !probe.flashResident());
+        check("flash_requires_local_consent", !probe.startGeneration(flash, "text-to-music", "{}", directory));
+        check("flash_rejects_source_workflows", !probe.startGeneration(flash, "variation",
+            R"({"_flashLicenseAccepted":true})", directory));
+        probe.currentProgress_ = {};
+        probe.currentProgress_.modelId = flash;
+        probe.currentProgress_.state = "generating";
+        probe.generationActive_ = true;
+        probe.workerProcess_ = std::make_unique<OwnedChildProcess>();
+        probe.handleWorkerExit();
+        check("retiring_worker_does_not_own_flash", probe.pollProgress().state == "generating" && probe.isRunning());
+        probe.cancel();
+        check("flash_stop_waits_for_adapter", probe.stopRequested_.load() && probe.isRunning());
+        probe.generationActive_ = false;
+        probe.currentProgress_.state = "done";
+        probe.cancel();
+        check("flash_late_stop_retains_result", probe.pollProgress().state == "done");
+        probe.workerProcess_.reset();
     }
     auto report = std::make_unique<juce::DynamicObject>();
     report->setProperty("passed", passed);
     report->setProperty("checks", checks);
     report->setProperty("subjectiveAudio", "not_asserted");
     report->setProperty("hardwareDrivers", "not_asserted");
+#if JUCE_WINDOWS
+    report->setProperty("aiCancellationTcp", restrictedLoopback ? "not_asserted: Winsock 10013 (WSAEACCES)" : "see TCP fixture checks");
+#endif
 #if !JUCE_WINDOWS
     report->setProperty("posixAtomicPublicationPermissionFailure", posixPublicationFailureStatus);
 #endif

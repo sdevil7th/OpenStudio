@@ -141,6 +141,33 @@ void runPlaybackTinyBlockRegression(const juce::File& directory,
     add("after-clear", "last");
     mutations &= matches(engine, "after-clear", 31.0 / rate, pcm);
     check("tiny_block_track_index_insert_erase_clear_and_snapshot_restore", mutations);
+
+    add("recall", "same-id");
+    add("recall-other", "same-id");
+    engine.setClipGainEnvelope("recall", "same-id", { { 0.0, 0.5f } });
+    engine.setClipGainEnvelope("recall-other", "same-id", { { 0.0, 0.25f } });
+    const auto recallSnapshot = engine.getClipSnapshot();
+    engine.clearTrackClips("recall");
+    add("recall", "same-id");
+    const bool cleanRecall = matches(engine, "recall", 31.0 / rate, pcm)
+        && matches(engine, "recall-other", 31.0 / rate,
+            [&](int channel, int sample) { return pcm(channel, sample) * 0.25f; });
+    engine.clearTrackClips("recall");
+    for (const auto& snapshot : recallSnapshot)
+        if (snapshot.trackId == "recall") engine.addClipFromSnapshot(snapshot);
+    check("tiny_block_track_recall_retires_stale_gain_and_restores_saved_gain", cleanRecall
+        && matches(engine, "recall", 31.0 / rate,
+            [&](int channel, int sample) { return pcm(channel, sample) * 0.5f; }));
+    PlaybackEngine::ClipInfo missing(directory.getNonexistentChildFile("gain-missing", ".wav"),
+        0.0, frames / rate, "recall-missing");
+    missing.clipId = "same-id";
+    const bool rememberedMissingClip = engine.rememberMissingClip(std::move(missing));
+    engine.setClipGainEnvelope("recall-missing", "same-id", { { 0.0, 0.5f } });
+    engine.clearTrackClips("recall-missing");
+    add("recall-missing", "same-id");
+    check("tiny_block_missing_clip_recall_retires_stale_gain", rememberedMissingClip
+        && matches(engine, "recall-missing", 31.0 / rate, pcm));
+
     // Exceeds the old callback scratch reserve (64 boundaries). Each prepared
     // segment references the same PCM at its original position.
     bool segmentsReady = true;

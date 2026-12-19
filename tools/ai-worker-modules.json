@@ -7,6 +7,8 @@
     "ai_system_memory.py",
     "ai_attention_policy.py",
     "ai_partial_offload.py",
+    "ai_minimax_transfer.py",
+    "ai_minimax_codec.py",
     "ai_disk_store.py",
     "ai_group_offload.py",
     "ai_model_variants.py",

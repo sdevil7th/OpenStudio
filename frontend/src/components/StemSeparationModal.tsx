@@ -1,27 +1,22 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useDAWStore } from "../store/useDAWStore";
 import { useShallow } from "zustand/shallow";
 import { isMac } from "../utils/platform";
-import { nativeBridge, type StemSepProgress } from "../services/NativeBridge";
+import { nativeBridge } from "../services/NativeBridge";
+import { useStemJob, startStemJob, cancelStemJob, recheckStemJob, recoverStemHistory, stemSourceProblem, removeStemRecord } from "../services/stemJobs";
+import { insertStemSet } from "../services/stemInsertion";
+import { MediaPreviewController, emptyMediaPreview } from "../services/mediaPreview";
+import { STEM_NAMES, STEM_COLORS, type StemName } from "../utils/stemWorkflow";
+import { commandManager } from "../store/commands";
 import {
   Button,
   Checkbox,
   Modal,
-  ModalHeader,
   ModalContent,
   ModalFooter,
 } from "./ui";
 
-const STEM_COLORS: Record<string, string> = {
-  Vocals: "#ec4899",
-  Drums: "#f97316",
-  Bass: "#3b82f6",
-  Guitar: "#a855f7",
-  Piano: "#06b6d4",
-  Other: "#22c55e",
-};
-
-const ALL_STEMS = ["Vocals", "Drums", "Bass", "Guitar", "Piano", "Other"];
+const ALL_STEMS = [...STEM_NAMES];
 
 export default function StemSeparationModal() {
   const {
@@ -34,7 +29,7 @@ export default function StemSeparationModal() {
     aiToolsStatus,
     installAiTools,
     cancelAiToolsInstall,
-    openAiToolsSetup,
+    openAiToolsSetup, stemSeparations, tracks, historyBusy, globalLocked, lockSettings, canUndo, canRedo, historyError,
   } = useDAWStore(
     useShallow((s) => ({
       showStemSeparation: s.showStemSeparation,
@@ -46,20 +41,55 @@ export default function StemSeparationModal() {
       aiToolsStatus: s.aiToolsStatus,
       installAiTools: s.installAiTools,
       cancelAiToolsInstall: s.cancelAiToolsInstall,
-      openAiToolsSetup: s.openAiToolsSetup,
+      openAiToolsSetup: s.openAiToolsSetup, stemSeparations: s.stemSeparations, tracks: s.tracks, historyBusy: s.historyBusy, globalLocked: s.globalLocked, lockSettings: s.lockSettings,
+      canUndo: s.canUndo, canRedo: s.canRedo, historyError: s.historyError,
     })),
   );
 
-  const [selectedStems, setSelectedStems] = useState<string[]>([...ALL_STEMS]);
-  const [separating, setSeparating] = useState(false);
+  const [selectedStems, setSelectedStems] = useState<StemName[]>([...ALL_STEMS]);
+  const runtime = useStemJob(useShallow(s => ({ phase: s.phase, id: s.id, progress: s.progress, error: s.error })));
+  const separating = runtime.phase !== "idle";
+  const progress = runtime.progress ?? { state: "idle", progress: 0 };
+  const [selectedId, setSelectedId] = useState("");
+  const [included, setIncluded] = useState<StemName[]>([]);
+  const [replaceId, setReplaceId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [previewState, setPreviewState] = useState(emptyMediaPreview);
+  const preview = useRef<MediaPreviewController | null>(null);
+  const record = stemSeparations.find(r => r.id === selectedId);
+  const placementRevision = JSON.stringify(record?.placements ?? []);
+  const stemHistory = (redo: boolean) => {
+    const stack = redo ? commandManager.getRedoStack() : commandManager.getUndoStack();
+    return ["INSERT_STEMS", "REPLACE_STEMS", "REMOVE_STEM_REQUEST"].includes(stack[stack.length - 1]?.type || "");
+  };
+  const sourceProblem = record ? stemSourceProblem(record) : undefined;
+  // These fields make source lock/deletion changes observable without subscribing to meters.
+  void tracks; void globalLocked; void lockSettings;
+  useEffect(() => {
+    const controller = new MediaPreviewController(nativeBridge, setPreviewState); preview.current = controller;
+    const timer = setInterval(() => void controller.poll(), 200);
+    return () => { clearInterval(timer); controller.dispose(); preview.current = null; };
+  }, []);
+  useEffect(() => { setIncluded(record?.requested ?? []); setReplaceId(""); void preview.current?.stop(); }, [record?.id]);
+  useEffect(() => {
+    if (!replaceId && record) setIncluded(v => v.filter(n => !record.placements.some(p => p.name === n)));
+    if (replaceId && record) setIncluded(record.requested);
+  }, [placementRevision, record?.id, replaceId]);
+  useEffect(() => {
+    if (!showStemSeparation) { void preview.current?.stop(); return; }
+    const latest = [...stemSeparations].reverse().find(r => r.source.trackId === stemSepTrackId && r.source.clipId === stemSepClipId);
+    setSelectedId(latest?.id || stemSeparations[stemSeparations.length - 1]?.id || "");
+  }, [showStemSeparation, stemSepTrackId, stemSepClipId]);
+  const run = async (operation: () => Promise<unknown>) => {
+    setBusy(true); setError(""); try { await operation(); } catch (e) { setError(String(e)); } finally { setBusy(false); }
+  };
+  const options = () => ({ accelerationMode, chunkDuration, memoryMode, performanceMode });
+  const handleClose = async () => { await preview.current?.stop(); closeStemSeparation(); };
   const [accelerationMode, setAccelerationMode] = useState<"auto" | "cpu-only">("auto");
   const [chunkDuration, setChunkDuration] = useState<0 | 30>(0);
   const [memoryMode, setMemoryMode] = useState<"automatic" | "streaming-preview">("automatic");
   const [performanceMode, setPerformanceMode] = useState<"standard" | "qualified-fast">("standard");
-  const [progress, setProgress] = useState<StemSepProgress>({ state: "idle", progress: 0 });
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const completedRef = useRef(false);
-  const requestSerialRef = useRef(0);
   const stemFeature = aiToolsStatus.features?.stemSeparation;
   const isStemSeparationReady = Boolean(stemFeature?.ready ?? aiToolsStatus.available);
   const rollingSupported = aiToolsStatus.hardware?.platform
@@ -71,20 +101,7 @@ export default function StemSeparationModal() {
       ? `This machine does not meet Stem Separation requirements: ${stemFeature.blockReason}.`
       : "This machine does not meet Stem Separation requirements.");
 
-  const stopPolling = useCallback(() => {
-    if (pollRef.current) {
-      clearInterval(pollRef.current);
-      pollRef.current = null;
-    }
-  }, []);
-
-  useEffect(() => () => {
-    ++requestSerialRef.current;
-    completedRef.current = true;
-    stopPolling();
-  }, [stopPolling]);
-
-  const toggleStem = (stem: string) => {
+  const toggleStem = (stem: StemName) => {
     setSelectedStems((prev) =>
       prev.includes(stem) ? prev.filter((s) => s !== stem) : [...prev, stem],
     );
@@ -109,160 +126,19 @@ export default function StemSeparationModal() {
   };
 
   const handleSeparate = async () => {
-    if (!stemSepTrackId || !stemSepClipId || selectedStems.length === 0 || !isStemSeparationReady) return;
-    setSeparating(true);
-    setProgress({ state: "loading", progress: 0 });
-    completedRef.current = false;
-    const requestSerial = ++requestSerialRef.current;
-    const isCurrent = () => requestSerialRef.current === requestSerial;
-
-    try {
-      const state = useDAWStore.getState();
-      const sourceTrack = state.tracks.find((t) => t.id === stemSepTrackId);
-      const sourceClip = sourceTrack?.clips.find((c) => c.id === stemSepClipId);
-      if (!sourceClip?.filePath) {
-        setProgress({ state: "error", progress: 0, error: "Clip has no audio file." });
-        setSeparating(false);
-        return;
-      }
-
-      const result = await nativeBridge.separateStemsAsync(stemSepTrackId, stemSepClipId, {
-        stems: selectedStems,
-        filePath: sourceClip.filePath,
-        accelerationMode,
-        chunkDuration,
-        memoryMode,
-        performanceMode,
-      });
-      if (!isCurrent()) return;
-
-      if (!result.started) {
-        setProgress({ state: "error", progress: 0, error: result.error || "Failed to start separation." });
-        setSeparating(false);
-        return;
-      }
-
-      let idleCount = 0;
-      let pollInFlight = false;
-      pollRef.current = setInterval(async () => {
-        if (!isCurrent() || completedRef.current || pollInFlight) return;
-        pollInFlight = true;
-
-        let nextProgress: StemSepProgress;
-        try {
-          nextProgress = await nativeBridge.getStemSeparationProgress();
-        } catch (error) {
-          if (!isCurrent() || completedRef.current) return;
-          completedRef.current = true;
-          stopPolling();
-          setProgress({ state: "error", progress: 0, error: error instanceof Error ? error.message : "Could not read separation progress." });
-          setSeparating(false);
-          return;
-        } finally {
-          pollInFlight = false;
-        }
-        if (!isCurrent() || completedRef.current) return;
-
-        setProgress(nextProgress);
-
-        if (nextProgress.state === "idle") {
-          idleCount++;
-          if (idleCount >= 10) {
-            completedRef.current = true;
-            stopPolling();
-            setProgress({ state: "error", progress: 0, error: "Separation did not start. Install Stem Separation first." });
-            setSeparating(false);
-          }
-          return;
-        }
-        idleCount = 0;
-
-        if (nextProgress.state === "done") {
-          completedRef.current = true;
-          stopPolling();
-          if (!nextProgress.stemFiles || selectedStems.some(name =>
-            nextProgress.stemFiles!.filter(stem => stem.name === name && stem.filePath).length !== 1)) {
-            setProgress({ state: "error", progress: 0, error: "The separator did not return every requested stem. No tracks were added." });
-            setSeparating(false);
-            return;
-          }
-          const latestState = useDAWStore.getState();
-          const latestTrack = latestState.tracks.find((t) => t.id === stemSepTrackId);
-          const latestClip = latestTrack?.clips.find((c) => c.id === stemSepClipId);
-
-          if (latestClip) {
-            const enrichedStems = await Promise.all(
-              nextProgress.stemFiles.map(async (stem) => {
-                const info = await nativeBridge.importMediaFile(stem.filePath);
-                if (!info || !Number.isFinite(info.duration) || info.duration <= 0
-                  || !Number.isFinite(info.sampleRate) || info.sampleRate <= 0) {
-                  throw new Error(`Cannot read the ${stem.name} stem. No tracks were added.`);
-                }
-                return {
-                  name: stem.name,
-                  filePath: stem.filePath,
-                  duration: info.duration,
-                  sampleRate: info.sampleRate,
-                };
-              }),
-            ).catch((error: unknown) => {
-              if (isCurrent()) {
-                setProgress({ state: "error", progress: 0, error: error instanceof Error ? error.message : "Could not read stem files. No tracks were added." });
-                setSeparating(false);
-              }
-              return null;
-            });
-            if (!isCurrent()) return;
-            if (!enrichedStems) return;
-            const currentTrack = useDAWStore.getState().tracks.find((track) => track.id === stemSepTrackId);
-            const currentClip = currentTrack?.clips.find((clip) => clip.id === stemSepClipId);
-            if (!currentClip || currentClip.filePath !== sourceClip.filePath) {
-              setProgress({ state: "error", progress: 0, error: "The source clip changed during separation. No tracks were added." });
-              setSeparating(false);
-              return;
-            }
-
-            latestState.completeStemSeparation(
-              stemSepTrackId,
-              stemSepClipId,
-              stemSepClipName || "Audio",
-              enrichedStems,
-              latestClip.startTime,
-            );
-          }
-
-          setSeparating(false);
-          setTimeout(() => { if (isCurrent()) closeStemSeparation(); }, 800);
-        } else if (nextProgress.state === "error") {
-          completedRef.current = true;
-          stopPolling();
-          setSeparating(false);
-        }
-      }, 200);
-    } catch (err: any) {
-      if (!isCurrent()) return;
-      setProgress({ state: "error", progress: 0, error: err.message || "Separation failed" });
-      setSeparating(false);
-    }
+    if (!stemSepTrackId || !stemSepClipId || !isStemSeparationReady) return;
+    await run(async () => {
+      await preview.current?.stop();
+      await startStemJob(stemSepTrackId, stemSepClipId, selectedStems, options());
+      const id = useStemJob.getState().id;
+      if (id) setSelectedId(id);
+    });
   };
 
   const handleInstallAiTools = async () => {
     if (aiToolsStatus.installInProgress || isStemSeparationReady || !isStemSeparationCompatible) return;
 
     await installAiTools({ requestedFeature: "stemSeparation", selectedFeatures: ["stemSeparation"] });
-  };
-
-  const handleCancel = async () => {
-    ++requestSerialRef.current;
-    completedRef.current = true;
-    if (separating) {
-      stopPolling();
-      await nativeBridge.cancelStemSeparation();
-      setSeparating(false);
-      setProgress({ state: "idle", progress: 0 });
-      return;
-    }
-    closeStemSeparation();
   };
 
   const handleCancelInstall = async () => {
@@ -274,24 +150,25 @@ export default function StemSeparationModal() {
   };
 
   if (!showStemSeparation) return null;
+  const hasSource = Boolean(stemSepTrackId && stemSepClipId);
 
   return (
-    <Modal isOpen={showStemSeparation} onClose={() => void handleCancel()}>
-      <ModalHeader title="Separate Stems" />
+    <Modal isOpen={showStemSeparation} title={hasSource ? "Separate Stems" : "Stem Results & History"}
+      size={hasSource ? "lg" : "xl"} fullHeight onClose={() => void handleClose()}>
       <ModalContent>
         <div className="space-y-4">
-          <div className="bg-daw-dark rounded p-3 text-sm">
-            <div className="flex justify-between">
+          {hasSource && <div className="bg-daw-dark rounded p-3 text-sm">
+            <div className="flex justify-between gap-3">
               <span className="text-daw-text-secondary">Source:</span>
-              <span>{stemSepClipName || "Audio"}</span>
+              <span className="min-w-0 break-words text-right">{stemSepClipName || "Audio"}</span>
             </div>
             <div className="flex justify-between mt-1">
               <span className="text-daw-text-secondary">Duration:</span>
               <span>{formatDuration(stemSepClipDuration)}</span>
             </div>
-          </div>
+          </div>}
 
-          {!isStemSeparationReady ? (
+          {hasSource && (!isStemSeparationReady ? (
             <div className="space-y-3 rounded border border-neutral-700 bg-daw-dark p-4">
               <div>
                 <p className="text-sm font-medium text-daw-text">Stem Separation Required</p>
@@ -325,10 +202,7 @@ export default function StemSeparationModal() {
               {aiToolsStatus.installInProgress && (
                 <div className="space-y-2">
                   <div className="w-full bg-neutral-900 rounded-full h-2">
-                    <div
-                      className="bg-daw-accent h-2 rounded-full transition-all duration-200"
-                      style={{ width: `${Math.round(aiToolsStatus.progress * 100)}%` }}
-                    />
+                    <progress aria-label="Stem setup progress" className="h-2 w-full accent-daw-accent" max={1} value={aiToolsStatus.progress} />
                   </div>
                   <p className="text-xs text-daw-text-secondary text-center">
                     {aiToolsStatus.message || "Installing Stem Separation..."}
@@ -409,7 +283,7 @@ export default function StemSeparationModal() {
 
               <div>
                 <label className="text-sm text-daw-text-secondary block mb-2">Stems to extract</label>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                   {ALL_STEMS.map((stem) => (
                     <label
                       key={stem}
@@ -430,15 +304,13 @@ export default function StemSeparationModal() {
                 </div>
               </div>
             </>
-          )}
+          ))}
 
           {separating && (
             <div className="space-y-2">
+              <p role="status" className="text-xs break-words">{stemSeparations.find(r => r.id === runtime.id)?.source.name || "Stem separation"} · {runtime.phase}</p>
               <div className="w-full bg-daw-dark rounded-full h-2">
-                <div
-                  className="bg-daw-accent h-2 rounded-full transition-all duration-200"
-                  style={{ width: `${Math.round(progress.progress * 100)}%` }}
-                />
+                <progress aria-label="Stem separation progress" className="h-2 w-full accent-daw-accent" max={1} value={progress.progress} />
               </div>
               <p className="text-xs text-daw-text-secondary text-center">
                 {statusText()}
@@ -466,22 +338,87 @@ export default function StemSeparationModal() {
           {progress.state === "error" && !separating && (
             <p className="break-words text-xs text-daw-record text-center">{progress.error}</p>
           )}
+          {hasSource && <p className="text-xs leading-5 text-daw-text-secondary">Separation uses the source file before track FX and retains the clip interval. Closing this window keeps the job running.</p>}
+          {(error || runtime.error || historyError) && <p role="alert" className="break-words text-sm text-red-300">{error || runtime.error || historyError}</p>}
+          <section aria-label="Stem results" className="min-w-0 space-y-3 border-t border-daw-border pt-3">
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" disabled={busy || historyBusy || !canUndo || !stemHistory(false)} onClick={() => { if (stemHistory(false)) useDAWStore.getState().undo(); }}>Undo stem edit</Button>
+              <Button size="sm" disabled={busy || historyBusy || !canRedo || !stemHistory(true)} onClick={() => { if (stemHistory(true)) useDAWStore.getState().redo(); }}>Redo stem edit</Button>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-medium text-sm">Saved stem requests</h3>
+              <Button size="sm" variant="secondary" disabled={busy || historyBusy} onClick={() => void run(() => recoverStemHistory())}>Recover stem history</Button>
+            </div>
+            <label className="block text-sm">Request
+              <select aria-label="Stem request" className="mt-1 w-full rounded border border-daw-border bg-daw-dark p-2 text-sm focus-visible:outline-2 focus-visible:outline-daw-accent"
+                value={selectedId} onChange={e => setSelectedId(e.target.value)} disabled={busy}>
+                <option value="">Choose a saved request</option>
+                {[...stemSeparations].reverse().map(r => <option key={r.id} value={r.id}>{r.source.name} · {new Date(r.createdAt).toLocaleString()} · {r.status}</option>)}
+              </select>
+            </label>
+            {record && <>
+              <p role="status" className="text-xs leading-5 text-daw-text-secondary break-words">{record.source.name} · {record.source.startTime.toFixed(2)} s on timeline · {record.source.duration.toFixed(2)} s · {record.status}</p>
+              {record.error && <p className="break-words text-xs text-red-300">{record.error}</p>}
+              {sourceProblem && <p className="break-words text-xs text-amber-300">{sourceProblem}</p>}
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="ghost" disabled={busy || historyBusy || runtime.id === record.id} onClick={() => void run(async () => {
+                  removeStemRecord(record.id); setSelectedId("");
+                })}>Remove request (keep files)</Button>
+                <Button size="sm" disabled={busy || separating && runtime.id !== record.id} onClick={() => void run(() => recheckStemJob(record.id))}>Recheck request</Button>
+                <Button size="sm" disabled={busy || separating || !!sourceProblem} onClick={() => void run(async () => {
+                  await startStemJob(record.source.trackId, record.source.clipId, record.requested, record.options);
+                  setSelectedId(useStemJob.getState().id || record.id);
+                })}>Restart separation</Button>
+              </div>
+              {record.status === "ready" && <>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" disabled={busy} onClick={() => void preview.current?.start(record.source.filePath, { start: record.source.offset, end: record.source.offset + record.source.duration })}>Preview source interval</Button>
+                  <Button size="sm" variant="ghost" onClick={() => void preview.current?.stop()}>Stop preview</Button>
+                </div>
+                <ul className="space-y-2">
+                  {record.files.map(file => <li key={file.name} className="flex flex-wrap items-center justify-between gap-2 rounded bg-daw-dark p-2">
+                    <label className="flex min-w-0 items-center gap-2 text-sm"><Checkbox aria-label={"Include " + file.name} checked={included.includes(file.name)}
+                      disabled={busy || !replaceId && record.placements.some(p => p.name === file.name)} onChange={() => setIncluded(v => v.includes(file.name) ? v.filter(n => n !== file.name) : [...v, file.name])} />{file.name}{!replaceId && record.placements.some(p => p.name === file.name) ? " (inserted)" : ""}</label>
+                    <Button size="sm" variant="secondary" disabled={busy} onClick={() => void preview.current?.start(file.filePath, { start: record.source.offset, end: record.source.offset + record.source.duration })}>{"Preview " + file.name}</Button>
+                  </li>)}
+                </ul>
+                <p role="status" className="text-xs text-daw-text-secondary break-words">Preview: {previewState.state} · {previewState.position.toFixed(1)} / {previewState.duration.toFixed(1)} s. Isolated audition; no loudness matching.</p>
+                {previewState.error && <p role="alert" className="break-words text-xs text-red-300">{previewState.error}</p>}
+                <label className="block text-sm">Destination
+                  <select aria-label="Stem destination" className="mt-1 w-full rounded border border-daw-border bg-daw-dark p-2 text-sm focus-visible:outline-2 focus-visible:outline-daw-accent"
+                    value={replaceId} onChange={e => setReplaceId(e.target.value)} disabled={busy}>
+                    <option value="">New stem tracks (mute only the source clip)</option>
+                    {stemSeparations.filter(r => r.id !== record.id && r.source.identity === record.source.identity && included.every(n => r.placements.some(p => p.name === n))).map(r =>
+                      <option key={r.id} value={r.id}>{"Replace set: " + r.source.name + " · " + new Date(r.createdAt).toLocaleString()}</option>)}
+                  </select>
+                </label>
+                <p className="text-xs leading-5 text-daw-text-secondary">New tracks and the retained source share a group. Replacement keeps destination track/clip identities, mixer settings and FX. Edited, missing or mismatched destinations are rejected. Each complete selected set is one Undo step.</p>
+                <Button variant="primary" disabled={busy || historyBusy || !!sourceProblem || !included.length}
+                  onClick={() => void run(async () => { await preview.current?.stop(); await insertStemSet(record.id, included, replaceId || undefined); })}>
+                  {replaceId ? "Replace selected stems" : "Insert selected stems"}
+                </Button>
+              </>}
+            </>}
+          </section>
+
         </div>
       </ModalContent>
       <ModalFooter>
-        <Button variant="ghost" onClick={() => void handleCancel()}>
-          {separating ? "Cancel" : "Close"}
+        {separating && <Button variant="danger" disabled={runtime.phase === "stopping"} onClick={() => void run(() => cancelStemJob())}>Cancel separation</Button>}
+        {runtime.phase === "uncertain" && runtime.id && <Button disabled={busy} onClick={() => void run(() => recheckStemJob(runtime.id!))}>Recheck worker</Button>}
+        <Button variant="ghost" onClick={() => void handleClose()}>
+          Close
         </Button>
         {!separating && aiToolsStatus.installInProgress && (
           <Button variant="secondary" onClick={() => void handleCancelInstall()}>
             Cancel Install
           </Button>
         )}
-        {!separating && progress.state !== "done" && aiToolsStatus.available && (
+        {hasSource && !separating && isStemSeparationReady && (
           <Button
             variant="primary"
             onClick={() => void handleSeparate()}
-            disabled={selectedStems.length === 0}
+            disabled={busy || historyBusy || selectedStems.length === 0 || !stemSepTrackId || !stemSepClipId}
           >
             Separate
           </Button>

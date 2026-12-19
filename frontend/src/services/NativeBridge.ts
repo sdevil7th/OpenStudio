@@ -1,8 +1,30 @@
+import type { LibraryRequest, LibrarySnapshot } from "../utils/userLibrary";
+import type { RackAddress } from "./fxRackSession";
+import { normalizeAIPreflight } from "../utils/aiReadiness";
+import { flashAccepted } from "./aceFlashConsent";
+import { parseAceMusicStatus, unmanagedAceMusic, type AceMusicAction, type AceMusicStatus } from "./aceFlashService";
+import { STOCK_SOUNDS } from "../data/starterContent";
+import { emptyLauncherRuntime, type LauncherDocument, type LauncherNativeState, type LauncherSlotState, type LauncherCapture } from "../utils/clipLauncher";
+import type { DrumPreviewAddress, DrumPreviewRequest, DrumPreviewResult } from "./drumPatternPreview";
 import type { ClipSourceDescriptor } from "../utils/clipSourceDescriptor";
+import type { AudioWarpRequest, AudioWarpResult } from "../utils/audioWarp";
+import { emptyMediaPreview, type MediaPreviewState } from "./mediaPreview";
 import { withAIExecutionPreference } from "./aiExecutionPreferences";
 import { parseFXStageState, type FXStageSlotState } from "./fxStageState";
 import { getProjectEpoch } from "../utils/projectLifetime";
-import { decodeLegacyWaveformPeaks, decodePackedWaveformPeaks } from "../utils/packedWaveformPeaks";
+import { guardProjectBackend, installProjectReplyRetirementHandler } from "../utils/projectBridgeLifetime";
+import { restoredProjectFXInstance } from "../utils/projectFXInstances";
+import { decodeCompactWaveformPeaks, decodeLegacyWaveformPeaks, decodePackedWaveformPeaks } from "../utils/packedWaveformPeaks";
+import type { WaveformData } from "../utils/waveformData";
+export interface TrackFreezeResult {
+  success: boolean;
+  filePath?: string;
+  duration?: number;
+  sampleRate?: number;
+  startTime?: number;
+  captureStage?: "postInsert";
+  error?: string;
+}
 export interface PracticeTimerState { status: "idle" | "running" | "paused" | "finished" | "interrupted"; duration: number; elapsed: number; }
 export interface MetronomeSoundInfo {
   selection?: string;
@@ -18,6 +40,7 @@ export interface MetronomeSoundInfo {
 import { appDialogs } from "./appDialogs";
 import {
   DEFAULT_AI_MUSIC_MODEL_ID,
+  ACE_MUSIC_FLASH_MODEL_ID,
   type AiMusicModelId,
   normalizeWorkflowParams,
   resolveAiMusicModelId,
@@ -57,10 +80,15 @@ export interface AppUpdateStatus {
 
 // Type definitions for the JUCE backend
 export interface WorkRecoveryEntry {
+  stemFiles?: Array<{ name: string; filePath: string }>;
+  backend?: string;
   id: string;
-  kind: "recording" | "ai";
+  kind: "recording" | "ai" | "stem";
   status: string;
   updatedAt?: number;
+  createdAt?: number;
+  requestId?: string;
+  provenance?: Record<string, unknown>;
   path?: string;
   trackId?: string;
   projectId?: string;
@@ -537,6 +565,7 @@ export interface PluginParameterInfo {
 }
 
 export interface MasterFXInfo {
+  instanceId?: string;
   index: number;
   name: string;
   type?: string;
@@ -699,7 +728,8 @@ export interface NAMProjectAssetTarget {
 export interface MissingMediaEntry {
   path: string;
   clipIds?: string[];
-  kind?: "media" | "nam";
+  kind?: "media" | "nam" | "linked-picture" | "linked-audio";
+  affectedPictureChanged?: boolean;
   namTargets?: NAMProjectAssetTarget[];
 }
 
@@ -1471,6 +1501,7 @@ export interface StemSeparationResult {
 }
 
 export interface StemSepProgress {
+  requestId?: string;
   state: "idle" | "loading" | "analyzing" | "writing" | "done" | "error";
   progress: number;
   stemFiles?: Array<{ name: string; filePath: string }>;
@@ -1490,7 +1521,7 @@ export interface StemSepProgress {
 }
 
 export interface AIResourceState {
-  owner: "idle" | "generation" | "separation" | "installation" | "releasing-idle-memory";
+  owner: "idle" | "generation" | "separation" | "installation" | "releasing-idle-memory" | "assistant";
   jobToken: number;
   generationWorkerWarm: boolean;
   lastMeasurements?: Record<string, unknown>;
@@ -1585,7 +1616,11 @@ export interface AiFeatureStatus {
 }
 
 export interface AIGenerationPreflight {
+  directInt8?: boolean;
+  directOriginal?: boolean;
   status: "ready" | "warning" | "blocked" | "unavailable";
+  loading?: boolean;
+  offline?: boolean;
   checkedAt?: number;
   deviceName?: string;
   precision?: string;
@@ -1617,7 +1652,7 @@ export interface AiHardwareStatus {
 
 export interface AiMusicModelStatus {
   optimizations?: { compile?: { ready: boolean; runtimePath?: string } };
-  variants?: { int8?: { installed: boolean; ready: boolean; modelPath?: string } };
+  variants?: { int8?: { installed: boolean; ready: boolean; runtimeReady?: boolean; modelPath?: string } };
   id: AiMusicModelId;
   label?: string;
   installed: boolean;
@@ -1631,11 +1666,26 @@ export interface AiMusicModelStatus {
   attribution?: string;
   licenseAccepted?: boolean;
   runtimeReady?: boolean;
+  runtimeUpdateAvailable?: boolean;
+  runtimeState?: "checking" | "ready" | "missing" | "incompatible" | "incomplete" | "unsupported" | "error";
+  runtimeMessage?: string;
   modelReady?: boolean;
   missingFiles?: string[];
 }
 
+interface SetupDestination {
+  path: string;
+  freeBytes?: number;
+}
+
 export interface AiToolsStatus {
+  storage?: {
+    checkedAt: number;
+    models: SetupDestination;
+    ace: SetupDestination;
+    runtime: SetupDestination;
+    diffusers: SetupDestination;
+  };
   resources?: AIResourceState;
     state:
       | "idle"
@@ -1739,6 +1789,7 @@ export interface AIGenerationProgress {
   message?: string;
   backend?: string;
   outputFile?: string;
+  previewFile?: string;
   modelId?: AiMusicModelId;
   workflowId?: string;
   sourceClipId?: string;
@@ -1794,6 +1845,8 @@ export function withAIExecutionNote(progress: AIGenerationProgress): AIGeneratio
 export interface InstallAiToolsOptions {
   prepareOptimization?: "compile";
   repairRuntime?: boolean;
+  /** Repair the shared audio generation environment without replacing a model. */
+  runtimeOnly?: boolean;
   modelVariant?: "original" | "int8";
   userConfirmedDownload?: boolean;
   selectedFeatures?: AiFeatureId[];
@@ -1851,6 +1904,8 @@ export interface NativeGlobalShortcutEvent {
 }
 
 // Audio device configuration (matches C++ backend response shape)
+export type AudioMonitoringMode = "automatic" | "manual" | "direct";
+
 export interface AudioDeviceDraft {
   audioDeviceType: string;
   inputDevice: string;
@@ -1871,6 +1926,12 @@ export interface AudioDeviceConfig {
   outputDevice: string;
   sampleRate: number;
   bufferSize: number;
+  audioDeviceRunning?: boolean;
+  audioDeviceStatus?: "running" | "stopped" | "error";
+  inputLatencySamples?: number | null;
+  outputLatencySamples?: number | null;
+  inputLatencyMs?: number | null;
+  outputLatencyMs?: number | null;
   numInputChannels?: number;
   numOutputChannels?: number;
   numActiveInputChannels?: number;
@@ -1886,6 +1947,8 @@ export interface AudioDeviceConfig {
 
 export interface AudioDeviceSetupResponse {
   current: AudioDeviceConfig;
+  deviceGeneration?: number;
+  bufferSizesSampleRate?: number;
   capabilityStatus?: "reported" | "unverified" | "unavailable";
   capabilityMessage?: string;
   error?: string;
@@ -2092,6 +2155,7 @@ export interface AudioDebugSnapshot {
   transportRecording: boolean;
   /** Optional for compatibility with older native backends. */
   offlineRenderActive?: boolean;
+  projectTransitionSuspended?: boolean;
   transportPosition: number;
   sampleRate: number;
   blockSize: number;
@@ -2243,18 +2307,8 @@ export interface GuardrailsReport {
   [key: string]: unknown;
 }
 
-export interface ClipLauncherSlotState {
-  trackIndex: number;
-  slotIndex: number;
-  state: "empty" | "stopped" | "playing" | "queued";
-  clipId?: string;
-  clipName?: string;
-}
-
-export interface ClipLauncherState {
-  slots: ClipLauncherSlotState[];
-  [key: string]: unknown;
-}
+export type ClipLauncherSlotState = LauncherSlotState;
+export type ClipLauncherState = LauncherNativeState;
 
 // Waveform visualization data type
 export interface ChannelPeak {
@@ -2396,6 +2450,10 @@ declare global {
   interface Window {
     __JUCE__?: {
       backend: {
+        projectTabSession?: (action: string, json: string) => Promise<string | boolean>;
+        durableRenderQueue?: (action: string, request: Record<string,unknown>) => Promise<unknown>;
+        cancelDurableRender?: () => Promise<boolean>;
+        setProjectDocumentContext?: (context: string, suspended: boolean) => Promise<boolean>;
         // Native functions registered via withNativeFunction
         addTrack?: (explicitId?: string, initialType?: string) => Promise<string>;
         removeTrack?: (trackId: string) => Promise<boolean>;
@@ -2410,6 +2468,8 @@ declare global {
         setAudioDeviceSetup?: (config: any) => Promise<boolean | { success: boolean; error?: string }>;
         getNAMRackOversamplingFactor?: () => Promise<2 | 4 | 8>;
         setNAMRackOversamplingFactor?: (factor: 2 | 4 | 8) => Promise<boolean>;
+        getAudioMonitoringMode?: () => Promise<AudioMonitoringMode>;
+        setAudioMonitoringMode?: (mode: AudioMonitoringMode) => Promise<boolean>;
 
         // Track Control (Phase 1)
         setTrackRecordArm?: (
@@ -2419,6 +2479,7 @@ declare global {
         setTrackInputMonitoring?: (
           trackId: string,
           enabled: boolean,
+          monitorAutoOff?: boolean,
         ) => Promise<boolean>;
         setTrackInputChannels?: (
           trackId: string,
@@ -2450,6 +2511,7 @@ declare global {
 
         // Punch In/Out (Phase 3.1)
         setPunchRange?: (startTime: number, endTime: number, enabled: boolean) => Promise<boolean>;
+        configureRecordingCycle?: (enabled: boolean, start: number, end: number) => Promise<string>;
 
         // Record-Safe (Phase 3.3)
         setTrackRecordSafe?: (trackId: string, safe: boolean) => Promise<boolean>;
@@ -2480,6 +2542,7 @@ declare global {
             filePath: string;
             startTime: number;
             duration: number;
+            sourceOffset?: number;
           }>
         >;
         getLastCompletedMIDIClips?: () => Promise<
@@ -2492,6 +2555,7 @@ declare global {
               timestamp: number;
               type: string;
               note?: number;
+              releaseVelocity?: number;
               velocity?: number;
               controller?: number;
               value?: number;
@@ -2603,6 +2667,7 @@ declare global {
           pitchCorrectionSourceOffset?: number,
           fadeInCurve?: number,
           fadeOutCurve?: number,
+          expected?: { filePath:string;startTime:number;duration:number;offset:number },
         ) => Promise<boolean>;
         addPlaybackClipsBatch?: (clipsJSON: string) => Promise<boolean>;
         removePlaybackClip?: (
@@ -2722,6 +2787,7 @@ declare global {
         getBuiltInFXPresetData?: (
           pluginName: string,
           presetName: string,
+          factoryOnly?: boolean,
         ) => Promise<string>;
         saveBuiltInFXPresetData?: (
           pluginName: string,
@@ -2789,6 +2855,8 @@ declare global {
           documentId?: string,
         ) => Promise<boolean>;
         saveJsonDocumentToFile?: (filePath: string, jsonContent: string) => Promise<boolean>;
+        userLibraryRequest?: (input: LibraryRequest | { action: "cancel" }) => Promise<LibrarySnapshot | { success: false; error: string } | boolean>;
+        readGrooveDocument?: (filePath: string) => Promise<{ success: boolean; json?: string; error?: string }>;
         projectRecovery?: (action: string, id?: string) => Promise<unknown>;
         workRecovery?: (action: string, id?: string, payload?: unknown) => Promise<unknown>;
         loadProjectFromFile?: (filePath: string) => Promise<string>;
@@ -2802,6 +2870,7 @@ declare global {
         completePitchRegressionJob?: (result: PitchRegressionResult) => Promise<boolean>;
 
         // Plugin State Serialization (F2)
+        fxRackOperation?: (address: RackAddress, operation: string, payload: unknown) => Promise<{success:boolean;error?:string;state?:string;values?:number[];parameters?:PluginParameterInfo[];index?:number}>;
         getPluginState?: (
           trackId: string,
           fxIndex: number,
@@ -2879,7 +2948,7 @@ declare global {
         getClipTempoPreviewData?: (trackId: string, clipId: string, rangeStartSeconds: number, durationSeconds: number, source?: ClipSourceDescriptor) => Promise<ClipTempoPreviewData>;
         createProjectRateCopy?: (filePath: string, sampleRate: number, projectPath: string, jobId: string, originalSourceFilePath: string) => Promise<ProjectRateCopyResult>;
         cancelProjectRateCopy?: (jobId: string) => Promise<boolean>;
-        replacePlaybackClipSource?: (trackId: string, clipId: string, expectedFilePath: string, replacementFilePath: string, immutableSourceFilePath: string, immutableOffset: number) => Promise<boolean>;
+        replacePlaybackClipSource?: (trackId: string, clipId: string, expectedFilePath: string, replacementFilePath: string, immutableSourceFilePath: string, immutableOffset: number, replacementOffset?: number, expectedOffset?: number) => Promise<boolean>;
         requestWaveformPreview?: (
           filePath: string,
           requestId: string,
@@ -2897,8 +2966,10 @@ declare global {
           filePath: string, format: string, sampleRate: number,
           bitDepth: number, channels: number, normalize: boolean,
           addTail: boolean, tailLength: number, includeMetronome?: boolean,
-          includedClipIds?: string[],
+          includedClipIds?: string[], metadata?: import("../utils/renderMetadata").RenderMetadataTags,
+          jobId?: string,
         ) => Promise<boolean>;
+        cancelAudioRender?: (jobId: string) => Promise<boolean>;
         capturePitchAuditionPlayback?: (
           trackId: string, clipId: string, startTime: number, duration: number,
           filePath: string, sampleRate?: number, offlineRenderMode?: boolean,
@@ -2912,7 +2983,8 @@ declare global {
           filePath: string, format: string, sampleRate: number,
           bitDepth: number, channels: number, normalize: boolean,
           addTail: boolean, tailLength: number, ditherType: string, includeMetronome?: boolean,
-          includedClipIds?: string[],
+          includedClipIds?: string[], metadata?: import("../utils/renderMetadata").RenderMetadataTags,
+          jobId?: string,
         ) => Promise<boolean>;
 
         // Phase 9: Audio Engine Enhancements
@@ -2964,9 +3036,13 @@ declare global {
           name: string; path: string; size: number; isDirectory: boolean;
           format: string; duration: number; sampleRate: number; numChannels: number;
         }>>;
-        previewAudioFile?: (path: string) => Promise<boolean>;
-        stopPreview?: () => Promise<boolean>;
+        previewAudioFile?: (path: string, owner: string, start?: number, end?: number, levelMatch?: boolean) => Promise<MediaPreviewState>;
+        stopPreview?: (owner: string) => Promise<MediaPreviewState>;
+        getMediaPreviewState?: (owner: string) => Promise<MediaPreviewState>;
+        seekMediaPreview?: (owner: string, seconds: number) => Promise<MediaPreviewState>;
+        setMediaPreviewVolume?: (owner: string, decibels: number) => Promise<MediaPreviewState>;
         cleanProjectDirectory?: (projectDir: string, referencedFiles: string[]) => Promise<{
+          error?: string;
           orphanedFiles: Array<{ path: string; size: number }>;
           totalSize: number;
         }>;
@@ -2977,6 +3053,12 @@ declare global {
 
         // Phase 13: Advanced Editing
         timeStretchClip?: (filePath: string, factor: number) => Promise<string | { success: boolean; filePath?: string; duration?: number; sampleRate?: number }>;
+        renderDrumPatternPreview?: (id: string, trackId: string, fxIndex: number, instanceId: string, request: DrumPreviewRequest) => Promise<DrumPreviewResult>;
+        cancelDrumPatternPreview?: (id: string) => Promise<boolean>;
+        discardDrumPatternPreview?: (path: string) => Promise<boolean>;
+        processAudioWarp?: (requestId: string, request: AudioWarpRequest) => Promise<AudioWarpResult>;
+        cancelAudioWarp?: (requestId: string) => Promise<boolean>;
+        discardAudioWarp?: (path: string) => Promise<boolean>;
         pitchShiftClip?: (filePath: string, semitones: number) => Promise<string | { success: boolean; filePath?: string; duration?: number; sampleRate?: number }>;
 
         // Phase 3.10: Control Surface Support
@@ -3014,21 +3096,32 @@ declare global {
           Promise<Array<{ startTime: number; endTime: number; startSample: number; endSample: number }>>;
 
         // Phase 4.1: Clip Launch
-        triggerSlot?: (trackIndex: number, slotIndex: number) => Promise<boolean>;
-        stopSlot?: (trackIndex: number, slotIndex: number) => Promise<boolean>;
-        triggerScene?: (slotIndex: number) => Promise<boolean>;
+        configureClipLauncher?: (id: string, document: LauncherDocument) => Promise<{ success: boolean; cancelled?: boolean; error?: string }>;
+        resetClipLauncher?: () => Promise<boolean>;
+        setClipLauncherQuantize?: (mode: number) => Promise<boolean>;
+        startLauncherCapture?: (id: string) => Promise<boolean>;
+        finishLauncherCapture?: () => Promise<LauncherCapture>;
+        getLauncherCapture?: (retainFiles?: boolean) => Promise<LauncherCapture>;
+        discardLauncherCapture?: (id: string, keepFiles?: boolean) => Promise<boolean>;
+        stopLauncherTrack?: (lane: number) => Promise<boolean>;
+        triggerSlot?: (trackIndex: number, slotIndex: number, revision?: string) => Promise<boolean>;
+        stopSlot?: (trackIndex: number, slotIndex: number, revision?: string) => Promise<boolean>;
+        triggerScene?: (slotIndex: number, revision?: string) => Promise<boolean>;
         stopAllSlots?: () => Promise<boolean>;
         setSlotClip?: (trackIndex: number, slotIndex: number, filePath: string, duration: number) => Promise<boolean>;
         clearSlot?: (trackIndex: number, slotIndex: number) => Promise<boolean>;
         getClipLauncherState?: () => Promise<ClipLauncherState>;
 
         // Phase 3.14: Session Interchange (AAF/RPP/EDL)
+        productionLibrary?: (action: string, options: unknown) => Promise<unknown>;
+        sessionInterchange?: (action: string, options: unknown) => Promise<unknown>;
         importSession?: (filePath: string) => Promise<{ success: boolean; tempo?: number; sampleRate?: number; tracks?: any[]; error?: string }>;
         exportSession?: (filePath: string, format: string, sessionData: any) => Promise<boolean>;
 
         // Phase 3.13: Freeze Track
-        freezeTrack?: (trackId: string) => Promise<{ success: boolean; filePath?: string; duration?: number; sampleRate?: number; startTime?: number; error?: string }>;
+        freezeTrack?: (trackId: string) => Promise<TrackFreezeResult>;
         unfreezeTrack?: (trackId: string) => Promise<boolean>;
+        setTrackFreezePlayback?: (trackId: string, postInsert: boolean) => Promise<boolean>;
 
         // Phase 4.3: Built-in Effects
         addTrackBuiltInFX?: (trackId: string, effectName: string, isInputFX?: boolean) => Promise<boolean>;
@@ -3175,10 +3268,12 @@ declare global {
         installAiTools?: (optionsJsonOrConfirmed?: string | boolean) => Promise<InstallAiToolsResponse>;
         resetAiTools?: () => Promise<ResetAiToolsResponse>;
         releaseIdleAIMemory?: () => Promise<{ success: boolean; released?: boolean; error?: string; resources?: AIResourceState }>;
-        separateStemsAsync?: (trackId: string, clipId: string, optionsJSON: string) => Promise<{ started: boolean; error?: string; cached?: boolean }>;
+        localAssistant?: (action: string, payload: string) => Promise<unknown>;
+        separateStemsAsync?: (trackId: string, clipId: string, optionsJSON: string) => Promise<{ started: boolean; requestId?: string; error?: string; cached?: boolean }>;
         getStemSeparationProgress?: () => Promise<StemSepProgress>;
-        cancelStemSeparation?: () => Promise<void>;
+        cancelStemSeparation?: (requestId?: string) => Promise<boolean>;
         cancelAiToolsInstall?: () => Promise<void>;
+        manageAceMusic?: (action: AceMusicAction, accepted: boolean) => Promise<AceMusicStatus>;
         getAIGenerationPreflight?: (modelId: string, workflowId: string, paramsJSON: string) => Promise<AIGenerationPreflight>;
         startAIGeneration?: (
           trackId: string,
@@ -3211,6 +3306,10 @@ declare global {
         fileExists?: (filePath: string) => Promise<boolean>;
 
         // Sprint 20: Session Archive
+        collectProjectMedia?: (json: string, source: string, parent: string, name: string) => Promise<{success:boolean;error?:string;projectPath?:string;copied?:number;missing?:string[];limitations?:string}>;
+        findProjectMediaCandidates?: (directory:string,names:string[]) => Promise<{success:boolean;error?:string;matches?:Record<string,string[]>;truncated?:boolean}>;
+        getProjectPluginWindows?: () => Promise<Array<{id:string;name:string;kind:"native"|"builtin";target?:unknown}>>;
+        manageProjectPluginWindow?: (id:string,operation:"focus"|"close") => Promise<boolean>;
         archiveSession?: (projectDir: string, outputPath: string) => Promise<boolean>;
 
         // Window Management
@@ -3274,6 +3373,11 @@ class NativeBridge {
   private automationSnapshotGuard?: () => Promise<boolean>;
   setAutomationSnapshotGuard(guard?: () => Promise<boolean>) { this.automationSnapshotGuard = guard; }
   hasAutomationSnapshotRequest() { return this.automationSnapshotRequests > 0; }
+  async withRenderAutomationSnapshot<T>(operation: () => Promise<T>): Promise<T> {
+    const result = await this.runAutomationSnapshot(operation, undefined);
+    if (result === undefined) throw new Error("Automation preview was not resolved; video export was not started.");
+    return result;
+  }
   private async runAutomationSnapshot<T>(operation: () => Promise<T>, canceled: T): Promise<T> {
     ++this.automationSnapshotRequests;
     try {
@@ -4257,7 +4361,9 @@ class NativeBridge {
 
 
   constructor() {
+    installProjectReplyRetirementHandler();
     const juce = typeof window !== "undefined" ? window.__JUCE__ : undefined;
+    if (juce?.backend) juce.backend=guardProjectBackend(juce.backend);
     this.isNative = typeof juce !== "undefined";
     if (this.isNative) {
       console.log("NativeBridge: JUCE Object found.");
@@ -4372,6 +4478,13 @@ class NativeBridge {
     return this.subscribeNativeEvent("processorFaultsChanged", callback);
   }
 
+  onMIDIDevicesChanged(callback: (ports: { inputs: string[]; outputs: string[] }) => void): () => void {
+    return this.subscribeNativeEvent<{ inputs: string[]; outputs: string[] }>("midiDevicesChanged", ports => {
+      if (Array.isArray(ports?.inputs) && ports.inputs.every(name => typeof name === "string")
+          && Array.isArray(ports.outputs) && ports.outputs.every(name => typeof name === "string")) callback(ports);
+    });
+  }
+
   onRecordingWriteFailure(callback: (failures: Array<{ trackId: string; path: string; reason: number }>) => void): () => void {
     return this.subscribeNativeEvent("recordingWriteFailure", data => {
       if (Array.isArray(data)) callback(data);
@@ -4428,13 +4541,14 @@ class NativeBridge {
       masterLevel: number;
       masterClipping?: boolean;
       timestamp: number;
+      projectDocumentContext?: string;
     }) => void,
   ) {
     const backend = this.getBackend();
     if (!this.isNative || !backend?.addEventListener) return;
 
     backend.addEventListener("meterUpdate", (data: any) => {
-      callback(data);
+      if (!this.projectDocumentContext || data?.projectDocumentContext===this.projectDocumentContext) callback(data);
     });
   }
 
@@ -4578,13 +4692,30 @@ class NativeBridge {
     }
   }
 
+  private mockMonitoringMode: AudioMonitoringMode = "automatic";
+  async getAudioMonitoringMode(): Promise<AudioMonitoringMode> {
+    if (!this.isNative) return this.mockMonitoringMode;
+    const mode = await window.__JUCE__?.backend.getAudioMonitoringMode?.();
+    if (mode === "automatic" || mode === "direct" || mode === "manual") return mode;
+    throw new Error("Audio input monitoring preferences unavailable");
+  }
+
+  async setAudioMonitoringMode(mode: AudioMonitoringMode): Promise<boolean> {
+    if (this.isNative) return (await window.__JUCE__?.backend.setAudioMonitoringMode?.(mode)) === true;
+    this.mockMonitoringMode = mode;
+    return true;
+  }
+
   async setTrackInputMonitoring(
     trackId: string,
     enabled: boolean,
+    monitorAutoOff?: boolean,
   ): Promise<boolean> {
     if (this.isNative) {
       const setInputMonitoring = window.__JUCE__?.backend.setTrackInputMonitoring;
       if (!setInputMonitoring) return false;
+      if (monitorAutoOff !== undefined)
+        return await setInputMonitoring.call(window.__JUCE__?.backend, trackId, enabled, monitorAutoOff);
       return await setInputMonitoring.call(window.__JUCE__?.backend, trackId, enabled);
     }
 
@@ -4690,6 +4821,14 @@ class NativeBridge {
   }
 
   // Punch In/Out (Phase 3.1)
+  async configureRecordingCycle(enabled: boolean, start: number, end: number): Promise<"audio" | "transport" | "off"> {
+    const configure = this.getBackend()?.configureRecordingCycle;
+    if (!configure) return enabled ? "transport" : "off";
+    const mode = await configure(enabled, start, end);
+    if (mode === "audio" || mode === "transport" || mode === "off") return mode;
+    throw new Error(mode || "Unable to configure recording cycle.");
+  }
+
   async setPunchRange(startTime: number, endTime: number, enabled: boolean): Promise<boolean> {
     if (this.isNative && window.__JUCE__?.backend.setPunchRange) {
       return await window.__JUCE__.backend.setPunchRange(startTime, endTime, enabled);
@@ -4889,6 +5028,7 @@ class NativeBridge {
       filePath: string;
       startTime: number;
       duration: number;
+      sourceOffset?: number;
     }>
   > {
     if (this.isNative && window.__JUCE__?.backend.getLastCompletedClips) {
@@ -4908,6 +5048,7 @@ class NativeBridge {
         timestamp: number;
         type: string;
         note?: number;
+        releaseVelocity?: number;
         velocity?: number;
         controller?: number;
         value?: number;
@@ -5457,6 +5598,9 @@ class NativeBridge {
     if (this.isNative && window.__JUCE__?.backend.getBuiltInFXPresets) {
       return await window.__JUCE__.backend.getBuiltInFXPresets(pluginName);
     }
+    if (!this.isNative && STOCK_SOUNDS.some(sound => sound.plugin === pluginName)) {
+      return STOCK_SOUNDS.filter(sound => sound.plugin === pluginName).map(sound => ({ name: sound.preset, path: "", metadata: { category: sound.category, description: sound.description, license: "CC0-1.0" } }));
+    }
     if (pluginName === "OpenStudio NAM Rack" && this.shouldUseDevNAMMock()) {
       return [
         {
@@ -5547,10 +5691,12 @@ class NativeBridge {
   async getBuiltInFXPresetData(
     pluginName: string,
     presetName: string,
+    factoryOnly = false,
   ): Promise<string> {
     if (this.isNative && window.__JUCE__?.backend.getBuiltInFXPresetData) {
-      return await window.__JUCE__.backend.getBuiltInFXPresetData(pluginName, presetName);
+      return await window.__JUCE__.backend.getBuiltInFXPresetData(pluginName, presetName, factoryOnly);
     }
+    if (factoryOnly) return !this.isNative && STOCK_SOUNDS.some(sound => sound.plugin === pluginName && sound.preset === presetName) ? btoa(`mock-stock:${pluginName}:${presetName}`) : "";
     console.log(`[NativeBridge] Mock getBuiltInFXPresetData: ${presetName}`);
     return this.shouldUseDevNAMMock() ? btoa(`mock:${pluginName}:${presetName}`) : "";
   }
@@ -5759,7 +5905,7 @@ class NativeBridge {
     return true;
   }
 
-  async getMonitoringFX(): Promise<{ index: number; name: string; type?: string; pluginPath?: string; bypassed?: boolean }[]> {
+  async getMonitoringFX(): Promise<{ index: number; name: string; type?: string; pluginPath?: string; bypassed?: boolean; instanceId?:string }[]> {
     if (this.isNative && window.__JUCE__?.backend.getMonitoringFX) {
       return await window.__JUCE__.backend.getMonitoringFX();
     }
@@ -5832,6 +5978,10 @@ class NativeBridge {
   }
 
   // Waveform Visualization
+  async getWaveformPeaks(filePath: string, samplesPerPixel: number, startSample: number, numPixels: number,
+    sourceRangeStartSample: number, sourceRangeEndSample: number, compact: true): Promise<WaveformData>;
+  async getWaveformPeaks(filePath: string, samplesPerPixel: number, startSample: number, numPixels: number,
+    sourceRangeStartSample?: number, sourceRangeEndSample?: number): Promise<WaveformPeak[]>;
   async getWaveformPeaks(
     filePath: string,
     samplesPerPixel: number,
@@ -5839,12 +5989,14 @@ class NativeBridge {
     numPixels: number,
     sourceRangeStartSample = 0,
     sourceRangeEndSample = -1,
-  ): Promise<WaveformPeak[]> {
+    compact = false,
+  ): Promise<WaveformData> {
     if (this.isNative && window.__JUCE__?.backend.getWaveformPeaksPacked) {
       try {
-        return decodePackedWaveformPeaks(await window.__JUCE__.backend.getWaveformPeaksPacked(
+        const payload = await window.__JUCE__.backend.getWaveformPeaksPacked(
           filePath, samplesPerPixel, startSample, numPixels, sourceRangeStartSample, sourceRangeEndSample,
-        ));
+        );
+        return compact ? decodeCompactWaveformPeaks(payload) : decodePackedWaveformPeaks(payload);
       } catch (error) {
         // Older or malformed packed responses may use the exact legacy data.
         // A missing fallback propagates the failure instead of inventing peaks.
@@ -5931,9 +6083,12 @@ class NativeBridge {
       ? await window.__JUCE__.backend.cancelProjectRateCopy(jobId) : false;
   }
 
-  async replacePlaybackClipSource(trackId: string, clipId: string, expectedFilePath: string, replacementFilePath: string, immutableSourceFilePath: string, immutableOffset: number): Promise<boolean> {
-    if (this.isNative && window.__JUCE__?.backend.replacePlaybackClipSource)
+  async replacePlaybackClipSource(trackId: string, clipId: string, expectedFilePath: string, replacementFilePath: string, immutableSourceFilePath: string, immutableOffset: number, replacementOffset?: number, expectedOffset?: number): Promise<boolean> {
+    if (this.isNative && window.__JUCE__?.backend.replacePlaybackClipSource) {
+      if (replacementOffset !== undefined && expectedOffset !== undefined)
+        return await window.__JUCE__.backend.replacePlaybackClipSource(trackId, clipId, expectedFilePath, replacementFilePath, immutableSourceFilePath, immutableOffset, replacementOffset, expectedOffset);
       return await window.__JUCE__.backend.replacePlaybackClipSource(trackId, clipId, expectedFilePath, replacementFilePath, immutableSourceFilePath, immutableOffset);
+    }
     return !this.isNative;
   }
 
@@ -5966,6 +6121,7 @@ class NativeBridge {
     pitchCorrectionSourceOffset?: number,
     fadeInCurve = 0,
     fadeOutCurve = 0,
+    expected?: {filePath:string;startTime:number;duration:number;offset:number},
   ): Promise<boolean> {
     if (this.isNative && window.__JUCE__?.backend.addPlaybackClip) {
       console.log("[audio.playback] NativeBridge.addPlaybackClip", {
@@ -5990,6 +6146,7 @@ class NativeBridge {
         pitchCorrectionSourceOffset,
         fadeInCurve,
         fadeOutCurve,
+        ...(expected?[expected]:[]),
       );
     }
     return !this.isNative;
@@ -6023,6 +6180,23 @@ class NativeBridge {
     return !this.isNative;
   }
 
+  async bounceTakeComp(id: string, request: { duration: number; sampleRate: number; clips: Array<{
+    filePath: string; startTime: number; duration: number; offset: number; volumeDB: number; muted: boolean;
+    gainEnvelope: Array<{ time: number; gain: number }>;
+  }> }): Promise<{ success: boolean; cancelled?: boolean; error?: string; filePath?: string; duration?: number; sampleRate?: number }> {
+    const backend = window.__JUCE__?.backend as Record<string, (...args: any[]) => Promise<any>> | undefined;
+    if (!this.isNative || !backend?.bounceTakeComp) throw new Error("Update the native app to bounce comps.");
+    return backend.bounceTakeComp(id, request);
+  }
+  async cancelTakeCompBounce(id: string): Promise<boolean> {
+    const backend = window.__JUCE__?.backend as Record<string, (...args: any[]) => Promise<any>> | undefined;
+    return this.isNative && backend?.cancelTakeCompBounce ? backend.cancelTakeCompBounce(id) : true;
+  }
+  async discardTakeCompBounce(filePath: string): Promise<boolean> {
+    const backend = window.__JUCE__?.backend as Record<string, (...args: any[]) => Promise<any>> | undefined;
+    return this.isNative && backend?.discardTakeCompBounce ? backend.discardTakeCompBounce(filePath) : true;
+  }
+
   async clearPlaybackClips(): Promise<boolean> {
     if (this.isNative && window.__JUCE__?.backend.clearPlaybackClips) {
       console.log("[audio.playback] NativeBridge.clearPlaybackClips");
@@ -6031,9 +6205,8 @@ class NativeBridge {
     return !this.isNative;
   }
 
-  /** Batch-add multiple playback clips in parallel using Promise.all().
-   *  Frontend-only optimization — each clip still calls addPlaybackClip individually
-   *  but all calls are dispatched concurrently instead of sequentially. */
+  /** False means at least one entry failed. The sync owner reconciles partial
+   * publication. Explicit missing-project entries reserve offline render identity only. */
   async addPlaybackClipsBatch(
     clips: Array<{
       trackId: string;
@@ -6049,6 +6222,7 @@ class NativeBridge {
       pitchCorrectionSourceOffset?: number;
       fadeInCurve?: number;
       fadeOutCurve?: number;
+      missingProjectMedia?: true;
     }>,
   ): Promise<boolean> {
     if (clips.length === 0) return true;
@@ -6484,6 +6658,13 @@ class NativeBridge {
     return true;
   }
 
+  async readGrooveDocument(filePath: string): Promise<string> {
+    if (!this.isNative || !window.__JUCE__?.backend.readGrooveDocument) throw new Error("Update the native app to import groove files.");
+    const result = await window.__JUCE__.backend.readGrooveDocument(filePath);
+    if (!result?.success || typeof result.json !== "string") throw new Error(result?.error || "The groove file could not be read.");
+    return result.json;
+  }
+
   async loadProjectFromFile(filePath: string): Promise<string> {
     const read = this.projectReadQueue.then(() => this.readProjectFromFile(filePath));
     this.projectReadQueue = read.catch(() => undefined);
@@ -6545,7 +6726,8 @@ class NativeBridge {
     // Deterministic frontend-only fallback. Native builds always use durable,
     // session-owned files; mocks never claim to repair real audio.
     if (action === "discover") return [];
-    if (action === "createAI") return `mock/${crypto.randomUUID()}`;
+    if (action === "historyAI" || action === "historyStem") return { entries: [], truncated: false };
+    if (action === "createAI" || action === "createStem") return `mock/${crypto.randomUUID()}`;
     if (action === "repair") throw new Error("Recording repair requires the native audio engine");
     return true;
   }
@@ -6625,6 +6807,23 @@ class NativeBridge {
     return "";
   }
 
+  private async runAudioRender(
+    signal: AbortSignal | undefined, operation: (jobId?: string) => Promise<boolean>,
+  ): Promise<boolean> {
+    if (signal?.aborted) return false;
+    if (!signal) return operation();
+    const jobId = crypto.randomUUID();
+    const cancel = () => {
+      void this.getBackend()?.cancelAudioRender?.(jobId).catch(error => console.error("Audio render cancellation failed", error));
+    };
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      return await operation(jobId);
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
+  }
+
   async renderProject(options: {
     source: string;
     startTime: number;
@@ -6639,10 +6838,15 @@ class NativeBridge {
     tailLength: number;
     includeMetronome?: boolean;
     includedClipIds?: string[];
+    metadata?: import("../utils/renderMetadata").RenderMetadataTags;
+    signal?: AbortSignal;
   }): Promise<boolean> {
     return this.runAutomationSnapshot(async () => {
-    if (this.isNative && window.__JUCE__?.backend.renderProject) {
-      const success = await window.__JUCE__.backend.renderProject(
+    if (options.signal?.aborted) return false;
+    const backend = this.getBackend();
+    const render = backend?.renderProject;
+    if (this.isNative && render) {
+      const success = await this.runAudioRender(options.signal, jobId => render.call(backend,
         options.source,
         options.startTime,
         options.endTime,
@@ -6656,7 +6860,9 @@ class NativeBridge {
         options.tailLength,
         options.includeMetronome ?? false,
         options.includedClipIds ?? [],
-      );
+        options.metadata ?? {},
+        ...(jobId ? [jobId] : []),
+      ));
       if (success) {
         const dot = options.filePath.lastIndexOf(".");
         const reportPath = `${dot > 0 ? options.filePath.slice(0, dot) : options.filePath}_render_route_report.json`;
@@ -6668,8 +6874,13 @@ class NativeBridge {
       `[NativeBridge] Mock renderProject: ${options.filePath} (${options.format}, ${options.startTime}-${options.endTime}s)`,
     );
     // Simulate render progress
-    return new Promise((resolve) => {
-      setTimeout(() => resolve(true), 2000);
+    return new Promise<boolean>(resolve => {
+      const cancel = () => { clearTimeout(timer); resolve(false); };
+      const timer = setTimeout(() => {
+        options.signal?.removeEventListener("abort", cancel);
+        resolve(true);
+      }, 2000);
+      options.signal?.addEventListener("abort", cancel, { once: true });
     });
     }, false);
   }
@@ -6737,10 +6948,15 @@ class NativeBridge {
     ditherType: string;
     includeMetronome?: boolean;
     includedClipIds?: string[];
+    metadata?: import("../utils/renderMetadata").RenderMetadataTags;
+    signal?: AbortSignal;
   }): Promise<boolean> {
     return this.runAutomationSnapshot(async () => {
-    if (this.isNative && window.__JUCE__?.backend.renderProjectWithDither) {
-      const success = await window.__JUCE__.backend.renderProjectWithDither(
+    if (options.signal?.aborted) return false;
+    const backend = this.getBackend();
+    const render = backend?.renderProjectWithDither;
+    if (this.isNative && render) {
+      const success = await this.runAudioRender(options.signal, jobId => render.call(backend,
         options.source,
         options.startTime,
         options.endTime,
@@ -6755,7 +6971,9 @@ class NativeBridge {
         options.ditherType,
         options.includeMetronome ?? false,
         options.includedClipIds ?? [],
-      );
+        options.metadata ?? {},
+        ...(jobId ? [jobId] : []),
+      ));
       if (success) {
         const dot = options.filePath.lastIndexOf(".");
         const reportPath = `${dot > 0 ? options.filePath.slice(0, dot) : options.filePath}_render_route_report.json`;
@@ -6994,6 +7212,12 @@ class NativeBridge {
   }
 
   // Plugin State Management (F2)
+  async fxRackOperation(address: RackAddress, operation: string, payload: unknown = null): Promise<{success:boolean;error?:string;state?:string;values?:number[];parameters?:PluginParameterInfo[];index?:number}> {
+    if(address.instanceId)address={...address,instanceId:restoredProjectFXInstance(address.instanceId)};
+    const call = this.isNative && window.__JUCE__?.backend.fxRackOperation;
+    return call ? call(address, operation, payload) : {success:false,error:"FX Rack editing requires the current OpenStudio desktop app."};
+  }
+
   async getPluginState(
     trackId: string,
     fxIndex: number,
@@ -7397,6 +7621,17 @@ class NativeBridge {
 
   // ===== Phase 12: Media & File Management =====
 
+  async userLibraryRequest(input: LibraryRequest): Promise<LibrarySnapshot> {
+    const backend = window.__JUCE__?.backend;
+    if (!this.isNative || !backend?.userLibraryRequest) throw new Error("Open the desktop app to use your local library.");
+    const result = await backend.userLibraryRequest(input);
+    if (!result || typeof result !== "object" || !result.success) throw new Error(result && typeof result === "object" && "error" in result ? result.error : "The library request failed.");
+    return result;
+  }
+  async cancelUserLibraryScan(): Promise<void> {
+    if (this.isNative && window.__JUCE__?.backend.userLibraryRequest) await window.__JUCE__.backend.userLibraryRequest({ action: "cancel" });
+  }
+
   async browseDirectory(path: string): Promise<Array<{
     name: string; path: string; size: number; isDirectory: boolean;
     format: string; duration: number; sampleRate: number; numChannels: number;
@@ -7412,19 +7647,36 @@ class NativeBridge {
     ];
   }
 
-  async previewAudioFile(path: string): Promise<boolean> {
+  async previewAudioFile(path: string, owner: string, range?: { start: number; end: number; match?:boolean }): Promise<MediaPreviewState> {
     if (this.isNative && window.__JUCE__?.backend.previewAudioFile) {
-      return await window.__JUCE__.backend.previewAudioFile(path);
+      return await window.__JUCE__.backend.previewAudioFile(path, owner, range?.start ?? 0, range?.end ?? -1,!!range?.match);
     }
-    console.log("[NativeBridge] Mock previewAudioFile:", path);
-    return true;
+    return { ...emptyMediaPreview, path, state: "error", error: "Audio preview requires the OpenStudio desktop app with an active audio output." };
   }
 
-  async stopPreview(): Promise<boolean> {
+  async stopPreview(owner: string): Promise<MediaPreviewState> {
     if (this.isNative && window.__JUCE__?.backend.stopPreview) {
-      return await window.__JUCE__.backend.stopPreview();
+      return await window.__JUCE__.backend.stopPreview(owner);
     }
-    return true;
+    return { ...emptyMediaPreview, state: "stopped" };
+  }
+
+  async getMediaPreviewState(owner: string): Promise<MediaPreviewState> {
+    if (this.isNative && window.__JUCE__?.backend.getMediaPreviewState)
+      return window.__JUCE__.backend.getMediaPreviewState(owner);
+    return { ...emptyMediaPreview };
+  }
+
+  async seekMediaPreview(owner: string, seconds: number): Promise<MediaPreviewState> {
+    if (this.isNative && window.__JUCE__?.backend.seekMediaPreview)
+      return window.__JUCE__.backend.seekMediaPreview(owner, seconds);
+    return this.getMediaPreviewState(owner);
+  }
+
+  async setMediaPreviewVolume(owner: string, decibels: number): Promise<MediaPreviewState> {
+    if (this.isNative && window.__JUCE__?.backend.setMediaPreviewVolume)
+      return window.__JUCE__.backend.setMediaPreviewVolume(owner, decibels);
+    return this.getMediaPreviewState(owner);
   }
 
   async cleanProjectDirectory(projectDir: string, referencedFiles: string[]): Promise<{
@@ -7432,9 +7684,11 @@ class NativeBridge {
     totalSize: number;
   }> {
     if (this.isNative && window.__JUCE__?.backend.cleanProjectDirectory) {
-      return await window.__JUCE__.backend.cleanProjectDirectory(projectDir, referencedFiles);
+      const result=await window.__JUCE__.backend.cleanProjectDirectory(projectDir, referencedFiles);
+      if(!result || result.error)throw new Error(result?.error||"Directory scan failed");
+      return result;
     }
-    return { orphanedFiles: [], totalSize: 0 };
+    throw new Error("Open the desktop app to scan the project directory.");
   }
 
   async deleteFiles(filePaths: string[]): Promise<{ deleted: number; errors: string[] }> {
@@ -7471,7 +7725,40 @@ class NativeBridge {
 
   // ===== Phase 13: Advanced Editing =====
 
+  async renderDrumPatternPreview(id: string, address: DrumPreviewAddress, request: DrumPreviewRequest): Promise<DrumPreviewResult> {
+    if (this.isNative && window.__JUCE__?.backend.renderDrumPatternPreview) {
+      const result = await window.__JUCE__.backend.renderDrumPatternPreview(id, address.trackId, address.fxIndex, address.instanceId, request);
+      return result && typeof result.success === "boolean" ? result : { success: false, error: "Invalid pattern audition response." };
+    }
+    return { success: false, error: "Drum audition requires the current OpenStudio desktop app." };
+  }
+  async cancelDrumPatternPreview(id: string): Promise<boolean> {
+    return this.isNative && window.__JUCE__?.backend.cancelDrumPatternPreview ? window.__JUCE__.backend.cancelDrumPatternPreview(id) : true;
+  }
+  async discardDrumPatternPreview(path: string): Promise<boolean> {
+    return this.isNative && window.__JUCE__?.backend.discardDrumPatternPreview ? window.__JUCE__.backend.discardDrumPatternPreview(path) : false;
+  }
+
+  async processAudioWarp(requestId: string, request: AudioWarpRequest): Promise<AudioWarpResult> {
+    if (this.isNative && window.__JUCE__?.backend.processAudioWarp) {
+      const result = await window.__JUCE__.backend.processAudioWarp(requestId, request);
+      return result && typeof result.success === "boolean" ? result : { success: false, error: "The audio warp response was invalid." };
+    }
+    return { success: false, error: "Audio warp processing requires the current OpenStudio desktop app." };
+  }
+
+  async cancelAudioWarp(requestId: string): Promise<boolean> {
+    if (this.isNative && window.__JUCE__?.backend.cancelAudioWarp) return window.__JUCE__.backend.cancelAudioWarp(requestId);
+    return true;
+  }
+
+  async discardAudioWarp(path: string): Promise<boolean> {
+    if (this.isNative && window.__JUCE__?.backend.discardAudioWarp) return window.__JUCE__.backend.discardAudioWarp(path);
+    return false;
+  }
+
   async timeStretchClip(filePath: string, factor: number): Promise<StretchResult> {
+    // Uniform whole-file stretch remains available alongside marker warping.
     if (this.isNative && window.__JUCE__?.backend.timeStretchClip) {
       const raw = await window.__JUCE__.backend.timeStretchClip(filePath, factor);
       if (typeof raw === "string") {
@@ -7658,6 +7945,17 @@ class NativeBridge {
     return { success: false, error: "Not available in mock mode" };
   }
 
+  async productionLibrary(action: string, options: unknown): Promise<unknown> {
+    if (this.isNative && window.__JUCE__?.backend.productionLibrary) return window.__JUCE__.backend.productionLibrary(action, options);
+    throw new Error("Production tools, including local speech, require the current native app.");
+  }
+
+  async sessionInterchange(action: string, options: unknown): Promise<unknown> {
+    if (this.isNative && window.__JUCE__?.backend.sessionInterchange) return window.__JUCE__.backend.sessionInterchange(action, options);
+    if (action === "status") return { state: "idle" };
+    throw new Error("Session interchange requires the current native app.");
+  }
+
   async exportSession(filePath: string, format: string, sessionData: any): Promise<boolean> {
     if (this.isNative && window.__JUCE__?.backend.exportSession)
       return await window.__JUCE__.backend.exportSession(filePath, format, sessionData);
@@ -7666,7 +7964,7 @@ class NativeBridge {
   }
 
   // Phase 3.13: Freeze Track
-  async freezeTrack(trackId: string): Promise<{ success: boolean; filePath?: string; duration?: number; sampleRate?: number; startTime?: number; error?: string }> {
+  async freezeTrack(trackId: string): Promise<TrackFreezeResult> {
     if (this.isNative && window.__JUCE__?.backend.freezeTrack)
       return await window.__JUCE__.backend.freezeTrack(trackId);
     return { success: false, error: "Not available in mock mode" };
@@ -7676,6 +7974,12 @@ class NativeBridge {
     if (this.isNative && window.__JUCE__?.backend.unfreezeTrack)
       return await window.__JUCE__.backend.unfreezeTrack(trackId);
     return false;
+  }
+
+  async setTrackFreezePlayback(trackId: string, postInsert: boolean): Promise<boolean> {
+    if (this.isNative && window.__JUCE__?.backend.setTrackFreezePlayback)
+      return await window.__JUCE__.backend.setTrackFreezePlayback(trackId, postInsert);
+    return !this.isNative || !postInsert;
   }
 
   // Phase 4.3: Built-in Effects
@@ -7705,6 +8009,7 @@ class NativeBridge {
       { name: "OpenStudio Preamp", category: "Built-in" },
       { name: "OpenStudio Graphic EQ", category: "Built-in" },
       { name: "OpenStudio Gain Phase", category: "Built-in" },
+      { name: "OpenStudio FX Rack", category: "Built-in" },
       { name: "OpenStudio Compressor", category: "Built-in" },
       { name: "OpenStudio Gate", category: "Built-in" },
       { name: "OpenStudio Limiter", category: "Built-in" },
@@ -7755,7 +8060,8 @@ class NativeBridge {
     return { success: false, error: "Live alignment requires the native audio engine" };
   }
 
-  async resolveBuiltInAddress(address: BuiltInPluginAddress): Promise<BuiltInPluginAddress> {
+  async resolveBuiltInAddress(address: BuiltInPluginAddress, retainedHistory = false): Promise<BuiltInPluginAddress> {
+    if(retainedHistory&&address.instanceId)address={...address,instanceId:restoredProjectFXInstance(address.instanceId)};
     if (!this.isNative || !address.instanceId || !window.__JUCE__?.backend.resolveBuiltInPluginRoute) return address;
     const index = await window.__JUCE__.backend.resolveBuiltInPluginRoute(address.trackId ?? "", address.chain, address.fxIndex ?? -1, address.instanceId);
     if (index < 0) throw new Error("This plugin instance was removed. Reopen its editor from the FX chain.");
@@ -9003,23 +9309,41 @@ class NativeBridge {
   }
 
   // ==================== Phase 4.1: Clip Launcher ====================
-  async triggerSlot(trackIndex: number, slotIndex: number): Promise<boolean> {
+  async configureClipLauncher(id: string, document: LauncherDocument) {
+    if (this.isNative && window.__JUCE__?.backend.configureClipLauncher) return window.__JUCE__.backend.configureClipLauncher(id, document);
+    return { success: false, error: "Audio launching requires the current OpenStudio desktop app." };
+  }
+  async resetClipLauncher(): Promise<boolean> { return this.isNative && window.__JUCE__?.backend.resetClipLauncher ? window.__JUCE__.backend.resetClipLauncher() : true; }
+  async setClipLauncherQuantize(mode: number): Promise<boolean> { return this.isNative && window.__JUCE__?.backend.setClipLauncherQuantize ? window.__JUCE__.backend.setClipLauncherQuantize(mode) : false; }
+  async stopLauncherTrack(lane: number): Promise<boolean> { return this.isNative && window.__JUCE__?.backend.stopLauncherTrack ? window.__JUCE__.backend.stopLauncherTrack(lane) : false; }
+  async startLauncherCapture(id: string): Promise<boolean> { return this.isNative && window.__JUCE__?.backend.startLauncherCapture ? window.__JUCE__.backend.startLauncherCapture(id) : false; }
+  async finishLauncherCapture(): Promise<LauncherCapture> {
+    if (this.isNative && window.__JUCE__?.backend.finishLauncherCapture) return window.__JUCE__.backend.finishLauncherCapture();
+    return { id: "", ready: false, overflow: false, rows: [] };
+  }
+  async getLauncherCapture(retainFiles=false): Promise<LauncherCapture> {
+    if (this.isNative && window.__JUCE__?.backend.getLauncherCapture) return window.__JUCE__.backend.getLauncherCapture(retainFiles);
+    return { id: "", ready: false, overflow: false, rows: [] };
+  }
+  async discardLauncherCapture(id: string, keepFiles=false): Promise<boolean> { return this.isNative && window.__JUCE__?.backend.discardLauncherCapture ? window.__JUCE__.backend.discardLauncherCapture(id, keepFiles) : true; }
+
+  async triggerSlot(trackIndex: number, slotIndex: number, revision?: string): Promise<boolean> {
     if (this.isNative && window.__JUCE__?.backend.triggerSlot)
-      return await window.__JUCE__.backend.triggerSlot(trackIndex, slotIndex);
+      return await window.__JUCE__.backend.triggerSlot(trackIndex, slotIndex, revision);
     console.log("[NativeBridge] Mock triggerSlot:", trackIndex, slotIndex);
     return true;
   }
 
-  async stopSlot(trackIndex: number, slotIndex: number): Promise<boolean> {
+  async stopSlot(trackIndex: number, slotIndex: number, revision?: string): Promise<boolean> {
     if (this.isNative && window.__JUCE__?.backend.stopSlot)
-      return await window.__JUCE__.backend.stopSlot(trackIndex, slotIndex);
+      return await window.__JUCE__.backend.stopSlot(trackIndex, slotIndex, revision);
     console.log("[NativeBridge] Mock stopSlot:", trackIndex, slotIndex);
     return true;
   }
 
-  async triggerScene(slotIndex: number): Promise<boolean> {
+  async triggerScene(slotIndex: number, revision?: string): Promise<boolean> {
     if (this.isNative && window.__JUCE__?.backend.triggerScene)
-      return await window.__JUCE__.backend.triggerScene(slotIndex);
+      return await window.__JUCE__.backend.triggerScene(slotIndex, revision);
     console.log("[NativeBridge] Mock triggerScene:", slotIndex);
     return true;
   }
@@ -9048,7 +9372,7 @@ class NativeBridge {
   async getClipLauncherState(): Promise<ClipLauncherState> {
     if (this.isNative && window.__JUCE__?.backend.getClipLauncherState)
       return await window.__JUCE__.backend.getClipLauncherState();
-    return { slots: [], numTracks: 0, numSlots: 8 };
+    return emptyLauncherRuntime();
   }
 
   // ==================== Window Management ====================
@@ -9895,13 +10219,18 @@ class NativeBridge {
     return { success: false, error: "AI memory management is unavailable in the web preview." };
   }
 
+  async localAssistant(action: "models" | "start" | "poll" | "cancel", payload = ""): Promise<unknown> {
+    if (this.isNative && window.__JUCE__?.backend.localAssistant) return window.__JUCE__.backend.localAssistant(action, payload);
+    throw new Error("The optional local assistant requires the current desktop app and a running local Ollama service.");
+  }
+
   // ==================== Phase 10: Stem Separation Workflow ====================
 
-  async separateStemsAsync(trackId: string, clipId: string, options: { stems: string[]; filePath?: string; accelerationMode?: "auto" | "cpu-only"; chunkDuration?: 0 | 30; memoryMode?: "automatic" | "streaming-preview"; performanceMode?: "standard" | "qualified-fast" }): Promise<{ started: boolean; error?: string; cached?: boolean }> {
+  async separateStemsAsync(trackId: string, clipId: string, options: { stems: string[]; requestId?: string; recoveryJobId?: string; filePath?: string; accelerationMode?: "auto" | "cpu-only"; chunkDuration?: 0 | 30; memoryMode?: "automatic" | "streaming-preview"; performanceMode?: "standard" | "qualified-fast" }): Promise<{ started: boolean; requestId?: string; error?: string; cached?: boolean }> {
     if (this.isNative && window.__JUCE__?.backend.separateStemsAsync)
       return await window.__JUCE__.backend.separateStemsAsync(trackId, clipId, JSON.stringify(options));
     console.log("[NativeBridge] Mock separateStemsAsync:", trackId, clipId, options);
-    return { started: true };
+    return { started: true, requestId: options.requestId };
   }
 
   async getStemSeparationProgress(): Promise<StemSepProgress> {
@@ -9910,9 +10239,10 @@ class NativeBridge {
     return { state: "idle", progress: 0 };
   }
 
-  async cancelStemSeparation(): Promise<void> {
+  async cancelStemSeparation(requestId?: string): Promise<boolean> {
     if (this.isNative && window.__JUCE__?.backend.cancelStemSeparation)
-      return await window.__JUCE__.backend.cancelStemSeparation();
+      return await window.__JUCE__.backend.cancelStemSeparation(requestId);
+    return true;
   }
 
   async cancelAiToolsInstall(): Promise<void> {
@@ -9920,12 +10250,28 @@ class NativeBridge {
       return await window.__JUCE__.backend.cancelAiToolsInstall();
   }
 
+  async manageAceMusic(action: AceMusicAction, accepted = false): Promise<AceMusicStatus> {
+    if (!this.isNative || !window.__JUCE__?.backend.manageAceMusic) return unmanagedAceMusic();
+    // Consent is local to this profile. A saved project cannot authorize setup.
+    const authorized = (action === "install" || action === "start") && accepted && flashAccepted();
+    if ((action === "install" || action === "start") && !authorized)
+      throw new Error("Review the ACE Music V1 Flash license and use policy first.");
+    return parseAceMusicStatus(await window.__JUCE__.backend.manageAceMusic(action, authorized));
+  }
+
   async getAIGenerationPreflight(modelId: string, workflowId: string, params: Record<string, unknown>): Promise<AIGenerationPreflight> {
     if (this.isNative && window.__JUCE__?.backend.getAIGenerationPreflight) {
       const report = await window.__JUCE__.backend.getAIGenerationPreflight(modelId, workflowId, JSON.stringify(withAIExecutionPreference(modelId, params)));
-      if (report?.status && Array.isArray(report.memory) && Array.isArray(report.notes)) return report;
+      return normalizeAIPreflight(report);
     }
     return { status: "unavailable", memory: [], notes: ["Hardware checks are available in the desktop app with an installed model runtime."] };
+  }
+
+  async preloadAudioModel(modelId: string, variant: "original" | "int8"): Promise<boolean> {
+    if (!this.isNative || !window.__JUCE__?.backend.startAIGeneration) return false;
+    const params = withAIExecutionPreference(modelId, { modelVariant: variant });
+    const result = await window.__JUCE__.backend.startAIGeneration("", modelId, `preload-${variant}`, JSON.stringify(params));
+    return result.started;
   }
 
   async startAIGeneration(
@@ -9941,6 +10287,10 @@ class NativeBridge {
     const workflowId = isNewSignature
       ? workflowIdOrParams
       : modelIdOrWorkflowId;
+    const flash = modelId === ACE_MUSIC_FLASH_MODEL_ID;
+    if (flash && !flashAccepted()) {
+      return { started: false, error: "Review the ACE Music V1 Flash license and use policy in AI Tools Setup." };
+    }
     const params = isNewSignature
       ? paramsMaybe ?? {}
       : workflowIdOrParams;
@@ -9950,6 +10300,7 @@ class NativeBridge {
         : undefined;
     const normalizedParams = {
       ...normalizeWorkflowParams(workflowId, params, modelId),
+      ...(flash ? { _flashLicenseAccepted: true } : {}),
       ...(sourcePayload && typeof sourcePayload === "object" ? { source: sourcePayload } : {}),
       ...(typeof (params as Record<string, unknown>)._openStudioRecoveryId === "string"
         ? { _openStudioRecoveryId: (params as Record<string, unknown>)._openStudioRecoveryId } : {}),
@@ -10064,6 +10415,7 @@ class NativeBridge {
   async fileExists(filePath: string): Promise<boolean> {
     if (this.isNative && window.__JUCE__?.backend.fileExists)
       return await window.__JUCE__.backend.fileExists(filePath);
+    if(this.isNative)throw new Error("Restart OpenStudio with the latest build to validate project media.");
     return true;
   }
 
@@ -10072,8 +10424,53 @@ class NativeBridge {
   async archiveSession(projectDir: string, outputPath: string): Promise<boolean> {
     if (this.isNative && window.__JUCE__?.backend.archiveSession)
       return await window.__JUCE__.backend.archiveSession(projectDir, outputPath);
-    console.log("[NativeBridge] Mock archiveSession:", projectDir, outputPath);
-    return true;
+    throw new Error("Open the desktop app to archive project media.");
+  }
+  async collectProjectMedia(json:string,source:string,parent:string,name:string) {
+    const backend=typeof window!=="undefined"?window.__JUCE__?.backend:undefined;
+    if(!this.isNative||!backend?.collectProjectMedia) throw new Error("Update the native app to collect project media.");
+    return backend.collectProjectMedia(json,source,parent,name);
+  }
+  async findProjectMediaCandidates(directory:string,names:string[]) {
+    const backend=typeof window!=="undefined"?window.__JUCE__?.backend:undefined;
+    if(!this.isNative||!backend?.findProjectMediaCandidates) throw new Error("Update the native app to search project media.");
+    return backend.findProjectMediaCandidates(directory,names);
+  }
+  async getProjectPluginWindows() {
+    return this.isNative&&window.__JUCE__?.backend.getProjectPluginWindows?window.__JUCE__.backend.getProjectPluginWindows():[];
+  }
+  private projectDocumentContext = "";
+  private tabSessionJSON = "";
+  async durableRenderQueue(action:string,request:Record<string,unknown>={}):Promise<Record<string,unknown>> {
+    const backend=this.getBackend();
+    if(!this.isNative||!backend?.durableRenderQueue)throw new Error("Durable render queues require the current desktop app.");
+    const raw=await backend.durableRenderQueue(action,request);
+    if(!raw||typeof raw!=="object"||Array.isArray(raw))throw new Error("Invalid native queue response.");
+    const result=raw as Record<string,unknown>;
+    if(result.success!==true)throw new Error(typeof result.error==="string"?result.error:"Render queue operation failed.");
+    return result;
+  }
+  async cancelDurableRender():Promise<void> {
+    if(!this.isNative||!await this.getBackend()?.cancelDurableRender?.())throw new Error("The native queue could not accept cancellation.");
+  }
+  async setProjectDocumentContext(context: string, suspended: boolean): Promise<boolean> {
+    const backend=this.getBackend();
+    const ok=this.isNative ? await backend?.setProjectDocumentContext?.(context,suspended) === true : true;
+    if(ok)this.projectDocumentContext=context;
+    return ok;
+  }
+  async saveProjectTabSession(json:string):Promise<boolean> {
+    if(this.isNative)return await this.getBackend()?.projectTabSession?.("write",json) === true;
+    this.tabSessionJSON=json; return true;
+  }
+  async readProjectTabSession():Promise<string> {
+    if(!this.isNative)return this.tabSessionJSON;
+    const result=await this.getBackend()?.projectTabSession?.("read","");
+    if(typeof result!=="string")throw new Error("The saved tab session could not be read. Update the desktop app if needed.");
+    return result;
+  }
+  async manageProjectPluginWindow(id:string,operation:"focus"|"close") {
+    return this.isNative&&window.__JUCE__?.backend.manageProjectPluginWindow?window.__JUCE__.backend.manageProjectPluginWindow(id,operation):false;
   }
 }
 

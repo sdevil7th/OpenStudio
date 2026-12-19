@@ -29,6 +29,7 @@ below are implemented in this checkout but still need a new application release.
 18. [AI Music and Assisted Audio](#18-ai-music-and-assisted-audio)
 19. [In-app updates](#in-app-updates)
 20. [File formats and upgrade compatibility](#file-formats-and-upgrade-compatibility)
+21. [Project editors](#21-project-editors-development)
 
 ---
 
@@ -151,7 +152,7 @@ When you first open OpenStudio, you should configure your audio settings:
 1. Open the Audio Settings dialog:
    - Go to **View > Audio Settings...** in the menu bar, or
    - Click the **gear icon** in the Main Toolbar.
-2. Select your preferred **Audio System** (ASIO on Windows; ALSA or a configured JACK service on Linux).
+2. Select your preferred **Audio System**. On Windows choose ASIO if your interface supports it. On Linux choose ALSA for direct access or JACK for a running JACK server or PipeWire with JACK compatibility.
 3. If using ASIO, select your **ASIO Driver** from the dropdown.
 4. For other audio systems, select your **Input Device** and **Output Device**.
 5. Choose a **Sample Rate** (44100 Hz or 48000 Hz are standard).
@@ -159,6 +160,17 @@ When you first open OpenStudio, you should configure your audio settings:
 7. Click **Apply** to activate the settings and inspect the accepted values without
    closing the dialog, or **OK** to apply and close it when the requested values
    are accepted.
+
+On Linux, close other clients using the same device before opening direct
+ALSA. For JACK, set the rate and quantum in the server first and confirm
+the values in OpenStudio. A 16-frame processing block can sit inside a larger
+hardware ring. Use a larger block if monitoring drops out.
+
+The development checkout has an [optional Linux ASIO adapter](linux-installation-and-qualification-plan.md#experimental-linux-asio).
+It requires a specially built host and a compatible Linux driver module.
+The standard Linux build uses ALSA and JACK. Windows ASIO drivers cannot
+be selected on Linux. The test module uses a software clock and provides
+no connection to an instrument or speakers.
 
 In the development checkout, changing the audio system, WASAPI **Mode**, or
 input/output device refreshes the reported choices and selects the new device's
@@ -207,6 +219,53 @@ Apply; the displayed applied values reflect what it accepted. WASAPI Shared,
 Exclusive, and Shared Low Latency remain subject to the selected device's limits.
 These development changes have not yet been qualified on all hardware/platforms.
 
+**Checking a crackle with several NAM Racks.** Keep a dry recording and note
+the time of the interruption. Play the same passage with all tracks active.
+If the master reaches full scale, lower the track faders together. Leave the
+input trim, amp, cabinet and Drive oversampling unchanged. Compare the dry
+tracks, soloed racks and exported mix. If the interruption happens only
+while monitoring, compare 16 and 128 samples at the same rate, where
+supported. Test Pad off and then Reverb off, letting each tail decay.
+Four active racks at 4× Drive can still overrun a 16-sample buffer even
+with headroom on the master.
+
+When **Output peaks reduced recently** appears, the rack is softening
+peaks before the track fader. Replay the loudest notes and lower that
+rack's **Output** in small steps until the message stops recurring. Check
+the master separately, then compare at matched listening levels. Pad can
+raise the peak as the tail builds. A peak warning can also appear with
+Reverb off. **Overload** indicates missed processing work.
+
+The Windows development build can place the ASIO callback and three
+helpers on separate physical cores at 16 samples and 44.1 or 48 kHz.
+It only tries this on compatible multi-cache processors. For a comparison
+with Windows scheduling, set `OPENSTUDIO_ASIO_PLACEMENT=off` in the
+launch environment and reopen the app. Remove the variable to return to
+automatic placement. This does not change the interface buffer, Drive
+quality or any saved project setting.
+
+The November 13 development checkout refreshes device availability while Audio
+Settings is open. If a device changes while you have pending choices, those
+choices remain visible: use **Retry** to refresh them before Apply. A driver error
+shows **Audio unavailable** even if the old rate/buffer is still known; Apply can
+restart that same device after you restore its connection. Changing the device's
+sample rate preserves the transport position in seconds.
+
+**Driver latency** shows the reported input and output delay separately from
+**One processing buffer**. Unknown or disabled sides say **not reported**. These
+are not measured round-trip numbers and do not include all plugin delays. Buffer
+choices observed at another sample rate are explicitly unverified until Apply
+checks the driver's accepted configuration.
+
+For systems with separate Input/Output Device selectors, **Disabled** is a
+selectable choice. Input-only setups can record without a playback output.
+Stop recording before applying settings or opening the ASIO control panel.
+If the driver errors or restarts during a take, OpenStudio stops and finalizes
+the recorded portion at its original sample rate; it does not continue the take
+through a replacement input. Check the interface and track input before recording
+again. Hardware interruptions, measured latency and listening remain unqualified
+by the [device-free review](audio-device-review.md).
+
 **Linux audio (working-tree candidate):** switching audio systems selects that
 system's default devices. A failed switch displays the driver error and restores
 the previous setup where possible. JACK requires a running JACK server or
@@ -217,8 +276,8 @@ routes for the same interface.
 For the Audient iD14 MKII, the direct ALSA entry on the qualification machine is
 **Audient iD14, USB Audio; Direct hardware device without any conversions**.
 Select it for both input and output, start at 48 kHz / 512 samples, and route a
-mono audio track to Input 1 or Input 2. Arm that track to record; enable its input
-monitoring when software monitoring is wanted. Hardware minimum channel counts
+mono audio track to Input 1 or Input 2. By default, arming the track also
+lets you hear it through the mixer. Hardware minimum channel counts
 may activate all 12 capture and 6 playback channels even when only the first two
 are routed. Ten-second writer/device captures passed at 44.1/48 kHz on Ubuntu
 26.04; installed track routing, listening, latency and sustained operation are
@@ -249,6 +308,60 @@ After configuring audio, you are ready to begin:
 4. Press `Space` to play back.
 5. Save your project with `Ctrl+S` (project files use the `.osproj` extension).
 
+### First-session task guide (development)
+
+Open **Help > Getting Started Guide**, or choose **Choose a first-session task**
+from the first-run profile card. Choose **Record audio**, **Import and edit audio**,
+or **Make music with MIDI**. Each checklist explains a short task and opens the
+existing settings, track, import, navigator, Save or Render workflow. Mark a step
+after trying it. Opening a window never marks completion, and the guide never
+starts playback, recording or an export automatically. Track/clip creation uses
+normal Undo and respects current editing locks and operation availability.
+
+The learning checklist and chosen goal are retained on this computer, separately
+from project data. A small **Resume task guide** reminder replaces the larger
+Essential Controls card while an incomplete checklist is active. It occupies its
+own row above the transport so it does not cover controls. Hide the
+reminder or disable it in the guide; Help can reopen the checklist. **Reset
+checklist** clears only this learning progress. **Feature tour** retains the
+profile-aware navigation/shortcut reference, with a button back to task checklists.
+A checked step is self-reported learning progress, not verification of hardware,
+recording quality or a completed project.
+
+#### Included sounds and starter sessions (development)
+
+Open **File > Starter Library / Stock Sounds…** or the same Help entry to search
+three original MIDI sessions and twelve stock-instrument sounds. Select an
+entry, read its included instruments and learning steps, then choose **Open as
+new project**. Stop playback first. Unsaved edits use Save/Discard/Cancel; a
+recovery copy is required before replacement, and one Undo restores the previous
+session. Playback and recording never start automatically.
+
+**Pocket electronics**, **Keys and strings** and **Rhythm workshop** use the
+existing Synth, Piano, Clean Guitar and Drums with complete native presets and
+editable MIDI. No sample downloads or third-party plugins are needed. Each sound
+also has a four-bar sketch and appears as **Factory - Starter …** in its
+instrument editor's Preset selector. The learning steps are kept in Project
+Notes when you save your version. Original MIDI and authored starting-sound
+choices are CC0-1.0; the instrument software keeps its existing license.
+
+The November 16 development checkout also offers **Insert into current project**:
+add new instrument tracks at the stopped playhead with complete factory sounds
+and optional original MIDI phrases. Phrase beats follow the current tempo map;
+project settings and existing tracks/FX remain intact. New tracks are disarmed,
+monitoring is off, and one native-confirmed Undo/Redo covers insertion.
+
+**Your audio folders** indexes chosen local WAV/AIFF/FLAC/Ogg/MP3 roots with search,
+favourites, tags, missing/changed-file feedback, rescan and cancellation. The local
+catalog survives restart independently of project history. Audio preview is
+separate from import; open the selected file's folder in Media Explorer to import
+normally. Limits are 16 roots, 10,000 paths, 50,000 visited entries, 16 directory
+levels and 100 results per page. No isolated starter-instrument audition is added.
+See [Library expansion](library-expansion.md) for persistence, bounds and failure
+handling. Listening and hardware acceptance remain open. See the
+[content inventory and recall details](starter-content.md).
+Saturator is already included in the free FX suite.
+
 ### 1.5 Project File Format
 
 OpenStudio projects are saved as `.osproj` files. These contain:
@@ -273,7 +386,7 @@ OpenStudio's interface follows a professional DAW layout with the following main
 
 ```text
 +--------------------------------------------------+
-|  Menu Bar (File, Edit, View, Insert, Options, Help) |
+|  Menu Bar (File, Edit, View, Insert, Item, Track, Options, Actions, Help) |
 +--------------------------------------------------+
 |  Main Toolbar (Transport, Tools, View Toggles)    |
 +--------------------------------------------------+
@@ -296,7 +409,10 @@ The Menu Bar runs along the top of the window and doubles as the title bar (drag
 | **Edit**  | Undo/Redo, cut/copy/paste, select all, split, group/ungroup, time ops    |
 | **View**  | Toggle panels (Mixer, Keyboard, Undo History), zoom, screensets, grid     |
 | **Insert**| Add tracks, media files, markers, regions, empty items, MIDI clips        |
-| **Options**| Record mode, ripple editing, locking, themes, preferences                |
+| **Item** | Split, join, group, mute, lock, normalize or render selected clips, and open pitch or tempo analysis |
+| **Track** | Create, duplicate, route, freeze and render tracks |
+| **Options**| Record mode, metronome settings, ripple editing, locking, themes, preferences |
+| **Actions** | Open Command Palette, Custom Actions, Toolbar Editor, input profiles or recent commands |
 | **Help**  | Getting Started Guide, Help Reference, Keyboard, Mouse & Trackpad, updates, About |
 
 The right side of the Menu Bar contains standard window controls: Minimize, Maximize/Restore, and Close.
@@ -357,6 +473,78 @@ The Track Control Panel occupies the left side of the workspace. Each track has 
 ### 2.4 Timeline / Arrange View
 
 The Timeline is the central canvas-based workspace where you arrange audio and MIDI clips. It is rendered using the Konva library for high-performance canvas drawing.
+
+**Large-session review (development):** visible clip drawing and hit testing use
+the current viewport. Waveform tiles are shared across matching source windows;
+changing projects retires pending artwork so an old reply cannot repaint the
+new session. Newly revealed waveforms can appear after their peak requests finish.
+The November 14 follow-up reuses visible waveform geometry while moving clips
+across the screen and batches grid/spectral drawing. Completed waveform tiles
+remain reusable when you pan or zoom, and trimmed clips avoid loading empty
+peaks before their retained audio. Track/mixer control updates and scrollbar
+sizing also avoid repeated work during navigation. Vertical navigation and
+project changes keep track controls aligned with the timeline, clamping to the
+available tracks. Very large sessions can still scroll slowly; these development
+changes do not establish a frame-rate or recording-continuity guarantee. A
+Windows packaged-app diagnostic with native peaks confirms reduced work with
+the audio device disabled; sustained playback/recording remains unqualified.
+The vertical-rendering follow-up also reduces browser work around track controls
+while retaining focus, menus and track dragging. Silent meters stop repainting
+once their displayed activity has settled; incoming levels, resize, reset and
+revealing a hidden meter wake their display again.
+The unique-media/MIDI follow-up limits waveform fallback searches to the relevant
+source and combines peak-ready display updates. MIDI previews batch note drawing
+and reuse unchanged clip analysis; selection, loop/trim placement and Undo retain
+their existing behavior. Large synthetic packaged sessions are checked with the
+audio device disabled; an earlier mixed-session UI build completed a two-hour endurance run.
+A further cache-retention pass limits historical MIDI preview data, releases old
+recording-preview generations and favors recently viewed waveform tiles during
+eviction. Evicted previews are rebuilt when revisited; clip data and audio are
+unchanged. Closing a project also releases source data that a queued timeline
+refresh previously kept reachable. Timeline waveform peaks now stay in compact
+numeric buffers, and joined windows reuse those buffers. The cache accounts for
+backing-buffer bytes and metadata, with a conservative estimate for older object
+responses. Drawing, MIDI note indexing and unchanged layout selections also
+create fewer temporary objects. Closing a project clears waveform payloads even
+when older canvas handlers still exist; command availability lookups also avoid
+keeping closed-project tracks alive. This does not cap total application memory.
+The MIDI projection follow-up builds previews without copying full note metadata
+or creating editor note identities. Trimmed loops, overlapping notes, chance
+settings and Undo retain their existing behavior. Track meters, name editors,
+MIDI-device controls and the timeline reuse unchanged store selections instead
+of creating comparison objects for every unrelated scroll or launcher update.
+The waveform geometry follow-up stores only the vertical coordinates of ordinary
+waveforms, while preserving their precision and appearance. Timeline pointer
+queries find the current clip without rebuilding a rectangle for every visible
+clip during each scroll. Split-at-playhead availability reuses its result until
+content, selection, locking or the playhead changes. Simple timeline shapes also
+avoid redundant browser drawing checks.
+The selector/launcher follow-up avoids notifying the whole interface when a
+native launcher status poll contains no changes. Playing positions, capture,
+readiness and errors still update; closing the launcher panel still does not
+stop a performance. Toolbar, mixer and metronome selections reuse unchanged
+values, and ordinary clip backgrounds and MIDI frames use fewer drawing nodes
+while retaining their appearance and interaction surfaces.
+The earlier two-hour synthetic UI checks cover repeated
+project resets and cache turnover; physical playback/recording, plugins, other
+platforms and unrestricted session capacity remain unqualified.
+See the [review and measured limits](large-session-performance.md).
+
+**Streaming review (development):** repeated clips can share decoded source
+audio while keeping independent offsets and edits. Longer sources use separate
+read-ahead cursors. Streaming PCM has a 128 MiB budget per playback engine,
+including readers being prepared or retired. Nearby clips are prefetched and
+distant streaming readers can be released, then loaded again automatically.
+**Playback streaming capacity reached** means some sources are waiting for
+memory and their audio may be missing. Reduce overlapping clips or bounce to
+fewer audio files; dismissing the warning does not supply missing audio. The
+warning clears when the capacity pressure clears. This limit covers streaming
+buffers, not total application memory or fully decoded short files.
+Source preparation and restoration keep disk waits off the
+audio callback, and failed background reads can retry. Waveform data can be
+evicted from memory and reloaded as you navigate. Slow storage or cold seeks
+can still cause missing playback data; these changes do not guarantee dropout-free
+playback. See [streaming scope and limits](streaming-review.md).
 
 **Key elements:**
 
@@ -455,6 +643,11 @@ tracks must be regenerated to pick up a changed sound.
 
 The Mixer Panel appears at the bottom of the workspace when toggled (`Ctrl+M`). It provides a horizontal mixer console layout.
 
+**Meter display (development):** off-screen track and mixer meters pause visual
+updates. Scrolling them into view resumes from the latest retained level and
+clip status. Audio processing and recording continue independently of meter
+visibility; this display change does not establish audio-device capacity.
+
 **Header:**
 - "Mixer" label
 - Close button
@@ -477,6 +670,7 @@ OpenStudio includes several additional panels accessible via the View menu:
 
 | Panel                    | Access                  | Description                                    |
 |--------------------------|-------------------------|------------------------------------------------|
+| Navigate Workspace & Clips | View menu / Command Palette | Keyboard access to panels and active arrangement tracks/clips (development) |
 | Virtual MIDI Keyboard    | `Alt+B`                 | 88-key on-screen MIDI keyboard                 |
 | Undo History             | `Ctrl+Alt+Z`            | Scrollable history of all undo/redo actions     |
 | Region/Marker Manager    | View menu               | List and manage all markers and regions         |
@@ -484,8 +678,8 @@ OpenStudio includes several additional panels accessible via the View menu:
 | Big Clock                | View menu               | Large timecode display                          |
 | Render Queue             | View menu               | Queue and manage multiple render jobs           |
 | Routing Matrix           | View menu               | Visual signal routing between tracks/buses      |
-| Media Explorer           | View menu               | Browse/import media; backend audio preview is partial |
-| Media Pool               | View menu               | State/actions exist; the full panel is not mounted yet |
+| Media Explorer           | View menu               | Browse/import media and audition audio with seek and level controls (development) |
+| Project Manager / Media Pool | File menu / Command Palette | Search tracks, media, groups, FX and floating editors (development) |
 | Loudness Meter           | View > Metering         | LUFS loudness measurement                       |
 | Spectrum Analyzer        | View > Metering         | Frequency spectrum display                      |
 | Phase Correlation Meter  | View > Metering         | Stereo phase correlation                        |
@@ -495,6 +689,48 @@ OpenStudio includes several additional panels accessible via the View menu:
 | Command Palette          | `Ctrl+Shift+P`          | Fuzzy search for any action in the application  |
 | Help Reference           | `F1`                    | Searchable in-app reference for controls and features |
 | Keyboard, Mouse & Trackpad | Help menu               | Searchable reference, input profiles, and custom scoped rebinding |
+
+### 2.8 Keyboard navigation and readable layouts (development)
+
+Use **View > Navigate Workspace & Clips…** to move focus to visible track controls,
+Timeline, transport, Mixer, docked MIDI editor or main toolbar. Search by track or
+clip name, track notes and audio/MIDI type. **Reveal** selects and scrolls to an
+active arrangement item, expanding hidden parent folders with Undo. **Edit MIDI**
+opens the actual Piano Roll and moves focus there. Retained takes and external
+assets remain in Project Manager / Media Pool. The list initially shows up to
+100 matches; search more precisely or choose **Show next 100 entries**.
+
+Keyboard Tab reaches **Skip to timeline** and **Navigate tracks and clips** at the
+start of the main window. The action catalog also offers **Focus Track Controls**,
+**Focus Timeline**, **Focus Transport**, **Focus Mixer**, **Focus MIDI Editor** and
+**Focus Main Toolbar**. These have no new default bindings, so they do not take
+vendor-profile keys. Assign bindings in Keyboard, Mouse & Trackpad if useful.
+Closing the navigator moves focus after its dialog has retired. Selection text
+exposes clip names, tracks and timing without announcing every playback frame.
+
+Focus the **Resize track panel** separator and use Left/Right; focus the **Resize
+Piano Roll editor** or Mixer grip and use Up/Down. Shift uses a larger step;
+Home/End select the allowed bounds and double-click resets the size. Pointer
+Escape cancels a drag. The MIDI lower-zone preference can reach 96 px; available
+space may further allocate panel sizes and scrolling keeps open panels reachable.
+
+Dialogs now constrain their outer width/height to the viewport; long content
+scrolls. Shared form controls retain explicit names, required/error states and
+help/error descriptions. Loading buttons keep their names, toggles expose Off as
+well as On, and tabs use selection semantics. Inside a dialog, Space activates a
+focused button or checkbox. Outside dialogs, the effective Play binding retains
+its established transport precedence on non-text controls. Escape and other
+bindings still follow the selected profile/custom overrides.
+
+**Options > Preferences > Display** persists **UI Font Scale** (75–150%),
+**Interface motion** (Follow system / Reduce motion / Full motion) and **Larger
+toolbar and navigation controls** locally. Motion controls the shared dialog/panel
+transitions and recording indicator, with a static indicator in reduced mode.
+Comfortable controls increases the main toolbar, transport and new navigation /
+guide hit areas. Relative-size text follows font scale; fixed-pixel canvas art
+and native/plugin editors keep their own sizing. These changes do not establish
+complete application-wide screen-reader support or WCAG conformance; native
+WebView, physical assistive-technology and platform acceptance remain separate.
 
 ---
 
@@ -526,6 +762,10 @@ There are several ways to add tracks:
 | New Folder Track                | Insert > New Folder Track                              |
 | Create Bus from Selected Tracks | Insert > Create Bus from Selected Tracks               |
 | Insert Multiple Tracks          | Insert > Insert Multiple Tracks...                     |
+
+In **Insert > Insert Multiple Tracks...**, choose a whole number from 1 to 128.
+The suggested naming prefix follows the track type until you type your own.
+You can also right-click empty space in the track list and choose **Add Multiple Tracks...**. Both routes open the same dialog. Undo removes the entire batch in one step. Redo restores the track IDs and names.
 
 When creating an Instrument track, the Plugin Browser automatically opens so you can select a virtual instrument (VST3).
 
@@ -575,9 +815,9 @@ Each track has the following configurable properties:
 | Pan               | Stereo position (-1.0 left to +1.0 right)                           |
 | Mute              | Silences the track output                                            |
 | Solo              | Isolates the track (mutes all non-soloed tracks)                     |
-| Record Arm        | Enables recording on the track                                      |
+| Record Arm        | Enables recording and, by default, monitors live audio                |
 | Record Safe       | Prevents accidental recording on the track                           |
-| Monitor           | Enables input monitoring (hear live input)                           |
+| Input Monitoring  | Lets you hear a disarmed audio input in Automatic or Manual mode      |
 | Input Channel     | Which audio input channels to use for recording                      |
 | FX Bypass         | Bypasses all effects on the track                                    |
 | Frozen            | Freezes the track (renders FX to audio for CPU savings)              |
@@ -586,7 +826,10 @@ Each track has the following configurable properties:
 
 ### 3.8 Track Context Menu
 
-Right-click on a track header to access:
+Right-click a track header to open its menu. Use Up or Down to move
+between available commands, Home or End to jump, Right to enter a
+submenu, Left to return and Enter to choose. The configured Close Dialog
+shortcut dismisses the menu. Available commands include
 
 - Rename
 - Set track color
@@ -644,12 +887,11 @@ VCA (Voltage Controlled Amplifier) style grouping allows controlling the volume 
 
 ### 3.13 Track Freeze
 
-Freezing a track renders all its effects to a temporary audio file, reducing CPU load while preserving the ability to unfreeze later:
+Right-click a track and choose **Freeze Track** to print its processing to a WAV. The print includes the inserts and any rendered effect tail. The track fader, pan, width, mute and sends still work during frozen playback.
 
-1. Right-click a track > "Freeze Track" or use `openstudio.freezeTrack(trackId)` in Lua.
-2. The track's FX chain is rendered offline and the frozen audio replaces live processing.
-3. The frozen indicator appears on the track.
-4. To restore: right-click > "Unfreeze Track" or `openstudio.unfreezeTrack(trackId)`.
+Choose **Unfreeze Track** to bring back the source clips and live processing. OpenStudio retains the print for Undo and Redo. If a project uses an older freeze print, unfreeze and freeze the track again to create the new print.
+
+Lua's `openstudio.freezeTrack(trackId)` returns the offline print and its timing. The track menu applies the print to the project and records the change in Undo history.
 
 ### 3.14 Track Spacers
 
@@ -672,8 +914,21 @@ Before recording, configure your audio inputs:
    - Choose between **Stereo** (paired channels) or **Mono** (single channel) input mode.
    - Available inputs are determined by your audio interface's channel count.
 
+For example, record guitar on mono input 1, bass on mono 2, drums on stereo
+3/4 and vocals on mono 5. This needs five independent inputs. Play each source
+separately, check its meter, then record and play back a short take. Check both
+sides of the drum track.
+
+The **December 16 development checkout** checks the active device inputs
+before starting a take. One unavailable input, even half of a stereo
+pair, prevents all armed tracks from starting. When the driver identifies the
+inactive channels, the message lists the affected tracks and input numbers.
+Choose active inputs or disarm those tracks. If you use input 5, enable inputs
+1 through 5 on the interface so the channel numbers match.
+
 ### 4.2 Arming Tracks for Recording
 
+- Before arming a microphone, use headphones with the speakers off or mute the track to avoid feedback.
 - Click the **Record Arm** button (red circle) on each track you want to record.
 - A track must be armed before recording can begin.
 - The Record button in the Transport Bar will be disabled if no tracks are armed.
@@ -681,11 +936,40 @@ Before recording, configure your audio inputs:
 
 ### 4.3 Input Monitoring
 
-When a track is armed, you can enable input monitoring to hear the live signal:
+By default, **Record Arm** sends live audio through the track's effects and
+mixer while stopped, playing or recording. Arm a guitar track to hear NAM
+Rack. The WAV stays dry. The buffer, driver and effects all affect latency.
 
-- Toggle the **Monitor** button on the track header.
-- When monitoring is enabled, the input signal passes through the track's FX chain (including input FX and track FX) and is routed to the output.
-- Monitoring latency depends on your buffer size setting.
+In the development build, stop the transport and open
+**Options → Preferences → General → Audio input monitoring**. The choice
+applies across projects on this computer. It leaves MIDI, saved track settings
+and your interface mixer unchanged.
+
+- **Automatic (when armed)** is the default. While armed, click **Monitor**
+  (the headphones button) to silence the live return immediately while
+  recording continues. Click again to resume. Disarming clears this override.
+  To listen independently of record arm, turn on **Monitor** while disarmed.
+- **Manual (Monitor button)** lets you decide which live inputs to hear. For
+  example, arm guitar, bass, stereo drums and vocals and enable **Monitor**
+  on just the guitar and bass tracks to hear their amps.
+- **Direct (audio interface)** silences all software returns of live audio,
+  including tracks with **Monitor** enabled. Set up the mix on your interface.
+  Recorded clips still play. For a live NAM Rack audition, use Automatic or
+  Manual and enable the software return. Direct disables that control.
+
+An armed audio track still records and shows its dry input level when software
+monitoring is off. **Mute** also silences clips on that track. For playback
+alone, disarm the track, turn off **Monitor** and unmute it. If you use the
+interface mixer, turn down its direct input there. For several selected
+tracks, **Help → Command Palette → Toggle Selected Track Input Monitoring**
+toggles the live return on eligible tracks. In Direct mode the command
+leaves audio tracks alone. An unavailable hardware input does not substitute
+the track's playback level for the dry input meter.
+
+When you reopen a project, OpenStudio restores saved record arm and monitoring
+after routing and effects are ready. If the project opens with effects bypassed
+or reports a routing or effects problem, check the signal path before
+re-enabling those controls.
 
 ### 4.4 Recording
 
@@ -695,9 +979,49 @@ When a track is armed, you can enable input monitoring to hear the live signal:
 4. The transport status changes to `[Recording]` and a red dot indicator appears.
 5. Perform your recording.
 6. Press `Space` or the **Stop** button to end recording.
-7. A new clip appears on the timeline representing the recorded audio.
+7. In the development build, OpenStudio selects all the new audio and MIDI
+   clips together as soon as they appear on the timeline.
 
-Recorded audio files are saved as WAV files in the project directory.
+To discard a take, press `Delete` after **Stop** (OpenStudio timeline
+defaults). You can press it once while the recording is still being saved.
+For a complete take, OpenStudio applies that request to the new clips.
+One **Undo** restores the group. Selecting something else before the clips
+arrive cancels the queued Delete and preserves your new selection.
+An empty, incomplete or failed take protects the prior selection or surviving
+clips. Select the items again to delete them deliberately. Save and recovery
+wait for Stop to finish. Wait until the take appears before changing projects,
+closing the project or starting a render.
+
+Recorded audio files are saved as WAV files in `Documents/OpenStudio/Audio` by default
+and referenced by the project. Collect the project media when making a portable copy.
+
+**Recording preparation and completion (development):** starting a take prepares its
+files and recording buffers in the background. A fresh start keeps transport
+stopped until the armed inputs are ready; Stop cancels a pending start. Changing
+the device or armed inputs during preparation rejects that start. When you stop
+an active take, capture ends immediately and the interface stays available while
+audio files finish draining and MIDI files are written. The new clips appear
+when that work completes. A loop pass keeps recording into the current take
+until its replacement is ready; sample-exact loop boundaries are not guaranteed.
+Closing the app waits for owned recording file work. These changes do not remove
+physical drive stalls or qualify 96 kHz/16-sample operation.
+
+**Storage pressure and input gaps (development)**
+
+OpenStudio reserves 16 seconds of recording data when the armed tracks together
+need at most 32 MiB for that reserve and the memory is available. The five-input
+example at 48 kHz uses about 15 MiB. Otherwise OpenStudio tries a four-second
+reserve for every track. Prepared, active and finishing takes share a 512 MiB
+PCM-buffer budget. Recording starts only when the entire group fits.
+The reserve adds no monitoring latency. File checkpoints can wait while queued
+audio catches up. If the disk falls too far behind, the storage warning appears
+and the take retains the uninterrupted audio up to the first loss.
+
+If an input interval is missing or repeated inside a take, **Recording interrupted:
+input gap** reports it and that take stops accepting further audio. Stop to finish
+the available audio, check the audio setup, then start another take. Other tracks
+and monitoring continue. Normal loop replacement starts a new take; this does
+not guarantee a sample-exact loop boundary or recover missing input.
 
 **Live waveform navigation (development):** recording waveforms continue refreshing while you scroll or zoom, including a held ruler gesture. Newly revealed areas may briefly use an earlier preview while current detail arrives. Holding the ruler still keeps automatic following paused until the gesture ends.
 
@@ -709,38 +1033,95 @@ OpenStudio offers three record modes, configurable via **Options > Record Mode**
 |-------------|-----------------------------------------------------------------------|
 | **Normal**  | Creates a new clip on the armed track. Existing clips are preserved.  |
 | **Overdub** | Records a new layer (take) over existing clips. Both are preserved for comping. |
-| **Replace** | Replaces existing audio in the recording range with new material.     |
+| **Replace** | Trims editable audio inside the active pass and retains both sides of a longer clip. |
+
+In Replace, locked items and material owned by other editors, including
+active comp sessions and linked picture, keep their original geometry. Check
+any reported overlap before playback. **Undo** restores the pre-recording
+layout. Deleting the new item alone leaves the edit in place.
 
 The current record mode is displayed as a badge in the Transport Bar when not set to Normal.
 
-### 4.6 Punch In/Out
+### 4.6 Loop recording and timed dialogue
 
-Punch recording allows you to record only within a specific time range:
-
-1. Set a **loop region** or **time selection** covering the desired punch range.
-2. Enable **Loop** mode (`L`).
-3. Arm the track and start recording.
-4. Recording will only capture audio within the loop/selection boundaries.
-5. Playback continues outside the punch range without recording.
+A time selection alone does not limit what Record captures. To record
+several passes of a section, set a loop range on the ruler, turn on Loop,
+arm the tracks and start recording. Playback wraps at the loop boundary.
+For a timed voice replacement, use a dialogue cue and its recording controls.
+The cue defines the in and out points independently of the loop.
 
 ### 4.7 Takes and Comping
 
-When recording in Overdub mode, each recording pass creates a new **take** associated with the same clip position:
+Multiple loop passes within one recording session form one clip with alternate
+takes. The last pass is both the visible item and the playback source; earlier
+passes remain available. Separate recording sessions normally create separate
+clips rather than automatically joining an earlier take stack.
 
-**Managing takes:**
-- Each clip can have multiple takes stored.
-- Switch between takes by selecting the active take from the clip's take menu.
-- The currently active take is the one that plays back.
+For audio-only cycle recording, OpenStudio captures one source file per armed
+track. Each take keeps its own start and length in that source. Starting or
+stopping partway through the loop preserves the partial take. Stop before moving the cursor or
+changing the loop. The loop must span at least one audio buffer.
 
-**Comping workflow:**
-1. Record multiple takes over the same section.
-2. Use **Edit > Explode Takes to New Tracks** to spread takes across separate tracks for comparison.
-3. Use **Edit > Implode Clips into Takes** to collapse selected clips back into a single clip with multiple takes.
-4. Use razor editing or split tools to select the best portions from different takes.
+**Take lanes & comping (November 11 development checkout):**
 
-**Keyboard shortcuts:**
-- Explode Takes: available via Edit menu or Command Palette.
-- Implode Takes: available via Edit menu or Command Palette.
+1. Select an audio clip and open **Edit > Take Lanes & Comping...**. The same
+   action is in Command Palette and the Clip Properties panel. To combine
+   existing clips first, run **Implode Clips into Takes** from Command Palette.
+2. Each waveform lane represents a retained source. Drag horizontally across a
+   lane to use that passage. **Use all** chooses its available duration. Short
+   takes cannot replace a later passage with silence.
+3. For keyboard editing, choose **Take**, enter **Start** and **End** in seconds,
+   then choose **Use range**. Times are relative to the stack's project start.
+4. **Audition take** plays the chosen range from that source, including its
+   source offset. Audition uses the native output at an initial −12 dB and
+   bypasses clip/track FX; it leaves project transport alone. Stop audition or
+   close the editor to stop it. A missing file/device reports an error.
+5. **Crossfade (ms)** sets a 0–50 ms linear handoff, initially 5 ms. **Apply
+   crossfade** changes existing joins; a swipe also applies the current setting.
+   Joins are bounded by available source audio. Original gain envelopes and
+   source fade curves remain active. Listening acceptance is separate from the
+   numerical envelope checks.
+6. Each swipe, crossfade change, flatten or restore is one Undo step. The editor's
+   Undo/Redo buttons and effective profile keyboard shortcuts use project
+   history; focused number/text fields keep their normal text-editing commands.
+7. **Flatten comp** keeps the resulting ordinary timeline clips and releases
+   their comp grouping. It retains the original source bank for recovery; it
+   does not bounce a new single audio file. **Restore original takes** replaces
+   the comp pieces with the original stack and is itself undoable.
+
+Comp pieces play and export through the ordinary clip path. Source files are
+never rewritten. Comp/source banks are saved in projects, protected from project
+cleanup and included in missing-media relinking. Track copies receive independent
+comp identities. If pieces are edited outside this editor, range replacement
+pauses to protect those edits; flatten to keep them or restore the original.
+Recording, track freeze and global/item locks prevent comp edits.
+
+**Richer comping (November 16 development checkout):** **Show timeline lanes**
+expands this stack under its track; drag across an inline take to choose a range.
+**Edit comp / playlists…** returns to the numeric/keyboard editor. Collapse hides
+the lanes; the expanded stack is saved with the project and supports Undo.
+
+Enter **Playlist name** and choose **Save new playlist** to retain up to 16 named
+region/crossfade versions sharing the original source bank. **Comp playlist**
+recalls a version. Later edits change the working comp; **Update playlist** saves
+those changes explicitly. Rename and Delete affect only the saved version and
+are undoable. Relinking and project collection retain all playlists and sources.
+
+With transport stopped, **Bounce comp to one file** replaces the unchanged comp
+with a unique stereo float WAV before track FX, retaining clip gain and handoffs.
+Track FX then run once on the bounced item. Sources/playlists remain available;
+Undo restores the pieces, Redo reuses the file, and Restore original takes still
+restores the original stack. **Cancel bounce**, source changes and project
+replacement prevent late application. A native publication failure restores the
+comp. Bounce supports up to 30 minutes at 44.1/48/88.2/96 kHz. Render transformed
+speed/pitch/reversed takes to audio first. Use project collection to carry cached
+bounce audio to another computer. Listening acceptance remains deferred.
+
+The editor supports up to 128 sources and 2048 regions per comp. See
+[the comping contract](take-comping.md) for protection and bounce limits. Existing
+**Explode Takes to New Tracks** and **Implode Clips into Takes** are available in
+Command Palette without default shortcuts. These changes describe the development
+checkout and are not a claim about an already released installer.
 
 ---
 
@@ -754,13 +1135,23 @@ OpenStudio automatically detects connected MIDI devices:
 - Select a MIDI device from the dropdown on a MIDI or Instrument track.
 - Available devices can be queried via Lua: `openstudio.getMIDIDevices()`.
 
-In the October 28 development checkout, saved MIDI input and output names stay
-selected while devices are checked. A name marked **(checking)** is awaiting
-discovery, **(unavailable)** was absent from a successful device-list check, and
-**(unverified)** means the list could not be read. The saved route is retained;
-it does not automatically become **All Inputs** or **No Out**. Reconnect the saved
-device and restart OpenStudio to refresh the list if needed, or explicitly choose
-another listed device.
+In the development build, OpenStudio keeps the selected MIDI input and output
+names while checking devices. **(checking)** means detection is in progress,
+**(unavailable)** means the device was absent from the last list, and
+**(unverified)** means OpenStudio could not read the list. Focus the selector
+to refresh it.
+
+If a USB MIDI input drops out, reconnect it and let OpenStudio try to reopen
+it automatically. Play a note or hit a pad and watch the armed track's meter.
+If it stays idle, stop playback and recording, then click **Reconnect** beside
+the MIDI input. With **All Inputs**, choose the affected device from the
+reconnect menu. This reopens that port for all tracks and keeps their device
+and channel choices. Record again to replace any missed notes.
+
+When similarly named ports appear together, OpenStudio keeps the device
+identifier for that session. If the original port is ambiguous, stop and
+verify the correct device before continuing. Projects store display names,
+so double-check identical controllers after a fresh launch.
 
 Track Routing > MIDI hardware output > Same-key overlap defaults to Raw note messages. Merge overlapping keys sends the first note-on and last note-off for each channel/key, suppressing intermediate retriggers. Changes take effect after held keys are released. This setting is saved with the track and supports Undo/Redo. It affects one track's hardware output; use separate MIDI channels for independent tracks sharing a receiver. Controllers and aftertouch pass through. Relative RPN reconstruction without a known absolute baseline is skipped rather than inventing receiver state.
 
@@ -773,10 +1164,21 @@ If the hardware MIDI queue loses messages, the sender discards the compromised b
 2. If using an Instrument track, select a virtual instrument via the Plugin Browser.
 3. Select your MIDI input device on the track.
 4. Arm the track for recording.
-5. Enable monitoring to hear the instrument while playing.
-6. Press Record (`R`, also `Ctrl+R` or numpad `*`) and play your MIDI controller. Press `R` again to finish.
-7. Press Stop when finished.
-8. A MIDI clip appears on the timeline containing the recorded note and CC data.
+5. Play a note and check the armed track's meter. Instrument tracks accept live
+   notes automatically. On a MIDI track, enable input monitoring to hear a
+   connected instrument. Meter activity confirms input even without sound.
+6. Press Record (`R`, also `Ctrl+R` or numpad `*`) and play your MIDI controller.
+7. Press **Stop** or `R` again to finish. The new MIDI clip contains the
+   recorded notes and controller data. Polyphonic aftertouch, channel
+   pressure, program changes and release velocity survive save and MIDI
+   export. The receiving instrument determines how pressure affects sound.
+   To recover missing pressure in an older clip, import the original
+   recording on a separate MIDI track if the raw MIDI file contains it.
+
+In the development build, **No MIDI events recorded** identifies armed tracks
+that received no events, even if other tracks recorded audio. Check the device
+and MIDI channel, then play a note before the next take. A controller-only
+take can contain events without any notes.
 
 ### 5.3 Step Input
 
@@ -829,7 +1231,7 @@ MIDI Learn allows you to map physical MIDI controller knobs, faders, and buttons
 **Time selection:**
 - Primary+drag on the timeline background creates a time selection; Shift+drag on the ruler sets or extends it (`Primary` is Ctrl on Windows/Linux and Command on macOS). Plain horizontal ruler drag changes the separate project/loop range and leaves the edit selection unchanged. These are OpenStudio-profile defaults; custom mappings take priority.
 - The time selection is highlighted as a blue shaded region. A timeline label shows its start, end and duration, with **Select clips inside**, **Set loop** and **Clear** actions. Cyan clip outlines indicate selected clips instead. In the default OpenStudio mouse profile, Ctrl/Command+drag on a clip body copies it; Ctrl/Command+Shift+drag slips its source contents. A persistent **Source offset +N s** label describes the clip trim, not an active gesture.
-- Time selections are used for punch recording, rendering bounds, and editing operations.
+- Time selections are used for rendering bounds and editing operations.
 
 ### 6.2 Moving Clips
 
@@ -998,9 +1400,19 @@ Ripple editing determines how clips shift when content is deleted or inserted:
 | **Per Track**  | Subsequent clips on the same track shift to fill gaps.       |
 | **All Tracks** | Subsequent clips on all tracks shift to fill gaps.           |
 
+A simultaneous multitrack take closes one gap in **All Tracks** mode.
+Overlapping deleted ranges count once. **Per Track** combines ranges on
+each affected track separately. Locked, frozen and linked picture material
+stays in place. The same rule applies to Cut and Delete on selected items.
+
 Set ripple mode via **Options > Ripple Editing** or the Preferences dialog.
 
 ### 6.13 Clip Properties
+
+In a small window, scroll inside Clip Properties to reach the last clip
+settings. The header stays in the workspace so you can close the panel
+without changing Snap. When a second panel is open, the available height
+follows the workspace.
 
 **Toggle Clip Mute**: Select a clip and press `U` to toggle its mute state.
 
@@ -1023,16 +1435,16 @@ Group multiple clips so they move and edit together:
 
 Align clip start positions to the grid:
 
-- Select clips and use **Edit > Quantize Selected Clips to Grid**.
+- Select clips and use **Edit > Quantize Items to Grid**.
 - Clips snap to the nearest grid position based on the current grid size.
 
 ### 6.16 Dynamic Split
 
-Dynamic split automatically splits a clip at transient points or silence boundaries:
+Dynamic Split cuts an audio clip at detected transients.
 
-- Select a clip and use **Edit > Dynamic Split...** to open the dynamic split dialog.
-- Configure threshold and minimum duration parameters.
-- The clip is split at detected boundaries.
+- Select an editable audio clip and choose **Edit > Dynamic Split...**.
+- Set **Sensitivity** and **Min Gap**, then click **Detect Transients** to review the suggested points.
+- Click **Split at … Points** to apply the cuts. One Undo restores the original clip and its selection. Redo restores the same pieces.
 
 ### 6.17 Transient Navigation
 
@@ -1088,6 +1500,176 @@ transport, alter recording, write source files, or save a tempo/phase change.
 **Apply Project Tempo** changes the base BPM in one Undo step. It leaves clip
 positions and audio intact and does not apply the estimated beat offset. Existing
 tempo markers remain and can override the base tempo along the timeline.
+
+To enter a tempo change, open **View → Region/Marker Manager → Tempo Map**.
+Choose **Add at playhead**, confirm its time in seconds and enter the new BPM.
+Select a saved time to seek to it. Use the row's edit or delete button to change
+it. Add, edit and delete each use ordinary Undo and Redo. The map is saved with
+the project. Marker locks and active recording disable tempo edits.
+
+---
+
+### 6.20 Audio Warp & Grooves (development)
+
+Select an audio clip and open **Edit > Audio Warp & Grooves...**, the same action
+in Command Palette, or **Audio warp & grooves…** in Clip Properties. This
+November 11 development workflow changes timing inside the clip. The existing
+item quantise action above moves clip starts only; the existing edge-stretch
+gesture remains a uniform whole-file stretch.
+
+1. **Detect transients** analyzes the selected clip's retained source window,
+   including its source offset. Lower **Detection threshold** finds more energy
+   onsets. Detection replaces interior draft anchors; Undo restores the previous
+   draft. This is a timing aid, not a guarantee of the intended musical onset.
+2. Add anchors with **New source time (s) > Add marker**, or double-click the
+   source waveform. Select a **Marker** to enter source and target seconds.
+   Drag target handles in the lower waveform to move an event in time. Keep the
+   first anchor at zero and the last source anchor at the source end; editing
+   the final target time changes the output duration.
+3. Choose a **Musical grid**, **Strength (%)** and **Swing (%)**, then
+   **Quantise markers**. The calculation uses the clip's project position and
+   the current integrated tempo-marker map. Strength blends from current target
+   times toward the grid. Swing amount delays alternate grid steps by up to 49%
+   of one step. Endpoints, ordering and supported stretch ratios are protected.
+4. **Capture timing groove** saves the current target timing as a repeating
+   16-grid-step pattern of offsets measured in quarter notes. Name it, choose it
+   under **Timing groove**, and quantise markers on another clip. The editor
+   shows that template's retained grid and disables the separate grid control;
+   Swing can add alternate-step delay within the combined 49% step limit.
+   The project retains up to 64 grooves. Missing pattern slots use straight timing. These
+   audio captures carry timing only. Imported MIDI grooves can also contain
+   velocity targets; audio anchors ignore those velocity values.
+5. **Apply warp** renders the validated map from the retained source to a new
+   32-bit float WAV under `Documents/OpenStudio/Audio/Warp`. It updates the
+   timeline clip in one project Undo step. Playback and export use that same
+   file; source-relative gain envelopes and fades are mapped to the new times.
+   Original files are not rewritten, and repeated edits use the retained source.
+6. **Cancel render/analysis**, closing the editor, a project change or a change
+   to the pending clip rejects stale work. Unused stale render files are
+   discarded. Undo/Redo covers local draft edits and groove actions in order;
+   an applied warp is a normal project history entry. Editable fields retain
+   their normal text-editing shortcuts.
+7. **Restore original audio** restores the retained pre-warp audio/timing and
+   is undoable. If a rendered clip was trimmed, stretched or otherwise edited
+   outside this editor, choose Restore or explicitly **Use current audio as new
+   source** before applying a new map. Rebase uses the current audible file/window
+   as the new source. Source references remain protected by project cleanup,
+   missing-media relinking and project save/load.
+
+**Audition source** and **Audition current clip** use bounded dry native output
+without moving project transport. Draft marker changes are heard after Apply;
+the visual draft is not realtime audio preview. Initial audition level is −12 dB,
+with FX bypassed. Stop audition or close the editor to stop it.
+
+The initial workflow supports native-decoder mono/stereo files at 8–384 kHz,
+source/output windows up to 600 seconds, and 2–1024 ordered anchors. Each segment
+must remain at least one sample long and between 1/8× and 8× its source length.
+Recording, freezing and global/item locks prevent edits. Audio remains at its
+rendered absolute timing after later tempo changes; automatic tempo following,
+multitrack phase-coherent warp and realtime draft audition remain future work.
+The November 16 development checkout adds **Edit > Groove Exchange...** with
+version-1 `.osgroove` import/export, a visual pattern and MIDI before/after preview,
+MIDI timing/velocity capture, timing/velocity strength and swing. One source pass
+in one MIDI clip is edited with native-confirmed Undo/Redo; note lengths, source
+bounds, explicit identities and controller times are preserved. Repeated loops
+must become a single pass first. Files are limited to 64 KiB / 2–64 steps, with
+up to 64 templates per project. Import/Export is also available in the audio-warp
+editor; imported timing feeds its existing anchor draft and renderer. See
+[Groove exchange](groove-exchange.md) for format, limits and failure behavior.
+Listening quality and physical
+device behaviour are unasserted here. These are development changes, not a claim
+about a released installer.
+
+### 6.21 Clip launcher (November 16 development checkout)
+
+Open **View > Clip Launcher (Session View)**. Add a lane and choose an existing
+Audio track, or choose **Add audio track** to create and assign one. Lanes retain
+track IDs, so reordering tracks cannot redirect a performance. The grid supports
+0–32 lanes, 1–32 scenes and up to 256 populated audio/MIDI slots. The audio
+workflow follows; the MIDI extension is described below.
+
+- Click an empty slot or choose **Load selected slot** to choose audio. **Copy
+  selected arrangement clip** retains the current clip's file, source window,
+  gain and fades in an independent slot. Bounce linked crossfades to one file
+  before copying. Native preparation reports missing/unreadable sources.
+- Choose **One shot**, **Loop** or **Toggle (retrigger stops)**. Toggle loops until
+  retriggered or stopped. Arrow keys select neighbouring slots; Enter activates
+  the focused slot. Clicking a playing/queued slot stops/cancels it. The inspector
+  also provides separate Launch and Stop controls.
+- **Launch quantize** offers Immediate, Quarter bar, Half bar, 1, 2 and 4 bars.
+  Timing follows the project meter and tempo map. Scene buttons launch populated
+  cells together and stop lanes whose scene cell is empty. Rename the selected
+  scene in the inspector. Follow actions are None, Next, Previous, Random or Stop,
+  timed in quarter-note beats from the launch, independently of loop wraps.
+  Next/Previous/Random choose another playable slot; if none exists they stop.
+- A launched audio slot replaces arrangement audio only on its destination and only
+  while active, before normal track FX, gain, mute/solo, sends and master routing.
+  A one-shot with a later follow action owns a silent gap after its file ends.
+  **Stop lane** is quantized; **Stop all / arrangement** returns immediately to
+  the arrangement. Transport stop, seek/arrangement-loop wrap and device loss
+  stop launches. Closing this panel keeps playback running. Queued, playing,
+  stop-queued and source-error indicators come from native state.
+- Choose **Capture performance**, perform, then **Finish capture / stop clips**.
+  **Insert captured arrangement** places ordinary audio clips in the intervals
+  actually played, retaining partial-loop source offsets and owned silent gaps.
+  Ordinary arrangement audio in those ranges is replaced; surrounding audio and
+  fades are retained. Insertion is one Undo/Redo step. Locked, warped, comped,
+  take-stacked or linked-fade items in affected ranges block insertion so their
+  edit history is preserved. Use an empty Audio track or flatten/unlock first.
+
+Slot, destination, size, scene-name, follow and quantize edits support Undo/Redo.
+Source/destination edits stop current launches during preparation; quantize
+changes do not rebuild the sources. Slot media participates in missing-file
+relinking and cleanup protection. Project save/load retains the document and
+migrates legacy indexed slots, but never restores live playback or an unfinished
+capture. Insert a captured take before changing projects or closing the app.
+A capture retains at most 4096 intervals; reaching the bound shows a partial-take
+warning and requires explicit partial insertion or discard.
+
+This initial workflow plays mono/stereo native-decoder files at source speed,
+8–384 kHz, with 10 ms–4 hour source windows. Audio destinations cannot use active ARA, frozen tracks or Audio tracks
+containing MIDI clips. MIDI/instrument destinations are supported by the
+separate MIDI workflow below. Gate/legato launch and follow probabilities remain follow-ups.
+
+**Experimental tempo-stretch prototype:** use exactly one lane and one populated
+audio slot, a 0.1–8-second source window and 48-kHz output. In **Audio timing**,
+choose **Tempo stretch (experimental · one slot)**, enter **Loop quarter beats**
+(1–64) and **Downbeat source seconds** relative to the trimmed window. Loop/no
+follows are enforced; these edits support Undo. Input/output rate must stay 0.5–2.
+Launch prepares for at least 250 ms before the chosen quantization, including
+Immediate. DSP lookahead is pre-rolled; known tempo markers work, while live base
+tempo/map edits stop the prototype and invalidate its take. Stop before relaunching.
+The 5-ms tail/head overlap changes the loop seam; sound quality awaits audition.
+Capture prints at most 30 seconds of actual pre-track-FX PCM to ordinary audio,
+with source/mapping provenance and native-confirmed Undo/Redo. Save/export then
+uses that print without stretching it again. Insert before changing projects;
+failed writes retain the in-memory take for retry. Multi-slot, other output rates,
+transpose and wider modes await a separate go/no-go decision. See
+[prototype instructions and limits](realtime-launcher-stretching.md).
+
+**MIDI extension:** select an arrangement MIDI clip, add a lane and choose **Copy
+selected arrangement clip**, then assign a MIDI/instrument destination. The slot
+retains an independent visible-window/loop snapshot with quarter-note beat timing;
+choose Loop or One shot. MIDI follow/toggle/gate/legato modes are outside this
+slice. Existing arrangement/live MIDI remains alongside launched notes, through
+destination automation, instrument and native FX. Source inline MIDI modifiers
+are baked into the copy; later modifier edits do not change it.
+
+MIDI keys and sustain/sostenuto are owned separately from ordinary input. Shared
+MIDI 1 channel/key voices wait for both owners to release; channel-wide expression
+and pedals remain shared. MIDI capture adds ordinary clips alongside existing
+MIDI, retaining chase, expressive messages and exact same-sample releases. Mixed
+audio/MIDI capture inserts with one native-confirmed Undo/Redo. Keep the tempo map
+unchanged during a take containing MIDI; an edit invalidates that take explicitly.
+Projects with pre-existing tempo changes are supported. Source snapshots allow
+8,192 projected events per slot and 65,536 per grid; runtime/capture limits report
+errors rather than silently discarding note cleanup. See
+[MIDI clip launching](midi-clip-launching.md) for supported messages, bounds and
+capture semantics. Listening and physical audio/MIDI acceptance remain open;
+96 kHz/16-sample deadline qualification remains pending.
+
+Offline export renders the arrangement; insert a captured performance first to
+export it. Hardware, native WebView and listening acceptance remain separate.
 
 ---
 
@@ -1193,9 +1775,52 @@ The Piano Roll can highlight notes that belong to a specific musical scale:
 
 ### 7.11 Drum Editor
 
-The Drum Editor action/state is present, but a complete mounted drum-grid editor
-is not part of the current workspace. Use the Piano Roll for MIDI drum-note
-editing in this build.
+The development checkout provides **View > Drum Editor & Step Sequencer...**.
+The Command Palette's **Toggle Step Sequencer** and **Toggle Drum Editor** open
+the same pattern workflow. Piano-roll step input remains a separate note-entry mode.
+
+1. Choose a MIDI/instrument destination, or **Create drum track** to add the full
+   **OpenStudio Drums** instrument. Open its track FX editor to adjust the kit,
+   articulation mapping, tuning and output routing.
+2. Click named lane steps to enable hits. Arrow keys move the selected cell;
+   **Enter** toggles it. Select a lane to edit its name, distinct MIDI input note
+   or mute state. Stock-kit mapping feedback shows the effective voice, including
+   ignored/remapped keys; labels on other instruments are your own mapping.
+3. Set **Steps** (4–64), straight or triplet **Step grid**, **Swing (%)** and
+   **MIDI channel**. Edit the selected step's **velocity**, **Chance (%)** and
+   **Gate (%)**. Swing delays odd steps by up to 49% of one step; gate controls
+   the note-off within the following interval. Drum voices can ignore note-off
+   according to their kit/articulation settings.
+4. **Save pattern** stores a snapshot in the project's library (up to 128).
+   Load, copy, delete, clear and new-pattern operations support Undo. Working
+   patterns, the library and inserted clip snapshots survive project save/load.
+5. Set **Insert at (s)** or **Use playhead**, choose 1–16 **Repeats**, and
+   **Preview pattern** or **Audition lane**. Audition renders a separate snapshot
+   of the selected track's stock drum instrument, bypasses track/mixer FX and
+   folds exclusive piece outputs into stereo. It never starts project transport.
+   The output follows the existing preview/master output controls. Phrases are
+   limited to 60 seconds/32,768 events, with up to four seconds of tail and a
+   final fade; long cymbal/reverb tails can be shortened. **Stop audition**, edits,
+   recording, track/project replacement and closing retire pending previews.
+   Other instruments/hardware can receive inserted MIDI; isolated audition is
+   currently supported for OpenStudio Drums only.
+6. **Insert as MIDI** creates ordinary MIDI clips using the current tempo map;
+   preview and insertion use the same baked chance results. **New variation**
+   changes those results. Extending a clip repeats that baked phrase, rather than
+   rerolling chance on every playback. Subsequent tempo edits do not regenerate
+   the clip automatically; update or reinsert it deliberately.
+7. Select a generated clip and choose **Edit > Edit Selected Drum Pattern...**
+   to reopen its snapshot. **Update pattern clip** preserves clip identity and
+   uses the saved repeat count; **Insert copy as MIDI** uses the current insertion
+   controls. Updating is disabled after piano-roll, trim, loop or mute edits;
+   insert a copy to preserve them. Moving or renaming alone does not invalidate
+   the pattern. Each insert/update is one Undo step and uses normal MIDI playback
+   and export. Reopening a pattern does not silently replace its MIDI.
+
+Arbitrary MIDI-to-grid conversion, live chance rerolls, cross-project pattern
+exchange and non-stock instrument audition are outside this initial workflow.
+Older enabled generic sequencer patterns retain their original descending pitches;
+new patterns use named GM-style lanes.
 
 ### 7.12 Multi-Clip MIDI Editing
 
@@ -1204,6 +1829,85 @@ The Piano Roll supports editing multiple MIDI clips simultaneously:
 - When additional clips are loaded, their notes are displayed with distinct color tints (pink, green, yellow, indigo, etc.).
 - The primary clip's notes use the standard velocity coloring.
 - This allows comparing and editing parts across multiple clips in context.
+
+### 7.13 Composition, articulation maps and note expression (development)
+
+Open **View > Composition & Expression...**. **Edit > MIDI Articulations...**
+and **Edit > MIDI Note Expression...** open its corresponding pages. The same
+commands appear in the Command Palette and can receive custom bindings; no new
+default shortcuts are assigned. Choose a MIDI/instrument destination and source
+clip. Form/curve drafts take effect only with their **Save** or **Bake** button;
+each applied chord, library, assignment or clip edit supports Undo.
+
+**Chords:** set the project key root and Major, Minor, Dorian or Mixolydian scale.
+**Add 1–5–6–4 progression** appends four diatonic regions of four quarter-note
+beats each. Select a region, edit its zero-based start, length, root MIDI note,
+quality, inversion and velocity, then **Save chord**. **New chord draft** prepares
+a region after the current sequence. Chords cannot overlap and invalid/high
+voicings are rejected rather than clamped. Key changes revoice diatonic regions
+by scale degree; explicitly named chord qualities retain their roots.
+
+The **Chord Track Lane** appears below the arrangement ruler when it contains
+regions. It follows project tempo markers, zoom and scroll; click a chord to edit
+that region. **View > Chord Track Lane** controls visibility. **Use key in piano
+roll** sets the existing scale-highlight/snap controls; snapping notes remains an
+explicit piano-roll action.
+
+**Insert chords as MIDI** writes paired notes at current project chord positions,
+with 95% gate, into an ordinary MIDI clip. **Update harmony clip** uses that
+clip's saved channel and current chord positions; later note/trim/loop/mute edits
+disable update so they are preserved. Insert another clip instead. MIDI captures
+the current tempo map; later tempo changes update the visual chord lane but do
+not automatically regenerate inserted notes. Chord state and generated source
+snapshots survive project recall. Other tracks are not automatically reharmonized.
+
+**Articulations:** create a map draft or start with **Stock guitar map draft**.
+Maps contain up to 128 named keyswitch, control-change or program entries, each
+with an output channel, number/value and 0–500 ms lead. Keyswitch length is
+10–200 ms; programs are zero-based. **Save articulation map**, **Assign map to
+track**, choose a **Target MIDI note** and **Articulation to bake**, then **Bake
+articulation before note**. Existing setup/releases precede an equal-time switch,
+which precedes the target onset. Lead cannot precede the clip source and a
+keyswitch cannot collide with an existing note on the same key/channel.
+
+The stock guitar map uses MIDI 24–32. Enable the guitar's **Plucked loop** engine
+and articulation keys in its FX editor; Legacy does not consume these switches.
+Other libraries/devices need their documented mapping. These are ordinary MIDI
+messages: changing/deleting a map does not rewrite already baked switches.
+A project holds up to 64 maps and retains track assignments. Layout templates
+omit project-scoped map assignments; transfer the project to retain definitions.
+
+**Note expression:** choose one note, output channel and integer **Bend range**
+(1–96 semitones). Edit Pitch, Pressure and Slide points using the point selector,
+position/value fields and Add/Delete buttons; endpoints remain at 0% and 100%.
+Curves linearly interpolate and bake at 50 Hz plus explicit anchors, with up to
+64 draft points per curve and a 120-second note limit. Existing controller data
+is reduced to at most 64 points for draft review; it is unchanged until Bake.
+
+**Bake note expression** writes MIDI 1 pitch bend, channel pressure and CC74,
+updates the chosen note's channel and sends neutral resets after release. If a
+source ends at note-off, it receives an undoable 1 ms tail so the reset remains
+inside its playback window. **Send channel bend range (RPN 0)** optionally writes
+absolute range setup before the onset; it also affects subsequent notes on that
+channel. Explicit RPN 0 is read within this source only. Match the destination's
+range; fractional recorded ranges are outside this initial editor.
+
+Channel messages require independent member channels for overlapping voices.
+Baking rejects overlapping notes or other clip ownership on that channel,
+conflicting separate CC74 lane points, notes shorter than 10 ms and timing/arp
+MIDI effects. Articulation baking also requires pitch/timing/arp MIDI effects to
+be bypassed. These tools initially accept untrimmed, single-pass sources;
+prepare a separate source copy before editing expanded/trimmed material.
+For stock Synth, enable MPE zones, choose a configured member channel with a
+matching note bend range, keep track MIDI input on **All**, and route pressure
+or slide in the Matrix. The editor does not configure zones or infer destination
+capabilities. Plugin and hardware response must be qualified separately.
+
+Baked controllers remain ordinary events in the piano-roll lanes, project and
+MIDI export. Later note moves/resizes do not move their curves automatically.
+Automatic member allocation, live chord following, symbolic articulation lanes,
+map exchange outside projects and instrument/hardware qualification remain
+follow-ups. Subjective listening is separate from the automated MIDI checks.
 
 ---
 
@@ -1380,7 +2084,7 @@ OpenStudio includes a set of built-in effects identified by the `OpenStudio` pre
 | **OpenStudio Preamp / Saturator** | Drive, tone and output hierarchy with native signal-level feedback; retained engines and detailed colour controls |
 | **OpenStudio Chorus** | Chorus/Flanger/Phaser modes, contextual voices/stages, independent modulation divisions and tone controls |
 | **OpenStudio Gain Phase** | Manual gain, left/right timing and polarity, existing group alignment, all-pass phase shaping and spectral phase settings |
-| **OpenStudio Pitch Correct** | Opens the existing Edit Pitch session for an explicitly chosen eligible audio clip; realtime parameters remain available separately |
+| **OpenStudio Pitch Correct** | Click the FX slot name to edit the pitch of an audio clip. Use its **Open realtime controls** button to adjust key, scale, Retune, and other settings for the live processor. |
 | **Basic Synth / Piano / Clean Guitar** | Compact sound/performance subpages, wide Overview, persistent output/audition controls; received keys/pedals remain distinct from sounding/releasing voices |
 | **OpenStudio Drums** | Core kit and Cymbals & extras compact pad views, named selected-piece inspector, eight output groups, wide Overview and complete 128-note remapping/Ignore |
 
@@ -1746,7 +2450,7 @@ Basic Synth Oscillators adds independent Saw, Square, Triangle and Sine selector
 
 MIDI playback and seek chase use one stable timeline across overlapping clips. Later controller, pitch and pressure values take precedence by event time; equal timestamps retain clip/event insertion order. This also preserves MPE configuration ordering before chased expression and notes. Known-baseline relative RPN and the per-channel seek behavior below are supported; repeated same-key voices remain unqualified.
 
-MIDI seek now restores independent per-note pressure, orders bank selection before its program, and applies controller reset before later expression. Sustain-held notes and the sostenuto capture set are reconstructed, including released keys; pedal release, All Notes Off, All Sound Off and controller reset clear the corresponding ownership. This restores MIDI state rather than elapsed voice envelopes. Current chase reads clips spanning the seek point; standalone earlier controller clips are not reconstructed. Repeated voices on the same channel/key, half-pedal acoustics, device-specific Omni behavior and MPE manager-wide custom pedal/reset behavior remain unqualified.
+MIDI seek restores independent per-note pressure, orders bank selection before its program, and applies controller reset before later expression. Sustain-held notes and the sostenuto capture set are reconstructed, including released keys; pedal release, All Notes Off, All Sound Off and controller reset clear the corresponding ownership. Channel/controller history persists from earlier clips, while note lifetimes stay bounded by their clips. This restores MIDI state rather than elapsed voice envelopes. Physical receiver behavior, half-pedal acoustics, device-specific Omni behavior and MPE manager-wide custom pedal/reset behavior remain unqualified.
 
 Synth MPE accepts RPN 0 Data Increment/Decrement (CC96/97) in one-cent steps within the 0-96 semitone range. MIDI seek can reconstruct relative RPN 0-4 changes after explicit absolute values; include zone configuration before those starting values. Sequences without a known baseline and manufacturer-specific NRPN increments remain unsupported. Runtime RPN values are replayed from MIDI, while presets retain the editor configuration.
 
@@ -1756,10 +2460,44 @@ Synth MPE accepts RPN 0 Data Increment/Decrement (CC96/97) in one-cent steps wit
 
 OpenStudio hosts third-party plugins for effects and virtual instruments. VST3 is the most mature path. CLAP and LV2 code paths are present and exposed in current builds where the plugin format is available, but individual plugin compatibility may vary more than VST3.
 
+**CLAP routing and export (development):** the adapter uses declared audio ports
+and one compatible MIDI 1/MPE note port in each direction. MIDI output replaces
+the input stream for an output-capable plugin, so an echo does not double notes
+and a filter can return no notes. SysEx and event offsets have bounded handling.
+Reset and realtime/offline preparation reach the plugin; plugins that require
+realtime processing cannot be exported offline. Preparation or processing
+failures reject the affected render instead of accepting silent substitute
+audio, and live settings are restored. Native CLAP note IDs/expression,
+native-note-only input, MIDI 2 and independent multiple note-port routing remain
+unsupported. Changed audio topology requires a reload. Use an explicit export
+tail for CLAP effects; automatic tail reporting remains open. See
+[MIDI/CLAP review and limits](midi-clap-review.md).
+
+**MIDI cleanup (development):** stop, seek, static mute and solo transitions
+release held notes/pedals, retire older queued live input and restore the
+current arrangement notes when a route becomes audible again. Input overflow
+discards the compromised burst and issues cleanup. Device timing, hot-plug,
+vendor-specific panic handling and listening still require qualification.
+Scheduled events and seek boundaries use a common sample clock, so changing the
+render block size does not move an event by a sample. Live hardware keys,
+on-screen keys and mapped CC input are excluded while export or freeze owns
+the processors.
+
 **Scanning for plugins:**
 1. Go to the FX Chain Panel or Plugin Browser.
 2. Click **Scan** to scan standard plugin directories for installed plugins.
 3. Scanned plugins appear in the plugin list organized by manufacturer and category.
+
+In a compact window, scroll **Folders** separately from the results. Expand
+**Scan details** to inspect reported paths and reasons. A Linux CLAP plugin
+can report a missing shared library here. Check the plugin's requirements
+before retrying. A missing library and a crash need different remedies.
+
+If the saved plugin list becomes unreadable, OpenStudio tries the previous
+readable list. A recovered list can be one scan behind. Run **Scan** to
+refresh it. Closing a window without scanning leaves the on-disk list alone.
+In high contrast, look for the filled dot beside the selected NAM Rack
+oversampling factor and the underline on the current section.
 
 On Linux, LV2 bundles containing multiple plugins list each plugin separately.
 Rescan after installing a compatible plugin or changing its search folder.
@@ -1844,6 +2582,17 @@ If a project with heavy or problematic plugins is slow to load, open it in Safe 
 
 ### 9.10 NAM Rack
 
+In a short rack window, scroll the device area to reach the full faceplate.
+The main rack keeps the utility row with the tuner, calibration and signal
+chain within reach. The source browser has its own layout.
+
+Open **Signal chain** and select a stage to move directly to its controls.
+For example, **PRE EQ** brings the 1 kHz slider into view and **Octaver
+Fuzz** takes you to Clean. Gate, Pedal Capture, Room, Mod and Delay open
+**Device controls**. Press Escape there to return to the button that
+opened the panel. Selecting a stage leaves power and parameter values
+unchanged. Use the separate power button to enable or bypass a stage.
+
 **OpenStudio NAM Rack** is the built-in Guitar/Bass workspace for NAM A1/A2
 pedal, amp, and full-rig captures.
 
@@ -1853,8 +2602,10 @@ another audio buffer. Each Rack keeps its effect order, tone settings and
 oversampling. At least two independent NAM tracks are needed. A track with
 another effect type, MIDI/instrument processing, a send or a sidechain retains
 serial processing; unrelated NAM tracks can still share work across cores.
-There is no four-track limit, but available cores do not guarantee stability
-at very small buffers.
+The development scheduler prioritizes longer NAM-only chains while retaining
+track mixing order. There is no four-track limit, but available cores do not
+guarantee stability at very small buffers. The 96 kHz/16-sample deadline
+qualification is still open, including startup and occasional worker stalls.
 
 If NAM Rack shows **Overload**, track processing recently missed a deadline or
 skipped work, even if the CPU or callback meter looks low. Use **Buffer** to
@@ -1864,6 +2615,13 @@ is kept separate from this monitoring overload recovery, but check the saved
 recording as well as what you hear. The four-track/16-sample target and the
 reported eight-sample crackling remain under qualification; see the
 [NAM performance guide](nam-rack.md#four-track-live-monitoring-acceptance-target).
+
+When monitoring guitar and bass together, check the master meter with both
+playing. Two Rack outputs can add up to more than full scale. Lower the track
+faders to leave headroom while keeping the same amp drive. For a comparison,
+try 128 samples at 48 kHz, confirm the active settings and listen to the same
+passage. Switch off Pad first, then Reverb, allowing each tail to fade. These
+comparisons help separate overloads from distortion already in the mix.
 
 **Output peaks reduced recently** means NAM Rack softened loud output peaks.
 Lower **Output** to reduce that compression. After three seconds without new
@@ -1879,8 +2637,8 @@ Separate **Octave** and **Fuzz** switches allow either section to work alone.
 Fuzz processes the octave/direct mix before PRE EQ. Direct is the unshifted
 octave input and passes through fuzz when enabled. Turn **Clean** on the pedal,
 beside **Voice**, to blend that incoming Direct/Down/Up mixture with the fuzz
-sound. The same parameter remains available in **Device Controls**. Focus the
-knob and press Enter, or right-click it, for exact percentage entry. Escape
+sound. Select the stage in **Signal chain** to focus the Clean control.
+Press Enter or right-click it for exact percentage entry. Escape
 cancels the entry; double-click resets the blend. Arrow keys, fine adjustment
 and Undo are supported. While Fuzz is off, the blend is saved for when you
 engage it.
@@ -2024,6 +2782,70 @@ Guitar/Bass mapping, state migration, TONE3000 connection, and QA contract.
 
 ---
 
+### 9.11 FX Rack: containers, layers and macros (development)
+
+Open a track's FX chain, find **OpenStudio FX Rack** in the Built-in list and
+choose **Add**. Open its editor button to reach **FX Rack · Routing, layers &
+macros**. The Rack is one ordinary FX slot; its complete document is retained
+by project save/load, FX-chain presets and A/B comparison. Effect-only Racks
+also work in Input FX and Master FX. The monitor-chain picker does not offer
+this initial Rack workflow.
+
+1. Select a node in the routing tree. **Serial** runs children in their listed
+   order. **Parallel** copies its input to each branch and sums their outputs,
+   aligning the branches to their longest reported latency. Adjust branch gain
+   to control summed level. Add nested containers or devices, rename nodes,
+   move siblings up/down or remove a subtree.
+2. Choose from Gain Phase, Graphic EQ, Compressor, Saturator, Delay, Reverb,
+   Chorus, Basic Synth, Piano and Drums. The editor exposes a bounded selection
+   of each device's controls, using a fresh stock device rather than importing
+   an existing plugin instance's full editor state. Reverb uses its embedded
+   core; advanced algorithms, IR/model assets and private editor banks are not
+   Rack controls in this workflow.
+3. On a MIDI or Instrument track's **Track FX** chain, place instruments in
+   parallel branches for layers. Lowest/highest MIDI note, velocity and channel
+   apply to the selected node and its descendants. Overlapping ranges layer
+   sounds; separate ranges split the keyboard or velocity response. Channel 0
+   accepts every channel. Controllers and accepted note releases follow the
+   range routing. Instruments replace their branch's incoming audio. A Rack
+   containing an instrument suppresses that track's default fallback synth.
+4. Select a node and choose an **Assignment macro** and **Assignment target**.
+   Set minimum/maximum and curve, then choose **Assign macro target**. A macro
+   may control multiple targets; each target has one macro owner. Reversed
+   minimum/maximum values invert the movement. Curve 1 is linear; higher values
+   concentrate movement near the upper end. Gain Phase delay configuration is
+   excluded from macros because it changes reported latency.
+5. Routing, names, device controls, ranges and assignments remain drafts until
+   **Apply rack**, while playback/recording is stopped. Each Apply is one Undo
+   step and resets device voices/tails. Routing Undo/Redo stops playback before
+   restoring its graph; live macro Undo does not stop it. **Revert draft / refresh** reloads the
+   applied Rack. Closing discards unapplied drafts.
+6. The live macro section shows current values. Enter a value from 0 to 1 and
+   choose **Set**; this changes the applied Rack without rebuilding it, including
+   during playback, and has its own Undo step. **Automate** adds the existing
+   automation lane with stable Macro 1–8 identities. Custom names are editor
+   labels. Applying a structural draft preserves the current live macro values.
+7. **Export applied rack preset** writes the applied document and current macro
+   values as `.osrack` JSON. **Import rack preset** validates and applies a full
+   preset, including its macro values, while stopped; it is undoable. The editor
+   follows its native instance when slots are reordered and rejects deleted or
+   replaced instances. Recording, freeze and global locks prevent mutations.
+
+Bounds are 32 nodes, 16 devices, five levels, eight children per container,
+eight macros and 64 assignments, with up to 65,536 samples of path latency.
+Routing is a tree; duplicate node identities and cycles are rejected. MIDI input
+is bounded to 4096 short events per block and 16 overlapping note starts per
+channel/key at each split; overflow clears the affected voices. SysEx is not
+processed by child devices. Child MIDI output stays local, so parallel branches
+do not duplicate messages on a downstream hardware MIDI route.
+
+Third-party/ARA/JSFX nesting, frequency crossovers, arbitrary child editors and
+full child preset import remain follow-ups. Macro changes use the host's normal
+block-based parameter delivery. Hardware, native WebView and subjective sound
+acceptance remain unasserted; this is development-checkout behavior.
+
+---
+
 ## 10. Automation
 
 ### 10.1 Automation Overview
@@ -2082,6 +2904,14 @@ With the **Cubase keyboard profile**, **F6** opens the envelope panel for the se
 Save the project after changing plugin knobs. Saving obtains fresh native state for input FX, track FX and instruments; reopening restores it into the corresponding plugin instance. Missing plugin identities stop a save instead of shifting saved states onto another slot. A failed plugin load or rejected state is reported. Removing an FX closes its open editor and removes its automation; undo restores the FX and its saved state/lanes. Reordering FX keeps lanes with their plugin.
 
 Failed loads retain the plugin identity, saved state and automation. Stop transport and use the unavailable-FX retry controls after making the plugin available. Successful restoration reattaches compatible lanes and is undoable; incompatible targets keep their points without controlling another parameter. If a CLAP plugin explicitly clears a parameter's host references, the old lane is archived as unavailable and requires a new lane. Undo cannot silently reattach those cleared references. A clear-all request also removes matching MIDI Learn references.
+
+In the November 13 development checkout, Undo/Redo of a recovered FX waits for
+native completion. A rejected removal or reload retains its history position
+and reports the error. Stop playback before retrying these structural edits.
+Automation suspension and restoration must also succeed. A failed Undo restores
+the active routes or reinstalls the removed processor before returning failure.
+If that compensation fails, Save is blocked until the project is reopened;
+do not treat the displayed chain as confirmation of its native state.
 
 Drag a loaded FX row's grip handle to another row in a track, input or master chain to reorder native audio processing. Cancelling or dropping outside the chain leaves the order unchanged. Reorder, Undo and Redo retain the plugin's envelopes and track/input MIDI Learn references.
 
@@ -2148,6 +2978,17 @@ Expand **Writing & AutoJoin** for **Write to start**, **Write to end** and **Aut
 
 Enable **AutoJoin** while stopped. After stopping a Latch/Touch-Latch or Punch pass, start playback or recording before its actual stop point to read existing curves until that point, then resume the previous held values. The native engine schedules the join within the audio block; the frontend records its exact timeline boundary. Touch controls do not rejoin. A touched pending control is removed from the join. Changed curves, Safe/Read changes, changed targets or a new project invalidate stale entries. A loop must contain the remembered join point; joined controls remain held through later iterations. AutoJoin supports up to 128 controls. Its enabled setting is saved, but the remembered pass and held values are temporary.
 
+The November 13 development changes also retain a prepared AutoJoin from its
+scheduled boundary through the native Stop position when the interface missed
+the intervening animation frames. It remains one undoable pass. This coverage
+uses a forward interval; suspended-interface loop/recording passes and the older
+native Preview timeout remain unqualified. Core curve evaluation now shares the
+same sample-boundary rule in playback and export. Supported SDK offsets retain
+their precision; ordinary fallback FX still update once per processing block.
+See [automation review and limits](automation-review.md).
+The effective **Close Active Dialog** key (Escape in the default profile) now
+also closes Envelope Manager from its automation controls and releases Preview.
+
 If an FX cannot load, its settings and envelopes remain unavailable and later FX retain their own targets. Stop transport and use **Retry** after making the plugin available. Compatible targets can recover on reopening or retry; changed parameter meanings remain unavailable for review. Explicitly cleared CLAP references require a new lane.
 
 ---
@@ -2206,21 +3047,28 @@ Open via **View > Region/Marker Manager**. This panel displays:
 
 Open the Render dialog via **File > Render...** or press `Ctrl+Alt+R`.
 
+Choose **Cancel render** during clip preparation or while audio renders. Wait
+for the dialog to return to its editable state before starting another export.
+Completed outputs stay on disk. The current output stays unmodified until its
+replacement is ready. If it has already started publishing, that file can
+finish. Cancellation skips the remaining files and the automatic
+**Add to project** step.
+
 Hosted plugins receive an advancing export playhead at the selected output sample rate, including tempo changes and integrated quarter-note position. Track Freeze uses the same project-time behavior. The live playhead stays in place. During normal playback, quarter-note position also integrates tempo changes rather than jumping when BPM changes. These clock corrections do not establish cold-start or sound-quality parity for every plugin.
 
 ### 12.2 Render Source
 
-Choose the required source. Master and track-stem paths are active; the two
-selected-item choices are visible but do not yet filter the backend to the
-selected clips:
+Choose the required source. Selected-item rendering passes the selected audio
+clip IDs to the backend, which filters the source snapshot before rendering.
+MIDI items are excluded from these two choices:
 
 | Source | Current status |
 |---|---|
 | **Master mix** | Full mix of all tracks through the master bus |
 | **Selected tracks (stems)** | Individual stems for selected tracks |
 | **Master mix + all stems** | Master mix plus a stem for every track |
-| **Selected media items** | UI choice only; selected-clip filtering is pending |
-| **Selected items via master** | UI choice only; selected-clip filtering is pending |
+| **Selected audio items** | Renders the selected audio items using the direct item-output route |
+| **Selected audio items via master** | Renders the selection through the master at the same processing rate as the full mix. In mixed-rate projects this keeps an isolated voice on the master mix clock. |
 | **Razor edit areas** | Renders each razor-area time range as a separate stem from the track that owns the area |
 
 ### 12.3 Render Bounds
@@ -2250,7 +3098,25 @@ Choose the time range to render:
 | `$time`    | Current time (HH-MM-SS)           |
 | `$index`   | Sequential index (zero-padded)    |
 
-**Tail**: Optionally add a tail (in milliseconds) after the end time to capture reverb and delay tails.
+Resolved names replace invalid filename characters and reserved Windows names.
+Outputs within one manual batch or queue run receive distinct names when their
+expanded paths collide; this is not a new existing-file overwrite policy.
+Text inside a project, track or region name is inserted literally: `$&` and
+wildcard-looking text in the name are not expanded a second time.
+
+If you replace the project while a native output is finishing, the completed
+file is still reported and the remaining batch stops. A plugin state capture,
+render-pass reset or final restoration failure rejects the export without
+replacing an existing destination. A failed final restoration leaves transport
+stopped; review or reload the affected plugin before resuming. Freeze reports
+the failure and removes its unsuccessful temporary output. These safeguards
+cover caught processor exceptions, not arbitrary vendor crashes or hangs.
+
+**Tail**: Enable a tail (in milliseconds) after the end time. The renderer uses
+the longer of this duration and finite plugin-declared tails, including CLAP in
+the November 13 development checkout. An infinite plugin tail uses your explicit
+finite duration. Choose enough time for effects whose settings change during
+the render; the tail plan is captured before processing.
 
 ### 12.5 Format Options
 
@@ -2285,29 +3151,91 @@ Dither is applied once, after normalization, channel conversion and final sample
 
 Enable **Secondary output** to run a second render pass in another format after
 each primary file. Select its format and bit depth/codec quality independently.
+This processes the project again rather than converting the primary file;
+randomized or stateful plugins can produce different audio on the second pass.
 
 ### 12.8 Metadata
 
-The **Metadata** section is present as a disabled placeholder in the current build. Metadata embedding is planned, but these fields are not written yet:
+**November 16 development checkout:** enable **Embed file metadata** in
+**File > Render…**, then enter Title, Artist, Album, Genre, Year, ISRC and Comment.
+WAV and MP3 write all seven fields; Ogg writes all except ISRC. FLAC, AIFF and RAW
+omit these tags, as explained in the dialog. Each secondary output uses its own
+format's supported fields. Add to Queue copies the current metadata into the job.
 
-- Title
-- Artist
-- Album
-- Genre
-- Year
-- Description
-- ISRC code
+Metadata and the opt-in checkbox are saved with the project. Older projects keep
+their existing text with embedding off until you enable it. Output presets do not
+carry artist/project metadata. Blank fields are omitted; Year requires four
+digits. ISRC accepts a hyphenated code such as `GB-AAA-26-12345` and writes its
+canonical uppercase form. Short fields allow up to 1,024 UTF-8 bytes and Comment
+up to 4,096; invalid entries report an error before rendering. The dialog limits
+short text entry to 256 characters. Tags do not imply broadcast/CD certification;
+artwork, track numbers, BWF fields and other container tags are outside this slice.
 
 ### 12.9 Post-Render Options
 
 | Option                        | Description                                         |
 |-------------------------------|-----------------------------------------------------|
-| **Online render (1x speed)**  | UI placeholder only in the current build; currently disabled |
+| **Online render (1x speed)**  | Not currently implemented or offered in the render dialog |
 | **Add to project after render** | Automatically import rendered files as new clips in the project |
+
+### 12.9.1 Output Presets
+
+**Output presets (November 14 development checkout):** In **File > Render…**,
+use **Save preset…** to name the current output settings. Choose a saved entry
+under **Output preset** to recall it. **Apply preset** restores the selected
+entry after you edit settings; **Delete preset** removes it after confirmation.
+Saving an existing name asks before replacing it.
+
+Presets retain format, sample rate, bit depth/channels, codec quality, tail,
+normalization, dither mode and secondary output. The current project's source,
+selections, range, directory and filename stay as shown. The library holds up to
+64 presets with names of up to 80 characters in this app/browser profile;
+projects do not carry it to another computer. Unreadable libraries are retained
+until you explicitly reset them, and failed saves report an error.
 
 ### 12.10 Render Queue
 
 Instead of rendering immediately, click **Add to Queue** to add the render job to the Render Queue. Open the Render Queue via **View > Render Queue** to manage and batch-process multiple render jobs.
+
+**November 16 development checkout:** Add to Queue captures the current project,
+complete available FX state, tempo/routing, selected items/tracks/regions, resolved
+filenames and known media copies. Later edits, closing the project or activating
+another project do not change that job. The queue belongs to this computer/app,
+independently of project files and tab sessions. Capture requires stopped transport
+and no conflicting editor/media job; it may take time to copy large sources.
+
+Open **View > Render Queue** and choose **Render N Jobs**. Editing/playback pauses
+while each captured graph renders, then your active document, view and executable
+Undo/Redo return. A recovery copy precedes replacement. A failed active-document
+restore leaves processing and saving blocked; reopen that recovery copy.
+
+Jobs retain pending, rendering, done, error, interrupted or cancelled status on disk.
+Recovered work never runs automatically. **Retry** validates dependencies and puts
+an error/interrupted/cancelled job back into pending; then choose Render. **Cancel
+job** or **Cancel queued render** on the progress screen cooperatively stops work.
+Completed files stay on disk, including when later encoding fails. Expand the
+saved count to read or copy paths. Open **External resources** for dependency
+warnings and check the job's error message before retrying. Remove/Clear All removes retained job snapshots/media, not exports.
+
+Primary/secondary queue encodings use the same float master per source/range, with
+separate format metadata, precision and dither. Manual Render still performs its
+existing second render pass. WAV/MP3/Ogg metadata support remains as in 12.8.
+Existing destination files are never overwritten: move/rename a conflicting file
+or create a new job with another filename. Queue publication currently requires a
+local filesystem supporting hard links (Windows NTFS is the qualified path).
+
+Bounds: eight retained jobs, 16 MiB project JSON, 2 GiB collected media per job,
+8 GiB aggregate retained media, 64 ranges / 128 outputs per job, at most one hour
+per range and a 2 GiB transient float master. These are not total disk/heap caps.
+Snapshots, copied media, plugin binaries, known NAM/IR references and the app/encoder
+identity are checked before execution/retry. An app update requires creating new
+jobs with the new build. Opaque plugin-owned libraries/licences remain external;
+review the displayed warnings before running. Unavailable FX/unidentifiable
+resources fail closed. No automatic dependency substitution or silent bypass occurs.
+
+See [durable render queues](durable-render-queues.md) for recovery and limits.
+User listening, third-party parity and installed platform acceptance remain open;
+96 kHz/16-sample deadline qualification remains pending.
 
 ### 12.11 Region Render Matrix
 
@@ -2324,6 +3252,45 @@ unpublished Linux revision 8 candidate. Cancelling folder selection cancels the
 export. Validate the resulting disc image before delivery.
 
 ---
+
+### 12.13 Session Interchange (development)
+
+Use **File > Import > AAF session…** or **File > Export AAF Session…**.
+The Command Palette also exposes **Import AAF Audio Session** and **Export AAF
+Audio Session**. These open the same review window. **Check AAF adapter** checks
+Python 3.10+ and the bundled pinned adapter; it installs no AI models or pip
+packages. Browser-only mode cannot read or write an AAF.
+
+For import, choose an AAF and composition, review unsupported tracks, relink
+missing local files, select supported audio lanes and map them to new or existing
+unfrozen audio/AI tracks. A nonnegative timeline offset shifts all selected clips.
+Acknowledge the compatibility report, then **Import selected audio**. Media is
+probed before publication; one Undo/Redo command covers the complete insertion.
+Existing destination mixer/FX remain active and overlapping clips mix together.
+Project tempo, meter and sample rate are retained. Re-read an AAF after replacing
+the project. The window's **Undo AAF import / Redo AAF import** controls operate
+only when the matching import is at the top of history.
+
+Export selects tracks, whether muted audio becomes audible, a common 44.1/48/96
+kHz rate and a new folder under an existing parent. Review the omissions before
+**Export new AAF package**. The folder contains session.aaf with embedded PCM24,
+media WAV files and compatibility.json. Visible clip gain, fades and gain
+envelopes are baked with zero trim handles. Stereo channels and overlapping clips
+become separate mono lanes: assign L/R pan in the receiving app. Finish pitch
+rendering or render/glue transformed clips first. Existing folders are never
+overwritten.
+
+Track/master FX, instruments, mixer gain/pan, routing, automation, MIDI, musical
+maps and timecode are omitted. Import supports plain audio sequences and direct
+PCM source chains; transitions/effects/selectors/nested timelines and nonzero
+origins are reported as unsupported entire tracks. Local linked audio can be
+relinked; embedded PCM is extracted into retained per-request app data. Save a
+collected audio copy through Project Manager when moving the imported project.
+Closing the window keeps an owned worker running; reopen it for **Recheck worker**
+or **Cancel worker**. A lost reply does not establish whether a package was
+published. See [the interchange guide](session-interchange.md) for exact limits,
+existing MIDI/audio exchange paths and qualification scope. Recipient-DAW,
+listening and other-platform acceptance remain unasserted.
 
 ## 13. Project Management
 
@@ -2365,29 +3332,127 @@ Templates save the project layout (tracks, routing, FX chains, settings) without
 2. Select from the list of saved templates.
 3. The template's structure is loaded as a new project.
 
+**Development checkout, November 12, 2026:** New templates capture actual native
+instrument and input/track/master/monitor FX state, including per-slot bypass and
+precision settings. They omit arrangement audio/MIDI, takes and project-scoped
+articulation assignments. Folder, send and sidechain destinations receive the
+new layout's track IDs. Legacy templates still load the layout they actually
+contain; old templates without saved plugin state cannot recover those settings.
+
+Loading first retains a recovery copy of the current document. It then replaces
+the session through the ordinary project restoration path, with one awaited
+**Load template** Undo entry. Undo restores the previous document, media
+references, instruments, FX, routing and project settings; Redo uses the same
+prepared layout IDs. Playback is stopped and editor windows close during
+replacement. A rejected apply attempts rollback and retains the backup; an
+incomplete rollback blocks Save until the original/recovery project is reopened.
+
+Template replacement starts a new document history. Earlier entries remain
+display-only; their executable callbacks cannot be resumed. Undoing the template
+also retires later resource-edit Redo entries. The template's full-document Redo
+remains available. This is not an unlimited history spanning project replacements.
+
 **Managing templates:**
 - Delete templates via the **New from Template** submenu.
 
 ### 13.6 Project Tabs
 
-OpenStudio supports multiple project tabs:
+**Development checkout, November 16:** the tab bar now retains up to eight
+independent documents, with one active native audio graph. Use **File > Project
+Tabs > New Project Tab / Open Project in New Tab…**, or the tab-bar buttons.
+Stop transport and finish conflicting jobs before switching. Each document keeps
+its project data, path/dirty state, project Undo/Redo, selection/view and recovery
+identity. Inactive plugin/track graphs unload; devices and preferences stay shared.
+Required restore failures return to the previous tab; failed rollback blocks
+processing/saving until recovery. Dirty closing and Quit check the affected tabs.
 
-- **File > New Project Tab**: Opens an additional project tab.
-- Switch between tabs to work on multiple projects simultaneously.
+**Save Tab Session / Restore Tab Session** checkpoint documents and views on this
+computer. Restore requires a single empty workspace and marks recalled snapshots
+modified. Across restart, history is archived metadata rather than executable
+Undo. These checkpoints supplement ordinary recovery; they are not continuous
+backups. The aggregate snapshot bound is 64 MiB, not an application heap limit.
+See [independent project tabs](independent-project-tabs.md) for resource checks,
+retained-state closing, editor-local history and remaining qualification limits.
 
 ### 13.7 Session Archive
 
-Archive your entire session (project file + all referenced media) into a single package:
+**Development checkout, November 12, 2026:** **File > Archive Session...** saves
+the current session, then asks for a new ZIP filename. Existing ZIPs are retained;
+choose another filename when one already exists. The background job collects
+known audio references into `media/`, rewrites project paths relative to
+`session.osproj`, and includes `collection-report.json`. Extract into a new folder
+and open `session.osproj`. There is no in-app Unarchive command.
 
-1. Go to **File > Archive Session...**
-2. Select the destination.
-3. All media files are copied alongside the project file, ensuring portability.
+The archive includes arrangement audio, retained takes/comps, original pitch and
+warp sources, frozen audio, sampler files, custom metronome samples and launcher
+audio. Missing files stop collection and require relinking. Install plugins on
+the receiving machine and separately transfer their external resources, including
+NAM models and IRs. Opaque plugin state cannot prove every dependency was found;
+this is a portable **audio** copy, not a self-contained plugin installation.
 
 ### 13.8 Media Pool
 
-Media-pool state and menu actions are present, but the full Media Pool panel is
-not mounted in the current workspace. Use the Missing Media Resolver for broken
-paths and the Media Explorer for browsing/import.
+**Development checkout, November 12, 2026:** Open **File > Project Manager / Media
+Pool…**, or search its name in the Command Palette. The mounted manager provides:
+
+- **Tracks:** search track names/types/notes and audio/MIDI clip names. Select
+  search results, rename or color the selection, delete with an explicit second
+  click, or create a linked group. Bulk edits reuse ordinary Undo. **Reveal track**
+  selects the track, expands its parent folders with Undo and scrolls to its row.
+- **Media:** inspect full paths and reference counts, including retained and
+  hidden sources. **Check files** marks missing paths. **Search folder…** searches
+  recursively for matching filenames; choose a candidate even when only one is
+  found. Duplicate names are never silently accepted. **Locate…** chooses a
+  replacement directly. Review pending replacements and **Apply relinks** with
+  stopped transport and unlocked editing. It verifies readable audio and source
+  window length, updates file sample-rate metadata and waits for native sync.
+  One Undo/Redo restores the whole relink. A failed apply restores previous paths;
+  an incomplete rollback blocks Save until the saved project is reopened.
+- **Groups:** edit name, membership, leader and linked volume/pan/mute/solo/record
+  arm/FX bypass controls. A track has one linked group; moving members updates
+  both groups in one Undo. Groups with fewer than two members are removed or
+  refused. Removing a group keeps its tracks. Select group tracks to navigate.
+- **FX & windows:** search input/track/master FX and instruments, open the existing
+  chain manager, navigate to monitoring FX in the mixer, and refresh floating
+  editors. **Focus window** and **Close window** address the listed native or
+  built-in editor by its window identity. Closing an editor retains its FX.
+  Existing master FX reordering remains available in the chain manager.
+
+**Collect audio copy…** captures current native state and writes a new uniquely
+named folder inside the chosen destination. It does not change the active
+project path or delete/move sources. Move the whole folder, then open its
+`session.osproj` in an updated desktop build; comp/warp edit fingerprints are rebased without promoting
+already stale edits. Exact repeated paths share one copy; differently spelled
+aliases can produce extra copies to preserve their original edit identity.
+Plugin state is retained, with dependency limitations in `collection-report.json`.
+Search is bounded to 100,000 files and 128 candidates per filename; choose a
+narrower folder if the search reports its limit. Collection supports 10,000
+referenced path identities. Manual/native-window and platform acceptance remain
+separate from automated checks.
+
+**Media Explorer audition (11 November development checkout):** Open
+**View > Media Explorer** and use the Play button beside an audio file to listen
+before importing it. The preview footer shows loading, playing, finished or an
+actionable error. Use Stop, Replay, the position slider and Level (−60 dB is mute,
+0 dB is unity). The initial level is −12 dB; preview level is a temporary audition
+setting, not a project edit. Keyboard users can Tab to the named buttons and
+sliders and use the standard arrow keys on sliders.
+
+Audition uses the first active output pair (folded to mono for a single output),
+follows final master level/pan/mono/mute controls, and bypasses track, master and
+monitor FX. It can play beside the project without moving its transport or adding
+clips. It is excluded from the internal recording and offline-render paths.
+Closing the panel, changing folders, importing a file, starting export, replacing the project or
+losing the audio device stops it; a lost browser connection also expires the
+preview. Starting another audition replaces the previous one. Recovery-copy
+previews share this player and stop when their dialog closes.
+
+Supported preview files are readable mono/stereo audio at 8–384 kHz using the
+native decoders available on the platform. Unsupported/corrupt files and missing
+outputs report errors. The frontend-only browser does not pretend to play local
+audio: it reports that the desktop app is required. Tempo/key matching, waveform
+scrubbing and library indexing are not part of this initial audition workflow.
+These development changes are not a claim about an already released installer.
 
 ### 13.9 Missing Media Resolver
 
@@ -2421,10 +3486,18 @@ Compare the current project state with the last saved version:
 
 ### 13.12 Clean Project Directory
 
-Remove unused files from the project directory:
+**Development checkout:** **File > Clean Project Directory...** scans known audio
+and peak-cache extensions. Save and reopen first to retire live Undo/Redo file
+references, then stop playback. The scanner protects the shared media inventory,
+its peak sidecars and known NAM/IR references captured from native state. It does
+not offer arbitrary plugin binaries or unrelated file types.
 
-- Go to **File > Clean Project Directory...**
-- The dialog shows which files are unused and can be safely deleted.
+Nothing is selected initially. Review full paths, select individual files, choose
+**Delete selected**, then **Permanently delete**. The dialog rechecks references
+and file sizes before deleting and refuses a changed project/scan. Deletion is
+permanent: other projects, backups and opaque third-party plugin resources may
+still reference an offered file. A scan cannot establish that such files are
+safe to delete. No real user files were deleted in automated qualification.
 
 ### 13.13 Export MIDI
 
@@ -2484,8 +3557,24 @@ Live capture is an experimental plumbing path in the current build. The menu act
 ### 13.16 Interrupted-Session Recovery
 
 After an interruption, **Recover an interrupted session** offers available
-project snapshots, recordings, and AI work. Recovery depends on what reached
-disk; it cannot recreate audio lost before it was written.
+project snapshots, recordings, and AI work. When both kinds are available,
+use **Project copies** or **Recordings & AI work** to switch between them.
+Recovery depends on what reached disk and can only restore audio that was written.
+
+The November 14 development checkout saves recording recovery checkpoints on a
+separate background worker, so a slow checkpoint does not hold up the audio-file
+writer. The first accepted input records the take's actual timeline origin.
+Shutdown waits for final checkpoint publication; if it fails, the last durable
+entry remains eligible for recovery instead of being hidden as a clean session.
+This does not remove stalls in the audio drive itself or guarantee uninterrupted
+hardware recording at small buffers.
+
+In the November 13 development checkout, a failed **Restore copy** keeps the
+entry and an error visible so you can retry. Discovery replies cannot reopen a
+dismissed reminder or replace a newer list. While restoration or other recovery
+work is waiting, the dialog keeps its current operation. Malformed snapshot JSON
+is skipped in favor of an older valid generation when one is available; linked
+recovery directories/files are not followed. Originals remain on disk.
 
 - **Restore copy** opens a project snapshot as an unsaved copy. Use **Save As**
   after checking it. **Open without plugins for troubleshooting** avoids loading
@@ -2506,6 +3595,13 @@ If **Recording storage failed** appears during recording, affected takes stop
 accepting audio while other tracks and monitoring continue. Stop recording to
 finalize the available samples, then check free space and the recording
 destination before starting another take.
+The development checkout also treats a full recording buffer as a failed take:
+it preserves and finishes the audio accepted before the overflow, warns once,
+and stops accepting that take's input. It does not resume after a gap and move
+later audio earlier in the file. Recovery retains the known dropped-frame count;
+those missing samples cannot be reconstructed. Other tracks and monitoring
+continue. This protection does not establish uninterrupted recording under
+storage pressure or qualify the remaining 96 kHz/16-sample deadline target.
 
 ---
 
@@ -2519,7 +3615,9 @@ OpenStudio includes a Lua scripting engine that provides programmatic access to 
 
 Open the Script Editor via **View > Script Editor**:
 
-- Write Lua scripts in the editor pane.
+- Write Lua in the code pane. Long lines scroll horizontally. Tab inserts two spaces and Shift+Tab moves focus back.
+- **Save** prompts for a name. **My Scripts** lists saved entries. Select an entry to load its code. Deleting an entry requires confirmation.
+- In a narrow window, use **Scripts** to show or hide the library. **Lua Files** lists files you can run directly.
 - Click **Run** to execute the script.
 - Output appears in the console pane below.
 - Use `openstudio.print(...)` to output messages to the console.
@@ -2683,7 +3781,7 @@ supported actions.
 
 Press `F1` for the **Help Reference**, which is separate from the Keyboard, Mouse & Trackpad window.
 
-Use **Help > Getting Started Guide** for the built-in first-session walkthrough covering navigation gestures, essential hotkeys, track creation, recording, and export.
+Use **Help > Getting Started Guide** for resumable recording, audio-import and MIDI task checklists. Its **Feature tour** retains navigation gestures, effective hotkeys and feature references. See the first-session guide above for the development workflow.
 
 Keyboard and **Mouse & scroll** profiles are selected independently. The 19
 built-in profile families are OpenStudio, Pro Tools, Cubase/Nuendo, REAPER,
@@ -2720,7 +3818,9 @@ Open **Options > Preferences** (`Ctrl+,`) to access the full preferences dialog:
 **Display tab:**
 - Timecode mode (Time / Beats / SMPTE)
 - SMPTE frame rate (24, 25, 29.97, 30 fps)
-- UI Font Scale (75% to 150%, for accessibility)
+- UI Font Scale (75% to 150%, retained locally in the development checkout)
+- Interface motion: follow system, reduce or full
+- Larger toolbar and navigation controls
 - Panel visibility settings
 
 In the development checkout, toolbar and transport groups wrap when larger fonts
@@ -2775,16 +3875,69 @@ Screensets save which panels are visible and their layout, allowing quick switch
 
 ### 15.7 Toolbar Customization
 
-Open **View > Toolbar Editor...** to customize the Main Toolbar:
+Choose **View > Toolbar Editor...** and click **New Toolbar**. Type over
+the selected name and confirm. The new toolbar is selected automatically.
 
-- Add or remove buttons.
-- Rearrange button order.
-- Create custom toolbars.
-- Toggle toolbar visibility via **View > Toolbars**.
+- Choose an **Action** and click **Add**. Buttons appear in the order you add them.
+- Use the trash icon beside a button to remove just that button.
+- **Show** and **Hide** control visibility. Visible toolbars with buttons appear below the main toolbar. Scroll horizontally to reach more buttons.
+- The trash icon beside **Show** or **Hide** asks before deleting the entire toolbar. **Cancel** keeps the toolbar and its buttons.
+
+If the main toolbar wraps, open **Grid** and scroll inside its panel to
+reach the quantize preset commands. Escape returns focus to **Grid** under
+the default shortcut profile.
 
 ### 15.8 Command Palette
 
-Press `Ctrl+Shift+P` to open the Command Palette. Type to fuzzy-search through all available actions. Press Enter to execute the selected action. This lets you access actions without memorizing their shortcut or menu location.
+In the OpenStudio default profile, press `Ctrl+Shift+P` (`Cmd+Shift+P` on macOS)
+to open the Command Palette. Search names, categories, descriptions, keywords or
+effective shortcuts; multiple words must all match. Recent commands appear first.
+Arrow keys follow the displayed row order; Enter runs the highlighted command.
+Unavailable commands remain inspectable with a reason, and do not execute.
+Profiles and custom bindings can change these keys.
+
+**Development checkout, November 12, 2026:** Fixed menu commands and the palette
+use the registry's content, lock and mode checks. Opening them retains the
+originating editor: pitch Undo uses pitch history, and Piano Roll clipboard
+commands target its originating instance. Template/recent-file/theme/grid entries
+use the same registry checks with their explicit parameters. Recent files must
+still be listed, toolbars retain their IDs, and template selection survives index
+changes and the unsaved-changes dialog. Removed/replaced templates cannot silently
+target a different layout. Modal close follows the configured binding. Custom
+toolbar buttons also use current availability and effective shortcut labels.
+
+Native history operations finish before Undo/Redo advances. While one is pending,
+the session shows **Finishing edit…** and blocks overlapping interaction. A failed
+operation keeps its history position and reports an error. **View > Undo History**
+can undo or redo several steps in order; it stops at a failure. History saved in a
+project contains descriptions, not replayable callbacks. Reopened descriptions
+appear under **Previous document/session — display only** and do not enable Undo.
+
+#### Custom actions (development checkout)
+
+Open **Options > Custom Actions...** to create a named sequence of 1–32 arrangement
+edits. Add commands, move them up/down or remove steps, then **Save custom action**.
+Choose **Run saved action** to apply it to the current arrangement selection.
+Save a changed draft before running it. Up to 128 sequences are stored in local
+preferences; they are not project documents.
+
+The initial catalog supports duplicate, split, group/ungroup, clip mute/unmute,
+nudge and quantise-to-grid. Playback must be stopped. Scripts, dialogs, project
+replacement, transport commands and nested custom actions are excluded. Each step
+checks current locks/content again. A later unavailable/failed step rolls back
+completed edits. If that rollback fails, **Incomplete: [name]** retains the
+completed commands in History for recovery. Compound Undo/Redo also compensates
+completed children when a later child rejects replay; a rollback failure is
+reported, never treated as a completed history move.
+
+A successful sequence has one Undo entry; Redo replays its prepared edits.
+Renaming or changing a saved sequence retains its command ID and key assignment.
+Saved sequences appear in the Command Palette, Toolbar Editor and **Keyboard,
+Mouse & Trackpad**, where a shortcut can be assigned. The initial execution path
+is in the main window. Saving/deleting a sequence changes preferences; Undo applies
+to the resulting project edits. Unsupported steps from older saved sequences stay
+visible for repair and cannot run. Existing toolbar references to a deleted
+sequence become unavailable.
 
 ### 15.9 Plugin Bridge (32-bit)
 
@@ -3039,8 +4192,8 @@ tracks; a low average CPU reading alone does not establish dropout-free audio.
 **Solutions**:
 1. When prompted, use the Missing Media dialog to browse for the moved files.
 2. If files were moved, point to their new location.
-3. Use the Missing Media dialog to resolve each referenced path; the full Media
-   Pool panel is not mounted in the current workspace.
+3. Use the Missing Media dialog or **File > Project Manager / Media Pool...**
+   and its **Media** tab to check paths and review replacement candidates.
 4. If original files are lost, re-record or re-import the audio.
 
 ### 17.7 Recording Issues
@@ -3194,16 +4347,72 @@ Use **AI Tools Setup** when a generation or stem workflow reports that its runti
 - Generated audio is imported back into the project as normal clips/tracks.
 - Development checkout: **Release idle AI memory** unloads a retained generation worker. Active generation, separation and setup must finish or be cancelled first. The next generation reloads its model.
 - After a Windows or Linux app update, the first ordinary launch offers to check installed stem tools. **Open DAW** skips the offer for this version. **Check and repair** starts maintenance before opening the DAW. If another OpenStudio session is using the runtime, it can keep recording and the repair request is saved for a later launch.
-- To revisit repair, select **AI Tools Setup → Repair Stem Separation** while stopped. Save your projects, close all OpenStudio windows, then reopen OpenStudio. Choose **Check and repair** to replace an incompatible runtime, **Rebuild** to retry or rebuild a compatible installation, or **Open DAW** to skip the request. The optional compiler also runs its setup in a maintenance session.
+- To revisit repair, select **AI Tools Setup → Maintenance and diagnostics → Repair Stem Separation** while stopped. Save your projects, close all OpenStudio windows, then reopen OpenStudio. Choose **Check and repair** to replace an incompatible runtime, **Rebuild** to retry or rebuild a compatible installation, or **Open DAW** to skip the request. The optional compiler also runs its setup in a maintenance session.
 - The maintenance window opens before audio devices. Other OpenStudio sessions must close before it can check or install anything, and a new recording session can open once its workers exit. Downloaded models and the CPU-only setup preference are kept. Failed validation leaves the previous runtime selected. The regular DAW does not schedule maintenance on its status timer.
+
+**Audio generation runtime update on Windows (development)**
+
+Open **AI Tools Setup**, select **Stable Audio 3 Medium** or **MiniMax Music 3**
+and choose **Original**. If you have the earlier shared runtime, choose
+**Update audio generation runtime** to install the new packages for both models.
+Allow several GB for a second environment. The previous runtime stays selected
+until the new one passes validation. The update keeps your models and projects
+and needs no Hugging Face token. Save any takes you want to keep because the
+same seed can sound different after the update.
+
+**Audio generation setup on Mac (development)**
+
+MiniMax Music 3 and Stable Audio 3 Medium share one audio runtime for their
+Original versions. New installations require Apple Silicon and macOS 14 or
+later. OpenStudio checks existing environments first and downloads its own
+Python only when you confirm setup. You can leave your Mac's Python unchanged.
+
+Check **Hardware check** in the generation window before starting a song.
+On supported Apple Metal systems, Stable Audio uses the original BF16 weights
+when all four components support that format. Automatic can keep the model on
+Metal between takes or move one component at a time when memory is tight.
+The hardware estimate assumes a cold start. A warm worker rechecks what it
+can reuse. The separate ACE-Step runtime can stream the reviewed XL Turbo
+Original weights from the model volume. Keep that volume connected. Repeated
+reads can slow generation. Both models completed a 195-second worker test on
+a 16 GiB Mac mini. Available memory also depends on the other apps running.
+
+MiniMax Music 3 Original currently
+needs about **46.7 GiB of available unified memory** on Metal, even for a
+five-second song. A shorter song cannot make those weights fit. If the
+hardware check shows this shortage, choose Stable Audio for instrumental
+generation or run MiniMax on a machine with enough memory. Reinstalling the
+runtime will not increase available memory.
+
+If setup previously stopped at **Installing Hugging Face downloader** with
+Python 3.9.6, update OpenStudio and click **AI** in the toolbar. In **AI Tools
+Setup**, select the affected model and wait for the runtime check.
+
+- If model files are missing, review the model terms and choose **Retry setup**.
+  A fresh installation shows **Download and Set Up**.
+- If the model files are present, choose **Repair audio generation runtime**.
+  This keeps your model files and projects in place and needs no access token.
+  The repaired runtime serves both models.
+
+Keep the app open until verification finishes. You do not need **Reset AI Tools**
+or **Repair Stem Separation** for this error. Stable Audio model downloads still
+require separate Hugging Face approval.
 
 **Downloading models:** BS-Roformer and ACE-Step download automatically when you install their feature. For Stable Audio 3 Medium or MiniMax Music 3, select the model, review and accept its license, then choose **Download and Set Up**. OpenStudio downloads the required files from Hugging Face into managed storage. Stable Audio is converted automatically to Diffusers format; MiniMax downloads its Diffusers components without the duplicate legacy weights. Allow extra disk space and time for downloads and Stable Audio conversion.
 
-**Storage location:** AI Tools Setup currently has no destination-drive selector.
-Importing a local folder from another drive copies it into managed storage.
-Windows uses `%LOCALAPPDATA%/OpenStudio` for runtimes and most models; ACE-Step
-uses a separate cache under your home folder. An imported source folder is not
-the destination setting.
+In **Estimated Windows SSD space**, check the model and runtime destinations
+separately. Each path shows the last known free space. Two paths on one drive
+share the same free space. Use **Recheck local AI** to refresh. The download
+assumes a fresh install and excludes shared runtime dependencies. Suggested
+free space includes temporary setup files and cached weights. Actual space
+needed depends on the files already present.
+
+**Storage location.** For Stable Audio and MiniMax, **Import Local Model**
+copies the selected files into managed storage. Windows uses
+`%LOCALAPPDATA%/OpenStudio` for runtimes and most models. ACE-Step uses a
+separate cache under your home folder. In the development checkout,
+[ACE Music V1 Flash](#182-ai-tracks) has its own **Choose folder** button
+for installation on a drive you select.
 
 **Generation execution (development checkout):** AI Tools Setup offers a local
 setting for the selected model, separate from **Model version**. **Automatic —
@@ -3250,11 +4459,19 @@ precision or changing the song. Hardware-check estimates remain advisory and
 can include an already cached model's memory. See the qualification report for
 the configurations actually tested.
 
-**Model versions (development checkout):** Select a model, then choose **Original** or **INT8** in **Model version**. The suggestion above the selector explains when INT8 may help. AI Tools Setup lists both versions under each model, with separate installed status. Choose INT8 and **Download and Prepare INT8** to install it; select that same version in the generation dialog. The choice is saved with the AI track, supports undo/redo, and is retained when changing workflows within the same model.
+**Model versions (development checkout).** For ACE-Step, Stable Audio and MiniMax, choose **Original** or **INT8** in **Model version**. The suggestion above the selector explains when INT8 may help. AI Tools Setup lists both versions for these models, with separate installed status. Choose INT8 and **Download and Prepare INT8** to install it; select that same version in the generation dialog. The choice is saved with the AI track, supports undo/redo, and is retained when changing workflows within the same model.
 
 INT8 currently requires an NVIDIA CUDA GPU. ACE-Step and Stable Audio quantize the diffusion transformer; MiniMax quantizes its language model, including the output projection. Other audio components keep their normal inference precision. Setup reuses installed original weights when possible, otherwise downloads the official original weights and prepares a separate serialized INT8 copy once. **The initial download is not smaller.** An already prepared OpenStudio INT8 folder can also be imported. Original and INT8 installations coexist; generation stays offline and does not silently fall back to Original if INT8 fails.
 
-INT8 reduces weight memory, but can change audio quality and is not always faster. MiniMax can still take minutes per song on a 16 GB GPU. Its INT8 path uses a temporary, bounded disk cache for inactive stages (about 15 GiB), avoiding a full additional RAM copy; each active stage runs on the GPU. Allow extra free disk space and a longer first load. Other GPUs and CPU-only systems should use Original; selecting INT8 is not a promise that MiniMax fits every small GPU. See [local quantization test evidence](ai-quantization-2026-09-16.md) for actual machine results and limitations.
+INT8 can change audio quality. MiniMax can still take minutes per song on a 16 GB GPU. Other GPUs and CPU-only systems should use Original. See [local quantization test evidence](ai-quantization-2026-09-16.md) for hardware limits.
+
+**MiniMax INT8 startup (development checkout).** On compatible NVIDIA GPUs, setup prepares the audio transformer at the BF16 precision used during generation. The worker reads compatible saved weights directly. Earlier compatible INT8 copies can still run with audio weights converted at load time. Other layouts can require about 15 GiB of temporary disk cache. Check the message under **Hardware check**.
+
+**Original model startup (development checkout).** On Windows with a compatible NVIDIA GPU and standard optimization, ACE-Step XL Turbo and Stable Audio 3 Medium can read their existing BF16 files directly. MiniMax Music 3 Original keeps its original files and can use an extra 4.86 GB prepared copy of its audio transformer for staged loading. Setup skips preparation when less than 8 GiB is free. An older installation without this copy can still use standard loading. Transfers can dominate generation time when the model does not fit in GPU memory.
+
+With prepared MiniMax Music 3 Original weights and a compatible Windows CUDA 12.8 runtime, **lossless BF16 packing** in the progress display means the worker stores language-model weights more compactly in memory. It verifies each packed matrix against the original before use. **BF16 matrix staging** means it can instead move individual matrices at full precision. The number of resident blocks depends on available GPU memory when generation starts. Both paths use Original weights and require no extra download.
+
+When **Preload Original after the hardware check** or **Preload INT8 after the hardware check** is on, a successful check can start loading the selected model while you edit the song. The worker checks placement again for your actual request. Preloading uses local memory and produces no audio. **Release after** sets an idle limit of 2, 10 or 30 minutes for the next load or generation. The default is 2 minutes. Low memory can cause earlier release. Use **Release idle AI memory** to free the worker immediately. These preferences stay on this device.
 
 Stable Audio requires access approval on its Hugging Face model page, including acceptance of the Stability AI and Gemma terms. Enter a read token from the approved account in setup, or leave it blank to use an existing Hugging Face login or `HF_TOKEN`. The token entered in the app is used only for that setup and is not saved. The app's license checkbox does not grant access to a gated repository. MiniMax's public download does not require a token.
 
@@ -3290,22 +4507,109 @@ an unpublished application candidate.
 
 ### 18.2 AI Tracks
 
-AI tracks are used for prompt-driven generation workflows:
+AI tracks generate audio from a description and optional musical direction.
 
 | Workflow | Description |
 |----------|-------------|
 | **Text to Music** | Generates a fresh music clip using ACE-Step from style/arrangement prompt, optional lyrics, BPM, duration, time signature, language, key/scale, seed, and generation controls. |
-| **Lyrics + Style** | Uses ACE-Step or MiniMax Music 3 with lyrics and a musical prompt. |
+| **Instrumental** | Uses ACE Music V1 Flash to create a song without lyrics in the development checkout. |
+| **Lyrics + Style** | Uses ACE-Step, MiniMax Music 3 or the development Flash integration with lyrics and a musical prompt. |
 | **Song Sections** | Uses MiniMax Music 3 with separate verse, chorus, bridge, vocal-direction, and arrangement fields. |
 | **Text to Audio** | Generates audio from a prompt using Stable Audio 3 Medium when that runtime/model is installed. |
 
 Create an AI track from the Insert menu, the command palette, or the `Ctrl+Alt+T` shortcut if it is still bound to its default.
 
+#### ACE Music V1 Flash · development checkout
+
+ACE-Step 1.5 XL Turbo remains the default. **ACE Music V1 Flash** is an optional
+song generator powered by [ACE Music](https://acemusic.ai). The unreleased
+Windows integration was tested with the official 0.3.0 service. Flash offers
+two AI track workflows. Use ACE-Step or Stable Audio for clip variations,
+inpainting and continuation.
+
+**Set up Flash**
+
+Managed setup looks for a compatible NVIDIA GPU on x64 Windows or Linux,
+AMD ROCm on x64 Linux, or an Apple silicon Mac. ACE Music checks the device
+before downloading the model. See the [tested configuration and results](ace-music-flash.md).
+
+1. Open **AI Tools Setup** and select **ACE Music V1 Flash**. Review the
+   [Community License and Acceptable Use Policy](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE)
+   and confirm acceptance on this device. This choice stays in your local
+   profile. On x64 Windows, setup can download a private Python connector
+   (13 MB) if no suitable OpenStudio AI runtime is available. On other
+   systems, if prompted, install the OpenStudio AI runtime or Python 3.10
+   or later and click **Recheck**.
+2. Check **Flash storage**. Use **Choose folder** to select an existing
+   `ACE-Music` folder or the parent folder where OpenStudio should create it.
+   For a fresh install, allow 25 GB free, or 34 GB on Linux with AMD ROCm,
+   plus room for your songs. These estimates include temporary setup files.
+3. Choose **Install and start**. Setup checks the GPU, prepares the official
+   runtime and verifies the model files. If OpenStudio finds a compatible
+   copy, choose **Use existing installation** to verify and reuse it.
+   Keep OpenStudio open. First startup can take several minutes. If you
+   choose **Cancel setup**, **Retry setup** will check the completed files
+   and reuse valid ones. If startup fails, use **Verify and repair** when
+   offered.
+
+**Already running the separate app?** Skip steps 2 and 3.
+Select V1 Flash in [ACE Music](https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/latest)
+on the same computer, keep it open and choose
+**Recheck** in OpenStudio. If another song is active, let it finish first.
+OpenStudio checks again while the model loads and leaves that app running
+when you close the DAW.
+
+**Make a song**
+
+1. Choose **Insert → New AI Track**, then **Open AI generation parameters**
+   on the track header. Set **Model** to **ACE Music V1 Flash**. Choose
+   **Instrumental** and describe the sound, or choose **Lyrics + Style** and
+   add lyrics. The section buttons insert headings at the caret. For Hindi,
+   select **Hindi** under **Vocal language**. If words sound unclear, try the
+   same lines in Latin letters, such as “nadee ke us paar”, with Hindi still
+   selected. If Flash skips a section, try **Compose a score before rendering**
+   under **Melody & chords**. A short take can contain only the intro.
+   Ask for vocals on the first beat or allow more time.
+2. Set **Length** to 1–600 seconds and leave **Seed** blank for a fresh take.
+   Under **Generate for**, keep the cursor or target a time selection or
+   section. You can use the arrangement's musical context or set tempo, key
+   and meter yourself. The description, lyrics and arrangement guidance share
+   a 4,075-character limit.
+3. Optionally expand **Melody & chords**. Ask Flash to compose a score first,
+   or paste **ABC notation** with a `K:` key header and at least one complete
+   bar ending in `|`. A supplied score sets tempo, key and meter.
+   **Transpose score** shifts it by up to 12 semitones in either direction.
+4. Click **Generate**. OpenStudio starts the installed service automatically
+   if needed. To load the model in advance, choose **Start Flash**.
+   When **Preview opening** appears, audition the first few seconds while
+   rendering continues. Short jobs can finish before the preview is ready.
+   **Cancel** requests a stop. The editor waits up to two minutes for
+   confirmation while ACE Music finishes its current step. If the stop
+   cannot be confirmed, check the song in ACE Music before submitting
+   another request. Only a completed take enters the timeline.
+
+The finished WAV is 48 kHz stereo. **Length** is a target. For example, a
+35-second request produced 34.32 seconds in a December 16 Windows test.
+OpenStudio uses the actual audio length at the captured cursor, limits placement
+to a selected range and places overlapping material on an alternative track.
+Use **Alternatives & history** to audition the complete result. Undo and Redo
+apply to the insertion.
+
+**Free GPU memory.** In **AI Tools Setup**, use **Stop Flash** when the
+service is idle. OpenStudio stops the service it started after ten idle
+minutes, before loading another music model or when you close OpenStudio.
+
+**Local files.** ACE Music retains the description, lyrics, score, audio and
+any partial song in its own library. For managed setup, look in
+`ACE-Music/songs`. Undo leaves that library intact. Keep project files,
+recovery data and local logs private too. They can contain generation
+settings or song text.
+
 ### 18.3 Clip AI Workflows
 
 Right-click an audio clip and open **AI Generation** for source-conditioned
-workflows using ACE-Step or Stable Audio 3. MiniMax Music 3 does not offer these
-clip workflows.
+workflows using ACE-Step or Stable Audio 3. MiniMax Music 3 and Flash offer
+song generation on AI tracks.
 
 | Workflow | Description |
 |----------|-------------|
@@ -3324,7 +4628,33 @@ Stem separation splits a source clip into component tracks for remixing, cleanup
 - Piano
 - Other
 
-The resulting stems are imported back into the session as editable clips.
+In the November 12 development checkout, completed stems are retained in project
+history for preview and explicit insertion. Open **View > Stem Results &
+History…** or the Command Palette without selecting an audio clip to browse
+saved requests. Closing the separation dialog keeps an owned job running.
+
+**Preview source interval** and each stem preview use the captured trim offset
+and duration. Audition is isolated and does not loudness-match or synchronize a
+multi-stem mix. **Insert selected stems** creates aligned editable clips on new
+tracks, retains clip gain/fades/envelopes, and mutes only the source clip. Other
+clips on its track remain audible. Source/stems share editing groups; remaining
+stems can be inserted later. New tracks do not copy source track FX or routing.
+
+Choose an earlier set under **Destination** to replace selected stems while
+retaining its track/clip IDs, mixer settings, FX and clip controls. Edited or
+mismatched destinations are rejected. Each complete set is one native-confirmed
+Undo step; the dialog's **Undo stem edit / Redo stem edit** cannot undo unrelated
+project commands. Failed publication rolls back earlier steps and retains results.
+
+Save the project to retain its requests and results. Interrupted jobs reopen
+without automatically inserting or restarting. **Recheck request/worker** can
+reconnect to the exact native job; **Restart separation** starts again using
+saved options. Cancellation waits for native confirmation, with uncertain
+ownership retained after a lost reply. **Recover stem history** and the work
+recovery dialog restore supported project-scoped journals, including completed
+file sets. Portable collection includes uninserted results and source files.
+**Remove request (keep files)** is undoable and does not delete audio. See the
+[stem workflow guide](stem-workflow.md) for bounds and qualification limits.
 
 **Development changes (not yet released):** In **Separate Stems**, choose
 **Automatic (use GPU when available)** or **CPU only** under **Processing device**.
@@ -3400,9 +4730,130 @@ The current checkout's **Hardware check** estimates available memory for the
 request. Refresh after closing other applications; an unavailable or favorable
 estimate does not guarantee success. The worker makes the final decision.
 Supported workers adapt model placement/offloading to memory availability and
-release idle model caches after about two minutes. Offloading can trade speed
+release idle model caches after about two minutes by default. Offloading can trade speed
 for memory and does not make every model practical on every GPU or CPU.
 These mechanisms do not establish audio quality or hardware qualification.
+
+### 18.7 AI Alternatives, Takes and History (development)
+
+Open **File / View > AI Alternatives & History…**, use the palette, or choose
+**Alternatives & history** in a generation dialog. Requests retain their resolved
+seed, parameters, source/destination identities and reported runtime details.
+Completed audio is retained before automatic insertion; failed imports,
+cancellations and interrupted attempts remain discoverable.
+
+Name, annotate, favorite and search candidates. Assign two results to A/B and
+audition them through the existing preview output, with shared level, Stop and
+seek. Each starts at the beginning; comparison does not synchronize files or
+match loudness. Closing, loading another project or recording stops audition.
+
+**Insert candidate at cursor** reuses audio on a new or chosen audio/AI track.
+**Add to selected clip's takes** keeps active audio and attaches an alternate
+bounded to that clip's length, without stretching. **Resume original placement**
+requires the unchanged source/destination and avoids an already visible import.
+Native insertion, Undo and Redo now await acceptance. Use **Undo AI edit / Redo
+AI edit** inside the window, or close it for ordinary project-history shortcuts;
+text fields keep text editing. Removing a record is undoable and keeps its file.
+
+**Generate again — same seed** and **Generate a new-seed alternative** retain the
+previous candidate and create separate attempts. Same-seed replay requires a
+known seed; rerunning requires the original project/source and a supported
+workflow. Seeds and reported runtime information do not guarantee identical
+audio across hardware, model versions or execution choices.
+
+Project save/reopen retains history and marks unfinished jobs interrupted.
+**Recover journal entries** merges native request evidence for this project,
+including acknowledged and cancelled attempts, while excluding another live
+instance. Explicit successful saves can retire candidate recovery reminders
+without deleting history. Project Manager includes candidate-only audio and
+request sources in media collection, relinking and archives. History is bounded
+to 1,000 records; the bounded journal scan reports truncation.
+
+The [workflow and recovery details](ai-history.md) describe supported operations
+and limits. Real model inference, hardware, native-window and listening acceptance
+remain deferred for this extension.
+
+---
+
+### 18.8 Arrangement-aware generation (development)
+
+AI track generation adds **Generate for**: cursor, edit time selection or a named
+timeline section. **Use arrangement tempo, meter, key and chords** captures the
+target's tempo map, Composition key/chords, meter, sections and length as model
+guidance. ACE receives supported musical fields; Stable Audio and MiniMax receive
+prompt context. Context guides the model; exact key/chord adherence and tempo
+changes are not guaranteed. Unsupported ACE combinations and oversized ranges
+are explained before submission.
+
+Targets freeze when you generate. Selection/cursor movement does not retarget a
+running job. Source edits, changed musical context or a moved/deleted target
+section invalidate the appropriate request. History and recovery retain its
+captured boundaries. Track settings support project recall and Undo.
+
+Inpaint now inserts only the selected part of the generated file on an alternative
+track, keeping the full original source intact. Variation remains a bounded
+alternative; continuation begins at the captured clip end. Overlapping track or
+continuation output uses a separate track. Compare or mute alternatives before
+playback. Placement trims to the target end, keeps early output short and never
+stretches or adds silent padding. All insertion paths await native acceptance and
+support Undo/Redo. Render or glue source speed/reverse/pitch edits first; source
+conditioning uses the file window before track FX. See the
+[scope, model limits and recovery rules](arrangement-generation.md).
+
+---
+
+### 18.9 Predictable local AI setup (development)
+
+**Local AI readiness** in setup and generation dialogs separates the selected
+model/version's device, runtime and file status. **Recheck local AI** refreshes it;
+an unavailable status read keeps the last known state and explains that running
+setup may still be active. Opening setup and progress preserves Original/INT8
+selection. Completion is checked for the requested model, and an open setup
+window remains open until **Continue** or **Close**.
+
+**Cancel Setup** waits for confirmation. **Retry selected setup** rechecks cached
+files after failure/cancellation and retains a local import folder while the
+window stays open. Reopening requires choosing it and accepting the license again.
+Read tokens are cleared after accepted setup starts. **Maintenance and
+diagnostics** contains memory release, installer details, stem repair and the
+existing full reset; use **Open Install Log** for reported diagnostics.
+
+Memory estimates remain advisory. A shortfall report explains options and offers
+**Release idle AI memory**, followed by a new request check. Generation errors
+explain whether to recheck setup, reduce the request, create a fresh request from
+changed arrangement context, or reuse retained audio through history. Failed
+history attempts can open **Set up request model** for their saved version.
+See [workflow and limits](local-ai-setup.md). Real download/model/device/listening
+acceptance remains deferred; readiness does not establish output quality.
+
+---
+
+### 18.10 Optional Local Assistant (development)
+
+Open **View > Local Assistant…** or use the palette. Enable it explicitly and
+choose **Check local models**. Install/start Ollama and a local GGUF text model
+separately; this feature does not download models. It connects only to
+127.0.0.1:11434 and rejects advertised remote/cloud models.
+
+Select 1–8 tracks with at most 16 clips total, then **Capture selected tracks**.
+Review the shown context before sending it. Only names, track types/colors,
+item times, tempo/meter and cursor/edit range are sent; media-path fields,
+audio, plugins, project notes and lyrics are excluded. Enter a request and
+**Generate proposal**.
+
+This initial scope renames tracks/clips, colors tracks and their clips, and adds
+named markers/sections. Review every proposed change before **Apply reviewed
+changes**. Stale or locked targets are rejected. Changes use existing commands
+as one Undo/Redo batch. The window's **Undo assistant edit / Redo assistant edit**
+buttons cannot undo unrelated workspace edits.
+
+Closing leaves planning running; reopen to cancel or review. Uncertain requests
+require **Recheck owned request**. The last ten local recovery receipts are scoped
+to their project; **Restore proposal** revalidates rather than applying anything.
+**Reuse request** requires fresh context and explicit generation. The external
+service controls actual resources; CPU/context/output/unload limits are requested.
+Real model/device/native-window acceptance remains deferred. See
+[setup, contract and limits](local-assistant.md).
 
 ---
 
@@ -3412,9 +4863,9 @@ OpenStudio project files (`.osproj`) are saved to the location you choose when s
 
 ## Appendix B: Audio Format Support
 
-**Import formats**: WAV, AIFF, FLAC, MP3, OGG Vorbis, MIDI, and video audio extraction where FFmpeg is available. The audited executable is bundled on Windows; FFmpeg-backed operations require a system `ffmpeg` on `PATH` on macOS/Linux.
+**Import formats**: WAV, AIFF, FLAC, MP3, OGG Vorbis, MIDI, and linked video import where FFmpeg and FFprobe are available (development; see the Video & Export workflow below). The checksum-pinned Windows runtime bundles both tools. macOS/Linux require system media tools on `PATH`.
 
-**Export formats**: WAV, AIFF, FLAC, MP3, OGG Vorbis, MIDI, and DDP export. OGG encoding uses the built-in Vorbis codec. MP3 and final FFmpeg conversions require the bundled Windows executable or a system `ffmpeg` on macOS/Linux.
+**Export formats**: WAV, AIFF, FLAC, MP3, OGG Vorbis, MIDI, DDP, and bounded linked-video MP4/Matroska delivery (development; codec limits below). OGG encoding uses the built-in Vorbis codec. MP3 and final FFmpeg conversions require the bundled Windows executable or a system `ffmpeg` on macOS/Linux.
 
 **Plugin formats**: VST3 is the stable primary path. CLAP and LV2 code paths are present where available. Experimental 32-bit bridging controls are not part of the stable plugin-hosting path.
 
@@ -3664,6 +5115,12 @@ save successfully; cancelling the save postpones installation. If the project
 changes while saving or preparing the installer, installation is also postponed.
 Cancelling normal app shutdown cancels the pending replacement.
 
+The November 13 development checkout also postpones installation while a project
+is loading, FX recovery or native Undo/Redo is pending, or project restoration
+is incomplete. Finish or resolve that work and retry; the verified download is
+retained. Staged-update metadata uses checked atomic writes. These safeguards
+do not qualify an installed upgrade or replace the platform acceptance checks.
+
 | Platform | Final installation step |
 | --- | --- |
 | Windows | Opens the installer and requests normal app shutdown. Follow the installer and reopen OpenStudio. The installer is explicitly prevented from force-closing the app. |
@@ -3726,6 +5183,32 @@ individual NAM presets does not establish automatic project/preset migration for
 other installations. Model and cabinet IR files must remain available separately.
 Waveform caches can be regenerated from the original audio.
 
+
+## Pitch session recall and restoration (12 November 2026 development)
+
+Committed graphical pitch edits are saved with each clip when you save the
+project. Reopening recalls notes and committed scale/snap settings immediately;
+refreshing the source contour preserves accepted edits. Unfinished drags are
+excluded. If rendering was interrupted or failed, use **Reapply saved pitch
+edits**; analysis failures offer **Retry pitch analysis**.
+
+**Restore original audio** returns to the pre-correction source and original trim
+offset. It removes the clip's saved pitch edits in one project Undo step. Undo
+brings back its previous corrected file and notes. Missing media leaves history
+in place with an error. A/B now auditions the actual original/corrected sources;
+it does not loudness-match them. Return to A before editing notes.
+
+Moving a clip keeps its relative edits. Changed trims, source windows or takes
+require undoing the source change or restoring original audio. Render/glue
+reversed, stretched or transposed clips before graphical editing. Valid session
+identities follow media relinking and collection. Same-path external file
+overwrites are not content-hashed. Correction remains monophonic and pitch-only;
+polyphonic resynthesis, formant editing and dedicated denoise/de-click/de-clip
+repair are not added. See [Pitch editing and restoration](pitch-editing.md) for
+save limits, recovery and qualification scope. User audition remains deferred.
+The [bounded polyphonic research](polyphonic-pitch-research.md) is a separate
+offline experiment and ends with no production promotion; it adds no chord-editing
+mode to this app. Detection/Audio to MIDI does not imply polyphonic audio correction.
 
 ## Development workflows (September 29, 2026)
 
@@ -3798,3 +5281,317 @@ Platform and hardware qualification is recorded in the
 Injected Windows input and browser scaling tests do not establish macOS/Linux,
 
 mixed-monitor DPI, sustained microphone capture or subjective audio quality.
+
+
+<a id="21-production-tools-development"></a>
+
+## 21. Project editors (development)
+
+**November 13 review:** AAF and Production Tools retain request-specific results
+for the last 16 completed native tasks until app exit. Recheck an uncertain task
+before repeating it. MusicXML rejects invalid fractional meter/channel fields;
+locking the project while a score is being prepared prevents its insertion.
+Launcher capture now waits for native arrangement audio acceptance before
+discarding the captured performance; a failed insertion restores previous clips
+and retains capture for retry. Low-latency playback prepares pitch audition
+outside the audio callback and bounds source-rate conversion scratch. These are
+development changes; real-interface and listening acceptance remain separate.
+
+**View** and Command Palette expose **Dialogue & Dubbing…**, **Speech & Voices…**, **Project Versions &
+Review…**, **Score Exchange…** and **Video & Export…**. Editor headers name
+the selected task; the generic Production Tools caption is retired. **Undo / Redo** operate on a
+matching edit at the top of history; close for ordinary project-history shortcuts.
+
+**November 17 interface review:** dialogue cues and the selected script sit side
+by side on desktop and stack at smaller widths. Selection survives switching editors.
+**Help** contains detailed guidance. Timing, takes, subtitles and preparation are
+named disclosures; installed speech and voice-reference generation are separate
+choices. Video & Export puts picture first, then clip editing/export options.
+Linked video timeline clips show cached start/end source frames, respecting trim and
+crop. Narrow clips show the frames that fit; when both ends are off-screen a
+representative frame appears after scrolling settles. Zooming reuses cached endpoints.
+No continuous filmstrip mode is added. See [scope](video-dubbing-plan.md#november-17-interface-and-timeline-review).
+
+- **Missing audio when reopening.** Available tracks still play if a source WAV is offline. Dismissing Missing Media retains the missing-file inventory. An export that needs the file stops before writing the mix. Restoring the WAV at its saved path lets the next synchronization recover it. You can export an unaffected stem separately.
+
+- **Switch cues on a narrow screen.** Selecting a cue collapses the list. Use **Choose cue** in Dialogue or **Choose or edit cue** in Speech to reopen it. On wider screens the cue list stays beside the editor while you scroll. The selected script stays with the cue as you move between the editors.
+- **Find cues that need attention.** Use **Dialogue status filter** to find lines missing a voice, needing translation review or generation, ready for take review, too long for their slot, or out of date on the timeline. Combine the filter with a search for dialogue text, character or language. A line can match several filters.
+- **Direct a line in a scene.** Choose **Speech & Voices → Dub to picture → Direct line**. Start with a mood and edit the direction. **Save direction** stores a project note for the actor. Anyone receiving the project can read it. Stock and cloned speech do not speak this note. For Hindi, Bengali or another cloned voice, save permitted performances of the same actor under different names. Select one in **Voice library** and choose **This line** on an unlocked line. **Use for character** sets a default. **Clear line override** restores the default for future takes. Listen for missing words and check the timing against picture. [Direct one line](speech-synthesis.md#direct-one-line-against-picture)
+- **Original-voice cue takes.** For short scripts in the ten supported languages, choose **Design a new voice** inside **Direct line**. The speaker can change with the direction. Choose **Generate preview**, play it, confirm review and **Keep as take**. This saves the acting note and a separate performance together. Existing approval and timeline audio stay in place. The detailed editor under **••• → Timed lyrics & speech history → Voice reference → Design an original voice** also offers setup, protected references and preview management.
+
+- **Dialogue delivery.** Choose a caption language in the dialogue SRT exporter or **Video & Export**. Choose additional sidecar languages or lyrics separately. **Target-language dub** renders the approved placements and an optional dedicated audio bed. Camera dialogue stays on the original track. **Original**, **Dub only** and **Full mix** audition up to 60 seconds of the selected range. Review missing lines before export or explicitly choose a partial preview. Use direct audio tracks feeding the master for this mode.
+- **Draft cues from picture.** In **Dialogue & Dubbing**, open **Draft cues from picture** and choose an imported picture with source audio. Set the start and end in timeline seconds (0.25 seconds to five minutes per pass). Choose English, Spanish or German and use **Check transcription model** to check local setup. Choose **Isolated left and right microphones** when each channel holds a different speaker. Their lines can overlap. **Mixed soundtrack** leaves the speaker field empty for assignment by ear.
+- **Review before importing.** After transcription, select a draft line to correct its text, times and speaker. Use **Show line start**, **Show line end** or **Play line with picture** to check the cut against the arrangement. **Split at playhead** divides the text approximately at the playhead position. Adjacent lines with the same speaker and input channel can be merged. **Import reviewed cues** adds the reviewed lines and any new speakers together. Undo removes the entire import. You can leave the editor or visit another open project tab and return to the same line, text, speaker and timing. Import the draft to save these cues in the project file. Closing a project with unimported draft lines asks whether to discard them.
+- **Recover a reading that will not fit.** From the timing result, choose **Rewrite cue text**. After editing, **Save and return to generation** takes you back to the voice controls. For a different performance of the same text, use **Change stock delivery** or **Choose another voice reference**. **Extend cue and retain reading** keeps an overlong reading and moves the cue end in one Undo step. Review the take before replacing its timeline placement.
+- **Keyboard review.** Tab to **Jump to speech generation** or **Jump to retained takes** and press Enter. After generating a reading, use the focused preview control to audition it. From placement, **Return to generation controls** lets you change delivery or generate another reading. Your configured Undo and Redo shortcuts operate on editor changes. A focused text field keeps its normal text-editing shortcuts.
+- **Casting and revisions.** A translation retains its speaker and the source text and timing you reviewed. **Review and select for delivery** chooses one translation for a speaker's line and language. Editing the source flags dependent translations. Character voices can be assigned by language or overridden for one line. **Import dialogue CSV** previews speaker names, time in seconds, and optional target text before a single undoable import.
+- **Check the voice before generating.** The voice selector shows the voice source and **Ready** or the next requirement. Open it to choose an available voice for the language or complete setup.
+- **Use one saved voice in two languages.** In **Narrate**, choose English and Qwen3-TTS. When adding a permitted voice, you can supply and verify the exact English words in the excerpt. Create the English take, add another paragraph and choose Hindi. Check that the same name appears with IndicF5. Enter the Hindi script yourself. Use **Review words** to listen and load the transcript, or **Add words** to provide the required text. See [using one voice in English and Hindi](speech-synthesis.md#use-one-permitted-voice-in-english-and-hindi) for model and version requirements.
+- **Compare dialogue takes.** Check the duration beside each reading. **Approved** shows the chosen take and **On timeline** shows the placed take. If these differ, review the replacement against picture before confirming it. **Approve & next** stays in the selected language. A reading made with earlier text, a different speaker or another language must match the current line before approval.
+- **Narrate a script.** Choose **Insert > Text to Speech…** or **View > Speech & Voices…**. You can also choose **Turn text into a voiceover** in Getting Started. Search Help Reference for “TTS” to open Narrate or “subtitles” to open Dub to picture. In **Narrate**, type or paste your script. A blank line starts a new paragraph. Choose a language and a voice. **Generate speech** creates a take and previews it when the transport is idle. Use **Play preview** to hear the saved file again. Select **Insert at playhead** to place it on a new or existing audio track. **Play in mix** auditions the placed clip through the timeline with track effects. **View timeline** reveals the selected clip. Undo removes the clip and any track created with it. Redo restores the same take.
+- **Add my voice.** Record or import a clean, permitted WAV excerpt of 3–15 seconds. You can also right-click a dry WAV on the timeline and choose **Use as voice reference…**. Choose **Review excerpt**, listen to the trimmed selection, then check any required words. Choose **Continue to save**, name the voice, specify its permitted use and confirm permission. **Voice library** lets you audition, rename, replace or delete the saved reference. OpenStudio conditions a local model on this reference. It does not train a personal model. IndicF5 needs the exact words from the reviewed excerpt. Check any suggested prompt against what you actually said. BanglaBox uses the recording alone.
+- **Compare and correct.** Play an existing take to hear it again. **New take** keeps the earlier reading. Select a letter to compare takes and use **Match levels** for preview only. **Reproduce** reuses a compatible Indian take’s seed. To guarantee the exact audio, replay the saved take. Lock a finished paragraph to protect it. **Generate drafts** skips locked and previously generated paragraphs. **Generate drafts & listen** starts playing as the paragraphs finish. **Generate missing or changed** skips unchanged or locked readings. **Play script** follows generated readings in order.
+- **Check spoken numbers and initials.** Use **Pronunciation** to keep the visible text and try a different reading on one line. For Bengali, try **আটটা পঁয়তাল্লিশ** for **৮:৪৫**. For USB, try **ইউ এস বি** in Bengali or **यू एस बी** in Hindi. Check **Spoken as**, generate a new take and listen through the next pause and the final word. Pay special attention to a short **না** or **नहीं**.
+- **Repair a sentence.** Use **Flag for review** to mark a position on a take. With the original voice selected, choose **Replace a sentence** on a plain-text paragraph with several sentences. Select the sentence, mark and audition the exact interval, then confirm it. Choose **Generate sentence**, compare the complete paragraph and choose **Use new paragraph**. Undo restores the earlier version. Regenerate the full paragraph if it uses pronunciation overrides.
+- **Dub to picture.** Use **View > Dialogue & Dubbing…**, or switch from Narrate. Use **+ Line** at the playhead or **Import or edit cues** for timed dialogue, recording and translation. Select an existing line to inspect its speaker, source, target words and available time. The cue lane shows overlaps and measured overruns after generation. Shorten the text, extend the line or use **Fit to cue** when available. **Approve & next** reviews a line without inserting audio. Insert an approved line at its cue time or insert an entirely approved language scene on a new track.
+- **Replace and deliver.** Choose **Reopen line**, make a **New take**, listen and approve it. Choose **Replace on timeline** and **Confirm replacement**. Undo restores the earlier placement. To export only the approved language, choose **Export**, expand **Export video**, select the language under **Audio delivery** and leave the bed set to **Dub only**. Enable **Include timed cues as SRT sidecar** for a separate subtitle file. Select the destination and use **Export video package**.
+- **More speech tools.** The **•••** menu opens timed lyrics and speech history, advanced dialogue, video export, project versions and score exchange. **Voice workspace** returns to the simple editor. Use these advanced editors for the detailed workflows below.
+- **Translation and delivery.** Open **Reviewed translation alternative** and select a model. **Translation setup** verifies or downloads the compact English-to-Spanish pack (114 MiB) or M2M100 multilingual pack (609 MiB). The saved cue supplies the source language. Choose the target language and generate a draft offline. Review before creating the timed alternative. For an installed English (United States) voice, **Word pronunciation & pauses** lets you give up to eight individual word occurrences an IPA pronunciation, a pause, or both. Choose **Apply word controls** for each word and generate the take. The optional VoiceDesign model accepts written delivery direction for original synthetic takes in ten languages. [Speech controls and bounds](speech-synthesis.md).
+
+- **Conversational word timing.** In **Dialogue & Dubbing → Recording takes → Word timing**, choose **Review conversational timing**. Seek to a suggested word to check it against picture. Use **Next unmarked word** and **Mark at playhead** to complete missing starts. **Apply word timings** saves the marks with the take and supports Undo.
+- **Overlapping speakers.** Assign the overlapping cues to two characters, choose their isolated takes, then select **Review speaker timings**. A stereo recording with a different microphone on each channel can supply both takes. Enter the picture time at which that recording starts and assign the channels. Review both sets of words on the picture clock. A partially recognized or unrecognized line leaves the other speaker’s timings available. **Apply both timings** saves both characters’ markers in one undoable edit. [Step-by-step guide](speech-synthesis.md#align-two-speakers-against-picture)
+
+- **Dialogue & Dubbing (development):** create speech cues or import SRT with a
+  timeline offset and character/language defaults. Search and filter by review
+  status, then edit and save the cue. Open the recording controls, choose an
+  ordinary input track, arm it, set the count-in and confirm the recording permission.
+  **Record cue** punches the interval and adds the finalized recording as a take.
+  You can also attach a selected clip, file or existing vocal source. Selected clips preserve the source window, not gain/fades/FX;
+  bounce processed material first. Audition, then explicitly Accept a take.
+  Alternatives and generated speech do not replace acceptance. Script, timing or
+  assignment changes retain the accepted audio but require review and re-acceptance.
+  **Place on timeline** links the approved take to one clip. After approving a different reading, compare the approved take with the take currently on the named track. Choose **Replace placed take** when you want playback to use the newly approved reading. Undo restores its earlier source window. **Insert independent copy** creates another clip. Manually trimmed or processed placements can be detached. For a longer take, use
+  **Extend cue to accepted take** and accept again. Character/take data survive
+  save/reopen and collection; speech SRT contains only timing/text. Avoid older
+  builds, which do not preserve this optional metadata.
+  **Rehearse saved cue** plays the arrangement once, with 0–10 seconds of pre/post-roll,
+  a cue up to ten minutes, its saved script and picture viewer. Insert the take
+  first to hear it in the mix. Turn Loop off; Stop or close/change this tab to end
+  rehearsal. Rehearsal uses a UI-scheduled stop. **Record cue** uses the native
+  audio clock and accounts for the driver's reported input latency. Physical
+  picture/sound calibration and repeated ADR passes need separate checks. See [dubbing scope](video-dubbing-plan.md#p11-implementation-and-bounds).
+- **Speech & Voices > ••• > Timed lyrics & speech history** lets you edit saved timed cues, stamp boundaries, follow current text,
+  and locate individual words in newly generated Windows stock takes. In **Dialogue
+  & Dubbing → Recording takes → Word timing**, pick a recorded word and use
+  **Locate word** to seek against picture. Edit **Start in take (seconds)**,
+  then **Save word start**. Each take keeps its own reviewed timings with Undo.
+  **Restore voice timing** restores the start measured at generation.
+  For short English, Spanish or German WAV/FLAC recordings or retained clones, choose **Align words
+  to recording** to estimate word starts with the optional local model. Review any
+  words marked **Review**. Save the reviewed script before aligning. A changed
+  recording or a script mismatch requires review before its timings can be used.
+  You can also
+  append SRT/LRC and export SRT. Pass saved lyric text to an AI track whose current
+  model/workflow supports lyrics. Register an authorised recording with provenance,
+  link it to a cue, then insert audio on a new/existing track with native-confirmed
+  Undo. Speech must fit completely; extend its cue first when necessary. Lyrics
+  still use source zero bounded to cue/file length, without stretching. On Windows,
+  **Local stock speech** generates a saved Speech/dialogue cue with an installed
+  Microsoft voice, chosen language/rate and explicit request. Inspect/preview and
+  adopt the result before ordinary cue insertion; generation does not silently
+  edit the project. Request history/recovery is local and persistent; forgetting
+  history keeps audio. Bounds are 1000 text characters, 60 seconds / 16 MiB and
+  64 histories per project. No API key, app service charge, model download or online
+  upload is added for stock voices. Other platforms report unavailable.
+  **Speech language filter** lists actual installed languages. A conflicting cue
+  language rejects; selection does not translate text. Stock speech adds a relative
+  **Pitch** control (0.8–1.2, not semitones). Inspect a result for measured cue fit;
+  **Use estimated stock rate** prepares a new explicit generation, while **Create
+  timing-fit alternative** renders a separate float WAV with unchanged requested
+  pitch. Targets are 0.5–30 seconds, source at most 30 seconds, and 80–125% of the
+  original duration; cloned output stays under 20 seconds. Pauses scale too.
+  Original audio is retained. Fit only an original result; adopt, audition and
+  explicitly accept the new take before insertion. This is not word alignment or
+  lip sync, and stretch artifacts require listening. Keep both sources if both
+  should travel with project collection. See [controls/fit bounds](speech-synthesis.md#bounded-controls-and-timing-fit--november-17).
+  **Character voice (development):** assign/save a speech cue to a character in
+  Dialogue & Dubbing, then open its speech generation. Choose stock controls and
+  **Save stock controls for character**, or select a permitted cloning reference and
+  **Save reference for character**. Other cues assigned to that character reuse the
+  saved identity with **Check character voice > Generate with character voice**.
+  **Load character stock controls** only fills the controls; it does not generate.
+  Save/replace/**Clear character voice** support Undo and preserve accepted takes.
+  Character renaming keeps the binding. Conflicting character/cue language labels,
+  unavailable voices or changed reference permissions require explicit correction;
+  no replacement voice is selected automatically. One binding per project character
+  survives save/reopen/collection; installed voices and private protected references
+  are not bundled. Clone bindings keep identity/fingerprint, the selected output language
+  and normal controls. See [reusing voices](speech-synthesis.md#reuse-a-character-voice--november-17).
+  **Hindi and Bengali own-voice speech (experimental, Windows).** Choose **Insert > Text to Speech…**. In **Narrate**, choose Hindi or Bengali, then **Add my voice**. Record or import 3–15 seconds of clear speech. For IndicF5, start with a recording in the language you want to generate and review the exact words in the trimmed interval. BanglaBox reads Bengali and needs only the recording. Confirm permission, choose **Save voice**, then enter the new text in a paragraph and select **Generate speech**. Listen for extra sounds, altered names or numbers, and missing endings before inserting. The saved voice is reusable for dialogue cues and characters. See [setup, storage and recording](speech-synthesis.md#record-your-voice-for-hindi-or-bengali-speech).
+
+  If an IndicF5 or BanglaBox update stops unexpectedly, reconnect the same
+  drive and retry setup. OpenStudio restores the previous pack if the swap
+  left its normal folder missing. It clears recognized unfinished setup
+  folders before checking free space. If the retry still needs more space,
+  check the model status again before removing anything.
+
+  **Qwen local voice cloning (experimental)** uses a separate Windows CPU setup with one
+  pinned Qwen3-TTS 0.6B model. Check setup, explicitly approve its downloads, register
+  a protected 3–15 second reference with synthetic-voice permission/scope, save an
+  cue of at most 160 characters, choose **Output language** and generate explicitly.
+  English, Chinese, Japanese, Korean, German, French, Russian, Portuguese, Spanish
+  and Italian are available experimentally. Cue/character language labels must match.
+  Selection does not translate text or guarantee a regional accent; native-speaker
+  checks remain pending for every language. English reference transcripts/recognition
+  can be used independently of the chosen output language. Normal rate only;
+  complete output must be under 20 seconds. The shared history/adoption/insertion
+  controls keep Undo/Redo and recall. Delete owned references explicitly without
+  deleting original recordings or accepted speech; private references are excluded
+  from project archives. Python 3.13, nominal 16 GiB RAM and 12 GiB setup free space
+  are required. No text/reference upload or retained embeddings. Exact-artifact
+  intelligibility/likeness and installed-platform acceptance remain open. Voice
+  conversion remains separate work. Eligible short English, Spanish and German takes support **Word timing**.
+  **Dubbing preparation (development):** in **View > Dialogue & Dubbing…**, save
+  `language | written text | spoken spelling` dictionary entries (up to 64), plan
+  and review phrase cues for an unrecorded long script, paste a reviewed translation
+  alternative, or prepare a resumable 1–16-cue batch using saved character voices.
+  Dictionary, phrase and translation edits support Undo; original recordings and
+  accepted audio remain intact. Generated attribution retains both original script
+  and actual spoken text/substitutions. Regional dictionary entries override primary
+  language, which overrides `und`. Review the spoken preview before generation.
+  Stock voice suggestions use actual installed language/name/gender. Stock emphasis
+  and 0–2,000 ms pauses between lines save/load with character bindings. These are
+  app-authored SSML controls; individual installed voices can reject them. Cloning
+  supports the dictionary but keeps normal generation controls.
+  Batches run sequentially from exact retained cue/voice/dictionary snapshots and
+  resume after app restart. Changed unfinished cues reject; errors stop the batch.
+  Use Cancel/Recheck, inspect, and explicitly prepare retries. Completed requests
+  are verified and skipped. Adopt/audition/accept results before insertion. Batch
+  journals remain local; adopted audio travels with collection. Forgetting a journal
+  retains audio/history. Each project can retain 2,048 requests. Browse in pages of 32 or filter history to the selected line.
+  Review phrase timing against picture. Supply reviewed translations or request
+  an offline draft with the compact English-to-Spanish or multilingual model. Stock suggestions
+  select an installed voice. The app can reuse a cloned voice within a bounded
+  batch. See [speech workflows and provider limits](speech-synthesis.md#dubbing-preparation-and-batches--november-17).
+  **Original voice design (optional, development):** under **Voice reference**, expand
+  **Design an original voice (optional)**. Explicit setup adds a pinned 4.52 GB
+  Apache-2.0 Qwen VoiceDesign checkpoint to the existing speech environment; Windows
+  CPU, 24 GiB RAM recommended, 12 GiB free setup disk space. Enter an original voice
+  description and choose **Use saved cue as script** to generate a short performance
+  in the cue's supported language. Describe the delivery in your own words, audition
+  the result, confirm the review and choose **Retain performance as cue take**.
+  Alternatively, review a 3–15-second excerpt and save it as a protected reference
+  with allowed use for later character cloning. Private descriptions are encrypted; projects
+  carry hashes/model identity. Deleting the preview keeps protected references and
+  accepted speech. **Load protected reference design** restores private words even
+  after preview deletion/restart. Delete the protected reference separately. Generation
+  can take minutes; 16 previews maximum. Written direction does not set exact
+  time-coded emotions, breaths or gestures. See [supported languages and workflow](speech-synthesis.md#original-voice-design--november-17).
+  **Protected reference transcript (development):** select a permitted cloning
+  reference and **Load saved reference transcript**. Enter up to 1,000 characters
+  matching its exact English source interval, review and tick the checkbox, then
+  **Save protected transcript**. Saved words enable Qwen reference-text conditioning.
+  **Discard transcript draft** restores loaded words; unsaved text is not used.
+  **Clear saved reference transcript** restores speaker-only generation and preserves
+  reference audio. These edit the shared encrypted vault, outside project Undo;
+  earlier transcript text is not retained. Stale edits reject. Recheck and save any
+  character binding again after a transcript revision. Accepted audio stays unchanged.
+  Projects/history contain only revision/hash, not private reference words. Existing
+  generation limits still apply. **Check local transcription** exposes optional
+  English reference recognition. Explicitly install the 155 MB Whisper tiny.en
+  model into the existing speech environment, then **Transcribe reference into
+  draft**. Save/discard unfinished edits first. Check and correct every word before
+  ticking the review checkbox and saving; recognition can omit or invent words.
+  Automatic drafts do not change the saved reference/project. Shared task history
+  keeps only an encrypted result. Cancel/Recheck remain available; no audio/text
+  upload, translation or automatic save occurs. Closing discards the visible draft.
+  See [speech workflow](speech-synthesis.md).
+- **Project Versions & Review:** name a media-inclusive version, refresh/select,
+  compare document/track/clip differences, then review and restore. Recovery is
+  written first; complete Undo/Redo preserves project identity/Save path and marks
+  it modified. Collect a portable copy to move it. Exchange .osreview comments,
+  inspect project/base identity and choose conflicts before merging. Nothing
+  uploads automatically or merges audio/project edits.
+  The separate Windows **Shared placement session · local prototype** hosts a
+  two-member marker/audio-clip planning board on this computer. Consent to the
+  selected metadata, exchange a private invitation, review conflicts/roles and
+  share supported WAVs explicitly. Network edits stay on the board until **Apply
+  reviewed placements locally** succeeds with stopped transport and one Undo/Redo.
+  The app starts/stops its own TLS service; Python 3.11+ is required. Local plugin,
+  routing and transport state remain independent. Cross-machine co-editing and live
+  remote audio are not provided. See [scope and privacy](realtime-collaboration.md).
+- **Score Exchange:** select MIDI/instrument tracks and export concert-pitch
+  MusicXML. Review a partwise import before creating MIDI tracks. Source tempo
+  maps beats to performance seconds. Explicit tempo/meter adoption replaces the
+  project map with the same Undo and requires offset zero. Unsupported structures
+  reject before mutation. Assign instruments/hardware and use Articulation Maps
+  afterward. The preview is a timing/pitch reference, not engraving.
+- **Video & Export (development):** **Import linked video** creates a video
+  header and an adjacent linked-audio header. Existing P0.1 projects show the same
+  pair automatically. Both use the standard track styling; the audio header has
+  normal gain/pan/mute/solo/FX controls. They share name, colour and clip timing.
+  Drag either timeline body to move both. Picture edge handles trim both on the
+  source frame grid. The split tool/normal split command splits one selected
+  linked segment. These edits require stopped transport.
+  If you moved the movie, use **Locate** in Missing Media, or open **Edit
+  selected video clip > Source files > Locate original picture**. A copy with
+  identical bytes can have a different modification time. **Rebuild linked
+  audio** recovers the prepared WAV from the original movie. To intentionally
+  change picture and source sound together, use **Replace footage**, inspect
+  the candidate, then confirm. The source frame rate, picture dimensions,
+  audio presence and each retained time window must be compatible. Undo and
+  Redo cover all affected segments together.
+  The November 17 actual-file pass verified live playback/navigation and edited
+  1080p60 MP4/Matroska export, plus unchanged H.264 picture copy with the DAW mix.
+  It also corrected a preview catch-up stall on real H.264 footage. This is a
+  bounded software check; audition and physical display/audio sync remain separate.
+  Select its audio body and press Delete to remove only that segment's source
+  audio. Selecting the linked-audio header and pressing Delete removes all its
+  source-audio segments; the audio row/header disappears when empty. Picture and
+  original files remain, and Undo/Restore brings audio back. Delete on a selected
+  picture segment deletes that linked segment. Mixed/multi-segment linked edits,
+  cross-track unlinking, ripple/roll/slip/stretch and audio-only time edits are
+  outside this slice. Recording/type conversion/freeze remain blocked on the
+  source owner; record dialogue on a separate track.
+  **Edit video** opens numeric linked start/trim/duration, split-at-cursor,
+  picture enable, deletion and source-audio remove/restore controls. **Picture
+  crop** takes left/top/right/bottom percentages; Apply/Reset are undoable, change
+  only the retained picture rectangle and survive split, save/reopen/collection.
+  Linked preview retains a native decoder and follows native audio transport,
+  up to 30 fps at 640×360. When stopped, the viewer shows the picture at the
+  actual audio sample under the cursor, including changes between nominal frame
+  boundaries in variable-rate footage. Previous frame / Next frame work while stopped. Slow
+  decoding may hold a frame; Retry video restarts the viewer. Physical
+  display/interface latency remains unmeasured. See the [tested source formats](video-dubbing-plan.md#sdr-source-geometry-and-delivery-plan)
+  for variable-rate, high-resolution and rotated examples. View > Video Window floats the same linked preview.
+  FFmpeg and FFprobe are required (beside FFmpeg or on PATH); the published,
+  checksum-pinned Windows runtime bundles both.
+  Import bounds remain local files
+  up to 8 GiB and one hour, with mono/stereo audio, 1–240 fps and at most 8192 pixels per dimension.
+  See the [dubbing plan](video-dubbing-plan.md). Do not edit linked projects in
+  older builds.
+  **Export video delivery** creates a new folder with actual DAW stereo mix plus
+  picture, `mix.wav`, delivery report, optional track stems and SRT sidecar cues.
+  Allow about 659 MiB per 30-minute stereo WAV, plus space for the movie and
+  temporary picture files. OpenStudio checks the destination and its usual
+  temporary workspace. When the system drive is short of space, selecting a
+  drive with room for the entire export also places the temporary pictures there.
+  A delivery stops if a drive in use runs low.
+  Set start/end, frame rate and canvas; crop fits with black bars, top enabled
+  picture wins overlaps, gaps/tail picture are black. End rounds up to a whole
+  output frame and audio stops there; extend the range explicitly for FX tails.
+  MP4 initially selects **H.264/AAC** when the Windows runtime supports it.
+  Media Foundation software encoding requires Windows media components; failures
+  are reported without silently changing codec. **MPEG-4 Part 2/AAC** is an
+  explicit alternative; Matroska uses FFV1/float PCM. Player compatibility varies.
+  Unchanged-picture MP4 copy accepts only one
+  full uncropped compatible source at zero source PTS and original rate, with no
+  cuts or tail. Copy can deliver up to one hour. Edited timelines allow up to 256
+  enabled segments and 30 minutes at Full HD or smaller, up to 60 fps. Larger
+  canvases up to 3840×2160 in either orientation support 60 seconds at up to 30 fps.
+  Audio is stereo 48 kHz with up to 16 optional stems. Common right-angle rotation,
+  anamorphic pixels and declared interlaced SDR sources are supported. Static HDR10
+  HEVC appears in color through an SDR tone-mapped preview. For an edited HDR10
+  delivery, choose **Encode edited picture** with a continuous range of
+  progressive, unrotated, square-pixel segments from one source. The dialog
+  selects 10-bit PQ Matroska with lossless FFV1 and float PCM. Up to Full HD,
+  30 fps and 60 seconds are supported. Crop edges snap to even pixels.
+  **Copy unchanged full picture** keeps an eligible complete original HEVC
+  stream in MP4. Subtitles are delivered as an SRT sidecar.
+  Only linked pictures participate in the delivery. Stop transport and leave
+  the project/plugins unchanged. Cancel task stops the owned job; failure/cancel
+  discards incomplete staging and existing destination folders are preserved.
+  Hardware/listening and broad codec/platform acceptance remain pending. See
+  [the exact contract](video-dubbing-plan.md#p03-implementation-and-bounds).
+  The legacy **Link video reference** is independent and retains its approximate
+  four-still-frames/second path when there are no linked owners. Full-file audio
+  delivery inspection can still save source-identified loudness/layout reports;
+  those reports do not process audio or certify compliance. Physical sync, LTC
+  output and immersive/object delivery remain separate qualification/work.
+
+Optional production data persists in the existing project format. Known
+voice/video files participate in collection/relinking/versions. Long tasks retain
+ownership outside the window: reopen for **Recheck task / Cancel task**. A lost
+reply does not establish cancellation; published versions/files remain retained.
+See [scope, bounds and acceptance](production-workflows.md). Manual listening,
+recipient apps, installed Release, native WebView and other platforms remain open.

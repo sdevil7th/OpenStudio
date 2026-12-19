@@ -559,7 +559,17 @@ private:
         {
             if (!window) window = std::make_unique<RemoteWindow>(*plugin, shared);
             if (!window->getContentComponent()) return false;
-            window->setVisible(true); window->toFront(true);
+            window->setVisible(true);
+            // JUCE toFront uses BringWindowToTop, which can leave activation in
+            // the other process on reopen. Only transfer within this host pair.
+            DWORD foreground = 0;
+            GetWindowThreadProcessId(GetForegroundWindow(), &foreground);
+            if (shared.commandArgument != 0 && shared.commandArgument != ASFW_ANY
+                && (foreground == shared.commandArgument || foreground == GetCurrentProcessId()))
+            {
+                SetForegroundWindow(static_cast<HWND>(window->getWindowHandle()));
+                AllowSetForegroundWindow(shared.commandArgument);
+            }
             shared.editorVisible.store(1);
             return true;
         }

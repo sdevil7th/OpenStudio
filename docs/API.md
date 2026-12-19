@@ -93,8 +93,8 @@ OpenStudio currently provides a Lua scripting engine through the legacy `openstu
 
 | Function | Arguments | Returns | Description |
 |----------|-----------|---------|-------------|
-| `openstudio.freezeTrack(trackId)` | `trackId: string` | `boolean` | Freeze track (render FX to audio) |
-| `openstudio.unfreezeTrack(trackId)` | `trackId: string` | `boolean` | Unfreeze track (restore original) |
+| `openstudio.freezeTrack(trackId)` | `trackId: string` | `table` | Render a track freeze print. The result includes `success`, and on success `filePath`, `startTime`, `duration`, `sampleRate` and `captureStage` (`"postInsert"`). Use the track menu to apply the print with project history. |
+| `openstudio.unfreezeTrack(trackId)` | `trackId: string` | `boolean` | Acknowledge an existing native track. The track menu restores the original clips and insert state. |
 
 ## Render
 

@@ -1,3 +1,4 @@
+import type { SelectHTMLAttributes } from "react";
 /**
  * Select size variants
  */
@@ -31,7 +32,7 @@ export interface SelectOption {
 /**
  * Select component props
  */
-export interface SelectProps {
+export interface SelectProps extends Omit<SelectHTMLAttributes<HTMLSelectElement>, "onChange"|"value"|"size"|"className"> {
   /**
    * Array of options
    */

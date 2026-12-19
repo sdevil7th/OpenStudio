@@ -14,7 +14,7 @@ import "./NAMRackPedalboard.css";
 import "./NAMRackSourceFlow.css";
 import "./NAMRackNeural.css";
 import "./NAMRackCalibration.css";
-import { type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type WheelEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type WheelEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ArrowLeft,
@@ -2185,6 +2185,19 @@ export function NAMRackPanel({
   const [stageLocked, setStageLocked] = useState(false);
   const [rackStageSizePercent, setRackStageSizePercent] = useState<NAMRackStageSizePercent>(() => initialRackStageSizePercent());
   const stageViewRef = useRef<HTMLElement | null>(null);
+  const inspectorReturn = useRef<"advanced" | "signal-chain">("advanced");
+  const pendingChainParam = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    // The previous stage is still mounted during the click. Focus after the
+    // section switch so the faceplate can reveal the pedal in its scroller.
+    const param = pendingChainParam.current;
+    if (chainOpen || !param) return;
+    pendingChainParam.current = null;
+    const stage = stageViewRef.current;
+    const target = stage?.querySelector<HTMLElement>(`[data-param-id="${param}"][tabindex="0"]`);
+    const fallback = stage?.querySelector<HTMLElement>('[data-rack-section-target][aria-current="page"]');
+    (target ?? fallback)?.focus({ preventScroll: true });
+  }, [chainOpen]);
   const tone3000Session = useTONE3000Session();
   const {
     hostTrack,
@@ -3540,7 +3553,7 @@ export function NAMRackPanel({
     nextSlot: CompareSlot,
     nextSnapshots: Partial<Record<CompareSlot, RackCompareSnapshot>>,
   ) => {
-    persistNAMUiStatePatch({
+    return persistNAMUiStatePatch({
       namRackCompare: {
         schemaVersion: 1,
         compareSlot: nextSlot,
@@ -3771,8 +3784,6 @@ export function NAMRackPanel({
 
   const recallCompareSlot = async (slot: CompareSlot) => {
     if (presetTransactionPendingRef.current || presetManagerBusy) return;
-    const target = compareSnapshots[slot];
-    if (slot !== compareSlot && target?.modelState && blockResourceChangeWhilePreviewing(`Compare ${slot}`)) return;
 
     presetTransactionPendingRef.current = true;
     setPresetBusy(true);
@@ -3794,19 +3805,24 @@ export function NAMRackPanel({
         setPresetStatus(`Compare slot ${slot} was not recalled because the current rack could not be captured safely`);
         return;
       }
-      if (slot === compareSlot) {
-        storeCompareSnapshot(slot, authoritativeCurrentSnapshot, slot);
-        return;
-      }
-
+      // A schema refresh can resolve later than a Compare write. Use the drained
+      // native slot to decide whether this click saves or recalls a snapshot.
+      const nativeCompare = normalizeCompareUiState(authoritativeState?.uiState);
+      const activeSlot = nativeCompare?.compareSlot ?? compareSlot;
+      const snapshots = nativeCompare?.snapshots ?? compareSnapshots;
+      const target = snapshots[slot];
+      if (slot !== activeSlot && target?.modelState && blockResourceChangeWhilePreviewing(`Compare ${slot}`)) return;
       const nextSnapshots = {
-        ...compareSnapshots,
-        [compareSlot]: authoritativeCurrentSnapshot,
+        ...snapshots,
+        [activeSlot]: authoritativeCurrentSnapshot,
       };
-      if (!target) {
+      if (slot === activeSlot || !target) {
+        if (!await persistCompareState(slot, nextSnapshots)) {
+          setPresetStatus(`Compare slot ${slot} could not be saved`);
+          return;
+        }
         setCompareSnapshots(nextSnapshots);
         setCompareSlot(slot);
-        persistCompareState(slot, nextSnapshots);
         return;
       }
 
@@ -3828,7 +3844,8 @@ export function NAMRackPanel({
       const targetPostFxOrder = target.postFxOrder
         ? normalizeRackSlotOrder(target.postFxOrder).filter((moduleId) => !isLockedSpineModule(moduleId))
         : undefined;
-      const previousPostFxOrder = postFxOrderFromPluginState(authoritativeState);
+      // The authoritative snapshot already resolves an unpersisted order to the native default.
+      const previousPostFxOrder = authoritativeCurrentSnapshot.postFxOrder;
       rollbackPostFxOrder = targetPostFxOrder ? previousPostFxOrder : undefined;
       const targetDspState = sanitizeNAMRackDspState(target.dspState);
       const rollbackDspState = sanitizeNAMRackDspState(rollbackPatch.dspState);
@@ -3886,18 +3903,17 @@ export function NAMRackPanel({
         values: target.values,
         modelState: target.modelState,
         ...(target.dspState ? { dspState: target.dspState } : {}),
-        ...(targetPostFxOrder
-          ? {
-              uiState: {
-                ...latestUiState,
-                namRackSlots: {
-                  ...latestRackSlots,
-                  schemaVersion: 1,
-                  order: [...LOCKED_RACK_SPINE, ...targetPostFxOrder],
-                },
-              },
-            }
-          : {}),
+        uiState: {
+          ...latestUiState,
+          namRackCompare: { schemaVersion: 1, compareSlot: slot, snapshots: nextSnapshots },
+          ...(targetPostFxOrder ? {
+            namRackSlots: {
+              ...latestRackSlots,
+              schemaVersion: 1,
+              order: [...LOCKED_RACK_SPINE, ...targetPostFxOrder],
+            },
+          } : {}),
+        },
       });
       if (!ok) throw new Error(failureReason);
 
@@ -3913,6 +3929,7 @@ export function NAMRackPanel({
       const verifiedPostFxOrder = postFxOrderFromPluginState(verifiedState);
       if (
         !verifyNAMRackCompareReadback(target, verifiedState, verifiedPostFxOrder)
+        || normalizeCompareUiState(verifiedState?.uiState)?.compareSlot !== slot
         || !sameNAMPresetIdentityStatus(
           namPresetIdentityStatusFromPluginState(verifiedState),
           expectedIdentityStatus,
@@ -3926,7 +3943,6 @@ export function NAMRackPanel({
       if (targetPostFxOrder) setSlotOrder([...LOCKED_RACK_SPINE, ...targetPostFxOrder]);
       setCompareSnapshots(nextSnapshots);
       setCompareSlot(slot);
-      persistCompareState(slot, nextSnapshots);
       publishActivePresetIdentity(activePresetIdentityFromStatus(expectedIdentityStatus));
       setFocusedModule(target.focusedModule);
       setPresetStatus(`Recalled compare slot ${slot}`);
@@ -6136,7 +6152,7 @@ export function NAMRackPanel({
   };
   const openDesignPortLibrary = (sectionId: RackSectionId) => {
     if (sectionId === "pre") {
-      openAdvancedControls("precision-drive");
+      openSourceFlow("pedal");
       return;
     }
     if (sectionId === "amp") {
@@ -6164,24 +6180,26 @@ export function NAMRackPanel({
       return NAM_RACK_STAGE_SIZE_OPTIONS[(index + 1) % NAM_RACK_STAGE_SIZE_OPTIONS.length];
     });
   };
+  const focusFooter = (control: "advanced" | "signal-chain") => {
+    stageViewRef.current?.querySelector<HTMLButtonElement>(`[data-qa="nam-premium-${control}"]`)?.focus();
+  };
+  const closeChain = () => {
+    setChainOpen(false);
+    focusFooter("signal-chain");
+  };
+  const closeDevice = () => {
+    setAdvancedFocus(null);
+    focusFooter(inspectorReturn.current);
+  };
   const toggleCompactChain = () => {
     setLibraryFlow(null);
     setSlotBrowserOpen(false);
     setActiveView("rack");
+    setAdvancedFocus(null);
     setChainOpen((open) => !open);
   };
-  const advancedStageForCurrentRackContext = (): NAMRackAdvancedStageId => {
-    if (activeRackSection === "pre") return "compressor";
-    if (activeRackSection === "amp") return "amp";
-    if (activeRackSection === "cab") return "cab";
-    if (activeRackSection === "eq") return "eq";
-    if (focusedModule === "mod" || focusedModule === "delay" || focusedModule === "reverb") {
-      return focusedModule;
-    }
-    return "mod";
-  };
-  const openAdvancedControls = (stageId?: NAMRackAdvancedStageId) => {
-    const targetStage = stageId ?? advancedStageForCurrentRackContext();
+  const contextualStage = namRackAdvancedStageForCompactModule(focusedModule);
+  const openAdvancedControls = (targetStage: NAMRackAdvancedStageId) => {
     setLibraryFlow(null);
     setChainOpen(false);
     if (targetStage === "precision-drive" || targetStage === "chaos") {
@@ -6191,16 +6209,9 @@ export function NAMRackPanel({
       setActiveView("rack");
       return;
     }
+    inspectorReturn.current = chainOpen ? "signal-chain" : "advanced";
     setAdvancedFocus(targetStage);
     setActiveView("rack");
-  };
-  const openContextualAdvancedControls = () => {
-    const stageId = advancedStageForCurrentRackContext();
-    if (activeView === "rack" && advancedFocus === stageId) {
-      setAdvancedFocus(null);
-      return;
-    }
-    openAdvancedControls(stageId);
   };
   const toggleEffectPower = (
     enabledParam: BuiltInParamDescriptor | undefined,
@@ -6242,16 +6253,14 @@ export function NAMRackPanel({
   const togglePedalCapture = () => toggleParamPower("pedal", pedalMix, pedalActive, 0, 1);
   const toggleRoom = () => toggleEffectPower(cabRoomEnabledParam, roomActive);
   const toggleDoubler = () => toggleEffectPower(cabDoublerEnabledParam, doublerActive);
-  const editFromCompactChain = (action: () => void) => () => {
+  const editFaceplate = (paramId: string, moduleId?: RackModuleId) => () => {
+    pendingChainParam.current = paramId;
     setChainOpen(false);
-    action();
+    setAdvancedFocus(null);
+    setRackRailTab("tones");
+    if (moduleId) enterRackModule(moduleId);
   };
-  const editAdvancedFromCompactChain = (moduleId: string) => {
-    const stageId = namRackAdvancedStageForCompactModule(moduleId);
-    return editFromCompactChain(() => {
-      if (stageId) openAdvancedControls(stageId);
-    });
-  };
+  const editDevice = (stage: NAMRackAdvancedStageId) => () => openAdvancedControls(stage);
 
   const signalChainFixedPre: NAMSignalChainRouteModule[] = [
     {
@@ -6261,8 +6270,7 @@ export function NAMRackPanel({
       status: stereoInputActive ? "Stereo · DAW routed" : "Mono · DAW routed",
       enabled: true,
       icon: <Cable size={15} />,
-      onEdit: editAdvancedFromCompactChain("input"),
-      editLabel: "Edit Input in Device Controls",
+      onEdit: editFaceplate("inputTrimDb"),
     },
     {
       id: "gate",
@@ -6274,7 +6282,7 @@ export function NAMRackPanel({
       onToggle: gateThreshold
         ? () => toggleParamPower("gate", gateThreshold, gateActive, gateThreshold.min, -58)
         : undefined,
-      onEdit: editAdvancedFromCompactChain("gate"),
+      onEdit: editDevice("gate"),
       editLabel: "Edit Gate in Device Controls",
     },
     {
@@ -6286,8 +6294,7 @@ export function NAMRackPanel({
       disabled: !hasAmpModel,
       icon: <Activity size={15} />,
       onToggle: compressorEnabledParam ? toggleCompressor : undefined,
-      onEdit: editAdvancedFromCompactChain("compressor"),
-      editLabel: "Edit Compressor in Device Controls",
+      onEdit: editFaceplate("compressorComp", "pedal"),
     },
     {
       id: "octaver",
@@ -6298,8 +6305,7 @@ export function NAMRackPanel({
       disabled: !hasAmpModel,
       icon: <CircleDot size={15} />,
       onToggle: octaverEnabledParam || fuzzEnabledParam ? toggleOctaverFuzz : undefined,
-      onEdit: editAdvancedFromCompactChain("octaver"),
-      editLabel: `Edit ${octaverFuzzLabel} in Device Controls`,
+      onEdit: editFaceplate("fuzzCleanMix", "pedal"),
     },
     {
       id: "pre-eq",
@@ -6310,6 +6316,7 @@ export function NAMRackPanel({
       disabled: !hasAmpModel,
       icon: <SlidersHorizontal size={15} />,
       onToggle: preEqEnabledParam ? togglePreEq : undefined,
+      onEdit: editFaceplate("preEq1kDb", "pedal"),
     },
     {
       id: "precision-drive",
@@ -6319,8 +6326,7 @@ export function NAMRackPanel({
       disabled: !hasAmpModel,
       icon: <Zap size={15} />,
       onToggle: precisionDriveEnabledParam ? togglePrecisionDrive : undefined,
-      onEdit: editAdvancedFromCompactChain("precision-drive"),
-      editLabel: `Edit ${precisionDriveVoiceLabel} Drive in Device Controls`,
+      onEdit: editFaceplate("precisionDriveDrive", "pedal"),
     },
     {
       id: "chaos",
@@ -6330,8 +6336,7 @@ export function NAMRackPanel({
       disabled: !hasAmpModel,
       icon: <Sparkles size={15} />,
       onToggle: chaosEnabledParam ? toggleChaos : undefined,
-      onEdit: editAdvancedFromCompactChain("chaos"),
-      editLabel: "Edit Distortion in Device Controls",
+      onEdit: editFaceplate("chaosDrive", "pedal"),
     },
   ];
 
@@ -6350,7 +6355,7 @@ export function NAMRackPanel({
       enabled: pedalActive,
       icon: <Zap size={15} />,
       onToggle: hasPedalModel && pedalMix ? togglePedalCapture : undefined,
-      onEdit: editAdvancedFromCompactChain("pedal-capture"),
+      onEdit: editDevice("pedal-capture"),
       editLabel: "Edit Pedal Capture Mix in Device Controls",
     },
     {
@@ -6371,8 +6376,7 @@ export function NAMRackPanel({
       onToggle: hasAmpModel && ampEnabledParam
         ? () => toggleParamPower("amp", ampEnabledParam, ampPowerActive, 0, 1)
         : undefined,
-      onEdit: editAdvancedFromCompactChain("amp-nam"),
-      editLabel: "Edit Amp NAM in Device Controls",
+      onEdit: editFaceplate("ampGainDb", "amp"),
     },
     {
       id: "cab-ir",
@@ -6392,8 +6396,7 @@ export function NAMRackPanel({
       enabled: embeddedCabCapture || cabActive,
       icon: <Mic2 size={15} />,
       onToggle: !cabEnabledParam || !cabPresentation.canToggleExternalCab ? undefined : toggleCabPower,
-      onEdit: editAdvancedFromCompactChain("cab-ir"),
-      editLabel: "Edit Cab / IR in Device Controls",
+      onEdit: editFaceplate("cabLevelDb", "cab"),
     },
     {
       id: "room",
@@ -6406,7 +6409,7 @@ export function NAMRackPanel({
       disabled: !cabRoomEnabledParam,
       icon: <Sparkles size={15} />,
       onToggle: cabRoomEnabledParam ? toggleRoom : undefined,
-      onEdit: editAdvancedFromCompactChain("room"),
+      onEdit: editDevice("room"),
       editLabel: "Edit Room in Device Controls",
     },
     {
@@ -6422,10 +6425,8 @@ export function NAMRackPanel({
       disabled: !cabDoublerEnabledParam,
       icon: <Sparkles size={15} />,
       onToggle: cabDoublerEnabledParam ? toggleDoubler : undefined,
-      onEdit: editAdvancedFromCompactChain("doubler"),
-      editLabel: stereoInputActive
-        ? "Doubler is paused on the stereo DAW route; edit its preserved settings in Device Controls"
-        : "Edit Doubler in Device Controls",
+      onEdit: editFaceplate("cabDoublerMix"),
+      editLabel: stereoInputActive ? "View Doubler settings, paused in Stereo" : "Edit Doubler",
     },
   ];
 
@@ -6441,8 +6442,9 @@ export function NAMRackPanel({
       icon: spec.icon,
       disabled: power?.disabled,
       onToggle: () => power?.onToggle(),
-      onEdit: editAdvancedFromCompactChain(moduleId),
-      editLabel: `Edit ${spec.label} in Device Controls`,
+      onEdit: moduleId === "eq" ? editFaceplate("eqLevelDb", "eq")
+        : moduleId === "reverb" ? editFaceplate("reverbMix", "reverb")
+        : editDevice(moduleId),
       canMoveLeft: !stageLocked && !slotOrderBusy && index > 0,
       canMoveRight: !stageLocked && !slotOrderBusy && index < postCabOrder.length - 1,
       onMoveLeft: () => moveSlotBy(moduleId, -1),
@@ -6458,8 +6460,7 @@ export function NAMRackPanel({
       status: "Active",
       enabled: true,
       icon: <Volume2 size={15} />,
-      onEdit: editAdvancedFromCompactChain("output"),
-      editLabel: "Edit output in Device Controls",
+      onEdit: editFaceplate("outputTrimDb"),
     },
   ];
   const visibleSlotOrder = dragPreviewOrder ?? slotOrder;
@@ -7896,11 +7897,10 @@ export function NAMRackPanel({
                 oversamplingFactor={rackOversamplingFactor}
                 oversamplingBusy={rackOversamplingBusy}
                 onOversamplingFactorChange={(factor) => void changeRackOversamplingFactor(factor)}
-                onOpenAdvanced={
-                  ["gate", "mod", "delay"].includes(focusedModule)
-                    ? openContextualAdvancedControls
-                    : undefined
-                }
+                onOpenAdvanced={contextualStage ? () => {
+                  if (advancedFocus === contextualStage) setAdvancedFocus(null);
+                  else openAdvancedControls(contextualStage);
+                } : undefined}
                 onCycleSize={cycleStageZoom}
                 onMaxSize={() => setRackStageSizePercent(220)}
               />
@@ -7917,7 +7917,7 @@ export function NAMRackPanel({
                 }}
                 onResetPostOrder={resetSlotOrder}
                 resetPostOrderDisabled={slotOrderBusy || sameRackSlotOrder(slotOrder, DEFAULT_RACK_SLOT_ORDER)}
-                onClose={() => setChainOpen(false)}
+                onClose={closeChain}
               />
             )}
             </>
@@ -7952,9 +7952,7 @@ export function NAMRackPanel({
             formatDb={formatDb}
             meterPercent={meterPercent}
             focusedStageId={advancedFocus}
-            onClose={() => {
-              setAdvancedFocus(null);
-            }}
+            onClose={closeDevice}
           />
         )}
       </main>

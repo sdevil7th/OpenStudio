@@ -35,6 +35,7 @@ public:
         juce::int64 bytesDownloaded = 0;
         juce::int64 bytesTotal = 0;
         juce::int64 bytesCached = 0;
+        juce::var storage; // Last background check of setup destinations
         bool available = false;
         bool installerAvailable = false;
         bool pythonDetected = false;
@@ -225,7 +226,7 @@ private:
     juce::File findStableAudioPython() const;
 
     /** Find a user-managed Python interpreter suitable for bootstrapping installs. */
-    juce::File findSystemPython() const;
+    juce::File findSystemPython(bool forAudioSetup = false) const;
 
     /** Return true when this build is allowed to use external Python fallback. */
     bool isExternalPythonFallbackEnabled() const;
@@ -311,6 +312,7 @@ private:
         juce::String stableAudioModelPath;
         juce::String huggingFaceToken;
         bool stableAudioLicenseAccepted = false;
+        bool runtimeOnly = false;
     };
 
     struct HardwareStatus
@@ -367,6 +369,8 @@ private:
     AiToolsStatus buildAiToolsStatus (const juce::File& systemPython,
                                       const juce::File& script,
                                       const juce::File& installerScript,
+                                      const RuntimeCapabilities& capabilities,
+                                      const HardwareStatus& hardware,
                                       bool runtimeInstalled,
                                       bool modelInstalled) const;
 
@@ -375,6 +379,12 @@ private:
 
     /** Schedule a background refresh if one is not already running. */
     void scheduleStatusRefresh();
+   #if JUCE_MAC
+    void probeMacDiffusersRuntime(bool installing);
+    juce::CriticalSection macAudioProbeLock;
+    juce::String lastAudioProbeIdentity;
+    double lastAudioProbeMs = 0;
+   #endif
 
     void publishStatusRefresh (const AiToolsStatus& status, juce::uint64 revision, const juce::var& maintenance = {});
     void finishAutomaticRuntimeRepair();

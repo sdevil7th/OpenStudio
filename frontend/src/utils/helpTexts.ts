@@ -16,6 +16,7 @@ export interface HelpEntry {
   title: string;
   description: string;
   shortcut?: string;
+  action?: { id: string; label: string };
 }
 
 function shortcut(actionId: string, fallback: string): string {
@@ -422,6 +423,18 @@ function buildHelpTexts(): Record<string, HelpEntry> {
       title: "Phase Correlation Meter",
       description:
         "Use the phase correlation meter to watch stereo compatibility and quickly spot mono-collapse or polarity issues while mixing.",
+    },
+    "speech.narrate": {
+      title: "Turn text into a voiceover",
+      description:
+        "Open Insert → Text to Speech (TTS), choose a language and voice, then generate and listen. Use Add my voice for your own recording. Insert at playhead places the selected take on the timeline.",
+      action: { id: "view.production.lyrics", label: "Open Narrate" },
+    },
+    "video.dubbing": {
+      title: "Dub to picture",
+      description:
+        "Open View → Dialogue & Dubbing to link video, import subtitles or add dialogue at the playhead. Compare takes against the available time, approve each line and insert the scene.",
+      action: { id: "view.production.dialogue", label: "Open Dub to picture" },
     },
     "video.window": {
       title: "Video Window",

@@ -57,10 +57,11 @@ function renderHeaderUtility(
   utilityControls: NAMRackDesignUtilityControls = defaultUtilityControls,
   parameters: BuiltInParamDescriptor[] = headerParams,
   runtimeOverrides: Partial<NAMRackDesignRuntimeStatus> = {},
+  sectionId: "amp" | "pre" = "amp",
 ) {
   return renderToStaticMarkup(
     <NAMRackDesignPort
-      sectionId="amp"
+      sectionId={sectionId}
       rackSizePercent={140}
       parameters={parameters}
       rig={{
@@ -115,6 +116,12 @@ function renderHeaderUtility(
 }
 
 describe("NAM Rack final header utility", () => {
+  it("exposes the Pedal Captures action in the Pedals workspace", () => {
+    const pedals = renderHeaderUtility(defaultUtilityControls, headerParams, {}, "pre");
+    expect(pedals).toMatch(/<button[^>]*>[^]*?Pedal Captures[^<]*<\/button>/);
+    expect(renderHeaderUtility()).not.toContain("Pedal Captures");
+  });
+
   it("renders the rack-owned utility rail before the centred preset console", () => {
     const html = renderHeaderUtility();
     const utilityIndex = html.indexOf('data-qa="nam-header-utility"');

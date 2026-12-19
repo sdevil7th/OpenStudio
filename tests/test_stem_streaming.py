@@ -162,6 +162,7 @@ class StreamingTests(unittest.TestCase):
                 counter[..., start:start+50] += weights
             reference = (result / counter.clamp(min=1e-10)).numpy()
             calls.clear()
+            separator.model_instance.model_run.training = False
             read = sf.SoundFile.read
             def bounded(handle, frames=-1, *args, **kwargs):
                 self.assertGreaterEqual(frames, 0)
@@ -171,7 +172,9 @@ class StreamingTests(unittest.TestCase):
                 files, destination = separate_streaming(separator, str(source), str(root/"out"),
                     ["Vocals", "Drums", "Bass", "Guitar", "Piano", "Other"], WorkerTelemetry(), lambda *a, **k: None)
             self.assertEqual(len(files), 6)
-            self.assertEqual(calls, [50] * 8)
+            # Preserve all eight contributions while inferring the last
+            # clamped position (95) only once.
+            self.assertEqual(calls, [50] * 6)
             for index, filename in enumerate(files):
                 expected = normalize(reference[index].copy(), .9, 0).T
                 expected = normalize(expected, .9, 0)

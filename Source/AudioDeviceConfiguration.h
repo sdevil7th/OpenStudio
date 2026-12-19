@@ -5,6 +5,16 @@
 
 namespace AudioDeviceConfiguration
 {
+// JUCE packs enabled inputs into consecutive callback slots. A physical input
+// number only indexes the correct slot if every earlier input is also enabled.
+inline bool canRecordInputRange(const juce::BigInteger& activeInputs,
+                                int firstChannel, int channelCount) noexcept
+{
+    const int contiguousInputs = activeInputs.findNextClearBit(0);
+    return firstChannel >= 0 && firstChannel < contiguousInputs
+        && channelCount > 0 && channelCount <= contiguousInputs - firstChannel;
+}
+
 inline juce::String resolveDeviceName(const juce::var& request,
                                      const juce::Identifier& key,
                                      const juce::StringArray& available,
@@ -82,7 +92,8 @@ juce::String apply(juce::AudioDeviceManager& manager,
                    ConfigureChannels configureChannels,
                    bool verifySampleRate = true,
                    bool verifyBufferSize = true,
-                   juce::AudioDeviceManager::AudioDeviceSetup* acceptedSetup = nullptr)
+                   juce::AudioDeviceManager::AudioDeviceSetup* acceptedSetup = nullptr,
+                   bool forceRestart = false)
 {
     if (acceptedSetup != nullptr)
         *acceptedSetup = {};
@@ -112,6 +123,9 @@ juce::String apply(juce::AudioDeviceManager& manager,
         return "The selected input device is unavailable: " + setup.inputDeviceName;
     if (setup.outputDeviceName.isNotEmpty() && !outputs.contains(setup.outputDeviceName))
         return "The selected output device is unavailable: " + setup.outputDeviceName;
+    if (!type->hasSeparateInputsAndOutputs() && setup.inputDeviceName.isNotEmpty()
+        && setup.outputDeviceName.isNotEmpty() && setup.inputDeviceName != setup.outputDeviceName)
+        return "This audio system requires the same device for input and output.";
     configureChannels(setup);
 
     // Retain MIDI selections and unrelated manager settings when changing audio.
@@ -141,7 +155,9 @@ juce::String apply(juce::AudioDeviceManager& manager,
     writeSetup(requested, typeName, setup);
     // JUCE compares names/setup before considering the device type. Different
     // drivers may expose identical names, so explicitly retire the old device.
-    if (manager.getCurrentAudioDeviceType() != typeName)
+    // A driver fault may leave a device object with an unchanged setup. JUCE's
+    // identical-setup shortcut must not turn an explicit recovery into a no-op.
+    if (forceRestart || manager.getCurrentAudioDeviceType() != typeName)
         manager.closeAudioDevice();
     auto error = manager.initialise(setup.inputChannels.countNumberOfSetBits(),
                                     setup.outputChannels.countNumberOfSetBits(),
@@ -153,6 +169,13 @@ juce::String apply(juce::AudioDeviceManager& manager,
         accepted.bufferSize = device->getCurrentBufferSizeSamples();
         if (acceptedSetup != nullptr)
             *acceptedSetup = accepted;
+       #if JUCE_LINUX
+        // JUCE's device start() returns void. A driver can reject starting
+        // after accepting the rate and buffers. Roll back that case too.
+        if (error.isEmpty() && typeName == "ASIO"
+            && (device->getTypeName() != typeName || !device->isPlaying()))
+            error = "The Linux ASIO driver did not start. " + device->getLastError();
+       #endif
         if (error.isEmpty()
             && ((verifySampleRate && (!std::isfinite(accepted.sampleRate)
                                      || std::abs(accepted.sampleRate - setup.sampleRate) > 1.0))

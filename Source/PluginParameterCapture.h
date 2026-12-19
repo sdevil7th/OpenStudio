@@ -32,6 +32,8 @@ public:
         owner->addListener(this);
     }
     ~PluginParameterCapture() override { owner->removeListener(this); }
+    // Coalesced control-thread work; processor callbacks never resize PDC/tails.
+    unsigned takeTimingChanges() { return timingPending.exchange(0, std::memory_order_acq_rel); }
 
     std::shared_ptr<State> stateFor(int index) const
     {
@@ -211,6 +213,8 @@ private:
     void audioProcessorChanged(juce::AudioProcessor*, const juce::AudioProcessorListener::ChangeDetails& details) override
     {
         if (details.parameterInfoChanged) metadataPending.store(true, std::memory_order_release);
+        if (details.latencyChanged) timingPending.fetch_or(1u, std::memory_order_release);
+        if (details.nonParameterStateChanged) timingPending.fetch_or(2u, std::memory_order_release);
     }
     struct Listener : juce::AudioProcessorParameter::Listener
     {
@@ -266,5 +270,6 @@ private:
     std::atomic<uint64_t> dropped { 0 };
     std::vector<std::unique_ptr<Listener>> listeners;
     std::atomic<bool> metadataPending { false };
+    std::atomic<unsigned> timingPending { 0 };
     uint64_t nextListenerGeneration = 0;
 };

@@ -6,7 +6,7 @@
 
 struct RecordingWriteStatus
 {
-    enum Fault { none = 0, writeFailed = 1, flushFailed = 2, seekFailed = 3 };
+    enum Fault { none = 0, writeFailed = 1, flushFailed = 2, seekFailed = 3, inputOverflow = 4, inputGap = 5 };
     std::atomic<int> fault { none };
     std::atomic<juce::int64> writtenSamples { 0 };
     std::atomic<bool> finished { false };
@@ -17,21 +17,58 @@ struct RecordingWriteStatus
     juce::var journalMetadata; // Immutable after writer publication.
     std::atomic<double> journalStartTime { 0.0 };
     std::atomic<juce::int64> droppedSamples { 0 };
+    std::atomic<bool> inputDiscontinuity { false };
+    std::atomic<juce::int64> inputGapSamples { 0 }; // Missing interval from the input clock, distinct from rejected PCM.
+    std::atomic<double> maximumWriteMs { 0.0 }, maximumFlushMs { 0.0 }, maximumJournalMs { 0.0 };
     std::atomic<bool> journalFailureReported { false };
-    void persistRecovery(bool finalized = false)
+    // Set once before publishing the PCM writer. The recovery worker owns disk
+    // publication; the PCM consumer only coalesces requests into these atomics.
+    bool asynchronousRecovery = false;
+    std::atomic<std::uint64_t> recoveryRequested { 0 }, recoveryAttempted { 0 }, recoveryCompleted { 0 };
+    std::atomic<bool> recoveryFinalized { false };
+    void requestRecoveryPublication() noexcept
     {
-        if (journalFile == juce::File()) return;
+        jassert(asynchronousRecovery);
+        recoveryRequested.fetch_add(1, std::memory_order_release);
+    }
+    void publishRecovery(bool finalized = false)
+    {
+        if (!asynchronousRecovery) { persistRecovery(finalized); return; }
+        if (finalized) recoveryFinalized.store(true, std::memory_order_release);
+        requestRecoveryPublication();
+    }
+    int failureReason() const noexcept
+    {
+        const auto storageFault = fault.load(std::memory_order_acquire);
+        return storageFault != none ? storageFault
+            : inputDiscontinuity.load(std::memory_order_acquire) ? inputGap
+            : droppedSamples.load(std::memory_order_acquire) > 0 ? inputOverflow : none;
+    }
+    // Only the disk consumer (or its joined control-side successor) writes these.
+    static void observeMaximum(std::atomic<double>& value, double elapsed) noexcept
+    { value.store(juce::jmax(value.load(std::memory_order_relaxed), elapsed), std::memory_order_relaxed); }
+    bool persistRecovery(bool finalized = false)
+    {
+        if (journalFile == juce::File()) return true;
         auto metadata = journalMetadata.clone();
         auto* object = metadata.getDynamicObject();
-        if (object == nullptr) return;
+        if (object == nullptr) return false;
         object->setProperty("startTime", journalStartTime.load(std::memory_order_relaxed));
         object->setProperty("writtenSamples", writtenSamples.load(std::memory_order_relaxed));
         object->setProperty("droppedSamples", droppedSamples.load(std::memory_order_relaxed));
-        object->setProperty("writeFault", fault.load(std::memory_order_relaxed));
+        object->setProperty("inputGapSamples", inputGapSamples.load(std::memory_order_relaxed));
+        object->setProperty("writeFault", failureReason());
+        object->setProperty("maximumWriteMs", maximumWriteMs.load(std::memory_order_relaxed));
+        object->setProperty("maximumFlushMs", maximumFlushMs.load(std::memory_order_relaxed));
+        object->setProperty("maximumJournalMs", maximumJournalMs.load(std::memory_order_relaxed));
         object->setProperty("status", finalized ? "finalized" : "recording");
         object->setProperty("updatedAt", juce::Time::currentTimeMillis());
-        if (!RecoveryJournal::write(journalFile, metadata) && !journalFailureReported.exchange(true))
+        const auto start = juce::Time::getMillisecondCounterHiRes();
+        const bool saved = RecoveryJournal::write(journalFile, metadata);
+        observeMaximum(maximumJournalMs, juce::Time::getMillisecondCounterHiRes() - start);
+        if (!saved && !journalFailureReported.exchange(true))
             juce::Logger::writeToLog("Recording recovery journal update failed: " + file.getFullPathName());
+        return saved;
     }
     void fail(Fault reason) noexcept
     {
@@ -91,13 +128,20 @@ public:
         destination.reset(); // Final header writes are also observed by the stream.
         // A failed final header update leaves recoverable PCM behind a stale
         // length. Only a fault-free close makes that length authoritative.
-        status->persistRecovery(status->fault.load(std::memory_order_relaxed) == RecordingWriteStatus::none);
+        status->publishRecovery(status->fault.load(std::memory_order_relaxed) == RecordingWriteStatus::none);
+        juce::Logger::writeToLog("Recording disk diagnostics (diagnostic_only): " + status->file.getFullPathName()
+            + " writeMs=" + juce::String(status->maximumWriteMs.load(), 3)
+            + " flushMs=" + juce::String(status->maximumFlushMs.load(), 3)
+            + " journalMs=" + juce::String(status->maximumJournalMs.load(), 3)
+            + " droppedFrames=" + juce::String(status->droppedSamples.load()));
         status->finished.store(true, std::memory_order_release);
     }
     bool write(const int** data, int samples) override
     {
         if (status->fault.load(std::memory_order_relaxed) != RecordingWriteStatus::none) return false;
+        const auto start = juce::Time::getMillisecondCounterHiRes();
         const bool ok = destination->write(data, samples);
+        RecordingWriteStatus::observeMaximum(status->maximumWriteMs, juce::Time::getMillisecondCounterHiRes() - start);
         if (!ok) status->fail(RecordingWriteStatus::writeFailed);
         if (!ok || status->fault.load(std::memory_order_relaxed) != RecordingWriteStatus::none) return false;
         status->writtenSamples.fetch_add(samples, std::memory_order_relaxed);
@@ -105,10 +149,12 @@ public:
     }
     bool flush() override
     {
+        const auto start = juce::Time::getMillisecondCounterHiRes();
         const bool ok = destination->flush();
         checkedStream->flush();
+        RecordingWriteStatus::observeMaximum(status->maximumFlushMs, juce::Time::getMillisecondCounterHiRes() - start);
         if (!ok) status->fail(RecordingWriteStatus::flushFailed);
-        status->persistRecovery();
+        status->publishRecovery();
         return ok && status->fault.load(std::memory_order_relaxed) == RecordingWriteStatus::none;
     }
 private:

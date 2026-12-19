@@ -197,6 +197,7 @@ const NON_TEXT_CONTROL_SHORTCUT_TARGET_SELECTOR = [
   "input[type='submit']",
   "[role='button']",
   "[role='checkbox']",
+  "[role='menu']",
   "[role='menuitem']",
   "[role='menuitemcheckbox']",
   "[role='menuitemradio']",

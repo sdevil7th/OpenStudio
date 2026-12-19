@@ -169,6 +169,13 @@ describe("DOM shortcut event adapter", () => {
     expect((direct as any).targetIsModal).toBe(true);
     expect((shadow as any).targetIsModal).toBe(true);
   });
+  it("keeps Home and Space in a focused popup before the first row is selected", () => {
+    for (const key of ["Home", " "]) {
+      const payload = toGlobalShortcutPayload(keyboardEvent({ key, target: targetMatching("[role='menu']") }));
+      expect(payload.targetIsModal).toBe(true);
+      expect(payload.targetIsNonTextControl).toBe(true);
+    }
+  });
   it("gates detached shortcuts on document focus, OS window focus, and visibility", () => {
     expect(browserShortcutWindowIsActive({
       documentFocused: true,

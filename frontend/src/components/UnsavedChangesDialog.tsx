@@ -8,6 +8,8 @@ export function UnsavedChangesDialog() {
     pendingProjectActionLabel,
     projectName,
     projectPath,
+    pendingProjectAction,
+    projectTabs,
     resolveUnsavedChanges,
     dismissUnsavedChangesDialog,
   } = useDAWStore(
@@ -16,6 +18,8 @@ export function UnsavedChangesDialog() {
       pendingProjectActionLabel: state.pendingProjectActionLabel,
       projectName: state.projectName,
       projectPath: state.projectPath,
+      pendingProjectAction: state.pendingProjectAction,
+      projectTabs: state.projectTabs,
       resolveUnsavedChanges: state.resolveUnsavedChanges,
       dismissUnsavedChangesDialog: state.dismissUnsavedChangesDialog,
     })),
@@ -24,11 +28,13 @@ export function UnsavedChangesDialog() {
   // Prefer the explicit project name only if it's not the generic default placeholder.
   // A saved project with no explicit name will have projectName = "Untitled Project" in the store,
   // so we fall through to derive the name from the file path instead.
-  const trimmedName = projectName?.trim();
+  const retained=pendingProjectAction?.type==="closeRetainedTab"?projectTabs.find(tab=>tab.id===pendingProjectAction.tabId):undefined;
+  const displayedPath=retained?.projectPath??projectPath;
+  const trimmedName = (retained?.name??projectName)?.trim();
   const hasRealName = trimmedName && trimmedName !== "Untitled Project";
   const displayName =
     (hasRealName ? trimmedName : null) ||
-    (projectPath ? projectPath.split(/[\\/]/).pop()?.replace(/\.osproj$/i, "") : null) ||
+    (displayedPath ? displayedPath.split(/[\\/]/).pop()?.replace(/\.osproj$/i, "") : null) ||
     "Untitled Project";
 
   return (
@@ -53,7 +59,7 @@ export function UnsavedChangesDialog() {
         </div>
       </ModalContent>
       <ModalFooter>
-        <Button variant="ghost" onClick={dismissUnsavedChangesDialog}>
+        <Button variant="ghost" onClick={() => void resolveUnsavedChanges("cancel")}>
           Cancel
         </Button>
         <Button variant="secondary" onClick={() => void resolveUnsavedChanges("discard")}>

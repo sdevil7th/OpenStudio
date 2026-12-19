@@ -8,6 +8,29 @@ const note = (timestamp: number, pitch = 60): MIDIEvent[] => [
 ];
 
 describe("indexed MIDI thumbnails", () => {
+  it("preserves FIFO overlap queues across recording appends and repeated idle reuse", () => {
+    const index = new MIDIThumbnailIndex();
+    const events: MIDIEvent[] = Array.from({ length: 10000 }, (_, i) => ({
+      type: "noteOn", timestamp: i / 10000, note: 60, channel: 1,
+    }));
+    index.update(events);
+    const released: MIDIEvent[] = [...events, ...Array.from({ length: 9999 }, (_, i): MIDIEvent => ({
+      type: "noteOff", timestamp: 2 + i / 10000, note: 60, channel: 1,
+    }))];
+    index.update(released);
+    expect(index.visible(3, 4, 4)).toEqual([{ note: 60, start: .9999, end: 4 }]);
+    const continued: MIDIEvent[] = [...released,
+      { type: "noteOn", timestamp: 3, note: 60, channel: 1 },
+      { type: "noteOff", timestamp: 3.25, note: 60, channel: 1 },
+      { type: "noteOff", timestamp: 3.5, note: 60, channel: 1 },
+      ...note(4), ...note(5),
+    ];
+    index.update(continued);
+    expect(index.visible(3, 6, 6)).toEqual([
+      { note: 60, start: .9999, end: 3.25 }, { note: 60, start: 3, end: 3.5 },
+      { note: 60, start: 4, end: 4.5 }, { note: 60, start: 5, end: 5.5 },
+    ]);
+  });
   it("keeps the full pitch range independent of width-dependent sampling", () => {
     const index = new MIDIThumbnailIndex();
     index.update(Array.from({ length: 1000 }, (_, i) => note(i, i === 499 ? 84 : 60)).flat());
@@ -16,6 +39,19 @@ describe("indexed MIDI thumbnails", () => {
       expect(sampleMIDIThumbnailBars(index.visible(0, 1000, 1000), width).length)
         .toBeLessThanOrEqual(Math.max(64, width / 4));
     }
+  });
+
+  it("bounds consumed queue storage during continuously overlapping notes", () => {
+    const events: MIDIEvent[] = [0, .1, .2].map(timestamp => ({ type: "noteOn", timestamp, note: 60 }));
+    for (let i = 1; i <= 10000; i++) events.push(
+      { type: "noteOn", timestamp: i, note: 60 }, { type: "noteOff", timestamp: i + .5, note: 60 });
+    const index = new MIDIThumbnailIndex(); index.update(events);
+    expect(index.visible(10001, 10002, 10002)).toEqual([
+      { note: 60, start: 9998, end: 10002 }, { note: 60, start: 9999, end: 10002 },
+      { note: 60, start: 10000, end: 10002 },
+    ]);
+    const queues = (index as unknown as { pending: Map<number, number | { indices: number[] }> }).pending;
+    for (const queue of queues.values()) if (typeof queue !== "number") expect(queue.indices.length).toBeLessThan(256);
   });
 
   it("appends event deltas, grows held notes and closes them without duplicates", () => {
