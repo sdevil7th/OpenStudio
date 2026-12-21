@@ -6,6 +6,13 @@ live in [Implemented features](implemented_features.md); release qualification
 lives in [Testing](testing.md) and the
 [Release smoke checklist](release-smoke-checklist.md).
 
+## December 21 release review
+
+The [0.1.10 plan for PR #42](pr-42-release-plan.md) tracks the failed
+verification jobs, project data safeguards, recording and rendering tests,
+and installed upgrade checks. Keep distribution on hold until the candidate
+and remaining platform checks have been reviewed.
+
 ## December 20 NAM Rack monitoring on Mac and Linux
 
 **Open — four racks still miss deadlines at 16 and 64 samples.** The
@@ -34,8 +41,10 @@ device accepted [eight samples](nam-mac-linux-2026-12-19.md).
    395,776 all jobs finished early but the callback returned late.
    Correlate each interval with CoreAudio overloads and system scheduling
    under controlled background load before changing DSP or wake policy.
-2. Test the Mac fallback when CoreAudio recommends only one lane.
-   Preserve the active device's scheduling policy when resizing a live pool.
+2. The Mac executor now uses the serial path for a one-lane workgroup
+   and retains its device policy across resizes. Synthetic checks passed.
+   Verify actual device changes, serial-to-parallel switching and shutdown
+   under load on the next hardware run.
 3. Repeat Linux disk recording under controlled I/O load. A 2.89-second
    write preceded four recorder overflows. Both full trials used RAM
    for recording. Verify the iD14 separately when available on Linux.

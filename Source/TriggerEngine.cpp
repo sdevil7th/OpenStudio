@@ -108,7 +108,7 @@ std::shared_ptr<TriggerEngine::Grid> TriggerEngine::prepare(const juce::var& doc
                     if(value["stretch"]["mode"].toString()!="tempo"||slot.mode!=1||slot.follow!=0
                        ||!number(value["stretch"]["beats"],1,64)||!number(value["stretch"]["downbeatSeconds"],0,slot.duration-.000001)
                        ||slot.duration<.1||slot.duration>8||!slot.clip["launcherStretch"].isVoid()){
-                        error="Experimental stretch supports one 0.1–8 second audio loop with 1–64 beats, a valid downbeat and no follows or nested capture.";return {};
+                        error=juce::String::fromUTF8("Experimental stretch supports one 0.1–8 second audio loop with 1–64 beats, a valid downbeat and no follows or nested capture.");return {};
                     }
                     grid->hasStretch=true;grid->player.setOfflineSourceReads(true);
                 }
@@ -195,7 +195,7 @@ bool TriggerEngine::prepareStretchLaunch(int l,int scene,bool wholeScene,double 
         const juce::SpinLock::ScopedLockType guard(lock);
         if(current!=grid||revision!=expected||generation!=launchGeneration)return false;
         auto& lane=grid->tracks[0];lane.preparing.store(false);
-        if(!primed||!alive()||clockGeneration!=tempoGeneration.load()||bpm!=baseTempo.load()||hasClock&&lastTime>due+.5/LauncherStretchSource::rate){
+        if(!primed||!alive()||clockGeneration!=tempoGeneration.load()||bpm!=baseTempo.load()||(hasClock&&lastTime>due+.5/LauncherStretchSource::rate)){
             lane.visibleQueued.store(-1);lane.visibleError.store(!primed?3:5);return false;
         }
         auto& slot=lane.slots[static_cast<size_t>(scene)];retired=std::move(slot.voice);grid->stretchLatency.store(voice->latency());slot.voice=std::move(voice);
@@ -216,7 +216,7 @@ void TriggerEngine::stopAll() { const juce::SpinLock::ScopedLockType guard(lock)
 bool TriggerEngine::startCapture(const juce::String& id) { const juce::SpinLock::ScopedLockType guard(lock); if (!current || id.isEmpty() || captureOwner) return false; captureOwner = current; captureId = id; current->captureTempo = baseTempo.load(); current->captureTempoGeneration = tempoGeneration.load(); current->captureMarkers = markers; current->captureError.store(0); current->pcmFrames.store(0); current->rows.store(0); current->overflow.store(false); current->complete.store(false); current->capturing.store(true); for (int l = 0; l < current->lanes; ++l) current->tracks[static_cast<size_t>(l)].open = false; return true; }
 void TriggerEngine::finishCapture() { const juce::SpinLock::ScopedLockType guard(lock); finishUnlocked(); }
 bool TriggerEngine::discardCapture(const juce::String& id,bool keepFiles) {
-    std::shared_ptr<Grid> retired;{const juce::SpinLock::ScopedLockType guard(lock);if(id!=captureId||captureOwner&&captureOwner->capturing.load())return false;retired=std::move(captureOwner);captureId.clear();}
+    std::shared_ptr<Grid> retired;{const juce::SpinLock::ScopedLockType guard(lock);if(id!=captureId||(captureOwner&&captureOwner->capturing.load()))return false;retired=std::move(captureOwner);captureId.clear();}
     if(retired){const std::lock_guard<std::mutex> guard(retired->fileMutex);retired->keepCaptureFile=keepFiles;
         const auto folder=juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("OpenStudio/Audio/LauncherCaptures");
         if(!keepFiles&&retired->captureFile!=juce::File()&&retired->captureFile.getParentDirectory()==folder&&retired->captureFile.getFileName().startsWith("launcher-"))retired->captureFile.deleteFile();
@@ -353,7 +353,7 @@ juce::var TriggerEngine::getGridState() const {
     auto* result = new juce::DynamicObject(); result->setProperty("revision", id); juce::Array<juce::var> states;
     if (grid) for (int l = 0; l < grid->lanes; ++l) { const auto& lane = grid->tracks[static_cast<size_t>(l)]; for (int s = 0; s < grid->scenes; ++s) { const auto& source = lane.slots[static_cast<size_t>(s)]; if (source.id.isEmpty()) continue; auto* value = new juce::DynamicObject(); value->setProperty("trackIndex", l); value->setProperty("slotIndex", s); value->setProperty("clipId", source.id); value->setProperty("state", lane.visibleActive.load() == s ? "playing" : lane.visibleQueued.load() == s ? "queued" : source.error.isNotEmpty() ? "error" : "stopped"); value->setProperty("stopQueued", lane.visibleActive.load() == s && lane.visibleStop.load()); value->setProperty("preparing",lane.preparing.load());
         if(source.stretch){value->setProperty("stretchLatencySamples",grid->stretchLatency.load());value->setProperty("stretchPayloadBytes",source.stretch->pcm.getNumSamples()*8+Grid::captureFramesLimit*8);}
-        value->setProperty("position", lane.visibleActive.load() == s ? lane.visiblePosition.load() : 0); value->setProperty("error", source.error.isNotEmpty() ? source.error : lane.visibleError.load()==2?"Experimental stretch requires 48 kHz output. Change the device rate and retry sources.":lane.visibleError.load()==3?"Stretch ratio/capacity is outside the prototype bounds; use 0.5–2 input/output rate and capture at most 30 seconds.":lane.visibleError.load()==4?"The tempo map changed during stretch playback. Stop and launch again.":lane.visibleError.load()==5?"Stretch preparation missed its launch boundary or its tempo changed. Launch again.":lane.visibleError.load()?"Launcher transition limit reached.":""); states.add(value); } }
+        value->setProperty("position", lane.visibleActive.load() == s ? lane.visiblePosition.load() : 0); value->setProperty("error", source.error.isNotEmpty() ? source.error : lane.visibleError.load()==2?"Experimental stretch requires 48 kHz output. Change the device rate and retry sources.":lane.visibleError.load()==3?juce::String::fromUTF8("Stretch ratio/capacity is outside the prototype bounds; use 0.5–2 input/output rate and capture at most 30 seconds."):lane.visibleError.load()==4?"The tempo map changed during stretch playback. Stop and launch again.":lane.visibleError.load()==5?"Stretch preparation missed its launch boundary or its tempo changed. Launch again.":lane.visibleError.load()?"Launcher transition limit reached.":""); states.add(value); } }
     result->setProperty("slots", states); result->setProperty("captureId", captureIdentity); result->setProperty("capturing", capture && capture->capturing.load()); result->setProperty("captureReady", capture && capture->complete.load()); result->setProperty("captureOverflow", capture && capture->overflow.load()); result->setProperty("captureRows", capture ? capture->rows.load() : 0); result->setProperty("captureError", capture && capture->captureError.load() == 1 ? "Tempo map changed during capture. Discard this take and record another." : capture && capture->captureError.load() == 2 ? "MIDI capture event limit reached. Discard this take and record a shorter performance." : capture && capture->captureError.load()==3 ? "Stretched capture reached its 30-second capacity or processing failed. Discard and capture a shorter performance." : ""); return result;
 }
 juce::var TriggerEngine::getCapture(bool retainFiles) const {

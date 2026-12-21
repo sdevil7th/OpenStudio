@@ -45,7 +45,7 @@ juce::var AudioWarp::process(const juce::var& request, const std::atomic<bool>& 
         juce::AudioFormatManager formats; formats.registerBasicFormats();
         std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(juce::File(path)));
         if (!reader || !std::isfinite(reader->sampleRate) || reader->sampleRate < 8000 || reader->sampleRate > 384000
-            || reader->numChannels < 1 || reader->numChannels > 2) return failure("A readable mono/stereo source at 8–384 kHz is required.");
+            || reader->numChannels < 1 || reader->numChannels > 2) return failure(juce::String::fromUTF8("A readable mono/stereo source at 8–384 kHz is required."));
         const double rate = reader->sampleRate;
         if (offset > static_cast<double>(reader->lengthInSamples) / rate) return failure("The source window starts beyond the audio file.");
         const auto first = static_cast<juce::int64>(std::llround(offset * rate)), requestedLength = static_cast<juce::int64>(std::llround(duration * rate));
@@ -96,7 +96,7 @@ juce::var AudioWarp::process(const juce::var& request, const std::atomic<bool>& 
         }
         if (request["mode"].toString() != "render") return failure("Unknown audio warp operation.");
         const auto* markers = request["markers"].getArray();
-        if (!markers || markers->size() < 2 || markers->size() > 1024) return failure("A warp map needs 2–1024 ordered markers.");
+        if (!markers || markers->size() < 2 || markers->size() > 1024) return failure(juce::String::fromUTF8("A warp map needs 2–1024 ordered markers."));
         std::vector<WarpAnchor> points; bool identity = true;
         for (const auto& marker : *markers)
         {
@@ -108,7 +108,7 @@ juce::var AudioWarp::process(const juce::var& request, const std::atomic<bool>& 
             {
                 const auto& previous = points.back(); const double input = source - previous.source, output = target - previous.target;
                 if (input < 1.0 / rate - 1e-12 || output < 1.0 / rate - 1e-12 || output / input < 0.125 - 1e-9 || output / input > 8 + 1e-9)
-                    return failure("Markers must stay ordered, at least one sample apart, with each segment between 1/8× and 8× length.");
+                    return failure(juce::String::fromUTF8("Markers must stay ordered, at least one sample apart, with each segment between 1/8× and 8× length."));
             }
             points.push_back({ source, target }); identity = identity && std::abs(source - target) < 0.25 / rate;
         }

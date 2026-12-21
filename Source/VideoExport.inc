@@ -122,7 +122,7 @@ juce::var exportLinkedVideo(const juce::var& options, const juce::File& workspac
     const bool copy = options["pictureMode"].toString() == "copy";
     const int width = static_cast<int>(exportNumber(options["width"], copy?1:16, copy?8192:3840)), height = static_cast<int>(exportNumber(options["height"], copy?1:16, copy?8192:3840));
     if (fps < 1 || fps > 60 || (!copy && (width % 2 || height % 2 || std::min(width,height)>2160)) || end <= start || end - start > (copy ? 3600 : 1800))
-        fail("Delivery supports even canvases up to 3840×2160 in either orientation, 1–60 fps and up to 30 minutes.");
+        fail(juce::String::fromUTF8("Delivery supports even canvases up to 3840×2160 in either orientation, 1–60 fps and up to 30 minutes."));
     const bool largeCanvas = !copy && (std::max(width,height)>1920 || std::min(width,height)>1080);
     if (largeCanvas && (fps > 30 || end-start > 60)) fail("Encoded canvases above Full HD support up to 60 seconds at 30 fps.");
     const int frames = static_cast<int>(std::ceil((end - start) * fps - 1e-7));
@@ -141,7 +141,7 @@ juce::var exportLinkedVideo(const juce::var& options, const juce::File& workspac
     if(!copy&&format=="mp4"&&codec=="h264"&&!static_cast<bool>(videoExportCapabilities()["h264Available"]))
         fail("The selected runtime cannot encode H.264. Repair the Windows video runtime or explicitly choose MPEG-4 Part 2 / Matroska.");
     const auto* rawPictures = options["pictures"].getArray();
-    if (!rawPictures || rawPictures->isEmpty() || rawPictures->size() > 256) fail("Choose 1–256 enabled linked picture segments.");
+    if (!rawPictures || rawPictures->isEmpty() || rawPictures->size() > 256) fail(juce::String::fromUTF8("Choose 1–256 enabled linked picture segments."));
     std::vector<ExportPicture> pictures;
     std::map<std::string, juce::var> inspectedSources;
     std::vector<int> boundaries { 0, frames };

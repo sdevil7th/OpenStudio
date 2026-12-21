@@ -2359,7 +2359,7 @@ public:
             const int timeoutSeconds = requestedTimeout.isEmpty() ? 300
                 : juce::jlimit(300, 12 * 60 * 60 + 300, requestedTimeout.getIntValue());
             juce::Logger::writeToLog("UI review watchdog: " + juce::String(timeoutSeconds) + " seconds.");
-            juce::Timer::callAfterDelay(timeoutSeconds * 1000, [this]() { quit(); });
+            juce::Timer::callAfterDelay(timeoutSeconds * 1000, []() { quit(); });
         }
 
         const auto telemetryReport = getCommandLineOptionValue(commandLine, "--realtime-telemetry-report");

@@ -33,7 +33,7 @@ void runRenderMetadataRegression(const juce::File& output, double nativeRate,
             && render(tagged, test.format, test.rate, test.bits, test.dither, requested);
         juce::AudioBuffer<float> a, b; double rateA = 0.0, rateB = 0.0;
         bool exact = rendered && read(plain, a, rateA) && read(tagged, b, rateB)
-            && rateA == rateB && a.getNumChannels() == b.getNumChannels()
+            && rateA == test.rate && rateB == test.rate && a.getNumChannels() == b.getNumChannels()
             && a.getNumSamples() == b.getNumSamples() && a.getNumSamples() > 0
             && a.getMagnitude(0, a.getNumSamples()) > .001f;
         if (exact) for (int channel = 0; channel < a.getNumChannels(); ++channel)
@@ -53,22 +53,17 @@ void runRenderMetadataRegression(const juce::File& output, double nativeRate,
             juce::String mismatches;
             for (const auto& [key, value] : RenderMetadata::writerTags(clean, test.format))
             {
-                // JUCE's Vorbis reader constructs String from char* as ASCII;
-                // its Unicode readback is not an oracle for valid UTF-8 comments.
-                if (juce::String(test.format) != "ogg" || value.getNumBytesAsUTF8() == static_cast<size_t>(value.length()))
-                {
-                    auto actual = reader ? reader->metadataValues.getValue(key, {}) : juce::String();
-                    // Native and FFmpeg WAV writers use different standard /
-                    // established INFO aliases; compare the intended field.
-                    if (reader && actual.isEmpty() && key == juce::WavAudioFormat::riffInfoComment)
-                        actual = reader->metadataValues.getValue(juce::WavAudioFormat::riffInfoComment2, {});
-                    if (reader && actual.isEmpty() && key == juce::WavAudioFormat::riffInfoGenre)
-                        actual = reader->metadataValues.getValue("IGNR", {});
-                    if (reader && actual.isEmpty() && key == juce::WavAudioFormat::internationalStandardRecordingCode)
-                        actual = reader->metadataValues.getValue(juce::WavAudioFormat::riffInfoSource, {});
-                    tagsMatch = tagsMatch && actual == value;
-                    if (actual != value) mismatches += " [" + key + "=" + actual + "]";
-                }
+                auto actual = reader ? reader->metadataValues.getValue(key, {}) : juce::String();
+                // Native and FFmpeg WAV writers use different standard /
+                // established INFO aliases; compare the intended field.
+                if (reader && actual.isEmpty() && key == juce::WavAudioFormat::riffInfoComment)
+                    actual = reader->metadataValues.getValue(juce::WavAudioFormat::riffInfoComment2, {});
+                if (reader && actual.isEmpty() && key == juce::WavAudioFormat::riffInfoGenre)
+                    actual = reader->metadataValues.getValue("IGNR", {});
+                if (reader && actual.isEmpty() && key == juce::WavAudioFormat::internationalStandardRecordingCode)
+                    actual = reader->metadataValues.getValue(juce::WavAudioFormat::riffInfoSource, {});
+                tagsMatch = tagsMatch && actual == value;
+                if (actual != value) mismatches += " [" + key + "=" + actual + "]";
             }
             if (juce::String(test.format) == "ogg")
             {
@@ -83,7 +78,7 @@ void runRenderMetadataRegression(const juce::File& output, double nativeRate,
                 }
             }
             check("metadata_native_tags_" + juce::String(test.id), tagsMatch,
-                  "WAV reader/ASCII Vorbis readback and exact UTF-8 encoded comments; independent container parser verifies Unicode." + mismatches);
+                  "WAV and Unicode Vorbis readback and exact UTF-8 encoded comments; independent container parser verifies Unicode." + mismatches);
         }
         auto* file = new juce::DynamicObject();
         file->setProperty("id", test.id); file->setProperty("format", test.format);

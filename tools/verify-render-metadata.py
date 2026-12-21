@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import struct
 import subprocess
 import xml.etree.ElementTree as ET
@@ -95,26 +96,53 @@ def id3_tags(data: bytes) -> dict[str, str]:
     return tags
 
 
-def verify(manifest: Path, ffmpeg: Path) -> dict:
+NATIVE_FIXTURES = {"wav-native": "wav", "wav-src-dither": "wav", "wav-src-float": "wav",
+                   "ogg-native": "ogg", "ogg-src": "ogg", "mp3": "mp3"}
+
+
+def decoded_hash(path: Path, ffmpeg: Path) -> str:
+    run = subprocess.run([str(ffmpeg), "-nostdin", "-v", "error", "-i", str(path), "-map", "0:a:0",
+                          "-c:a", "pcm_f32le", "-f", "hash", "-hash", "sha256", "-"],
+                         capture_output=True, check=True, timeout=30)
+    # FFmpeg can hash a partially decoded stream and still exit successfully.
+    if run.stderr.strip():
+        raise ValueError(f"FFmpeg reported errors for {path}: {run.stderr.decode('utf-8', errors='replace').strip()}")
+    match = re.fullmatch(r"SHA256=([0-9a-fA-F]{64})", run.stdout.decode("ascii").strip())
+    if not match or match.group(1).lower() == hashlib.sha256(b"").hexdigest():
+        raise ValueError(f"No valid decoded audio digest for {path}")
+    return match.group(1).lower()
+
+
+def verify(manifest: Path, ffmpeg: Path, require_native_fixtures: bool = False) -> dict:
     data = json.loads(manifest.read_text(encoding="utf-8-sig"))
+    files = data["files"]
+    fixtures = {entry["id"]: entry["format"] for entry in files}
+    if not fixtures or len(fixtures) != len(files):
+        raise ValueError("Metadata fixtures must be nonempty and have distinct IDs")
+    if require_native_fixtures and not NATIVE_FIXTURES.items() <= fixtures.items():
+        raise ValueError("Missing or mislabeled native render metadata fixture")
+    # Check file identities before decoding so aliases cannot stand in for a missing render.
+    seen = {}
+    for entry in files:
+        for role in ("tagged", "plain"):
+            info = Path(entry[role]).stat()
+            identity = (info.st_dev, info.st_ino)
+            if identity in seen:
+                raise ValueError(f"{entry['id']} {role} reuses the file for {seen[identity]}")
+            seen[identity] = f"{entry['id']} {role}"
     rows = []
-    for entry in data["files"]:
+    for entry in files:
         parser = {"wav": riff_tags, "ogg": vorbis_tags, "mp3": id3_tags}[entry["format"]]
         tagged, plain = Path(entry["tagged"]), Path(entry["plain"])
         actual = parser(tagged.read_bytes())
-        assert actual == entry["expected"], (entry["id"], actual, entry["expected"])
-        assert not parser(plain.read_bytes()), (entry["id"], "Unexpected user tags in control")
-        def decoded_hash(path: Path) -> str:
-            run = subprocess.run([str(ffmpeg), "-v", "error", "-i", str(path), "-map", "0:a:0",
-                                  "-c:a", "pcm_f32le", "-f", "hash", "-hash", "sha256", "-"],
-                                 capture_output=True, check=True, timeout=30)
-            value = run.stdout.decode("ascii").strip()
-            assert value.startswith("SHA256=")
-            return value
-        equal = decoded_hash(tagged) == decoded_hash(plain)
-        assert equal, (entry["id"], "Decoded audio changed")
+        if not actual or actual != entry["expected"]:
+            raise ValueError(f"{entry['id']}: expected {entry['expected']}, read {actual}")
+        if parser(plain.read_bytes()):
+            raise ValueError(f"{entry['id']}: unexpected user tags in control")
+        if decoded_hash(tagged, ffmpeg) != decoded_hash(plain, ffmpeg):
+            raise ValueError(f"{entry['id']}: decoded audio changed")
         rows.append({"id": entry["id"], "tagsExact": True, "controlHasNoTags": True,
-                     "decodedAudioExact": equal, "fileSha256": hashlib.sha256(tagged.read_bytes()).hexdigest()})
+                     "decodedAudioExact": True, "fileSha256": hashlib.sha256(tagged.read_bytes()).hexdigest()})
     result = {"pass": True, "rows": rows, "subjectiveQuality": "not_asserted"}
     manifest.with_name("metadata-independent-verification.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return result
@@ -124,6 +152,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--ffmpeg", type=Path, required=True)
+    parser.add_argument("--require-native-fixtures", action="store_true",
+                        help="Require every headless native render case, including sample-rate conversion.")
     args = parser.parse_args()
-    result = verify(args.manifest, args.ffmpeg.resolve())
+    result = verify(args.manifest, args.ffmpeg.resolve(), args.require_native_fixtures)
     print(f"Passed independent tags/control/decoded-PCM checks for {len(result['rows'])} outputs.")

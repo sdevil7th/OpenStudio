@@ -336,6 +336,50 @@ inline juce::var runRealtimeTrackExecutorRegression()
         "Default helper count equals physical cores minus one; no CPU affinity is asserted. Explicit zero and three-worker configurations are independently covered.");
    #if JUCE_MAC
     {
+        // Supply recommendations without opening hardware or elevating the
+        // test threads. AudioEngine admits parallel batches only when the
+        // executor publishes a positive worker count.
+        RealtimeTrackExecutor pool;
+        const auto helperLimit = [&]
+        {
+            return static_cast<int>(pool.getDiagnosticState().getProperty("coreAudioHelperLimit", -1));
+        };
+        const auto singleLaneFallback = [&]
+        {
+            return static_cast<bool>(pool.getDiagnosticState().getProperty("coreAudioSingleLaneFallback", false));
+        };
+        pool.coreAudioPolicy.parallelism = 1;
+        const bool serialOnly = pool.prepare(3) && pool.getWorkerCount() == 0
+            && helperLimit() == 0 && singleLaneFallback() && pool.prepare() && pool.getWorkerCount() == 0
+            && singleLaneFallback() == (expectedRecommended > 0);
+        check("mac_single_lane_uses_serial_route", serialOnly,
+              "An explicit pool and the automatic pool both leave the only device lane to the callback.");
+        const bool distinguished = pool.prepare(0) && !singleLaneFallback()
+            && pool.prepare(1) && singleLaneFallback()
+            && !pool.prepare(RealtimeTrackExecutor::maximumWorkerCount + 1) && !singleLaneFallback()
+            && pool.prepare(1) && singleLaneFallback();
+        pool.stop();
+        check("mac_single_lane_fallback_diagnostics", distinguished && !singleLaneFallback(),
+              "Only a positive helper request limited by the device reports fallback. Serial selection, failed preparation and stop clear it.");
+
+        pool.coreAudioPolicy.parallelism = 3;
+        pool.coreAudioPolicy.period = 8000;
+        const bool resized = pool.prepare(1) && helperLimit() == 1
+            && pool.prepare(0) && helperLimit() == 0
+            && pool.prepare(3) && helperLimit() == 2 && pool.coreAudioPolicy.period == 8000;
+        RealtimeTrackExecutor::DispatchTrace trace;
+        const bool ran = resized && pool.runBatch(jobs.data(), 4, cutoffAfter(1), 0, true, &trace);
+        pool.drain();
+        check("mac_resize_preserves_device_policy", ran && trace.wakes[0].begin > 0
+              && trace.wakes[1].begin > 0 && trace.wakes[2].begin == 0,
+              "Resizing through zero retains the device period and wakes at most two helpers for three lanes.");
+        pool.stop();
+        check("mac_stop_retires_device_policy", pool.coreAudioPolicy.period == 0
+              && pool.coreAudioPolicy.parallelism == 0 && helperLimit() == 0
+              && pool.prepare(3) && helperLimit() == 3 && pool.getWorkerCount() == 3,
+              "Device stop clears the old limits. An unavailable recommendation leaves offline workers enabled.");
+    }
+    {
         // A callback that finishes every job itself could conceal a missed
         // wake. Hold its reserved job until the other lane has actually run.
         struct WakeFixture

@@ -74561,7 +74561,7 @@ bool AudioEngine::setMasterPluginState(
 
 juce::File AudioEngine::findFFmpegExe() const
 {
-    return OpenStudioFFmpeg::findExecutable();
+    return DurableRenderQueue::encoderForConversion();
 }
 
 bool AudioEngine::convertWithFFmpeg(const juce::File& inputFile, const juce::File& outputFile,

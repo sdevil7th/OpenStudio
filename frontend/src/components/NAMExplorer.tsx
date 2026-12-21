@@ -3943,29 +3943,26 @@ export function NAMExplorer({
   };
 
   const enableLiveTrackMonitoring = async (
-    isCurrent: () => boolean = () => true,
-    canUpdateUI: () => boolean = isCurrent,
-  ) => {
-    if (!isCurrent()) return false;
+    isCurrent: () => boolean,
+  ): Promise<"direct" | "active" | "unavailable" | "failed"> => {
+    if (!isCurrent()) return "unavailable";
     try {
       // Detached editors may not own the global preference store. Ask the
       // engine before taking a temporary lease, even if Monitor was pinned.
       const mode = await nativeBridge.getAudioMonitoringMode();
-      if (!isCurrent()) return false;
-      if (mode === "direct") return "direct" as const;
-      if (!hostTrack) return false;
+      if (!isCurrent()) return "unavailable";
+      if (mode === "direct") return "direct";
+      if (!hostTrack) return "unavailable";
       const track = useDAWStore.getState().tracks.find(candidate => candidate.id === hostTrack.id);
-      if (!track || track.type !== "audio" || track.muted || track.frozen) return false;
-      if (mode === "automatic" && track.armed) return track.monitorEnabled || !track.monitorAutoOff;
-      const enabled = await previewMonitorLeaseRef.current!.ensureEnabled(hostTrack.id);
-      if (!enabled && canUpdateUI()) {
-        setStatus("The capture loaded, but track monitoring could not be enabled automatically.");
-      }
-      return enabled;
+      if (!track || track.type !== "audio" || track.muted || track.frozen) return "unavailable";
+      if (mode === "automatic" && track.armed)
+        return track.monitorEnabled || !track.monitorAutoOff ? "active" : "unavailable";
+      // Publish the result once, after capture verification. An intermediate
+      // warning would be overwritten when the rack refreshes.
+      return await previewMonitorLeaseRef.current!.ensureEnabled(hostTrack.id) ? "active" : "failed";
     } catch (error) {
       console.warn("[NAMExplorer] Could not enable host track monitoring for live preview", error);
-      if (canUpdateUI()) setStatus("The capture loaded, but track monitoring could not be enabled automatically.");
-      return false;
+      return "failed";
     }
   };
 
@@ -4200,7 +4197,7 @@ export function NAMExplorer({
         }
         return false;
       }
-      const monitorReady = await enableLiveTrackMonitoring(isCurrent, canUpdateUI);
+      const monitoring = await enableLiveTrackMonitoring(isCurrent);
       if (!isCurrent()) return false;
 
       const activation = await waitForNAMCaptureActivation(
@@ -4340,13 +4337,15 @@ export function NAMExplorer({
       const ampMissingNotice = targetSlot === "pedal" && !currentAmp
         ? " Pedal captures need an amp/full-rig tone after them for a complete instrument sound."
         : "";
-      const direct = monitorReady === "direct" || useAudioMonitoring.getState().mode === "direct";
+      const direct = monitoring === "direct" || useAudioMonitoring.getState().mode === "direct";
       if (canUpdateUI()) setStatus(
         direct
           ? "Capture loaded. Direct monitoring bypasses live track FX. Play a recorded clip or choose Manual or Automatic in Preferences to hear the rack on a live input."
+          : monitoring === "failed"
+          ? "The capture loaded, but track monitoring could not be enabled automatically. Check the track input and enable monitoring manually."
           : waitingForCabHandoff
           ? "The capture is ready. Its cabinet routing will switch when the audio graph processes it. Stop Audition restores the previous capture."
-          : !monitorReady
+          : monitoring === "unavailable"
           ? "Capture loaded. Check the audio track’s monitor, mute and input settings to audition it live."
           : !previewStateSaved
             ? "The audition is active, but its session recovery metadata could not be saved. Use it or choose Stop Audition before closing this rack."
@@ -4354,7 +4353,7 @@ export function NAMExplorer({
               ? `Auditioning the ${targetSlot} capture with live input. This is temporary; choose Use Capture to keep it or Stop Audition to restore the previous capture.` + ampMissingNotice
               : `${previewDownload ? "Loaded unsaved" : "Loaded"} ${targetSlot} Capture for live input. Track monitoring is on; Save Preset stores the complete rack.` + ampMissingNotice,
       );
-      if (!waitingForCabHandoff && !direct && monitorReady) window.setTimeout(() => {
+      if (!waitingForCabHandoff && !direct && monitoring === "active") window.setTimeout(() => {
         if (!mountedRef.current || !isNAMRackTransactionLatest(rackTransactionKey, generation)
           || !sameLocalPath(auditionRef.current?.localPath ?? "", record.localPath)) return;
         void nativeBridge.getBuiltInPluginState(address).then((state) => {

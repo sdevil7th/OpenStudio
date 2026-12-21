@@ -6,9 +6,13 @@
 #include "RenderMetadata.h"
 #include "JsonEnvelope.h"
 #include "FFmpegLocator.h"
+#include <algorithm>
 #include <filesystem>
 #include <set>
 #include <map>
+#if JUCE_MAC || JUCE_LINUX
+ #include <unistd.h>
+#endif
 
 namespace {
 constexpr juce::int64 GiB = 1024LL*1024*1024, mediaLimit = 2*GiB, totalLimit = 8*GiB;
@@ -31,6 +35,45 @@ juce::String hash(const juce::File& file) {
 juce::String appHash() {
     static const auto fingerprint=hash(juce::File::getSpecialLocation(juce::File::currentExecutableFile));return fingerprint;
 }
+// A WAV master may still require FFmpeg for final sample-rate conversion.
+// Only the system executable may be reached through package-manager links.
+// Keep strict no-link checks on captured media, plugins, bundles and outputs.
+juce::File executableFile(const juce::File& file) {
+    if (!file.existsAsFile() || file.isSymbolicLink())
+        fail("Missing or unsafe FFmpeg dependency: " + file.getFullPathName());
+   #if JUCE_MAC || JUCE_LINUX
+    std::error_code error;
+    const auto path = file.getFullPathName().toStdString();
+    if (!std::filesystem::is_regular_file(path, error) || ::access(path.c_str(), X_OK) != 0)
+        fail("Missing or non-executable FFmpeg dependency: " + file.getFullPathName());
+   #endif
+    return file;
+}
+juce::File encoderTarget(const juce::File& candidate) {
+    if (candidate == juce::File()) return {};
+   #if JUCE_MAC || JUCE_LINUX
+    if (!OpenStudioFFmpeg::bundledCandidates().contains(candidate)) {
+        std::error_code error;
+        const auto target = std::filesystem::canonical(candidate.getFullPathName().toStdString(), error);
+        if (error) fail("Missing system FFmpeg: " + candidate.getFullPathName());
+        return executableFile(juce::File(juce::String::fromUTF8(target.c_str())));
+    }
+   #endif
+    return executableFile(candidate);
+}
+juce::File checkedEncoder(const juce::var& job, const juce::File& candidate) {
+    const auto captured = job["encoderPath"].toString();
+    if (captured.isEmpty()) {
+        if (job["encoderSha256"].toString().isNotEmpty())
+            fail("The queued FFmpeg path is missing. Recapture the job.");
+        return {};
+    }
+    const auto current = encoderTarget(candidate);
+    if (current.getFullPathName() != captured || hash(current) != job["encoderSha256"].toString())
+        fail("The queued FFmpeg encoder has changed. Restore it or create a new job.");
+    return current;
+}
+thread_local const juce::var* activeEncoderJob = nullptr;
 void save(const juce::File& dir,const juce::var& job) {
     const auto json=juce::JSON::toString(job);
     if(json.getNumBytesAsUTF8()>4*1024*1024)fail("Queue manifest exceeds its 4 MiB bound.");
@@ -93,8 +136,63 @@ juce::StringArray bundleMembers(const juce::File& directory) {
     }
     members.sort(false);if(members.isEmpty())fail("Empty plugin bundle.");return members;
 }
+// AudioEngine::renderProject uses the common active source clock for its
+// intermediate WAV. Only an encoder-free job needs this extra preflight.
+void validateWithoutEncoder(const juce::var& job, const juce::File& project) {
+    const auto document = juce::JSON::parse(ProjectMedia::resolveRelativePaths(project.loadFileAsString(), project));
+    const auto* tracks = document["tracks"].getArray();
+    if (!tracks) fail("Could not inspect queued source sample rates.");
+    const auto& options = job["options"];
+    const double requested = static_cast<double>(options["sampleRate"]);
+    const bool anySolo = std::any_of(tracks->begin(), tracks->end(),
+                                     [](const auto& track) { return static_cast<bool>(track["soloed"]); });
+    std::set<juce::String> selected;
+    if (const auto* ids = options["selectedClipIds"].getArray())
+        for (const auto& clip : *ids) selected.insert(clip.toString());
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::map<juce::String, double> rates;
+    for (const auto& plan : *job["plans"].getArray()) {
+        if (const auto* outputs = plan["outputs"].getArray())
+            for (const auto& out : *outputs)
+                if (out["format"].toString() == "mp3" || out["format"].toString() == "raw")
+                    fail("This queued format requires FFmpeg. Install FFmpeg and recapture the job.");
+        const auto source = plan["source"].toString();
+        const bool stem = source.startsWith("stem:");
+        double commonRate = 0.0;
+        bool mixed = false;
+        for (const auto& track : *tracks) {
+            if (stem ? track["id"].toString() != source.substring(5)
+                     : static_cast<bool>(track["muted"]) || (anySolo && !static_cast<bool>(track["soloed"])
+                                                                     && !static_cast<bool>(track["soloSafe"])))
+                continue;
+            const auto* clips = track["clips"].getArray();
+            if (!clips) continue;
+            for (const auto& clip : *clips) {
+                // Selected items via master use the entire session's rate reference.
+                if (static_cast<bool>(clip["muted"]) || (source == "selected_items" && !selected.count(clip["id"].toString())))
+                    continue;
+                const auto path = clip["filePath"].toString();
+                if (path.isEmpty()) continue;
+                auto [entry, inserted] = rates.emplace(path, 0.0);
+                if (inserted) {
+                    std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(juce::File(path)));
+                    if (reader) entry->second = reader->sampleRate;
+                }
+                const auto rate = entry->second;
+                if (rate <= 0.0) continue;
+                if (commonRate == 0.0) commonRate = rate;
+                else if (std::abs(commonRate - rate) > 1.0) { mixed = true; break; }
+            }
+            if (mixed) break;
+        }
+        if (!mixed && commonRate > 0 && commonRate <= 192000 && std::abs(commonRate - requested) > 1.0)
+            fail("Queued sample-rate conversion requires FFmpeg. Install FFmpeg and recapture the job, or use the source rate.");
+    }
+}
 void validate(const juce::File& dir,const juce::var& job) {
     if(job["appSha256"].toString()!=appHash())fail("OpenStudio changed since this job was captured. Keep its outputs and create a new job with this build.");
+    const auto encoder = checkedEncoder(job, OpenStudioFFmpeg::findExecutable());
     const auto project=contained(dir,job["project"].toString());
     if(hash(project)!=job["projectSha256"].toString())fail("The captured project is missing or changed. Create a new job.");
     for(const auto& dep:*job["dependencies"].getArray()) {
@@ -105,6 +203,7 @@ void validate(const juce::File& dir,const juce::var& job) {
         }
         if(!juce::File::isAbsolutePath(file.getFullPathName())||hash(file)!=dep["sha256"].toString())fail("Queued media/plugin dependency changed: "+file.getFullPathName());
     }
+    if (encoder == juce::File()) validateWithoutEncoder(job, project);
     for(const auto& output:*job["completed"].getArray())if(output["state"].toString()=="done")
         if(hash(juce::File(output["path"].toString()))!=output["sha256"].toString())fail("A previously completed export is missing or changed: "+output["path"].toString());
 }
@@ -143,7 +242,10 @@ void pluginDependencies(const juce::var& document,const juce::var& catalog,const
         const auto* obj=value.getDynamicObject();if(!obj)return;
         for(const auto& prop:obj->getProperties()) {
             const auto key=prop.name.toString();
-            if(key=="unavailableFX"||key=="unavailableFXStages")if(prop.value.size()>0)fail("Resolve unavailable FX before adding this project to the queue.");
+            if ((key == "unavailableFX" && prop.value.size() > 0)
+                || (key == "unavailableFXStages" && (prop.value.size() > 0 || prop.value["master"].size() > 0
+                                                                              || prop.value["monitor"].size() > 0)))
+                fail("Resolve unavailable FX before adding this project to the queue.");
             if(key=="inputFXPaths"||key=="trackFXPaths"||key=="masterFXPaths") {if(const auto* paths=prop.value.getArray())for(const auto& path:*paths)if(path.toString().isNotEmpty())plugins.insert(path.toString());}
             else if(key=="instrumentPlugin"||key=="pluginPath") {if(prop.value.isString()&&prop.value.toString().isNotEmpty())plugins.insert(prop.value.toString());}
             else if(key!="undoHistory")self(self,prop.value,depth+1);
@@ -176,6 +278,14 @@ void pluginDependencies(const juce::var& document,const juce::var& catalog,const
 
 DurableRenderQueue::DurableRenderQueue(const juce::File& directory):root(directory),ownerLock("OpenStudio-render-queue-"+juce::String::toHexString(directory.getFullPathName().hashCode64())){}
 DurableRenderQueue::~DurableRenderQueue(){if(ownsLock)ownerLock.exit();}
+juce::File DurableRenderQueue::encoderForConversion() {
+    const auto candidate = OpenStudioFFmpeg::findExecutable();
+    if (activeEncoderJob == nullptr) return candidate;
+    // Recheck at use after a potentially long render. Never run a path supplied
+    // solely by the snapshot, or a new PATH executable selected after capture.
+    try { return checkedEncoder(*activeEncoderJob, candidate); }
+    catch (const juce::String&) { return {}; }
+}
 juce::File DurableRenderQueue::defaultRoot(){
     const auto session=ProjectTabSession::storageFile();
     if(session.getFileName()=="project-tab-session.json")return session.getParentDirectory().getChildFile("render-queue");
@@ -227,19 +337,19 @@ juce::var DurableRenderQueue::run(const juce::String& action,const juce::var& re
                 fingerprint(file,true,creating,deps,seen);mediaBytes+=file.getSize();
             }
             pluginDependencies(document,catalog,creating,deps,warnings,seen);
-            const auto encoder=OpenStudioFFmpeg::findExecutable();
-            bool requiresEncoder=false;
-            if(const auto* plans=request["plans"].getArray())for(const auto& plan:*plans)if(const auto* outputs=plan["outputs"].getArray())for(const auto& out:*outputs)
-                requiresEncoder|=out["format"].toString()=="mp3"||out["format"].toString()=="raw";
-            if(requiresEncoder&&!encoder.existsAsFile())fail("This queued format requires the bundled FFmpeg encoder.");
-            if(encoder.existsAsFile())fingerprint(encoder,false,creating,deps,seen);
+            const auto encoder=encoderTarget(OpenStudioFFmpeg::findExecutable());
             auto job=object();put(job,"version",1);put(job,"id",jobId);put(job,"durable",true);put(job,"status","pending");put(job,"createdAt",juce::Time::currentTimeMillis());
+            if (encoder.existsAsFile()) {
+                put(job, "encoderPath", encoder.getFullPathName());
+                put(job, "encoderSha256", hash(encoder));
+            }
             put(job,"projectName",document["projectName"]);put(job,"project",project.getRelativePathFrom(creating));put(job,"projectSha256",hash(project));put(job,"appSha256",appHash());
             put(job,"mediaBytes",mediaBytes);put(job,"dependencies",deps);put(job,"warnings",warnings);put(job,"options",request["options"]);put(job,"plans",request["plans"]);put(job,"completed",juce::Array<juce::var>());
             if(!job["plans"].isArray()||job["plans"].size()<1||job["plans"].size()>64)fail("Queue supports at most 64 ranges / 128 output files per job.");
             const int rate=static_cast<int>(job["options"]["sampleRate"]);
             if(!juce::StringArray{"44100","48000","88200","96000","192000"}.contains(juce::String(rate))||!juce::StringArray{"mono","stereo"}.contains(job["options"]["channels"].toString()))fail("Unsupported queue sample rate/channel count.");
             checkDestinations(job);
+            if (encoder == juce::File()) validateWithoutEncoder(job, project);
             std::set<juce::String> destinations;for(const auto& plan:*job["plans"].getArray())for(const auto& out:*plan["outputs"].getArray())destinations.insert(out["filePath"].toString().toLowerCase());
             for(const auto& dir:dirs){const auto other=read(dir);for(const auto& plan:*other["plans"].getArray())for(const auto& out:*plan["outputs"].getArray())if(destinations.count(out["filePath"].toString().toLowerCase()))fail("An existing queued job already owns that output path. Choose another filename.");}
             save(creating,job);if(final.exists()||!creating.moveFileTo(final))fail("Could not publish render snapshot.");creating=juce::File();auto result=object();put(result,"success",true);put(result,"job",summary(job));return result;
@@ -270,6 +380,7 @@ juce::var DurableRenderQueue::run(const juce::String& action,const juce::var& re
             const auto done=[&](const juce::String& path){for(const auto& item:*completed)if(item["path"].toString()==path&&item["state"].toString()=="done")return true;return false;};
             bool needed=false;for(const auto& out:*plan["outputs"].getArray())needed|=!done(out["filePath"].toString());
             if(needed) {
+                const juce::ScopedValueSetter<const juce::var*> bindEncoder(activeEncoderJob, &job);
                 removeWork(dir);const auto work=dir.getChildFile("work");if(!work.createDirectory())fail("Cannot create queue render scratch directory.");
                 const auto master=work.getChildFile("master.wav");juce::StringArray clips;
                 if(const auto* ids=options["selectedClipIds"].getArray())for(const auto& clip:*ids)clips.add(clip.toString());
@@ -318,6 +429,42 @@ void DurableRenderQueue::regression(const juce::File& output,AudioEngine& engine
     juce::ignoreUnused(output);
     const auto parent=juce::File::getSpecialLocation(juce::File::tempDirectory);
     const auto root=parent.getChildFile("os-render-"+juce::Uuid().toString());root.createDirectory();
+   #if JUCE_MAC || JUCE_LINUX
+    {
+        const auto binary = root.getChildFile("encoder-a");
+        const auto alternate = root.getChildFile("encoder-b");
+        const auto link = root.getChildFile("ffmpeg");
+        bool accepted = false, retargetRejected = false, changedRejected = false, mediaRejected = false;
+        if (binary.replaceWithText("encoder fixture") && binary.setExecutePermission(true)
+            && binary.copyFileTo(alternate) && alternate.setExecutePermission(true)
+            && juce::File::createSymbolicLink(link, binary.getFileName(), false)) {
+            auto captured = object();
+            try {
+                const auto target = encoderTarget(link);
+                put(captured, "encoderPath", target.getFullPathName());
+                put(captured, "encoderSha256", hash(target));
+                accepted = checkedEncoder(captured, link) == encoderTarget(binary) && !target.isSymbolicLink();
+            } catch (const juce::String&) {}
+            try { hash(link); } catch (const juce::String&) { mediaRejected = true; }
+            if (juce::File::createSymbolicLink(link, alternate.getFileName(), true)) {
+                try { checkedEncoder(captured, link); } catch (const juce::String&) { retargetRejected = true; }
+            }
+            if (binary.replaceWithText("changed encoder") && binary.setExecutePermission(true)) {
+                try { checkedEncoder(captured, binary); } catch (const juce::String&) { changedRejected = true; }
+            }
+        }
+        bool nonExecutableRejected = false;
+        if (binary.setExecutePermission(false)) {
+            try { executableFile(binary); } catch (const juce::String&) { nonExecutableRejected = true; }
+        }
+        check("durable_encoder_execute_permission", nonExecutableRejected,
+              "Bundled and resolved system dependencies require execute permission.");
+        check("durable_system_encoder_link", accepted && mediaRejected,
+              "A system FFmpeg link resolves to a regular executable. Media fingerprints still reject links.");
+        check("durable_system_encoder_identity", retargetRejected && changedRejected,
+              "Changing the encoder target or its bytes invalidates a captured job.");
+    }
+   #endif
     const auto source=root.getChildFile("fixture.wav"),vault=root.getChildFile("vault"),destination=root.getChildFile("mix.wav");
     juce::WavAudioFormat wav;std::unique_ptr<juce::OutputStream> stream=source.createOutputStream();
     auto writer=wav.createWriterFor(stream,juce::AudioFormatWriterOptions().withSampleRate(48000).withNumChannels(2).withBitsPerSample(32));
@@ -326,18 +473,60 @@ void DurableRenderQueue::regression(const juce::File& output,AudioEngine& engine
     const auto alive=[]{return true;};const auto jobId=juce::Uuid().toDashedString();
     auto request=object(),options=object(),plan=object(),out=object(),document=object(),track=object(),clip=object();
     put(clip,"id","clip");put(clip,"filePath",source.getFullPathName());put(clip,"duration",.1);put(track,"id","track");put(track,"clips",juce::Array<juce::var>{clip});
-    put(document,"tracks",juce::Array<juce::var>{track});put(document,"projectName","Captured");
+    put(document,"tracks",juce::Array<juce::var>{track});put(document,"projectName","Captured");put(document,"unavailableFXStages",object());
     put(options,"sampleRate",48000);put(options,"channels","stereo");put(options,"format","wav");put(options,"fileName","mix");
     put(out,"filePath",destination.getFullPathName());put(out,"format","wav");put(out,"bits",24);put(out,"ditherMode",0);put(out,"metadata",object());
     put(plan,"source","master");put(plan,"startTime",0.0);put(plan,"endTime",.1);put(plan,"outputs",juce::Array<juce::var>{out});
     put(request,"id",jobId);put(request,"json",juce::JSON::toString(document));put(request,"options",options);put(request,"plans",juce::Array<juce::var>{plan});
     juce::File project,copied;
     {
-        DurableRenderQueue queue(vault);auto enqueue=queue.run("enqueue",request,engine,{},alive);
+        DurableRenderQueue queue(vault);
+        for (const auto* stage : {"master", "monitor"}) {
+            auto pending = document.clone(), stages = object(), slot = object(), blockedRequest = request.clone();
+            put(slot, "pluginPath", "OpenStudio EQ");
+            put(stages, stage, juce::Array<juce::var>{slot});
+            put(pending, "unavailableFXStages", stages);
+            put(blockedRequest, "json", juce::JSON::toString(pending));
+            const auto blocked = queue.run("enqueue", blockedRequest, engine, {}, alive);
+            check("durable_unavailable_fx_" + juce::String(stage),
+                  !static_cast<bool>(blocked["success"]) && blocked["error"].toString().contains("unavailable FX"),
+                  "Retained unavailable stages block capture even for a built-in plugin.");
+        }
+        auto enqueue=queue.run("enqueue",request,engine,{},alive);
         check("durable_enqueue_media_snapshot",static_cast<bool>(enqueue["success"]),"Checked collection and immutable snapshot publication.");
         if(!static_cast<bool>(enqueue["success"])) {check("durable_enqueue_detail",false,enqueue["error"].toString());return;}
         auto job=read(vault.getChildFile(jobId));project=contained(vault.getChildFile(jobId),job["project"].toString());copied=contained(vault.getChildFile(jobId),job["dependencies"][0]["path"].toString());
         check("durable_media_copied_and_hashed",copied!=source&&hash(copied)==hash(source),"Known media bytes and identities belong to this job.");
+        {
+            auto missing = job.clone();
+            missing.getDynamicObject()->removeProperty("encoderPath");
+            missing.getDynamicObject()->removeProperty("encoderSha256");
+            bool sameRateAccepted = false;
+            try { validate(vault.getChildFile(jobId), missing); sameRateAccepted = true; }
+            catch (const juce::String&) {}
+            check("durable_same_rate_without_encoder", sameRateAccepted,
+                  "Same-rate WAV snapshots do not depend on an uncaptured FFmpeg.");
+            auto changedOptions = options.clone();
+            put(changedOptions, "sampleRate", 44100);
+            put(missing, "options", changedOptions);
+            save(vault.getChildFile(jobId), missing);
+            const auto refused = queue.run("prepare", request, engine, {}, alive);
+            check("durable_missing_src_encoder_rejected_before_graph",
+                  !static_cast<bool>(refused["success"]) && refused["error"].toString().contains("recapture")
+                      && refused["error"].toString().contains("sample-rate conversion"),
+                  "A 48 kHz source to 44.1 kHz WAV requires a captured FFmpeg, even if one is now installed.");
+            save(vault.getChildFile(jobId), job);
+        }
+        if (OpenStudioFFmpeg::findExecutable().existsAsFile()) {
+            auto modified = job.clone();
+            put(modified, "encoderSha256", "changed");
+            save(vault.getChildFile(jobId), modified);
+            const auto refused = queue.run("prepare", request, engine, {}, alive);
+            check("durable_changed_encoder_rejected_before_graph",
+                  !static_cast<bool>(refused["success"]) && refused["error"].toString().contains("FFmpeg"),
+                  "Reopening a job with a mismatched FFmpeg fingerprint fails before loading its graph.");
+            save(vault.getChildFile(jobId), job);
+        }
         source.deleteFile();destination.replaceWithText("existing-user-file");const auto previous=hash(destination);
         check("durable_existing_destination_preserved",!static_cast<bool>(queue.run("prepare",request,engine,{},alive)["success"])&&hash(destination)==previous,"Destination collision fails before graph use.");destination.deleteFile();
         juce::MemoryBlock original;copied.loadFileAsData(original);copied.replaceWithText("changed");
@@ -387,7 +576,8 @@ void DurableRenderQueue::regression(const juce::File& output,AudioEngine& engine
         const auto encoded=root.getChildFile(juce::String("encoded.")+format);
         const bool pass=engine.encodeRenderQueueMaster(master,encoded,format,bits,1,{},alive);
         juce::AudioFormatManager fm;fm.registerBasicFormats();std::unique_ptr<juce::AudioFormatReader> reader(fm.createReaderFor(encoded));
-        const bool nativeReadable=juce::String(format)=="mp3"||juce::String(format)=="raw"||reader&&reader->lengthInSamples==4800&&reader->numChannels==2;
+        const bool nativeReadable=juce::String(format)=="mp3"||juce::String(format)=="raw"
+                                  || (reader && reader->lengthInSamples==4800 && reader->numChannels==2);
         check("durable_shared_master_encode_"+juce::String(format),pass&&encoded.getSize()>0&&nativeReadable,"File/length invariants only; subjective quality not asserted.");
     }
     if(root.isAChildOf(parent)&&root.getFileName().startsWith("os-render-")&&!root.isSymbolicLink())root.deleteRecursively();

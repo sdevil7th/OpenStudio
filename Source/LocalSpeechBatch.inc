@@ -54,7 +54,7 @@ juce::var batchLibraryAt(const juce::File& root,const juce::String& action,const
         if(file.exists())fail("This speech batch already exists.");
         juce::InterProcessLock admission("OpenStudio-speech-batches-"+identity(options["projectId"]));if(!admission.enter(0))fail("Another app is preparing a speech batch.");const juce::ScopeGuard releaseAdmission{[&]{admission.exit();}};
         if(file.getParentDirectory().findChildFiles(juce::File::findFiles,false,"*.json").size()>=32)fail("This project has 32 speech batches; forget a completed journal first.");
-        if(!options["entries"].isArray()||options["entries"].size()<1||options["entries"].size()>16)fail("Choose 1–16 saved cues for a batch.");
+        if(!options["entries"].isArray()||options["entries"].size()<1||options["entries"].size()>16)fail(juce::String::fromUTF8("Choose 1–16 saved cues for a batch."));
         auto batch=object();put(batch,"version",1);put(batch,"batchId",identity(options["batchId"]));put(batch,"projectId",identity(options["projectId"]));put(batch,"createdAt",juce::Time::currentTimeMillis());juce::Array<juce::var> entries;
         if(options.hasProperty("groupId")){
             const int index=static_cast<int>(options["groupIndex"]),count=static_cast<int>(options["groupCount"]);

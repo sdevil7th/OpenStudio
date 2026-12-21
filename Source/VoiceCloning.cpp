@@ -160,7 +160,7 @@ juce::var readReference(const juce::File& root,const juce::var& id)
         const auto origin=validatedDesignOrigin(ref["origin"]);
         if(transcriptHash(text(ref["designPrompt"],600))!=origin["descriptionHash"].toString())fail("The protected voice design description changed.");
     }
-    else if(ref["rights"].toString()!="self"&&ref["rights"].toString()!="permission"||ref.hasProperty("origin"))fail("This reference has no explicit synthetic-voice permission.");
+    else if((ref["rights"].toString()!="self"&&ref["rights"].toString()!="permission")||ref.hasProperty("origin"))fail("This reference has no explicit synthetic-voice permission.");
     number(ref["start"],0,86400);number(ref["duration"],3,15);number(ref["sampleRate"],8000,48000);number(ref["createdAt"],0,9007199254740991.0);
     juce::MemoryOutputStream audio;if(!juce::Base64::convertFromBase64(audio,ref["audio"].toString())||audio.getDataSize()>2*1024*1024
        ||juce::SHA256(audio.getData(),audio.getDataSize()).toHexString()!=ref["sha256"].toString())fail("The owned voice reference changed.");
@@ -225,7 +225,7 @@ juce::var addReference(const juce::File& root,const juce::var& options,const juc
         input=source.createInputStream();if(!input)fail("Reference WAV cannot be opened.");
     }
     juce::WavAudioFormat wav;std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(input.release(),true));
-    if(!reader||reader->numChannels<1||reader->numChannels>2||reader->sampleRate<8000||reader->sampleRate>48000)fail("Reference WAV must be mono/stereo at 8–48 kHz.");
+    if(!reader||reader->numChannels<1||reader->numChannels>2||reader->sampleRate<8000||reader->sampleRate>48000)fail(juce::String::fromUTF8("Reference WAV must be mono/stereo at 8–48 kHz."));
     const auto first=static_cast<juce::int64>(std::llround(start*reader->sampleRate));const int n=static_cast<int>(std::llround(duration*reader->sampleRate));
     if(first+n>reader->lengthInSamples)fail("The selected reference interval extends beyond its WAV.");
     juce::AudioBuffer<float> audio(static_cast<int>(reader->numChannels),n);if(!reader->read(&audio,0,n,first,true,true))fail("The selected reference interval could not be decoded.");

@@ -17610,7 +17610,7 @@ void MainComponent::queueAudioRender(const juce::var& requestedJobId, AudioRende
 
     const auto lifetime = mediaOperations.token();
     const juce::Component::SafePointer<MainComponent> safe(this);
-    mediaOperations.addJob([this, safe, job, lifetime, render = std::move(render),
+    mediaOperations.addJob([safe, job, lifetime, render = std::move(render),
                             completion = mediaOperations.guardCompletion(std::move(completion))]
     {
         const auto keepRunning = [job, lifetime] {

@@ -82,7 +82,7 @@ juce::var importLinkedVideo(const juce::var& options, const std::atomic<bool>& c
     }
     const int width=static_cast<int>(video["width"]),height=static_cast<int>(video["height"]);
     const auto geometry=linkedDisplayGeometry(source,static_cast<int>(video["index"]),cancelled,video);
-    if (start < 0 || start + duration > 86400 || duration <= 0 || duration > 3600 || fps < 1 || fps > 240 || width < 1 || height < 1 || width > 8192 || height > 8192) fail("Linked import supports nonnegative picture timestamps ending within 24 hours, up to one hour, 8192 pixels and 1–240 fps.");
+    if (start < 0 || start + duration > 86400 || duration <= 0 || duration > 3600 || fps < 1 || fps > 240 || width < 1 || height < 1 || width > 8192 || height > 8192) fail(juce::String::fromUTF8("Linked import supports nonnegative picture timestamps ending within 24 hours, up to one hour, 8192 pixels and 1–240 fps."));
     const bool hasAudio=!audio.isVoid();
     const int channels=hasAudio?static_cast<int>(audio["channels"]):1;
     if (channels < 1 || channels > 2) fail("This first linked-import slice supports mono/stereo source audio. Choose a mono/stereo source copy.");

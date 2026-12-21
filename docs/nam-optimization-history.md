@@ -5,6 +5,13 @@ The [run index](nam-monitoring-runs.csv) identifies the individual measurements.
 The linked reviews retain the detailed methods, failed trials and limitations.
 Dates refer to the work, including changes in the development checkout.
 
+On December 21 the [PR #42 follow-up](pr-42-release-plan.md) exercised
+one-lane workgroups, resizing across zero and clearing the retained policy
+on stop. The Mac executor passed 23 checks and the engine passed 50.
+These device-free tests do not replace the four-rack trials. The earlier
+six-lane setup did not hit either configuration edge. Keep the duration
+and workload unchanged for the next scheduling or processing change.
+
 The [December 19 default worker review](nam-mac-workers-2026-12-19.md)
 covers Mac scheduling in the ordinary app. Both 30-minute Audient runs
 used four racks. Worker misses became much less frequent, but both

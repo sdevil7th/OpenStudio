@@ -350,7 +350,7 @@ bool RealtimeTrackExecutor::prepare(int count, const std::atomic<std::uint32_t>*
                                    #endif
                                     )
 {
-    stop();
+    stopWorkers();
     if (count < 0) count = recommendedWorkerCount();
     if (count > maximumWorkerCount) return false;
     if (count > 0 && monitorWindowUs > 0 && monitorWindowUs <= maximumWorkerMonitorMicroseconds
@@ -365,30 +365,41 @@ bool RealtimeTrackExecutor::prepare(int count, const std::atomic<std::uint32_t>*
    #else
     juce::ignoreUnused(asioThreadId);
    #endif
-    workers.reserve(static_cast<size_t>(count));
    #if JUCE_MAC
-    // Only query the device during preparation. Account for the callback
-    // itself in the workgroup's parallelism recommendation.
-    const auto group = device != nullptr ? device->getWorkgroup() : juce::AudioWorkgroup{};
-    const auto parallelism = group.getMaxParallelThreadCount();
+    // A count-only resize need not have access to the original device (for
+    // example, the live probe owns its own device manager). Preserve the
+    // original recommendation, not the limit imposed by the old pool size.
+    if (device != nullptr)
+    {
+        coreAudioPolicy.group = device->getWorkgroup();
+        coreAudioPolicy.parallelism = coreAudioPolicy.group.getMaxParallelThreadCount();
+        const double rate = device->getCurrentSampleRate();
+        const double seconds = coreAudioPolicy.group && rate > 0.0
+            ? device->getCurrentBufferSizeSamples() / rate : 0.0;
+        coreAudioPolicy.period = seconds > 0.0 && seconds <= 0.05
+            ? static_cast<uint32_t>(juce::Time::secondsToHighResolutionTicks(seconds)) : 0u;
+    }
+    const auto parallelism = coreAudioPolicy.parallelism;
     const auto helpers = parallelism > 0
         ? static_cast<int>(std::min(static_cast<size_t>(count), parallelism - 1)) : count;
     coreAudioHelperLimit.store(helpers, std::memory_order_relaxed);
-    const double seconds = group && device != nullptr
-        ? device->getCurrentBufferSizeSamples() / device->getCurrentSampleRate() : 0.0;
-    const auto period = seconds > 0.0 && seconds <= 0.05
-        ? static_cast<uint32_t>(juce::Time::secondsToHighResolutionTicks(seconds)) : 0u;
-   #elif JUCE_LINUX
+    // A recommendation of one leaves only the callback. Publish zero so
+    // AudioEngine takes its serial route, without an empty helper batch.
+    coreAudioSingleLaneFallback.store(parallelism == 1 && count > 0, std::memory_order_relaxed);
+    if (helpers == 0) count = 0;
+   #endif
+    workers.reserve(static_cast<size_t>(count));
+   #if JUCE_LINUX
     const auto cpus = linuxHelperCpus(count);
    #endif
     for (int index = 0; index < count; ++index)
     {
         auto worker = std::make_unique<Worker>(*this, index);
        #if JUCE_MAC
-        if (index < helpers)
+        if (index < helpers && coreAudioPolicy.group)
         {
-            worker->period = period;
-            worker->workgroup = group;
+            worker->period = coreAudioPolicy.period;
+            worker->workgroup = coreAudioPolicy.group;
         }
        #endif
        #if JUCE_LINUX
@@ -397,19 +408,19 @@ bool RealtimeTrackExecutor::prepare(int count, const std::atomic<std::uint32_t>*
        #if JUCE_WINDOWS || JUCE_MAC
         if (!worker->wake.valid())
         {
-            stop();
+            stopWorkers();
             return false;
         }
        #endif
         if (!worker->startThread(juce::Thread::Priority::highest))
         {
-            stop();
+            stopWorkers();
             return false;
         }
         workers.push_back(std::move(worker));
         if (!workers.back()->started.wait(5000))
         {
-            stop();
+            stopWorkers();
             return false;
         }
        #if JUCE_LINUX
@@ -432,6 +443,14 @@ void RealtimeTrackExecutor::drain()
 
 void RealtimeTrackExecutor::stop()
 {
+    stopWorkers();
+   #if JUCE_MAC
+    coreAudioPolicy = {};
+   #endif
+}
+
+void RealtimeTrackExecutor::stopWorkers()
+{
     accepting.store(false, std::memory_order_release);
     drain();
     for (auto& worker : workers)
@@ -447,7 +466,8 @@ void RealtimeTrackExecutor::stop()
    #if JUCE_MAC
     realtimeHelpers.store(0, std::memory_order_relaxed);
     workgroupJoinRequests.store(0, std::memory_order_relaxed);
-    coreAudioHelperLimit.store(maximumWorkerCount, std::memory_order_relaxed);
+    coreAudioHelperLimit.store(0, std::memory_order_relaxed);
+    coreAudioSingleLaneFallback.store(false, std::memory_order_relaxed);
    #elif JUCE_WINDOWS
     placement.reset();
     asioCallbackCpu.store(-1, std::memory_order_relaxed);
@@ -762,6 +782,7 @@ juce::var RealtimeTrackExecutor::getDiagnosticState() const
     result->setProperty("workers", stats.workers);
    #if JUCE_MAC
     result->setProperty("coreAudioHelperLimit", coreAudioHelperLimit.load(std::memory_order_relaxed));
+    result->setProperty("coreAudioSingleLaneFallback", coreAudioSingleLaneFallback.load(std::memory_order_relaxed));
     result->setProperty("realtimeHelpers", realtimeHelpers.load(std::memory_order_relaxed));
     result->setProperty("workgroupJoinRequests", workgroupJoinRequests.load(std::memory_order_relaxed));
    #elif JUCE_WINDOWS

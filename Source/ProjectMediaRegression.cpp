@@ -5,7 +5,8 @@ juce::var ProjectMedia::regression()
     const auto root = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openstudio-media-qa-" + juce::Uuid().toString());
     root.createDirectory(); juce::Array<juce::var> checks;
     const auto check = [&checks](const char* id, bool pass) { auto* item = new juce::DynamicObject(); item->setProperty("id", id); item->setProperty("pass", pass); checks.add(juce::var(item)); };
-    const auto one = root.getChildFile("one/同名.wav"), two = root.getChildFile("two/同名.wav");
+    const auto one = root.getChildFile(juce::String::fromUTF8("one/同名.wav"));
+    const auto two = root.getChildFile(juce::String::fromUTF8("two/同名.wav"));
     one.getParentDirectory().createDirectory(); two.getParentDirectory().createDirectory();
     one.replaceWithText("first media bytes"); two.replaceWithText("second media bytes");
     auto document = juce::JSON::parse(R"({"version":"1.2.0","tracks":[{"id":"track","clips":[{"filePath":"","originalFilePath":""}],"takes":[[{"filePath":""}]],"frozenOriginalClips":[{"filePath":""}],"samplerSamplePath":"","trackFXStates":["opaque-plugin-resource-path"]}],"clipLauncher":{"slots":[[{"clip":{"filePath":""}}]]},"metronomeClickPath":"","metronomeAccentPath":"builtin:click","namAssets":[{"path":"external.nam"}]})");

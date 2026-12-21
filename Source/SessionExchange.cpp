@@ -185,7 +185,7 @@ juce::var SessionExchange::request(const juce::String& action, const juce::var& 
                 result = helper(task, workspace);
             }
             if (!static_cast<bool>(result["success"])) fail(result["error"].toString());
-        } catch (const std::exception& exception) { error = juce::String(exception.what()); }
+        } catch (const std::exception& exception) { error = juce::String::fromUTF8(exception.what()); }
         const bool published = result.isObject() && (result["directory"].toString().isNotEmpty() || static_cast<bool>(result["published"])) && static_cast<bool>(result["success"]);
         if (ownsWorkspace && (input["mode"].toString() != "import" || error.isNotEmpty() || cancelled.load())
             && workspace.getFileName() == jobId && !workspace.isSymbolicLink()) workspace.deleteRecursively();
@@ -240,7 +240,7 @@ juce::var SessionExchange::exportAAF(const juce::var& options, const juce::File&
     const int rate = static_cast<int>(numeric(options["sampleRate"], 44100, 96000));
     if (rate != 44100 && rate != 48000 && rate != 96000) fail("Choose 44.1, 48 or 96 kHz.");
     const auto* tracks = options["tracks"].getArray();
-    if (!tracks || tracks->isEmpty() || tracks->size() > 128) fail("Choose 1–128 audio tracks.");
+    if (!tracks || tracks->isEmpty() || tracks->size() > 128) fail(juce::String::fromUTF8("Choose 1–128 audio tracks."));
     if (!createExclusive(stage)) fail("Cannot create the export staging directory.");
     if (stage.getChildFile("media").createDirectory().failed()) { stage.deleteFile(); fail("Cannot create the media staging directory."); }
     bool published = false;
@@ -482,7 +482,7 @@ juce::var SessionExchange::regression()
             && !exchange.running.load() && exchange.jobId == nextId);
         put(oldRequest, "requestId", "absent"); const auto absent = exchange.request("status", oldRequest);
         check("unknown_owned_request_fails_explicitly", absent["state"].toString() == "error" && absent["requestId"].toString() == "absent");
-    } catch (const std::exception& error) { auto c = object(); put(c, "name", "interchange_regression_exception"); put(c, "status", "fail"); put(c, "detail", juce::String(error.what())); checks.add(c); }
+    } catch (const std::exception& error) { auto c = object(); put(c, "name", "interchange_regression_exception"); put(c, "status", "fail"); put(c, "detail", juce::String::fromUTF8(error.what())); checks.add(c); }
     exchange.cancelled.store(true); if (exchange.worker.joinable()) exchange.worker.join();
     root.deleteRecursively(); auto result = object(); put(result, "checks", checks);
     bool passed = true; for (const auto& c : checks) passed = passed && c["status"].toString() == "pass";

@@ -27,7 +27,7 @@ juce::var splitDialogueMicrophones(const juce::var& options, const juce::File& w
     std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(source));
     if (!reader || reader->numChannels != 2 || !std::isfinite(reader->sampleRate) || reader->sampleRate < 8000
         || reader->sampleRate > 96000 || std::floor(reader->sampleRate) != reader->sampleRate)
-        fail("Choose a two-channel microphone recording at 8–96 kHz.");
+        fail(juce::String::fromUTF8("Choose a two-channel microphone recording at 8–96 kHz."));
     const auto rate = reader->sampleRate;
     // A half-open source interval owns the samples whose instants lie inside it.
     const auto boundary = [rate](double t) { return static_cast<juce::int64>(std::ceil(t * rate - 1.0e-7)); };

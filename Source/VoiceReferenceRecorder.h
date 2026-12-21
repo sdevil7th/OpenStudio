@@ -142,7 +142,7 @@ public:
                 if (mode!=Mode::idle || saving || interrupted.load()) return fail("Stop recording before auditioning the excerpt.");
                 const auto start=static_cast<double>(options["start"]),duration=static_cast<double>(options["duration"]);
                 if (!std::isfinite(start) || !std::isfinite(duration) || start<0 || duration<3 || duration>15 || start>maxSeconds)
-                    return fail("Choose a 3–15 second excerpt from this recording.");
+                    return fail(juce::String::fromUTF8("Choose a 3–15 second excerpt from this recording."));
                 const auto first=static_cast<int>(std::llround(start*take->rate)), n=static_cast<int>(std::llround(duration*take->rate));
                 if (first+n>take->length) return fail("The excerpt ends after the recorded take.");
                 auto* device=manager.getCurrentAudioDevice();

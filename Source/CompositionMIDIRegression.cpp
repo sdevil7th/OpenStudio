@@ -54,8 +54,9 @@ juce::var AudioEngine::runCompositionMIDIRegression(const juce::File& fixture)
         if (channel < 1 || channel > 16) continue;
         if (message.isNoteOn()) { ++held[static_cast<size_t>((channel - 1) * 128 + message.getNoteNumber())]; keyswitch = keyswitch || message.getNoteNumber() == 25; }
         if (message.isNoteOff()) --held[static_cast<size_t>((channel - 1) * 128 + message.getNoteNumber())];
-        expression = expression || channel == 2 && message.isPitchWheel(); pressure = pressure || channel == 2 && message.isChannelPressure();
-        slide = slide || channel == 2 && message.isController() && message.getControllerNumber() == 74;
+        expression = expression || (channel == 2 && message.isPitchWheel());
+        pressure = pressure || (channel == 2 && message.isChannelPressure());
+        slide = slide || (channel == 2 && message.isController() && message.getControllerNumber() == 74);
     }
     check("channel_expression_and_keyswitch_reach_callback", expression && pressure && slide && keyswitch);
     check("all_composed_note_pairs_release", std::all_of(held.begin(), held.end(), [](int value) { return value == 0; }));

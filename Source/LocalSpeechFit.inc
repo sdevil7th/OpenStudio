@@ -53,11 +53,11 @@ juce::var fitAt(const juce::File& root,const juce::var& options,const std::atomi
     const auto spoken=SpeechCloneProvider::isClone(provider)?VoiceCloning::languageTag(provider,source["language"].toString()):source["language"].toString().toLowerCase();
     if(assigned.isNotEmpty()&&assigned!="und"&&assigned.upToFirstOccurrenceOf("-",false,false)!=spoken.upToFirstOccurrenceOf("-",false,false))fail("The original speech does not match the saved cue language.");
     const double requested=end-start,sampleRate=static_cast<double>(source["sampleRate"]),duration=static_cast<double>(source["duration"]);
-    if(!std::isfinite(requested)||requested<.5||requested>30||duration>30)fail("Timing fit supports 0.5–30 second phrases and cue windows.");
+    if(!std::isfinite(requested)||requested<.5||requested>30||duration>30)fail(juce::String::fromUTF8("Timing fit supports 0.5–30 second phrases and cue windows."));
     const int targetSamples=static_cast<int>(std::floor(juce::jmin(86400.0,requested)*sampleRate+1e-7));
     const double target=targetSamples/sampleRate,ratio=target/duration;
     if(duration>30||requested<.5||requested>30||ratio<.8-1e-6||ratio>1.25+1e-6
-        ||(source["provider"].toString()=="qwen3-local"&&target>=20))fail("Fit needs a 0.5–30 second cue within 80–125% of the original duration; cloned output must stay under 20 seconds. Rewrite, regenerate or extend the cue instead.");
+        ||(source["provider"].toString()=="qwen3-local"&&target>=20))fail(juce::String::fromUTF8("Fit needs a 0.5–30 second cue within 80–125% of the original duration; cloned output must stay under 20 seconds. Rewrite, regenerate or extend the cue instead."));
     return publishDerivedSpeech(root, options, source, cancelled, [&](auto& job) {
         put(job,"cue",captureSpeechCue(cue));
     auto fit=object();put(fit,"version",1);put(fit,"algorithm","signalsmith-stretch-v1");put(fit,"sourceRequestId",source["requestId"]);put(fit,"sourceSha256",source["sha256"]);

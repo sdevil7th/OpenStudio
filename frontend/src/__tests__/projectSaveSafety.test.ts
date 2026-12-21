@@ -45,6 +45,40 @@ describe("project save concurrency and recovery", () => {
     useDAWStore.setState(initial);
   });
 
+  it.each([
+    { type: "audio", insertAfterTrackId: undefined },
+    { type: "midi", insertAfterTrackId: "track" },
+  ] as const)("prompts on Quit for $type track insertion, Undo and Redo across saves", async ({ type, insertAfterTrackId }) => {
+    const state = useDAWStore.getState;
+    useDAWStore.setState({ isModified: false, projectTabsEnabled: false });
+    vi.spyOn(nativeBridge, "quitApplication").mockResolvedValue(undefined);
+    vi.spyOn(nativeBridge, "addTrack").mockResolvedValue("new-track");
+    vi.spyOn(nativeBridge, "removeTrack").mockResolvedValue(true);
+    const expectPrompt = async () => {
+      await state().requestQuit();
+      expect(nativeBridge.quitApplication).not.toHaveBeenCalled();
+      expect(state().showUnsavedChangesDialog).toBe(true);
+      await state().resolveUnsavedChanges("cancel");
+    };
+
+    const track = { id: "new-track", name: "New track", type, insertAfterTrackId };
+    state().addTrack(track);
+    await expectPrompt();
+    expect(await state().saveProject()).toBe(true);
+    expect(state().isModified).toBe(false);
+    expect(JSON.parse(vi.mocked(nativeBridge.saveProjectToFile).mock.calls[0][1]).tracks)
+      .toMatchObject([{ id: "track" }, { id: "new-track" }]);
+
+    expect(commandManager.undo()).toBe(true);
+    expect(state().tracks.map(t => t.id)).toEqual(["track"]);
+    await expectPrompt();
+    expect(await state().saveProject()).toBe(true);
+    expect(state().isModified).toBe(false);
+    expect(commandManager.redo()).toBe(true);
+    expect(state().tracks.map(t => t.id)).toEqual(["track", "new-track"]);
+    await expectPrompt();
+  });
+
   it("saves metadata opt-in and text, restores them, and keeps legacy text disabled", async () => {
     const metadata = { enabled: true, title: "Song বাংলা 🎸", artist: "Artist", album: "Album",
       genre: "Rock", year: "2026", description: "Line one\nLine two", isrc: "GB-AAA-26-12345" };
@@ -313,6 +347,12 @@ describe("project save concurrency and recovery", () => {
     vi.spyOn(nativeBridge, "getFXStageState").mockResolvedValue([]);
     expect(await useDAWStore.getState().saveProject()).toBe(false);
     expect(nativeBridge.saveProjectToFile).not.toHaveBeenCalled();
+  });
+  it.each([false, true])("retains the previous file when master FX cannot be read (backup=%s)", async recoveryOnly => {
+    vi.mocked(nativeBridge.getMasterFX).mockRejectedValueOnce(new Error("Master chain unavailable"));
+    expect(await useDAWStore.getState().saveProject(false, recoveryOnly)).toBe(false);
+    expect(nativeBridge.saveProjectToFile).not.toHaveBeenCalled();
+    expect(useDAWStore.getState().isModified).toBe(true);
   });
 
   it("restores the fallback instrument mode before validating a Safe-only control", async () => {
@@ -961,6 +1001,41 @@ describe("project save concurrency and recovery", () => {
     expect(await saved).toBe(false);
     expect(useDAWStore.getState().projectPath).toBe("C:/new.osproj");
     expect(useDAWStore.getState().isModified).toBe(true);
+  });
+  it("keeps new edits while an ordinary Open reads the replacement", async () => {
+    useDAWStore.setState({ isModified: false });
+    vi.spyOn(nativeBridge, "loadProjectFromFile").mockImplementationOnce(async () => {
+      useDAWStore.setState({ projectName: "Newer edit", isModified: true });
+      return JSON.stringify({ projectName: "Incoming", tracks: [] });
+    });
+    const remove = vi.spyOn(nativeBridge, "removeTrack").mockResolvedValue(true);
+    expect(await useDAWStore.getState().requestOpenProject("C:/incoming.osproj")).toBe(false);
+    expect(remove).not.toHaveBeenCalled();
+    expect(useDAWStore.getState()).toMatchObject({
+      projectName: "Newer edit", projectPath: "C:/session.osproj", isModified: true, isProjectLoading: false,
+    });
+    expect(await useDAWStore.getState().saveProject()).toBe(true);
+  });
+  it("keeps the current project saveable after a malformed replacement fails validation", async () => {
+    vi.spyOn(nativeBridge, "loadProjectFromFile").mockResolvedValueOnce("{invalid}");
+    expect(await useDAWStore.getState().loadProject("C:/broken.osproj")).toBe(false);
+    expect(await useDAWStore.getState().saveProject()).toBe(true);
+    expect(nativeBridge.saveProjectToFile).toHaveBeenCalledWith("C:/session.osproj", expect.any(String), false,
+      expect.any(Number), expect.any(String));
+  });
+  it("cancels a project reset before touching the launcher when preview cleanup receives another edit", async () => {
+    const state = useDAWStore.getState;
+    vi.spyOn(state(), "cancelAutomationPreview").mockImplementationOnce(async () => {
+      state().setModified(true);
+      return true;
+    });
+    const reset = vi.spyOn(nativeBridge, "resetClipLauncher").mockResolvedValue(true);
+    const remove = vi.spyOn(nativeBridge, "removeTrack").mockResolvedValue(true);
+    expect(await state().newProject()).toBe(false);
+    expect(reset).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(state().projectPath).toBe("C:/session.osproj");
+    expect(await state().saveProject()).toBe(true);
   });
   it("reports write failure without clearing dirty", async () => {
     vi.mocked(nativeBridge.saveProjectToFile).mockResolvedValue(false);

@@ -9,7 +9,7 @@ on:
     inputs:
       version:
         description: Unpublished candidate version to qualify
-        default: "0.1.09"
+        default: "0.1.10"
         type: string
       snap_source_run:
         description: Diagnostic Snap only using candidate-linux-x64 from this explicit prior Verify run; no publication
@@ -28,7 +28,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/snap-qualification.yml
     with:
-      version: ${{ inputs.version || '0.1.09' }}
+      version: ${{ inputs.version || '0.1.10' }}
       artifact: candidate-linux-x64
       source-run: ${{ inputs.snap_source_run }}
 
@@ -41,14 +41,14 @@ jobs:
     needs: verify-linux
     uses: ./.github/workflows/snap-qualification.yml
     with:
-      version: ${{ inputs.version || '0.1.09' }}
+      version: ${{ inputs.version || '0.1.10' }}
       artifact: candidate-linux-x64
 
   support-packages:
     if: inputs.snap_source_run == ''
     uses: ./.github/workflows/support-qualification.yml
     with:
-      version: ${{ inputs.version || '0.1.09' }}
+      version: ${{ inputs.version || '0.1.10' }}
 
   verify-python-tools:
     if: inputs.snap_source_run == ''
@@ -74,10 +74,13 @@ jobs:
         run: >-
           python3 -m unittest
           tests.test_release_notes
+          tests.test_verify_candidate
+          tests.test_render_metadata_verification
           tests.test_release_build_policy
           tests.test_support_identity
           tests.test_build_process_lifecycle
           tests.test_juce_lv2_identifier_patch
+          tests.test_juce_vorbis_metadata_patch
           tests.test_juce_mac_browser_navigation_patch
           tests.test_linux_qualification
           tests.test_linux_native_packaging
@@ -318,7 +321,7 @@ jobs:
     if: inputs.snap_source_run == ''
     runs-on: windows-latest
     env:
-      VERSION: ${{ inputs.version || '0.1.09' }}
+      VERSION: ${{ inputs.version || '0.1.10' }}
       BUILD_DIR: build-verify-windows
       ASIO_SDK_DIR: thirdparty/asio
       ONNXRUNTIME_VERSION: 1.24.4
@@ -764,7 +767,7 @@ jobs:
       matrix:
         os: [macos-15, macos-15-intel]
     env:
-      VERSION: ${{ inputs.version || '0.1.09' }}
+      VERSION: ${{ inputs.version || '0.1.10' }}
       BUILD_DIR: build-verify-macos
       CALLBACK_DIAGNOSTICS: ${{ matrix.os == 'macos-15-intel' && 'ON' || 'OFF' }}
     steps:
@@ -778,13 +781,10 @@ jobs:
         shell: bash
         run: python3 -B -m unittest tests.test_desktop_qualification -v
 
-      - name: Prepare system FFmpeg for audio conversion qualification
+      - name: Verify isolated FFmpeg and FFprobe for audio conversion
         shell: bash
-        run: |
-          if ! command -v ffmpeg >/dev/null 2>&1; then
-            brew install ffmpeg
-          fi
-          ffmpeg -version
+        timeout-minutes: 10
+        run: bash tools/setup-macos-verify-ffmpeg.sh
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -941,7 +941,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: render-export-${{ matrix.os }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/candidate-render/**/render_export_regression_result.json
+          path: |
+            ${{ runner.temp }}/candidate-render/**/render_export_regression_result.json
+            ${{ runner.temp }}/candidate-render/**/metadata-independent-verification.json
           if-no-files-found: warn
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -965,7 +967,7 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 15
     env:
-      VERSION: ${{ inputs.version || '0.1.09' }}
+      VERSION: ${{ inputs.version || '0.1.10' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -986,7 +988,7 @@ jobs:
     runs-on: ubuntu-22.04
     env:
       # AppImage verification exercises the real release-notes gate.
-      VERSION: ${{ inputs.version || '0.1.09' }}
+      VERSION: ${{ inputs.version || '0.1.10' }}
       BUILD_DIR: build-verify-linux
       ONNXRUNTIME_VERSION: 1.24.4
       ONNXRUNTIME_LINUX_X64_SHA256: 3a211fbea252c1e66290658f1b735b772056149f28321e71c308942cdb54b747

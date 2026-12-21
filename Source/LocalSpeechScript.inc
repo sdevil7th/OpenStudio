@@ -185,7 +185,7 @@ void addStockPhoneme(juce::XmlElement& parent, const juce::String& word, const j
     phoneme->addTextElement(word);
 }
 
-juce::String stockSpeechSsml(const juce::var& script,const juce::String& language)
+[[maybe_unused]] juce::String stockSpeechSsml(const juce::var& script,const juce::String& language)
 {
     juce::XmlElement root("speak");root.setAttribute("version","1.0");root.setAttribute("xmlns","http://www.w3.org/2001/10/synthesis");root.setAttribute("xml:lang",language);
     auto* parent=&root;

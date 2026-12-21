@@ -980,16 +980,18 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
             }
 
             inserted = true;
+            // A compound timeline gesture owns the dirty flag for its temporary track.
+            const isModified = state.isModified || options.recordUndo !== false;
             const insertAfter = (trackData as any).insertAfterTrackId as string | undefined;
             if (insertAfter) {
               const idx = state.tracks.findIndex((t) => t.id === insertAfter);
               if (idx >= 0) {
                 const newTracks = [...state.tracks];
                 newTracks.splice(idx + 1, 0, fullTrack);
-                return { tracks: newTracks };
+                return { tracks: newTracks, isModified };
               }
             }
-            return { tracks: [...state.tracks, fullTrack] };
+            return { tracks: [...state.tracks, fullTrack], isModified };
           });
 
           if (!inserted) {
@@ -1009,6 +1011,7 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
           );
           set((state) => ({
             tracks: state.tracks.filter((t) => t.id !== trackData.id),
+            isModified: true,
             selectedTrackId:
               state.selectedTrackId === trackData.id ? null : state.selectedTrackId,
             selectedTrackIds: state.selectedTrackIds.filter((id) => id !== trackData.id),

@@ -96,7 +96,7 @@ juce::var inspectAlignmentSource(const juce::var& options)
     if (!reader || reader->sampleRate < 8000 || reader->sampleRate > 96000
         || reader->numChannels < 1 || reader->numChannels > 2
         || !std::isfinite(reader->sampleRate) || std::floor(reader->sampleRate) != reader->sampleRate)
-        fail("Choose a readable mono or stereo WAV or FLAC at 8–96 kHz.");
+        fail(juce::String::fromUTF8("Choose a readable mono or stereo WAV or FLAC at 8–96 kHz."));
     const auto first = std::llround(offset * reader->sampleRate);
     const auto end = std::llround((offset + duration) * reader->sampleRate);
     if (end <= first || end > reader->lengthInSamples) fail("The take exceeds its recording.");

@@ -1187,8 +1187,26 @@ inline int run(const juce::String& nameFragment, const juce::File& guitar, const
                 detail->setProperty("workerCapacityScope", "Per-case deltas over warmup and measurement. Cancelled/rejected/quarantined work fails capacity even when the outer callback returns within its deadline.");
                 detail->setProperty("recording", options.recording ? recordingResult : juce::var("not_requested"));
                 detail->setProperty("rackDiagnostics", diagnostics); detail->setProperty("stateReadbacks", stateReadbacks);
-                const int expectedWorkers = options.workerCount < 0
+                int expectedWorkers = options.workerCount < 0
                     ? RealtimeTrackExecutor::recommendedWorkerCount() : options.workerCount;
+               #if JUCE_MAC
+                // A stopped or failed pool also has zero helpers. Require a positive
+                // device-policy witness at both ends and no parallel work in between.
+                const auto oneLane = [] (const juce::var& state)
+                {
+                    return static_cast<bool>(state.getProperty("coreAudioSingleLaneFallback", false))
+                        && static_cast<int>(state.getProperty("workers", -1)) == 0
+                        && static_cast<int>(state.getProperty("coreAudioHelperLimit", -1)) == 0;
+                };
+                if (options.workerCount < 0 && expectedWorkers > 0 && oneLane(workerBaseline) && oneLane(workerState)
+                    && workerCountersValid && static_cast<juce::int64>(workerDelta->getProperty("batches")) == 0
+                    && static_cast<juce::int64>(workerDelta->getProperty("parallelTrackBlocks")) == 0
+                    && static_cast<juce::int64>(workerDelta->getProperty("workerJobs")) == 0)
+                {
+                    expectedWorkers = 0;
+                    if (workerCapacity) detail->setProperty("workerCapacityStatus", "not_asserted");
+                }
+               #endif
                 const bool schedulingReady = outputOnly || (static_cast<bool>(engineState.getProperty("windowsAudioCallbackMMCSSActive", false))
                     && static_cast<bool>(engineState.getProperty("windowsAudioCallbackMMCSSPriorityApplied", false))
                     && static_cast<int>(workerState.getProperty("mmcssRegisteredWorkers", -1)) == expectedWorkers

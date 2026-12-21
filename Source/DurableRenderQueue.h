@@ -11,6 +11,8 @@ public:
     explicit DurableRenderQueue(const juce::File& directory);
     ~DurableRenderQueue();
     static juce::File defaultRoot();
+    // Keep conversion and sample-rate changes on the encoder captured by this job.
+    static juce::File encoderForConversion();
     juce::var run(const juce::String& action, const juce::var& request,
                   AudioEngine& engine, const juce::var& pluginCatalog,
                   const std::function<bool()>& alive);

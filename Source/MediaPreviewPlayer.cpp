@@ -187,7 +187,7 @@ void MediaPreviewPlayer::run()
             if (!reader || reader->lengthInSamples <= 0 || !std::isfinite(reader->sampleRate)
                 || reader->sampleRate < 8000 || reader->sampleRate > 384000
                 || reader->numChannels < 1 || reader->numChannels > 2)
-                failure = "Cannot preview this file. Use a readable mono or stereo audio file (8–384 kHz).";
+                failure = juce::String::fromUTF8("Cannot preview this file. Use a readable mono or stereo audio file (8–384 kHz).");
             else
             {
                 length = static_cast<double>(reader->lengthInSamples) / reader->sampleRate;

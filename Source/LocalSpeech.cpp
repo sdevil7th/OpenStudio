@@ -83,7 +83,7 @@ void probe(const juce::File& file,juce::var& job)
     auto input=file.createInputStream();if(!input||input->failedToOpen())fail("The generated speech file could not be opened.");
     juce::WavAudioFormat wav;std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(input.release(),true));
     if(!reader||reader->sampleRate<8000||reader->sampleRate>48000||reader->numChannels<1||reader->numChannels>2||reader->lengthInSamples<=0
-       ||reader->lengthInSamples>reader->sampleRate*60)fail("Speech output must be a mono/stereo WAV at 8–48 kHz and at most 60 seconds.");
+       ||reader->lengthInSamples>reader->sampleRate*60)fail(juce::String::fromUTF8("Speech output must be a mono/stereo WAV at 8–48 kHz and at most 60 seconds."));
     juce::AudioBuffer<float> block(static_cast<int>(reader->numChannels),4096);float peak=0;
     for(juce::int64 first=0;first<reader->lengthInSamples;first+=4096)
     {
@@ -256,7 +256,7 @@ juce::var synthesizeAt(const juce::File& root,const juce::var& options,const std
     const bool narration=options.hasProperty("narration");
     if(narration && (options.hasProperty("cue") || !options["narration"]["paragraphId"].isString() || identity(options["narration"]["paragraphId"]).isEmpty())) fail("Invalid standalone narration paragraph.");
     if(!options["text"].isString()||text.isEmpty()||text.length()>SpeechCloneProvider::textLimit(provider))
-        fail("Enter 1–"+juce::String(SpeechCloneProvider::textLimit(provider))+" characters for the selected speech provider.");
+        fail(juce::String::fromUTF8("Enter 1–")+juce::String(SpeechCloneProvider::textLimit(provider))+" characters for the selected speech provider.");
     if(voiceId.isEmpty()||voiceId.length()>2048||!std::isfinite(rate)||rate<.75||rate>1.5
        ||!numeric(options["rate"]) || (!narration && (!cue.isObject()||cue["kind"].toString()!="speech"||cue["text"].toString().trim()!=text||cue["id"].toString().isEmpty()||cue["id"].toString().length()>128
        ||!numeric(cue["start"])||!numeric(cue["end"])||!numeric(options["rate"])||!cue["voiceId"].isString()||cue["voiceId"].toString().length()>128
@@ -382,11 +382,11 @@ juce::var LocalSpeech::regression(const juce::File& directory, bool sceneScale)
 {
     juce::Array<juce::var> checks;auto result=object();bool passed=true;
     const auto check=[&](const char* name,bool pass){auto item=object();put(item,"name",name);put(item,"pass",pass);checks.add(item);passed=passed&&pass;};
-    const auto rejected=[&](const std::function<void()>& fn){try{fn();return false;}catch(...){return true;}};
     try
     {
         directory.createDirectory();const auto catalog=voices();put(result,"catalog",catalog);
 #if JUCE_WINDOWS
+        const auto rejected=[&](const std::function<void()>& fn){try{fn();return false;}catch(...){return true;}};
         check("speech_real_installed_voice_available",static_cast<bool>(catalog["available"]));
         if(!static_cast<bool>(catalog["available"]))fail("No installed Microsoft voice for the real-output fixture.");
         auto options=juce::JSON::parse(R"({"projectId":"11111111-1111-4111-8111-111111111111","requestId":"22222222-2222-4222-8222-222222222222","text":"Open Studio speech check. One, two, three.","rate":1,"cue":{"id":"cue","start":1,"end":11,"kind":"speech","text":"Open Studio speech check. One, two, three.","voiceId":""}})");
@@ -605,6 +605,7 @@ juce::var LocalSpeech::regression(const juce::File& directory, bool sceneScale)
 #include "LocalSpeechPreparationRegression.inc"
         const auto file=juce::File(generated["job"]["filePath"].toString());check("speech_forget_preserves_audio",static_cast<bool>(libraryAt(directory,"speechForget",options)["success"])&&file.existsAsFile());
 #else
+        juce::ignoreUnused(sceneScale);
         check("speech_non_windows_unavailable",!static_cast<bool>(catalog["available"]));
 #endif
     }

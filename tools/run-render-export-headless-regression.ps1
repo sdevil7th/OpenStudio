@@ -93,6 +93,6 @@ $ffmpeg = Join-Path (Split-Path -Parent $resolvedAppPath) 'ffmpeg.exe'
 if (-not (Test-Path -LiteralPath $ffmpeg)) {
     $ffmpeg = (Get-Command ffmpeg -ErrorAction Stop).Source
 }
-& python (Join-Path $PSScriptRoot 'verify-render-metadata.py') $metadataManifest --ffmpeg $ffmpeg
+& python (Join-Path $PSScriptRoot 'verify-render-metadata.py') $metadataManifest --ffmpeg $ffmpeg --require-native-fixtures
 if ($LASTEXITCODE -ne 0) { throw 'Independent container metadata/decoded-audio verification failed.' }
 exit 0

@@ -1,6 +1,7 @@
 import { afterEach,beforeEach,describe,expect,it,vi } from "vitest";
 import { createDefaultTrack,useDAWStore } from "../store/useDAWStore";
 import { nativeBridge } from "../services/NativeBridge";
+import { ClipLauncherSyncController } from "../services/clipLauncherSync";
 import { appDialogs } from "../services/appDialogs";
 import { updatePictureDraft, type PictureDraft } from "../services/pictureDialogue";
 import { activateCommandManager,CommandManager,commandManager } from "../store/commands/CommandManager";
@@ -82,6 +83,20 @@ describe("retained project tabs",()=>{
     await expect(s().runRenderQueueTransaction(JSON.stringify(document()),async()=>{throw new Error("disk failed");})).rejects.toThrow("disk failed");
     expect(s().projectName).toBe("First");expect(s().projectTabBusy).toBe(false);expect(s().projectRestoreError).toBe("");
   });
+  it("keeps late edits when switching to a queued render before teardown", async () => {
+    const render = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(nativeBridge.saveProjectToFile).mockImplementationOnce(async () => {
+      s().setProjectAuthor("Late edit");
+      return true;
+    });
+    await expect(s().runRenderQueueTransaction(JSON.stringify(document()), render)).rejects.toThrow(/changed/);
+    expect(render).not.toHaveBeenCalled();
+    expect(nativeBridge.removeTrack).not.toHaveBeenCalled();
+    expect(s().projectAuthor).toBe("Late edit");
+    expect(s().projectRestoreError).toBe("");
+    expect(s().projectTabBusy).toBe(false);
+    expect(await s().saveProject()).toBe(true);
+  });
   it("retains independent clips, lifetime, view, paths and executable history with reused native IDs",async()=>{
     const lifetime=getProjectEpoch();useDAWStore.setState({selectedClipId:"clip",selectedClipIds:["clip"],scrollX:217,scrollY:30,pixelsPerSecond:120,transport:{...s().transport,currentTime:.4,loopEnabled:true,loopStart:.1,loopEnd:.8}});
     s().setClipVolume("clip",-5);expect(await s().addProjectTab("Second")).toBe(true);const second=s().activeTabId;
@@ -106,6 +121,82 @@ describe("retained project tabs",()=>{
   it("retains the active graph and data if recovery preparation fails",async()=>{
     vi.mocked(nativeBridge.saveProjectToFile).mockResolvedValue(false);expect(await s().addProjectTab()).toBe(false);
     expect(nativeBridge.removeTrack).not.toHaveBeenCalled();expect(s().activeTabId).toBe(firstId);expect(s().tracks[0].clips[0].filePath).toBe("C:/first.wav");expect(s().projectTabBusy).toBe(false);expect(s().projectRestoreError).toBe("");
+  });
+  it.each(["snapshot", "recovery"])("keeps the active document if an edit arrives during tab %s", async phase => {
+    s().setClipVolume("clip", -7);
+    if (phase === "snapshot") vi.mocked(nativeBridge.getTrackFX).mockImplementationOnce(async () => {
+      s().setProjectAuthor("Late edit");
+      return [];
+    });
+    else vi.mocked(nativeBridge.saveProjectToFile).mockImplementationOnce(async () => {
+      s().setModified(true); // Native dirty notification on an already dirty tab.
+      return true;
+    });
+    expect(await s().addProjectTab("New")).toBe(false);
+    expect(s().activeTabId).toBe(firstId);
+    expect(s().tracks[0].clips[0].volumeDB).toBe(-7);
+    if (phase === "snapshot") expect(s().projectAuthor).toBe("Late edit");
+    expect(s().isModified).toBe(true);
+    expect(s().projectTabBusy).toBe(false);
+    expect(s().projectTabError).toContain("changed");
+    expect(s().projectRestoreError).toBe("");
+    expect(nativeBridge.removeTrack).not.toHaveBeenCalled();
+    expect(nativeBridge.dismissProjectRecovery).not.toHaveBeenCalled();
+    expect(commandManager.undo()).toBe(true);
+    await commandManager.whenIdle();
+    expect(s().tracks[0].clips[0].volumeDB).toBe(0);
+  });
+  it("does not quit if a native edit arrives during the last checkpoint", async () => {
+    useDAWStore.setState({ isModified: false, projectTabsEnabled: true });
+    vi.mocked(nativeBridge.saveProjectTabSession).mockImplementationOnce(async () => {
+      s().setModified(true);
+      return true;
+    });
+    expect(await s().requestQuit()).toBe(false);
+    expect(nativeBridge.quitApplication).not.toHaveBeenCalled();
+    expect(s().isModified).toBe(true);
+    expect(s().projectTabBusy).toBe(false);
+    await s().requestQuit();
+    expect(s().showUnsavedChangesDialog).toBe(true);
+  });
+  it("keeps edits made during launcher reset and republishes the same slots before allowing launches", async () => {
+    s().resizeClipLauncher(1, 1);
+    s().assignLauncherTrack(0, "shared");
+    s().setSlotClip(0, 0, "C:/loop.wav", "Loop", 1);
+    expect(s().clipLauncher.slots[0][0]?.clip.filePath).toBe("C:/loop.wav");
+    const epoch = getProjectEpoch(), launcher = s().clipLauncher, tracks = s().tracks;
+    const configure = vi.spyOn(nativeBridge, "configureClipLauncher").mockResolvedValue({ success: true });
+    const controller = new ClipLauncherSyncController(nativeBridge, () => s().launcherRuntime,
+      launcherRuntime => useDAWStore.setState({ launcherRuntime }));
+    const sync = () => controller.update(s().clipLauncher, s().tracks, getProjectEpoch(), s().launcherRuntime.retry);
+    await sync();
+    const previous = s().launcherRuntime;
+    expect(previous.ready).toBe(true);
+    const started = deferred<void>(), reset = deferred<boolean>();
+    vi.mocked(nativeBridge.resetClipLauncher).mockImplementationOnce(() => {
+      started.resolve();
+      return reset.promise;
+    });
+    const switching = s().addProjectTab("Incoming");
+    await started.promise;
+    s().setProjectAuthor("Late edit");
+    reset.resolve(true);
+    expect(await switching).toBe(false);
+    expect(getProjectEpoch()).toBe(epoch);
+    expect(s()).toMatchObject({ activeTabId: firstId, projectAuthor: "Late edit", projectRestoreError: "", isModified: true });
+    expect(s().projectTabError).toContain("changed");
+    expect(nativeBridge.removeTrack).not.toHaveBeenCalled();
+    expect(s().tracks).toBe(tracks);
+    expect(s().clipLauncher).toBe(launcher);
+    expect(s().launcherRuntime.ready).toBe(false);
+    await sync();
+    expect(configure).toHaveBeenCalledTimes(2);
+    expect(configure.mock.calls[1][1]).toEqual(configure.mock.calls[0][1]);
+    expect(s().launcherRuntime.ready).toBe(true);
+    expect(s().launcherRuntime.revision).not.toBe(previous.revision);
+    expect(commandManager.undo()).toBe(true);
+    expect(s().clipLauncher.slots[0][0]).toBeNull();
+    controller.dispose();
   });
   it("rolls back a destination with missing media",async()=>{
     vi.mocked(nativeBridge.fileExists).mockImplementation(async path=>path!=="C:/second.wav");expect(await s().openProjectTab("C:/second.osproj")).toBe(false);
@@ -216,6 +307,19 @@ describe("retained project tabs",()=>{
     await s().openProjectTab("C:/second.osproj");const second=s().activeTabId;s().setClipVolume("clip",-3);await s().switchProjectTab(firstId);
     expect(await s().openProjectTab("C:\\SECOND.osproj")).toBe(true);expect(s().activeTabId).toBe(second);expect(s().projectTabs).toHaveLength(2);expect(s().tracks[0].clips[0].volumeDB).toBe(-3);
   });
+  it("rechecks ownership when Save As claims a tab path during an open request", async () => {
+    const read = deferred<string>();
+    vi.mocked(nativeBridge.loadProjectFromFile).mockReturnValueOnce(read.promise);
+    const opening = s().openProjectTab("C:/Second.osproj");
+    vi.spyOn(nativeBridge, "showSaveDialog").mockResolvedValue("C:\\SECOND.osproj");
+    expect(await s().saveProject(true)).toBe(true);
+    read.resolve(JSON.stringify(document()));
+    expect(await opening).toBe(true);
+    expect(s().projectTabs).toHaveLength(1);
+    expect(s().activeTabId).toBe(firstId);
+    expect(s().projectName).toBe("First");
+    expect(await s().saveProject()).toBe(true);
+  });
   it.each(["dialog", "recent", "load"])("focuses an inactive dirty tab from ordinary Open via %s", async source => {
     s().setClipVolume("clip", -3);
     await s().addProjectTab("Second");
@@ -262,6 +366,25 @@ describe("retained project tabs",()=>{
   });
   it("refuses session recall over nonempty or unsaved documents",async()=>{
     expect(await s().restoreProjectTabSession()).toBe(false);expect(nativeBridge.readProjectTabSession).not.toHaveBeenCalled();expect(s().projectName).toBe("First");
+  });
+  it.each(["edit", "new tab"])("keeps newer work during a tab-session read (%s)", async kind => {
+    expect(await s().saveProjectTabSession()).toBe(true);
+    const session = savedSession;
+    expect(await s().newProject()).toBe(true);
+    const read = deferred<string>();
+    vi.mocked(nativeBridge.readProjectTabSession).mockReturnValueOnce(read.promise);
+    const restoring = s().restoreProjectTabSession();
+    expect(nativeBridge.readProjectTabSession).toHaveBeenCalled();
+    if (kind === "new tab") expect(await s().addProjectTab("Newer")).toBe(true);
+    else useDAWStore.setState({ tracks: [track("Newer")], isModified: true });
+    const before = s();
+    vi.mocked(nativeBridge.dismissProjectRecovery).mockClear();
+    read.resolve(session);
+    expect(await restoring).toBe(false);
+    expect(s().activeTabId).toBe(before.activeTabId);
+    expect(s().tracks).toBe(before.tracks);
+    expect(s().projectTabs).toEqual(before.projectTabs);
+    expect(nativeBridge.dismissProjectRecovery).not.toHaveBeenCalled();
   });
 });
 

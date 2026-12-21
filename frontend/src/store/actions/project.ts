@@ -4,7 +4,7 @@ import { projectPathIdentity } from "./projectTabs";
 import { parseStemHistory } from "../../utils/stemWorkflow";
 import { restoreAIHistory } from "../../utils/aiHistory";
 import { buildStarterTracks, findStarterContent, starterNotes, STOCK_SOUNDS } from "../../data/starterContent";
-import { parseLauncherDocument } from "../../utils/clipLauncher";
+import { emptyLauncherRuntime, parseLauncherDocument } from "../../utils/clipLauncher";
 import { createChordTrack } from "../../utils/compositionHarmony";
 import { createStepSequencer, parseDrumPattern } from "../../utils/drumPatterns";
 import { projectMediaInventory, restoreCollectedMediaDocument } from "../../utils/projectMedia";
@@ -590,9 +590,28 @@ function buildSerializedProjectData(
   };
 }
 
-function documentFingerprint(state: any) {
-  const document = buildSerializedProjectData(state, state.tracks, [], []);
+function documentFingerprint(state: any, tracks = state.tracks) {
+  const document = buildSerializedProjectData(state, tracks, [], []);
   return JSON.stringify({ ...document, savedAt: 0, undoHistory: undefined }, projectJsonReplacer);
+}
+
+// A slow read, recovery write or confirmation can outlive the decision to
+// replace this document. Native edits can arrive even with the UI locked,
+// and a dirty flag alone cannot distinguish two successive edits.
+export function watchProjectEdits(get: GetFn) {
+  const before = get(), epoch = getProjectEpoch();
+  const history = commandManager.getRevision(), edits = getProjectEditRevision();
+  return () => {
+    const now = get();
+    // Loading UI updates replace the store but leave the immutable timeline
+    // intact. Skip serializing the same clips and automation twice.
+    const tracks = before.tracks === now.tracks ? [] : undefined;
+    return epoch === getProjectEpoch() && before.activeTabId === now.activeTabId
+      && before.projectPath === now.projectPath && before.isModified === now.isModified
+      && before.pictureDialogueDraft === now.pictureDialogueDraft
+      && history === commandManager.getRevision() && edits === getProjectEditRevision()
+      && (now === before || documentFingerprint(before, tracks) === documentFingerprint(now, tracks));
+  };
 }
 
 function recordingBlocksProjectChange(get: GetFn) {
@@ -618,10 +637,25 @@ function openRetainedTab(get: GetFn, path: string, options?: { bypassFX?: boolea
 }
 
 async function teardownCurrentProject(get: GetFn, set: SetFn, transaction = false) {
+  const epoch = getProjectEpoch(), unchanged = watchProjectEdits(get);
+  const blocker = () => {
+    if (!unchanged()) return { location: "Project", phase: "remove", detail: "The project changed. Review your edits and try again." };
+    if (recordingInProgress(get())) return { location: "Recording", phase: "remove", detail: "wait for the take to finish" };
+  };
   if (!await get().cancelAutomationPreview()) return [{ location: "Automation Preview", phase: "remove", detail: "temporary values could not be restored" }];
+  const beforeReset = blocker();
+  if (beforeReset) return [beforeReset];
   const retiredDocumentId = getRecoveryDocumentId();
   await nativeBridge.resetClipLauncher();
-  if (recordingInProgress(get())) return [{ location: "Recording", phase: "remove", detail: "wait for the take to finish" }];
+  const afterReset = blocker();
+  if (afterReset) {
+    // The native grid was retired, but the document and its slots are still
+    // live. Ask ClipLauncherSync to prepare them again under a fresh revision.
+    if (epoch === getProjectEpoch()) set(state => ({
+      launcherRuntime: { ...emptyLauncherRuntime(), retry: state.launcherRuntime.retry + 1 },
+    }));
+    return [afterReset];
+  }
   get().closeAudioWarpEditor();
   advanceProjectEpoch();
   const freshProjectState = createFreshProjectDocumentState();
@@ -737,7 +771,14 @@ async function teardownCurrentProject(get: GetFn, set: SetFn, transaction = fals
 
 async function performPendingProjectAction(action: any, get: GetFn) {
   if (!action) return false;
-  if (get().pictureDialogueDraft?.lines.length && !await get().confirmPictureDraftLoss([get().activeTabId])) return false;
+  if (get().pictureDialogueDraft?.lines.length) {
+    const unchanged = watchProjectEdits(get);
+    if (!await get().confirmPictureDraftLoss([get().activeTabId])) return false;
+    if (!unchanged()) {
+      get().showToast("The project changed during confirmation. Review the edits and try again.", "info");
+      return false;
+    }
+  }
   if (recordingBlocksProjectChange(get)) return false;
 
   switch (action.type) {
@@ -1152,6 +1193,7 @@ async function restoreProjectMIDIPorts(
 
 export async function applyProjectDocument(json: string, path: string, options: any, get: GetFn, set: SetFn) {
   const bypassFX = options?.bypassFX ?? false, recoveryCopy = options?.recoveryCopy ?? false;
+  let resetEpoch: number | undefined;
   const nativeFailures: string[] = [];
   const bridge = options?.transaction ? new Proxy(nativeBridge, { get(target, key) {
     const value = Reflect.get(target, key);
@@ -1196,9 +1238,13 @@ export async function applyProjectDocument(json: string, path: string, options: 
         set({ projectLoadingMessage: "Resetting current project..." });
         await new Promise((r) => setTimeout(r, 0));
 
-        const resetSucceeded = options?.transaction
-          ? (await teardownCurrentProject(get, set, true)).length === 0
-          : await get().newProject();
+        if (options?.canReplace && !options.canReplace())
+          throw new Error("The project changed while opening. Review your edits and try again.");
+        resetEpoch = getProjectEpoch();
+        const issues = options?.transaction ? await teardownCurrentProject(get, set, true) : undefined;
+        if (issues?.length && options.projectTab && resetEpoch === getProjectEpoch())
+          throw new Error(issues[0].detail);
+        const resetSucceeded = issues ? issues.length === 0 : await get().newProject();
         if (!resetSucceeded) {
           set({ isProjectLoading: false, projectLoadingMessage: "" });
           return false;
@@ -2128,8 +2174,13 @@ export async function applyProjectDocument(json: string, path: string, options: 
         }
         return true;
       } catch (e) {
+        // Validation and edit checks run before teardown advances the epoch.
+        // A rejected destination must not lock an untouched source out of Save.
+        const startedReset = resetEpoch !== undefined && resetEpoch !== getProjectEpoch();
+        if (!startedReset && options?.projectTab) throw e;
         console.error("[loadProject]", e);
-        set({ isProjectLoading: false, projectLoadingMessage: "", projectRestoreError: get().projectRestoreError || String(e) });
+        set({ isProjectLoading: false, projectLoadingMessage: "",
+          ...(startedReset && { projectRestoreError: get().projectRestoreError || String(e) }) });
         get().showToast("Failed to load project: " + String(e), "error");
         return false;
       }
@@ -2426,7 +2477,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
       const savedRevision = commandManager.getRevision();
       const savedEditRevision = getProjectEditRevision();
       const savedFingerprint = documentFingerprint(state);
-      const projectData = await captureSerializedProject(state);
+      const projectData = await captureSerializedProject(state, true);
 
       if (epoch !== getProjectEpoch()) return false;
       const success = await nativeBridge.saveProjectToFile(
@@ -2476,19 +2527,22 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
     saveNewVersion: () => get().saveProject(false, false, true),
 
     loadProject: async (path, options) => {
-      if(get().projectTabBusy || recordingBlocksProjectChange(get))return false;
       const activation = getProjectActivation();
+      const canOpen = () => activation === getProjectActivation() && !get().projectTabBusy
+        && !get().isProjectLoading && !recordingBlocksProjectChange(get);
+      if (!canOpen()) return false;
+      const unchanged = watchProjectEdits(get);
       if (!path) {
         path = await nativeBridge.showOpenDialog();
         if (!path) return false;
       }
 
-      if (activation !== getProjectActivation() || get().projectTabBusy || recordingBlocksProjectChange(get)) return false;
+      if (!canOpen()) return false;
       const retained = openRetainedTab(get, path, options);
       if (retained) return retained;
       if (!await get().cancelAutomationPreview()) return false;
       await resetSyncCache();
-      if (activation !== getProjectActivation() || get().projectTabBusy || recordingBlocksProjectChange(get)) return false;
+      if (!canOpen()) return false;
       set({ isProjectLoading: true, projectLoadingMessage: "Opening project..." });
       await new Promise((resolve) => {
         if (typeof requestAnimationFrame === "function") {
@@ -2512,7 +2566,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
       set({ projectLoadingMessage: "Parsing project..." });
       await new Promise((r) => setTimeout(r, 0));
 
-      return applyProjectDocument(json, path, options, get, set);
+      return applyProjectDocument(json, path, { ...options, canReplace: unchanged }, get, set);
     },
 
 

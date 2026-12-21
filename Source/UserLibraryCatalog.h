@@ -42,7 +42,8 @@ public:
         {
             if (queuedGeneration >= 0 && queuedGeneration != generation.load()) return failure("The queued scan was cancelled.");
             if (active()) return failure("A scan is already running.");
-            const auto ticket = ++generation; runningTicket = ticket; scanMessage = "Scanning chosen folders…";
+            const auto ticket = ++generation; runningTicket = ticket;
+            scanMessage = juce::String::fromUTF8("Scanning chosen folders…");
             const auto selectedRoots = roots;
             scanPool.addJob([this, ticket, selectedRoots] { scan(ticket, selectedRoots); });
             return query(input);
@@ -68,7 +69,8 @@ public:
         else if (action == "annotate")
         {
             auto found = nextEntries.find(key);
-            if (found == nextEntries.end() || !input["favorite"].isBool() || !validTags(input["tags"])) return failure("Choose an indexed file and up to eight tags of 1–32 characters.");
+            if (found == nextEntries.end() || !input["favorite"].isBool() || !validTags(input["tags"]))
+                return failure(juce::String::fromUTF8("Choose an indexed file and up to eight tags of 1–32 characters."));
             found->second.favorite = static_cast<bool>(input["favorite"]); found->second.tags.clear();
             for (const auto& tag : *input["tags"].getArray())
                 if (!found->second.tags.contains(tag.toString().trim(), true)) found->second.tags.add(tag.toString().trim());

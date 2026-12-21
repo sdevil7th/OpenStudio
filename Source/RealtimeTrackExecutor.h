@@ -9,6 +9,7 @@
 #include "RealtimeProcessingTrace.h"
 
 #if JUCE_MAC
+ #include <juce_audio_basics/juce_audio_basics.h>
 namespace juce { class AudioIODevice; }
 #endif
 
@@ -69,6 +70,8 @@ public:
     // the published callback ID must outlive stop(), including its final join.
     // Optional bounded hardware wait for the first three helpers. Unsupported
     // CPUs use events. A configured active poll takes precedence at prepare.
+    // Mac: a device supplies a new workgroup and period. A count-only resize
+    // retains that policy, including across a switch to serial, until stop().
     bool prepare(int workerCount = -1, const std::atomic<std::uint32_t>* asioThreadId = nullptr,
                  int monitorWindowUs = 0
                 #if JUCE_MAC
@@ -107,6 +110,7 @@ public:
 
 private:
     class Worker;
+    void stopWorkers();
     void processPublishedBatch(int workerIndex) noexcept;
     bool executeNext(Job* jobs, bool worker) noexcept;
     bool executeJob(Job& job, bool worker) noexcept;
@@ -114,7 +118,16 @@ private:
 
     std::vector<std::unique_ptr<Worker>> workers;
    #if JUCE_MAC
-    std::atomic<int> coreAudioHelperLimit { maximumWorkerCount };
+    // Control thread only. Retain the workgroup handle, never the device.
+    struct CoreAudioPolicy
+    {
+        juce::AudioWorkgroup group;
+        std::size_t parallelism = 0;
+        std::uint32_t period = 0;
+    } coreAudioPolicy;
+    friend juce::var runRealtimeTrackExecutorRegression();
+    std::atomic<int> coreAudioHelperLimit { 0 };
+    std::atomic<bool> coreAudioSingleLaneFallback { false };
     std::atomic<int> realtimeHelpers { 0 }, workgroupJoinRequests { 0 };
    #endif
    #if JUCE_WINDOWS

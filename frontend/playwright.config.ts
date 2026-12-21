@@ -39,6 +39,7 @@ export default defineConfig({
   ],
   webServer: process.env.OPENSTUDIO_DUBBING_WEBUI ? undefined : {
     command: `npm run dev -- --host 127.0.0.1 --port ${port}`,
+    env: { OPENSTUDIO_E2E_SERVER: "1" },
     url: `http://127.0.0.1:${port}`,
     reuseExistingServer: false,
     timeout: 120_000,

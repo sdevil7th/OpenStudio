@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 import os
+import re
 import shutil
 import subprocess
 
@@ -38,6 +39,19 @@ class ReleaseNotesTests(unittest.TestCase):
         for section in notes.SECTIONS:
             with self.subTest(section=section), self.assertRaises(ValueError):
                 self.check_text(self.valid.replace(f"## {section}", f"## Missing {section}", 1))
+
+    def test_subheading_cannot_fill_an_empty_required_section(self):
+        decoy = "### Highlights\n- This text is outside the required heading.\n\n## Highlights\n"
+        with self.assertRaisesRegex(ValueError, "Highlights"):
+            self.check_text(re.sub(r"(?ms)^## Highlights$.*?(?=^## )", decoy, self.valid))
+
+    def test_empty_final_section_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Upgrade Notes"):
+            self.check_text(self.valid.split("## Upgrade Notes")[0] + "## Upgrade Notes")
+
+    def test_source_link_needs_a_target(self):
+        with self.assertRaisesRegex(ValueError, "source comparison"):
+            self.check_text(re.sub(r"/(pull|compare|commit)/[^)]+", r"/\1/", self.valid))
 
     def test_unexpanded_template_token_is_rejected(self):
         with self.assertRaises(ValueError):

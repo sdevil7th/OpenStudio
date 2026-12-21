@@ -1,5 +1,6 @@
 import {expect,test,type Locator,type Page} from "@playwright/test";
 import {readFile} from "node:fs/promises";
+import {primaryModifier} from "./support/platformInput";
 import {loadDubbingScene} from "./support/dubbingScene";
 import type {SpeechResult, SpeechVoice} from "../src/utils/speechSynthesis";
 import type {MediaPreviewState} from "../src/services/mediaPreview";
@@ -162,6 +163,7 @@ for (const width of [480, 800]) {
     await page.setViewportSize({ width, height: 900 });
     const editor = await loadDubbingScene(page, false);
     await installStockSpeechFixture(page);
+    const primary = await primaryModifier(page);
     const button = (name: string | RegExp) => editor.getByRole("button", { name, exact: typeof name === "string" });
     const tabs: { target: string; direction: string; presses: number }[] = [];
     async function tabTo(target: Locator, direction: "Tab" | "Shift+Tab" = "Tab") {
@@ -198,7 +200,7 @@ for (const width of [480, 800]) {
       await expect(editor.getByText("Preview stopped", { exact: true })).toBeVisible();
     }
     try {
-      await page.keyboard.press("Control+Shift+p");
+      await page.keyboard.press(`${primary}+Shift+p`);
       await expect(page.getByRole("combobox", {name: "Search commands"})).toBeFocused();
       await page.keyboard.type("Dialogue & Dubbing");
       await expect(page.getByRole("listbox", {name: "Commands"}).getByRole("option", {selected: true})).toContainText("Dialogue & Dubbing");
@@ -216,7 +218,9 @@ for (const width of [480, 800]) {
       await activate(button(/^Accept .*Station guide$/));
       const destination = editor.getByLabel("Accepted dialogue destination");
       await tabTo(destination);
-      await page.keyboard.press("ArrowDown");
+      // A single Down opens the native macOS popup without committing
+      // a selection. Use the focused select's keyboard type-ahead.
+      await page.keyboard.type("Actor");
       await expect(destination).toHaveValue("actor");
       await activate(button("Place on timeline"));
       await expect.poll(placement).toMatchObject([{ duration: 3.7, track: "actor" }]);
@@ -226,7 +230,7 @@ for (const width of [480, 800]) {
       await activate(button("Return to generation controls"));
       await expect(generate).toBeFocused();
       await tabTo(voice, "Shift+Tab");
-      await page.keyboard.press("ArrowDown");
+      await page.keyboard.type("Platform announcer");
       await expect(voice).toHaveValue("announcer");
       await activate(generate);
       await auditionGenerated();
@@ -235,13 +239,13 @@ for (const width of [480, 800]) {
         await activate(button("Rewrite cue text"), "Shift+Tab");
         const script = editor.getByLabel("Dialogue text", {exact: true});
         await expect(script).toBeFocused();
-        await page.keyboard.press("End");
+        await page.keyboard.press(primary === "Meta" ? "Meta+ArrowRight" : "End");
         await page.keyboard.type("!");
         await expect(script).toHaveValue("Meet me at the station.!");
-        await page.keyboard.press("Control+z");
+        await page.keyboard.press(`${primary}+z`);
         await expect(script).toHaveValue("Meet me at the station.");
         await expect.poll(placement).toEqual([first]);
-        await page.keyboard.press("Control+a");
+        await page.keyboard.press(`${primary}+a`);
         await page.keyboard.type("Meet at platform five.");
         await expect(script).toHaveValue("Meet at platform five.");
         await page.keyboard.press("Tab");
@@ -253,7 +257,7 @@ for (const width of [480, 800]) {
         await activate(button("Change stock delivery"), "Shift+Tab");
         const rate = editor.getByLabel("Speech rate", {exact: true});
         await expect(rate).toBeFocused();
-        await page.keyboard.press("ArrowDown");
+        await page.keyboard.type("1.25");
         await expect(rate).toHaveValue("1.25");
         await activate(generate, "Shift+Tab");
       }
@@ -269,9 +273,9 @@ for (const width of [480, 800]) {
       expect(second.take).not.toBe(first.take);
       await expect(status).toContainText(/On timeline: .*Platform announcer/);
       await expect(button("Select placed take")).toBeFocused();
-      await page.keyboard.press("Control+z");
+      await page.keyboard.press(`${primary}+z`);
       await expect.poll(placement).toEqual([first]);
-      await page.keyboard.press("Control+Shift+z");
+      await page.keyboard.press(`${primary}+Shift+z`);
       await expect.poll(placement).toEqual([second]);
     } finally {
       await info.attach("Keyboard navigation", { body: JSON.stringify(tabs, null, 2), contentType: "application/json" });

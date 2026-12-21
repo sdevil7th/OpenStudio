@@ -86,7 +86,7 @@ struct VideoDisplayGeometry {
             }
         }
         if (std::abs(angle) > 360 || std::abs(angle-90.0*std::round(angle/90.0)) > .001)
-            fail("Only 0°, 90°, 180° and 270° picture orientation are supported.");
+            fail(juce::String::fromUTF8("Only 0°, 90°, 180° and 270° picture orientation are supported."));
         g.rotation = (juce::roundToInt(angle/90.0)*90+360)%360;
         g.fieldOrder = stream["field_order"].toString();
         if (g.fieldOrder.isEmpty()) g.fieldOrder = "unknown";

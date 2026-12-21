@@ -2,11 +2,11 @@ import type { DAWActions, DAWState } from "../useDAWStore";
 import { createFreshProjectDocumentState } from "../useDAWStore";
 import { nativeBridge } from "../../services/NativeBridge";
 import { CommandManager, activateCommandManager, getActiveCommandManager, commandManager } from "../commands/CommandManager";
-import { activateProjectLifetime, captureProjectLifetime, createProjectLifetime, getProjectEpoch, projectSaveIsBusy, retireProjectActivation, type ProjectLifetime } from "../../utils/projectLifetime";
+import { activateProjectLifetime, captureProjectLifetime, createProjectLifetime, getProjectActivation, getProjectEpoch, projectSaveIsBusy, retireProjectActivation, type ProjectLifetime } from "../../utils/projectLifetime";
 import { drainProjectBridgeMutations } from "../../utils/projectBridgeLifetime";
 import { recordingInProgress } from "../../utils/recordingStop";
 import { MAX_PROJECT_TABS, parseProjectTabSession, projectTabView, type ProjectTabSession, type SavedProjectTab } from "../../utils/projectTabs";
-import { applyProjectDocument, captureSerializedProject, projectJsonReplacer } from "./project";
+import { applyProjectDocument, captureSerializedProject, projectJsonReplacer, watchProjectEdits } from "./project";
 import { parseValidatedProject } from "../../utils/projectValidation";
 import { rebindPluginParameterManifestLifetime } from "../../utils/pluginParameterManifest";
 import { isRenderBatchActive, beginRenderBatch } from "../../utils/renderBatch";
@@ -48,6 +48,7 @@ export function projectTabsBlocked(state:State,queueTransaction=false):string {
 export const projectTabActions=(set:StoreSet,get:()=>State)=>{
   const owners=new Map<string,DocumentOwner>();
   const fail=(message:string)=>{set({projectTabError:message});get().showToast(message,"error");return false;};
+  const changedDuringOperation = () => fail("The project changed during the operation. Review your edits and try again.");
   const metadata=()=>set(state=>({projectTabs:state.projectTabs.map(tab=>{
     const snapshot=tab.id===state.activeTabId?{name:state.projectName,isModified:state.isModified,projectPath:state.projectPath}:owners.get(tab.id)?.snapshot;
     return {...tab,...(snapshot?{name:snapshot.name,isModified:snapshot.isModified,projectPath:snapshot.projectPath}:{}),isActive:tab.id===state.activeTabId};
@@ -114,11 +115,11 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
     } catch(error) { set({projectRestoreError:`Project processing could not resume: ${String(error)}. Reopen a saved/recovery project before saving.`}); }
     finally { set({projectTabBusy:false,projectTabRestoring:false,isProjectLoading:false,projectLoadingMessage:"",globalLocked:false});metadata(); }
   };
-  const load=async(owner:DocumentOwner)=>{
+  const load=async(owner:DocumentOwner, canReplace?:()=>boolean)=>{
     set({projectTabRestoring:true,isProjectLoading:true,projectLoadingMessage:"Restoring project tab…"});
     const snapshot=owner.snapshot;
     const data={...snapshot.data,monitorFXStageState:snapshot.data.monitorFXStageState??[]};
-    const ok=await applyProjectDocument(JSON.stringify(data,projectJsonReplacer),"",{transaction:true,projectTab:true,projectPath:snapshot.projectPath,isModified:snapshot.isModified},get,set);
+    const ok=await applyProjectDocument(JSON.stringify(data,projectJsonReplacer),"",{transaction:true,projectTab:true,projectPath:snapshot.projectPath,isModified:snapshot.isModified,canReplace},get,set);
     if(!ok)throw new Error(get().projectRestoreError||"The native project graph could not be restored.");
     set({isProjectLoading:true,projectLoadingMessage:"Activating project tab…"});
     await drainProjectBridgeMutations();
@@ -130,7 +131,8 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
   };
   const switchTo=async(target:DocumentOwner,removeId?:string,replacementOwners?:DocumentOwner[])=>{
     const problem=projectTabsBlocked(get());if(problem)return fail(problem);
-    let before:DocumentOwner|undefined, changed=false;
+    const unchanged = watchProjectEdits(get);
+    let before:DocumentOwner|undefined;
     try{
       await begin();before=await capture();
       const list=replacementOwners??get().projectTabs.map(tab=>tab.id===target.snapshot.id?target:owners.get(tab.id)!).filter(Boolean);
@@ -138,7 +140,7 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
       const retained=list.filter(owner=>owner.snapshot.id!==removeId);
       session(target.snapshot.id,retained); // Bound and validate all documents before native teardown.
       if(!await nativeBridge.saveProjectToFile(before.snapshot.projectPath||"",JSON.stringify(before.snapshot.data,projectJsonReplacer),true,get().autoSaveMaxVersions,before.lifetime.recoveryDocumentId))throw new Error("The departing tab's recovery copy could not be written.");
-      changed=true;await load(target);
+      await load(target, unchanged);
       const retired=removeId?owners.get(removeId):replacementOwners?before:undefined;
       if(replacementOwners)owners.clear();
       for(const owner of retained)owners.set(owner.snapshot.id,owner);
@@ -149,6 +151,9 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
       return true;
     }catch(error){
       const reason=String(error);
+      // Teardown retires the epoch. Never roll back to a stale snapshot
+      // when a preflight check rejected the switch before that point.
+      const changed = before && getProjectEpoch() !== before.lifetime.epoch;
       if(changed&&before){
         try{await load(before);set({projectRestoreError:""});}
         catch(rollback){set({projectRestoreError:`${reason}. Previous-tab restoration also failed: ${String(rollback)}. Open the retained recovery copy before saving.`});}
@@ -190,7 +195,9 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
   };
   const closeApproved=async(id:string)=>{
     if(!get().projectTabs.some(tab=>tab.id===id))return false;
+    const unchanged = watchProjectEdits(get);
     if (!await confirmPictureDraftLoss([id])) return false;
+    if (!unchanged()) return changedDuringOperation();
     currentOwner();const others=get().projectTabs.filter(tab=>tab.id!==id), target=owners.get((others.find(tab=>tab.id===get().activeTabId)??others[others.length-1])?.id??"")??newOwner();
     return switchTo(target,id);
   };
@@ -211,7 +218,9 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
       });
       return true;
     }
+    const unchanged = watchProjectEdits(get);
     if (!await confirmPictureDraftLoss(get().projectTabs.map(tab => tab.id))) return false;
+    if (!unchanged()) return changedDuringOperation();
     try {
       await begin();
       await capture();
@@ -221,6 +230,7 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
         ? get().activeTabId : retained[0].snapshot.id;
       if (!await nativeBridge.saveProjectTabSession(session(active, retained)))
         throw new Error("The tab session could not be saved before quitting.");
+      if (!unchanged()) return changedDuringOperation();
       await nativeBridge.quitApplication();
       return true;
     } catch (error) {
@@ -233,20 +243,20 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
     confirmPictureDraftLoss,
     runRenderQueueTransaction: async (json:string|null, work:(captured:string)=>Promise<void>) => {
       const problem=projectTabsBlocked(get(),true);if(problem)throw new Error(problem);
-      const batch=beginRenderBatch(get);let before:DocumentOwner|undefined, changed=false;
+      const unchanged = watchProjectEdits(get);
+      const batch=beginRenderBatch(get);let before:DocumentOwner|undefined;
       try {
         await begin();before=await capture();
         const captured=JSON.stringify(before.snapshot.data,projectJsonReplacer);
         if(json!==null){
           if(!await nativeBridge.saveProjectToFile(before.snapshot.projectPath||"",captured,true,get().autoSaveMaxVersions,before.lifetime.recoveryDocumentId))
             throw new Error("The active project's recovery copy could not be saved; queue execution was stopped.");
-          changed=true;
-          await load(makeOwner({id:crypto.randomUUID(),name:"Queued render",projectPath:null,isModified:false,data:parseValidatedProject(json),view:{currentTime:0}}));
+          await load(makeOwner({id:crypto.randomUUID(),name:"Queued render",projectPath:null,isModified:false,data:parseValidatedProject(json),view:{currentTime:0}}), unchanged);
           set({isProjectLoading:true,globalLocked:true,projectLoadingMessage:"Rendering captured project…"});
         }
         await work(captured);
       } finally {
-        if(changed&&before){
+        if(before && getProjectEpoch() !== before.lifetime.epoch){
           try{await load(before);set({projectRestoreError:""});}
           catch(error){set({projectRestoreError:`Queue restoration failed: ${String(error)}. Open the retained recovery copy before saving.`});}
         }
@@ -265,11 +275,22 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
     openProjectTab:async(path?:string)=>{
       const problem=projectTabsBlocked(get());if(problem)return fail(problem);
       if(!path)path=await nativeBridge.showOpenDialog();if(!path)return false;
-      metadata();const already=get().projectTabs.find(tab=>tab.projectPath&&projectPathIdentity(tab.projectPath)===projectPathIdentity(path!));
+      const pathKey = projectPathIdentity(path);
+      const findOwner = () => {
+        metadata();
+        return get().projectTabs.find(tab => tab.projectPath && projectPathIdentity(tab.projectPath) === pathKey);
+      };
+      const already = findOwner();
       if(already)return get().switchProjectTab(already.id);
       if(get().projectTabs.length>=MAX_PROJECT_TABS)return fail("Close a tab before opening another project; the limit is eight.");
       try{
-        const data=parseValidatedProject(await nativeBridge.loadProjectFromFile(path));
+        const json = await nativeBridge.loadProjectFromFile(path);
+        // Save As may have claimed the file while the read was outstanding.
+        const blocked = projectTabsBlocked(get());
+        if (blocked) return fail(blocked);
+        const owner = findOwner();
+        if (owner) return get().switchProjectTab(owner.id);
+        const data=parseValidatedProject(json);
         currentOwner();return switchTo(makeOwner({id:crypto.randomUUID(),name:String(data.projectName||"Untitled Project"),projectPath:path,isModified:false,data,view:{scrollX:0,scrollY:0,pixelsPerSecond:50,currentTime:0}}));
       }catch(error){return fail(`Could not open project tab: ${String(error)}`);}
     },
@@ -287,14 +308,25 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
     },
     saveProjectTabSession:async()=>{
       const problem=projectTabsBlocked(get());if(problem)return fail(problem);
-      try{await begin();await capture();await checkpoint();set({projectTabsEnabled:true});get().showToast("Project tab session saved","success");return true;}
-      catch(error){return fail(String(error));}finally{await finish();}
+      const unchanged = watchProjectEdits(get);
+      try {
+        await begin();
+        await capture();
+        await checkpoint();
+        if (!unchanged()) return changedDuringOperation();
+        set({projectTabsEnabled:true});
+        get().showToast("Project tab session saved","success");
+        return true;
+      } catch(error){return fail(String(error));}finally{await finish();}
     },
     restoreProjectTabSession:async()=>{
       const problem=projectTabsBlocked(get());if(problem)return fail(problem);
-      if(get().projectTabs.length!==1||get().isModified||get().projectPath||get().tracks.length)return fail("Restore a tab session into a single empty project. Your open documents were kept.");
+      const activation = getProjectActivation();
+      const empty = () => get().projectTabs.length === 1 && !get().isModified && !get().projectPath && !get().tracks.length;
+      if(!empty())return fail("Restore a tab session into a single empty project. Your open documents were kept.");
       try{
         const saved=parseProjectTabSession(await nativeBridge.readProjectTabSession());
+        if (activation !== getProjectActivation() || !empty()) return changedDuringOperation();
         // A session is a checkpoint, not proof that its source project file is current.
         const documents=saved.documents.map(tab=>makeOwner({...tab,isModified:true})), target=documents.find(owner=>owner.snapshot.id===saved.activeTabId)!;
         currentOwner();return switchTo(target,undefined,documents);

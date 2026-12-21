@@ -55,7 +55,7 @@ juce::var inspect(const juce::var& options)
             auto input=file.createInputStream();if(!input)fail("The selected WAV cannot be opened.");juce::WavAudioFormat wav;
             std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(input.release(),true));
             if(!reader||!std::isfinite(reader->sampleRate)||reader->sampleRate<8000||reader->sampleRate>96000||reader->numChannels<1||reader->numChannels>2
-               ||reader->usesFloatingPointData||(reader->bitsPerSample!=16&&reader->bitsPerSample!=24&&reader->bitsPerSample!=32)||reader->lengthInSamples<=0||reader->lengthInSamples>reader->sampleRate*30)fail("Use integer PCM16/24/32 mono/stereo WAV, 8–96 kHz, at most 30 seconds.");
+               ||reader->usesFloatingPointData||(reader->bitsPerSample!=16&&reader->bitsPerSample!=24&&reader->bitsPerSample!=32)||reader->lengthInSamples<=0||reader->lengthInSamples>reader->sampleRate*30)fail(juce::String::fromUTF8("Use integer PCM16/24/32 mono/stereo WAV, 8–96 kHz, at most 30 seconds."));
             juce::AudioBuffer<float> block(static_cast<int>(reader->numChannels),4096);
             for(juce::int64 first=0;first<reader->lengthInSamples;first+=4096){const int n=static_cast<int>(std::min<juce::int64>(4096,reader->lengthInSamples-first));if(!reader->read(&block,0,n,first,true,true))fail("The selected WAV payload is incomplete.");}
             const auto hash=juce::SHA256(file).toHexString();if(file.getSize()!=size||file.getLastModificationTime()!=modified)fail("The selected WAV changed while being inspected.");

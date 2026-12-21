@@ -146,7 +146,7 @@ juce::var ProductionTools::library(const juce::String& action, const juce::var& 
         }
         if (action == "get") { auto result = object(); put(result, "success", true); put(result, "entry", metadata(root.getChildFile(identity(options["id"])), projectId)); return result; }
         fail("Unknown version library action.");
-    } catch (const std::exception& error) { auto result = object(); put(result, "success", false); put(result, "error", juce::String(error.what())); return result; }
+    } catch (const std::exception& error) { auto result = object(); put(result, "success", false); put(result, "error", juce::String::fromUTF8(error.what())); return result; }
 }
 
 juce::var ProductionTools::run(const juce::String& mode, const juce::var& options, const juce::File& workspace, const std::atomic<bool>& cancelled, const AudioRender& render, const Progress& progress) {
@@ -275,7 +275,7 @@ juce::var ProductionTools::run(const juce::String& mode, const juce::var& option
     }
     if (mode == "deliveryAnalyze") {
         juce::AudioFormatManager formats; formats.registerBasicFormats(); std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
-        if (!reader || reader->lengthInSamples < 1 || reader->sampleRate <= 0 || reader->numChannels < 1 || reader->numChannels > 8) fail("Analyze a readable 1–8 channel audio file.");
+        if (!reader || reader->lengthInSamples < 1 || reader->sampleRate <= 0 || reader->numChannels < 1 || reader->numChannels > 8) fail(juce::String::fromUTF8("Analyze a readable 1–8 channel audio file."));
         const auto duration = static_cast<double>(reader->lengthInSamples) / reader->sampleRate;
         if (duration > 7200) fail("Delivery analysis supports complete files up to two hours.");
         const auto size = file.getSize(); const auto modified = file.getLastModificationTime();
@@ -568,7 +568,7 @@ juce::var ProductionTools::regression() {
         auto textOptions = object(); put(textOptions, "filePath", temporary.getChildFile("cue.srt").getFullPathName()); put(textOptions, "text", "1\n00:00:01,000 --> 00:00:02,000\nWords\n");
         run("textWrite", textOptions, temporary, cancelled);
         check("timed_text_file_roundtrip", run("textRead", textOptions, temporary, cancelled)["text"].toString() == textOptions["text"].toString());
-    } catch (const std::exception& error) { auto c = object(); put(c, "name", "production_regression_exception"); put(c, "status", "fail"); put(c, "detail", juce::String(error.what())); checks.add(c); }
+    } catch (const std::exception& error) { auto c = object(); put(c, "name", "production_regression_exception"); put(c, "status", "fail"); put(c, "detail", juce::String::fromUTF8(error.what())); checks.add(c); }
     if (ownedVault != juce::File() && ownedVault.getParentDirectory().getFileName() == "Versions" && ownedVault.getFileName().length() == 36 && !ownedVault.isSymbolicLink()) ownedVault.deleteRecursively();
     temporary.deleteRecursively(); auto result = object(); put(result, "checks", checks); bool pass = true; for (const auto& c : checks) pass &= c["status"].toString() == "pass"; put(result, "overallPass", pass); return result;
 }

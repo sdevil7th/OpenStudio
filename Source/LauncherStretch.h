@@ -19,7 +19,7 @@ struct LauncherStretchSource {
     double beats=4, downbeat=0;
     static std::shared_ptr<LauncherStretchSource> prepare(PlaybackEngine& player,const juce::String& stream,juce::int64 key,
         double duration,double lengthBeats,double downbeatSeconds,const std::atomic<bool>& cancelled,juce::String& error) {
-        if(duration<.1||duration>8||lengthBeats<1||lengthBeats>64||downbeatSeconds<0||downbeatSeconds>=duration){error="Stretch prototype needs a 0.1–8 second loop, 1–64 beats and a downbeat within its window.";return {};}
+        if(duration<.1||duration>8||lengthBeats<1||lengthBeats>64||downbeatSeconds<0||downbeatSeconds>=duration){error=juce::String::fromUTF8("Stretch prototype needs a 0.1–8 second loop, 1–64 beats and a downbeat within its window.");return {};}
         auto source=std::make_shared<LauncherStretchSource>();source->beats=lengthBeats;source->downbeat=downbeatSeconds;
         const int frames=static_cast<int>(std::llround(duration*rate));juce::AudioBuffer<float> input(2,frames),block(2,4096);
         for(int offset=0;offset<frames;offset+=4096){

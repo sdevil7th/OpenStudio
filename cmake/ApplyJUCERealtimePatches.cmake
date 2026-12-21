@@ -5,6 +5,7 @@ endif()
 include("${CMAKE_CURRENT_LIST_DIR}/ApplyJUCEVST3StatePatch.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/ApplyJUCEAutomationPatch.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/ApplyJUCELV2IdentifierPatch.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/ApplyJUCEVorbisMetadataPatch.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/ApplyJUCEMacBrowserNavigationPatch.cmake")
 
 include("${CMAKE_CURRENT_LIST_DIR}/ApplyJUCEHeapBlockPatch.cmake")
