@@ -692,6 +692,11 @@ OpenStudio includes several additional panels accessible via the View menu:
 
 ### 2.8 Keyboard navigation and readable layouts (development)
 
+On Mac, use `Tab` and `Shift+Tab` to move between controls in **Audio
+Settings** and the standalone **Plugin Browser**. Moving past the last
+control returns to the first. Use `Escape` to close the window with the
+default shortcuts. Editors that use `Tab` for indentation keep that behavior.
+
 Use **View > Navigate Workspace & Clips…** to move focus to visible track controls,
 Timeline, transport, Mixer, docked MIDI editor or main toolbar. Search by track or
 clip name, track notes and audio/MIDI type. **Reveal** selects and scrolls to an
@@ -3267,8 +3272,11 @@ export. Validate the resulting disc image before delivery.
 Use **File > Import > AAF session…** or **File > Export AAF Session…**.
 The Command Palette also exposes **Import AAF Audio Session** and **Export AAF
 Audio Session**. These open the same review window. **Check AAF adapter** checks
-Python 3.10+ and the bundled pinned adapter; it installs no AI models or pip
-packages. Browser-only mode cannot read or write an AAF.
+Python 3.10+ and the bundled adapter. It installs no AI models or pip
+packages. If Python is missing on Mac or Linux, check that the app can
+find `python3` on its own `PATH`, then restart it. A Finder launch may use
+a different search path from Terminal. If the bundled adapter is missing,
+repair the app installation. Browser-only mode cannot read or write an AAF.
 
 For import, choose an AAF and composition, review unsupported tracks, relink
 missing local files, select supported audio lanes and map them to new or existing

@@ -396,6 +396,33 @@ render checks ran offline with zero device starts and callbacks.
 | Render and export | 609 passed and one Windows-only isolated plug-in check unasserted | Six independent metadata and decoded sample comparisons passed. No subjective listening result. |
 | Mac installer | Passed on isolated baseline and candidate profiles | The expected baseline failure is part of the regression. No model weights transferred. |
 
+The clean universal Mac Release build at
+[`ae189d4`](https://github.com/sdevil7th/OpenStudio/commit/ae189d47d7fe6dbfbd12f38bdadd7f9e9568b625)
+passed startup, runtime safety (471), updater (31), MIDI/CLAP (84),
+streaming (65) and project playback (27) on arm64 and x86_64 under Rosetta.
+Each slice passed 608 render checks and six independent decoded file and
+metadata comparisons. The Windows isolation case was unasserted. The arm64
+NAM Rack harness reported 205 passes, 18 diagnostic checks and nine
+unasserted checks. The live four-rack failures in section 4 remain open.
+
+The first full Mac browser run produced 404 passes, 37 skips and two
+WebKit failures. Both reproduced in three more runs. Tab moved focus out
+of the window after the last select in Audio Settings and the standalone
+Plugin Browser. The follow-up uses the current dialog's enabled controls
+for Mac Tab navigation. Both runs of the expanded Chromium and WebKit
+interaction suite passed (52 cases). Recheck both directions, nested
+controls, editor key handling and custom close bindings in the installed app.
+
+The same Release build failed AAF discovery with a normal multi-directory
+Mac PATH and passed with just one folder. The follow-up fixes POSIX path
+parsing and checks interpreter compatibility before starting the adapter.
+The [Mac Debug checks](session-interchange.md) passed. Verify now includes
+the native round trip on all three platforms. The updated Python selection
+ran 456 cases locally with 59 skips and no failures. The
+[synthetic dub](dubbing-implementation-plan.md#verify-the-synthetic-scene-on-macos-and-linux)
+passed independent frame, timing, subtitle and decoded audio checks.
+Confirm sync on playback hardware and audition actual dialogue separately.
+
 The current browser and installed package results belong to the revision
 shown by [the PR checks](https://github.com/sdevil7th/OpenStudio/pull/42/checks).
 Do not carry forward passing results from the review baseline as qualification
