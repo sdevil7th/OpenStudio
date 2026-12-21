@@ -80,6 +80,7 @@ jobs:
           tests.test_support_identity
           tests.test_build_process_lifecycle
           tests.test_macos_debug_signing
+          tests.test_macos_qa_dmg
           tests.test_juce_lv2_identifier_patch
           tests.test_juce_vorbis_metadata_patch
           tests.test_juce_mac_browser_navigation_patch

@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 
+from macos_qa_dmg import mounted_qa_dmg
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -30,15 +32,10 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix='openstudio-candidate-') as directory:
             work = Path(directory)
-            mount = work / 'mounted'
-            subprocess.run(['hdiutil', 'attach', str(args.dmg.resolve()), '-nobrowse',
-                            '-readonly', '-mountpoint', str(mount)], check=True, timeout=90)
-            try:
+            with mounted_qa_dmg(args.dmg) as mount:
                 install = work / 'installed'; install.mkdir()
                 for name in ('OpenStudio.app', 'OpenStudio Support.app'):
                     subprocess.run(['ditto', str(mount / name), str(install / name)], check=True)
-            finally:
-                subprocess.run(['hdiutil', 'detach', str(mount)], check=True, timeout=60)
             app = install / 'OpenStudio.app'
             helper = app / 'Contents/Helpers/OpenStudioSupport.app'
             shortcut = install / 'OpenStudio Support.app'
