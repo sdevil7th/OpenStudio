@@ -106,6 +106,49 @@ class PosixLifecycleTests(unittest.TestCase):
         signal_group.assert_not_called()
 
 
+class AppLaunchTests(unittest.TestCase):
+    def test_mac_launches_resolved_debug_bundle_and_waits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = Path(directory) / "Output folder" / "Debug" / "OpenStudio.app"
+            binary = bundle / "Contents" / "MacOS" / "OpenStudio"
+            binary.parent.mkdir(parents=True)
+            binary.touch()
+            with mock.patch.object(builder.platform, "system", return_value="Darwin"), \
+                    mock.patch.object(builder, "get_cpp_exe_path", return_value=str(binary)), \
+                    mock.patch.object(builder, "start_owned_process") as start, \
+                    mock.patch.object(builder, "cpp_process", None):
+                start.return_value.wait.return_value = 0
+                builder.run_cpp_app()
+                command, = start.call_args.args
+                self.assertEqual(command[:2], ["/usr/bin/xcrun", "swift"])
+                self.assertEqual(command[2], "-module-cache-path")
+                self.assertEqual(Path(command[-2]).name, "run-macos-debug.swift")
+                self.assertTrue(Path(command[-2]).is_file())
+                self.assertEqual(command[-1], str(bundle.resolve()))
+                start.return_value.wait.assert_called_once_with()
+
+    def test_mac_launch_failure_stops_without_bare_binary_retry(self):
+        with mock.patch.object(builder.platform, "system", return_value="Darwin"), \
+                mock.patch.object(builder.os.path, "exists", return_value=True), \
+                mock.patch.object(builder, "start_owned_process") as start, \
+                mock.patch.object(builder, "cpp_process", None):
+            start.return_value.wait.return_value = 1
+            with self.assertRaises(SystemExit) as raised:
+                builder.run_cpp_app()
+            self.assertEqual(raised.exception.code, 1)
+            start.assert_called_once()
+
+    def test_other_platforms_keep_launching_the_executable(self):
+        for system in ("Windows", "Linux"):
+            with self.subTest(system=system), \
+                    mock.patch.object(builder.platform, "system", return_value=system), \
+                    mock.patch.object(builder.os.path, "exists", return_value=True), \
+                    mock.patch.object(builder, "start_owned_process") as start, \
+                    mock.patch.object(builder, "cpp_process", None):
+                builder.run_cpp_app()
+                self.assertEqual(start.call_args.args[0], [builder.get_cpp_exe_path("Debug")])
+
+
 class WindowsLifecycleTests(unittest.TestCase):
     def test_runtime_setup_uses_windows_powershell_modules(self):
         with mock.patch.dict(os.environ, {"PSMODULEPATH": "powershell-7-modules"}), \
@@ -183,6 +226,7 @@ class ViteStartupTests(unittest.TestCase):
                 mock.patch.object(builder, "start_owned_process") as start, \
                 mock.patch.object(builder, "wait_for_vite_frontend", return_value=True) as verified, \
                 mock.patch.object(builder, "vite_process", None), mock.patch.object(builder, "cpp_process", None):
+            start.return_value.wait.return_value = 0
             builder.start_vite_server()
             builder.run_cpp_app()
             server, app = start.call_args_list
@@ -201,7 +245,7 @@ class ViteStartupTests(unittest.TestCase):
                     mock.patch.dict(os.environ, {"OPENSTUDIO_LAUNCHER_VERIFIED_VITE": "1"}), \
                     mock.patch.object(builder, "build_frontend"), mock.patch.object(builder, "build_backend"), \
                     mock.patch.object(builder.os.path, "exists", return_value=True), \
-                    mock.patch.object(builder, "start_owned_process", side_effect=[failure, mock.Mock()]) as start, \
+                    mock.patch.object(builder, "start_owned_process", side_effect=[failure, mock.Mock(**{"wait.return_value": 0})]) as start, \
                     mock.patch.object(builder, "wait_for_vite_frontend", return_value=False), \
                     mock.patch.object(builder, "stop_owned_process") as stop, \
                     mock.patch.object(builder, "verify_packaged_frontend") as verify, \

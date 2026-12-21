@@ -151,8 +151,8 @@ instruction or proof that a package is trustworthy.
 ## Repeated privacy prompts during Mac development
 
 A microphone grant normally covers recording, monitoring and voice capture
-in the same recognized app. The external project drive, Documents and the
-microphone have separate privacy controls. Choose a project or library
+in the same recognized app. Desktop, Documents, Downloads, removable volumes
+and the microphone have separate privacy controls. Choose a project or library
 folder with the native picker when that workflow offers it. A folder choice
 can authorize the files beneath it. It cannot grant microphone access or
 override restrictions on a different location or app.
@@ -172,6 +172,12 @@ team with a free Apple Account, subject to renewal and feature limits.
    `FINGERPRINT` with that certificate's 40 hexadecimal characters.
    `cmake -S . -B build -DOPENSTUDIO_MACOS_DEV_CODESIGN_IDENTITY=FINGERPRINT`
 3. Use `python build.py dev --run` normally. No separate launcher is needed.
+   On macOS the builder uses LaunchServices to open the signed Debug bundle
+   through the Swift toolchain. Running the binary inside `Contents/MacOS`
+   directly can attribute privacy decisions to the terminal or IDE. Check
+   that the initial prompts name OpenStudio. Existing grants for a terminal
+   or IDE may require a first approval for OpenStudio itself.
+   The builder waits for that instance before stopping its Vite server.
    A configured identity must sign and verify successfully. A missing or
    inaccessible key stops the build. Changing identity may require new consent.
 4. If the same dialog repeats within one launch, record the app name,

@@ -313,12 +313,23 @@ def run_cpp_app(*, packaged=False):
         print("Vite unavailable. Opening the verified local interface without hot reload.", flush=True)
     else:
         env["OPENSTUDIO_LAUNCHER_VERIFIED_VITE"] = "1"
+    command = [exe_path]
+    mac = platform.system() == "Darwin"
+    if mac:
+        # A bare Mach-O child can inherit the terminal's privacy identity.
+        # LaunchServices must start the signed bundle and own its lifetime.
+        bundle = Path(exe_path).parents[2].resolve()
+        helper = Path(__file__).resolve().parent / "tools" / "run-macos-debug.swift"
+        cache = env.get("SWIFT_MODULE_CACHE_PATH") or str(Path("build").resolve() / "swift-module-cache")
+        command = ["/usr/bin/xcrun", "swift", "-module-cache-path", cache, str(helper), str(bundle)]
     print(f"\n--- Launching {exe_path} ---", flush=True)
-    cpp_process = start_owned_process([exe_path], env=env)
+    cpp_process = start_owned_process(command, env=env)
     
     # Wait for C++ app to finish
     try:
-        cpp_process.wait()
+        result = cpp_process.wait()
+        if mac and result:
+            raise SystemExit(result)
     except KeyboardInterrupt:
         print("\nShutting down...")
 
