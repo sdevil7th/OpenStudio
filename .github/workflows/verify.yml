@@ -79,6 +79,7 @@ jobs:
           tests.test_release_build_policy
           tests.test_support_identity
           tests.test_build_process_lifecycle
+          tests.test_macos_debug_signing
           tests.test_juce_lv2_identifier_patch
           tests.test_juce_vorbis_metadata_patch
           tests.test_juce_mac_browser_navigation_patch
@@ -779,7 +780,7 @@ jobs:
 
       - name: Test POSIX desktop ownership and lifecycle identity
         shell: bash
-        run: python3 -B -m unittest tests.test_desktop_qualification -v
+        run: python3 -B -m unittest tests.test_desktop_qualification tests.test_macos_debug_signing -v
 
       - name: Verify isolated FFmpeg and FFprobe for audio conversion
         shell: bash

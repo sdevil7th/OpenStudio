@@ -82,6 +82,9 @@ juce::var AudioEngine::runStockContentRegression()
     check("stock_user_priority_and_factory_only", original != other && getBuiltInFXPresetData(voice.plugin, voice.name) == other
         && getBuiltInFXPresetData(voice.plugin, voice.name, true) == original);
     check("stock_unknown_factory_rejected", getBuiltInFXPresetData("OpenStudio Basic Synth", "Unknown", true).isEmpty());
+    check("stock_content_keeps_hardware_closed", deviceStartupMode == DeviceStartup::offline
+        && deviceManager.getCurrentAudioDevice() == nullptr && hardwareCallbackRegistrationCount.load() == 0
+        && audioDeviceStartCount.load() == 0 && audioCallbackCounter.load() == 0);
     report->setProperty("id", "stock-content"); report->setProperty("pass", passed);
     report->setProperty("checks", checks); report->setProperty("audioQuality", "not_asserted");
     return juce::var(report);

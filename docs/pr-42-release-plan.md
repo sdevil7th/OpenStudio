@@ -183,3 +183,64 @@ upgrade matrix in section 6. A release decision needs a named disposition
 for each failed or untested feature, including the supported monitoring
 configuration. The draft website and issue #41 remain separate follow-ups.
 The test records for this review use local QA folder `pr42-20261221`.
+
+## 8. Mac permissions and verification follow-up
+
+[Revision 220a88d](https://github.com/sdevil7th/OpenStudio/commit/220a88d2634ed9b23c378054461a30c9a6b55633)
+started a [new Verify run](https://github.com/sdevil7th/OpenStudio/actions/runs/50712265168).
+Both previously failing Windows browser jobs and Ubuntu 2/4 passed.
+[Windows 8/8](https://github.com/sdevil7th/OpenStudio/actions/runs/50712265168/job/156485216681)
+then hit a new 100-second timeout on the sixteenth of seventeen NAM stage
+transitions. The first fifteen had taken 3.7 to 7.6 seconds each. Keep the
+same sequence, focus, visibility and unchanged-rig checks. Bound each
+transition at 15 seconds and allow Windows WebKit 180 seconds for the
+full sequence. Repeat that job on the next revision. The
+[FFmpeg Runtime job](https://github.com/sdevil7th/OpenStudio/actions/runs/50712265138)
+passed. These observations belong to that revision. Check the latest head
+and every dependent job separately.
+
+**Observed.** In a debugger session the same Mac process received four
+removable-volume prompts in six seconds. The privacy log recorded a signing
+requirement mismatch. The executable had a linker signature but the enclosing
+app failed verification. No microphone prompt appeared in those events.
+OpenStudio already coalesces concurrent microphone requests in one process.
+Recording, live monitoring and project-folder access still require consent.
+
+**Implemented.** The normal Mac Debug build seals the updater helper and
+app after all asset changes and preserves valid signatures on no-op builds.
+An explicitly configured development certificate must verify. Default ad hoc
+signing is specific to the build. Frontend-only rebuilds refresh stale files
+and restore the previous assets if writing the new build identity fails.
+The updater's signing-team expression now uses the inline form accepted by
+`codesign`. Fifteen tests passed, including strict verification of a disposable
+app, changed resources, a failed refresh and retry. No private keys, user
+permissions, trust settings or production feeds were modified.
+
+**Release acceptance.** On a separate account open the same app twice,
+grant recording once, switch among the interface inputs and record to a
+selected project folder on the external disk. Repeat after an update signed
+with the same team and identifier. Record the prompting process and resource
+category. Exercise refusal, permission revocation, a missing disk, reconnect
+and reselect. A refused microphone must leave playback available. An
+unavailable project location must preserve the document and report the
+problem. Verify a changed signer is rejected by the signed updater before
+swapping anything. Keep the existing install available for rollback.
+Treat cross-build consent and live microphone prompts as unverified until
+these tests pass with an actual persistent signing identity.
+
+**Local follow-up tests.** The second complete Chromium/WebKit run on
+220a88d passed 406 tests with 37 skips. The updated tooling ran 434 tests
+with 59 skips. A second Debug build preserved the exact executable hash
+and passed strict verification. No further prompt was recorded during the
+direct offline runs. They did not reproduce the debugger launch conditions.
+The synthetic automation suite passed 91 checks. Stock content, FX stage
+automation, clean guitar and exact relative pitch requests of +4 and −4
+semitones passed their objective gates. No listening approval is implied.
+
+The first NAM run outside the workspace failed four checks because its
+example models could not be located from a Mac bundle. The corrected run
+found the actual models from the build directory and passed 205 checks.
+Eighteen results were diagnostic only and nine were unasserted. A separate
+exploratory sine-wave input failed the DI harness peak and wrong-channel
+correlation thresholds. Keep that observation separate from qualification
+on the prescribed guitar recording and live four-rack deadline tests.

@@ -4216,7 +4216,7 @@ juce::var runFreePluginRegression(const juce::File& fixtureDirectory, bool captu
     if (selectedCase.isNotEmpty())
     {
         const std::map<juce::String, std::function<juce::var()>> focused {
-            {"stock-content", [] { auto engine = std::make_unique<AudioEngine>(); return engine->runStockContentRegression(); }},
+            {"stock-content", [] { auto engine = std::make_unique<AudioEngine>(AudioEngine::DeviceStartup::offline); return engine->runStockContentRegression(); }},
             {"preview-callback-bounds", checkPreviewCallbackBounds},
             {"ir-audition", checkIRAudition},
             {"pitch-detector-parity", checkPitchDetectorSchedulingParity},
@@ -4266,7 +4266,7 @@ juce::var runFreePluginRegression(const juce::File& fixtureDirectory, bool captu
             {"jsfx-automation", checkJSFXAutomation},
             {"clap-automation", runOpenStudioCLAPAutomationRegression},
             {"vst3-sample-queues", checkVST3SampleQueues},
-            {"stage-automation", [] { auto engine = std::make_unique<AudioEngine>(); engine->getDeviceManager().closeAudioDevice(); return engine->runFXStageAutomationRegression(); }},
+            {"stage-automation", [] { auto engine = std::make_unique<AudioEngine>(AudioEngine::DeviceStartup::offline); return engine->runFXStageAutomationRegression(); }},
             {"automation-trim", [] { auto engine = std::make_unique<AudioEngine>(AudioEngine::DeviceStartup::offline); return engine->runAutomationTrimRegression(); }},
             {"offline-mutation-dispatch", checkOfflineMutationDispatch},
             {"automation-preview", [] { auto engine = std::make_unique<AudioEngine>(AudioEngine::DeviceStartup::offline); return engine->runAutomationPreviewRegression(); }},

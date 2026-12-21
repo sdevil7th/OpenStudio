@@ -13,6 +13,14 @@ verification jobs, project data safeguards, recording and rendering tests,
 and installed upgrade checks. Keep distribution on hold until the candidate
 and remaining platform checks have been reviewed.
 
+**Mac consent across updates remains open.** The same Debug process raised
+four external-volume prompts in six seconds. macOS could not match its
+stored signing requirement. The [Debug build](../WORKFLOWS.md#repeated-privacy-prompts-during-mac-development)
+now seals and verifies its helper and complete application. Test an unchanged
+relaunch, a same-certificate rebuild, denial and revocation under a separate
+Mac account. Check the microphone and external folders independently. The
+captured events establish only the external-volume failure.
+
 ## December 20 NAM Rack monitoring on Mac and Linux
 
 **Open — four racks still miss deadlines at 16 and 64 samples.** The

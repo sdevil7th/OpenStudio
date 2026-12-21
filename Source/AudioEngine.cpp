@@ -11444,6 +11444,38 @@ private:
     juce::File root;
 };
 
+static juce::File findNAMCoreExample(const juce::String& fileName)
+{
+    // currentApplicationFile points at the .app, outside Contents/MacOS.
+    // Resolve only the known JUCE build layout before considering the caller's
+    // working directory. Never walk parents of an installed application.
+   #if JUCE_MAC
+    const auto application = juce::File::getSpecialLocation(juce::File::currentApplicationFile);
+   #else
+    const auto application = OpenStudioRuntime::executableFile();
+   #endif
+    const auto configuration = application.getParentDirectory();
+    const auto artefacts = configuration.getFileName() == "OpenStudio_artefacts"
+        ? configuration : configuration.getParentDirectory();
+    const auto exampleIn = [&] (const juce::File& build)
+    {
+        return build.getChildFile("_deps/neural_amp_modeler_core-src/example_models").getChildFile(fileName);
+    };
+    if (artefacts.getFileName() == "OpenStudio_artefacts")
+    {
+        const auto example = exampleIn(artefacts.getParentDirectory());
+        if (example.existsAsFile()) return example;
+    }
+
+    const auto cwd = juce::File::getCurrentWorkingDirectory();
+    for (const auto& build : { cwd.getChildFile("build"), cwd })
+    {
+        const auto example = exampleIn(build);
+        if (example.existsAsFile()) return example;
+    }
+    return {};
+}
+
 juce::var AudioEngine::runNAMRackRegression()
 {
     const auto finaliseFocusedResult = [this] (juce::var result)
@@ -11569,39 +11601,6 @@ juce::var AudioEngine::runNAMRackRegression()
     {
         return juce::File::getSpecialLocation(juce::File::tempDirectory)
             .getChildFile(prefix + "_" + juce::Uuid().toString() + extension);
-    };
-
-    auto findNAMCoreExample = [] (const juce::String& fileName)
-    {
-        juce::Array<juce::File> roots;
-        const auto cwd = juce::File::getCurrentWorkingDirectory();
-        const auto exeDir = OpenStudioRuntime::executableFile().getParentDirectory();
-
-        roots.add(cwd);
-        roots.add(exeDir);
-        roots.add(exeDir.getParentDirectory());
-        roots.add(exeDir.getParentDirectory().getParentDirectory());
-        roots.add(exeDir.getParentDirectory().getParentDirectory().getParentDirectory());
-
-        for (const auto& root : roots)
-        {
-            const auto fromRepoRoot = root.getChildFile("build")
-                .getChildFile("_deps")
-                .getChildFile("neural_amp_modeler_core-src")
-                .getChildFile("example_models")
-                .getChildFile(fileName);
-            if (fromRepoRoot.existsAsFile())
-                return fromRepoRoot;
-
-            const auto fromBuildRoot = root.getChildFile("_deps")
-                .getChildFile("neural_amp_modeler_core-src")
-                .getChildFile("example_models")
-                .getChildFile(fileName);
-            if (fromBuildRoot.existsAsFile())
-                return fromBuildRoot;
-        }
-
-        return juce::File();
     };
 
     auto writeFixtureIR = [&] (const juce::File& irFile, bool alternate = false)
@@ -58895,39 +58894,6 @@ juce::var AudioEngine::runNAMRackDIRegression(const juce::File& inputFile,
 
         const double denominator = std::sqrt(outEnergy * inEnergy);
         return denominator > 1.0e-12 ? numerator / denominator : 0.0;
-    };
-
-    auto findNAMCoreExample = [] (const juce::String& fileName)
-    {
-        juce::Array<juce::File> roots;
-        const auto cwd = juce::File::getCurrentWorkingDirectory();
-        const auto exeDir = OpenStudioRuntime::executableFile().getParentDirectory();
-
-        roots.add(cwd);
-        roots.add(exeDir);
-        roots.add(exeDir.getParentDirectory());
-        roots.add(exeDir.getParentDirectory().getParentDirectory());
-        roots.add(exeDir.getParentDirectory().getParentDirectory().getParentDirectory());
-
-        for (const auto& root : roots)
-        {
-            const auto fromRepoRoot = root.getChildFile("build")
-                .getChildFile("_deps")
-                .getChildFile("neural_amp_modeler_core-src")
-                .getChildFile("example_models")
-                .getChildFile(fileName);
-            if (fromRepoRoot.existsAsFile())
-                return fromRepoRoot;
-
-            const auto fromBuildRoot = root.getChildFile("_deps")
-                .getChildFile("neural_amp_modeler_core-src")
-                .getChildFile("example_models")
-                .getChildFile(fileName);
-            if (fromBuildRoot.existsAsFile())
-                return fromBuildRoot;
-        }
-
-        return juce::File();
     };
 
     auto findFirstLocalModel = [] ()

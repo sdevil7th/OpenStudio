@@ -990,8 +990,11 @@ test("PRE row keeps five sibling pedals visible without horizontal scrolling", a
 });
 
 for (const viewport of [{ width: 1280, height: 800 }, { width: 720, height: 540 }]) {
-  test(`Signal Chain reaches every stage without changing the rig at ${viewport.width}px`, async ({ page }) => {
-    test.setTimeout(100_000);
+  test(`Signal Chain reaches every stage without changing the rig at ${viewport.width}px`, async ({ page, browserName }) => {
+    // The Windows WebKit trace spent 3.7–7.6 s on each successful transition.
+    // Keep one uninterrupted rig and bound individual transitions as well.
+    const windowsWebKit = process.platform === "win32" && browserName === "webkit";
+    test.setTimeout(windowsWebKit ? 180_000 : 100_000);
     await page.setViewportSize(viewport);
     await openRackSection(page, "amp");
     const before = await readRackValues(page);
@@ -1035,7 +1038,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 720, height: 540 
           await expect(device).toBeHidden();
           await expect(trigger).toBeFocused();
         }
-      });
+      }, { timeout: 15_000 });
     }
     expect(await readRackValues(page)).toEqual(before);
   });

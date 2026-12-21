@@ -1765,3 +1765,19 @@ add_custom_command(TARGET OpenStudio POST_BUILD
         --app "$<TARGET_FILE:OpenStudio>" --version "${OPENSTUDIO_APP_VERSION}" --configuration "$<CONFIG>"
     COMMENT "Writing offline native and frontend build identity"
     VERBATIM)
+
+# The linker signs only the Mach-O. Seal the complete development app after
+# *all* resource updates, including no-link worker and web edits. Never use
+# the release identity here. Production signing stays in the package script.
+if(APPLE AND (CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Debug"))
+    set(OPENSTUDIO_MACOS_DEV_CODESIGN_IDENTITY "" CACHE STRING
+        "Optional SHA-1 fingerprint of a local macOS development code signing certificate")
+    add_custom_target(OpenStudioDebugBundle ALL
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/finalize-macos-debug.py"
+            --configuration "$<CONFIG>" --version "${OPENSTUDIO_APP_VERSION}"
+            --app "$<TARGET_BUNDLE_DIR:OpenStudio>" --frontend "${FRONTEND_DIST_DIR}"
+            "--identity=${OPENSTUDIO_MACOS_DEV_CODESIGN_IDENTITY}"
+        DEPENDS OpenStudioAIWorkerAssets
+        COMMENT "Verifying local macOS Debug bundle after resource updates"
+        VERBATIM)
+endif()

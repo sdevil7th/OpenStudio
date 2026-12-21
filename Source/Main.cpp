@@ -2156,9 +2156,14 @@ public:
             quit();
             return;
         }
-        const bool focusedNAMOffline = namRackRegressionReportPath.isNotEmpty()
+        // Only a full NAM regression can opt in to profiling the real device.
+        // Focused fuzz and CPU fixtures always stay offline.
+        const bool offlineNAM = namRackRegressionReportPath.isNotEmpty()
             && (juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_NAM_FUZZ_ONLY", {}) == "1"
-                || juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_NAM_TWO_RACK_CPU_ONLY", {}) == "1");
+                || juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_NAM_TWO_RACK_CPU_ONLY", {}) == "1"
+                || juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_NAM_REALTIME_PROFILE_MS", {}).trim().getIntValue() <= 0);
+        const bool offlineDspRegression = offlineNAM || namRackDIRegressionInputPath.isNotEmpty()
+            || pitchRegressionHeadlessJobPath.isNotEmpty() || cleanGuitarRegressionReportPath.isNotEmpty();
         const auto runtimeRoot = AIRuntimeMaintenance::dataRoot();
         if (OpenStudioLaunchState::isOrdinaryLaunch(commandLine))
             AIRuntimeMaintenance::runStartupMaintenance(runtimeRoot, getApplicationVersion());
@@ -2170,10 +2175,23 @@ public:
             quit();
             return;
         }
-        const bool offline = uiReviewOffline || focusedNAMOffline || windowLifecycleOffline
+        const bool offline = uiReviewOffline || offlineDspRegression || windowLifecycleOffline
             || renderExportRegressionHeadlessMode || projectQualificationPath.isNotEmpty() || recordingQualificationPath.isNotEmpty();
         audioEngine = std::make_unique<AudioEngine>(offline
             ? AudioEngine::DeviceStartup::offline : AudioEngine::DeviceStartup::openHardware);
+        if (offlineDspRegression)
+        {
+            const auto state = audioEngine->getRealtimeAudioTelemetry();
+            if (audioEngine->getDeviceManager().getCurrentAudioDevice() != nullptr
+                || static_cast<juce::int64>(state.getProperty("audioDeviceStartCount", -1)) != 0
+                || static_cast<juce::int64>(state.getProperty("lastCallbackCounter", -1)) != 0)
+            {
+                juce::Logger::writeToLog("Offline DSP regression refused to run after hardware audio startup.");
+                setApplicationReturnValue(2);
+                quit();
+                return;
+            }
+        }
         if (uiReviewOffline && OpenStudioProductionData::reviewRoot != juce::File())
             audioEngine->setProbeRecordingDirectory(OpenStudioProductionData::directory("Audio"));
         audioEngine->onFXSlotsRemoved = [this](const juce::String& trackId,

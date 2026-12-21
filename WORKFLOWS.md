@@ -147,3 +147,43 @@ the downloaded version. Verify its checksum, install to Applications, and use
 **System Settings > Privacy & Security > Open Anyway** if macOS blocks an unsigned
 build. Removing quarantine is a diagnostic action, not the normal installation
 instruction or proof that a package is trustworthy.
+
+## Repeated privacy prompts during Mac development
+
+A microphone grant normally covers recording, monitoring and voice capture
+in the same recognized app. The external project drive, Documents and the
+microphone have separate privacy controls. Choose a project or library
+folder with the native picker when that workflow offers it. A folder choice
+can authorize the files beneath it. It cannot grant microphone access or
+override restrictions on a different location or app.
+
+The default Debug build verifies the updater helper and the entire app after
+copying resources. It keeps a valid signature on an unchanged build. With no
+configured certificate it uses local ad hoc signing. A changed ad hoc build
+can require consent again. Use the same local Apple Development identity for
+repeated builds when available. Xcode can manage a personal development
+team with a free Apple Account, subject to renewal and feature limits.
+
+1. Run `security find-identity -v -p codesigning` and identify the desired
+   Apple Development certificate. The long hexadecimal value is its public
+   fingerprint. If none is available, create the development identity through
+   Xcode's account and certificate settings before configuring it.
+2. In the project root, configure this build directory once, replacing
+   `FINGERPRINT` with that certificate's 40 hexadecimal characters.
+   `cmake -S . -B build -DOPENSTUDIO_MACOS_DEV_CODESIGN_IDENTITY=FINGERPRINT`
+3. Use `python build.py dev --run` normally. No separate launcher is needed.
+   A configured identity must sign and verify successfully. A missing or
+   inaccessible key stops the build. Changing identity may require new consent.
+4. If the same dialog repeats within one launch, record the app name,
+   category, time and build. Check the whole application with
+   `codesign --verify --deep --strict --all-architectures build/OpenStudio_artefacts/Debug/OpenStudio.app`.
+   Test the same build twice, then a changed build signed with the same key.
+   Check microphone and selected project-folder access separately. A denied
+   request must stay denied until the user changes it in Privacy & Security.
+
+This setting applies to the normal CMake Debug build including its final
+resource step. Release packaging has [its own checks](docs/release-runbook.md).
+Keep privacy settings and Keychain trust intact. See Apple's
+[code signing guidance](https://developer.apple.com/forums/thread/739988),
+[development account options](https://developer.apple.com/help/account/basics/about-your-developer-account)
+and [folder access explanation](https://developer.apple.com/forums/thread/125182).
