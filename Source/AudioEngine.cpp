@@ -28,6 +28,7 @@
 #include "AudioFileConversionRegression.h"
 #include "TempoDetectionRegression.h"
 #include "RealtimeSourceReadWindowRegression.h"
+#include <cstdio>
 #include "PlaybackTinyBlockRegression.h"
 #include "RealtimeCallbackTraceRegression.h"
 #include "RecordingDiskWriterRegression.h"
@@ -74696,6 +74697,36 @@ bool AudioEngine::convertWithFFmpeg(const juce::File& inputFile, const juce::Fil
 //==============================================================================
 // Offline Render/Export
 
+namespace
+{
+// A stem or selected-item export must also preserve the other tracks' media.
+// Include the original behind a pitch correction and reserved missing paths.
+bool renderTargetIsSessionMedia(const juce::File& target,
+                                const std::vector<PlaybackEngine::ClipInfo>& clips)
+{
+    const auto targetExists = target.exists();
+    const auto targetPath = std::filesystem::u8path(target.getFullPathName().toRawUTF8());
+    std::set<juce::String> checked;
+    const auto matches = [&](const juce::File& media)
+    {
+        if (media == juce::File()) return false;
+        if (media == target) return true;
+        // A new export normally needs no source filesystem queries. For missing
+        // media the parent directories may still be aliases of one another.
+        if (!targetExists && media.getFileName() != target.getFileName()) return false;
+        if (!checked.insert(media.getFullPathName()).second) return false;
+        const auto mediaPath = std::filesystem::u8path(media.getFullPathName().toRawUTF8());
+        std::error_code error;
+        return targetExists ? std::filesystem::equivalent(targetPath, mediaPath, error)
+                            : std::filesystem::equivalent(targetPath.parent_path(), mediaPath.parent_path(), error);
+    };
+    return std::any_of(clips.begin(), clips.end(), [&](const auto& clip)
+    {
+        return matches(clip.audioFile) || matches(clip.originalAudioFile);
+    });
+}
+}
+
 bool AudioEngine::renderProject(const juce::String& source, double startTime, double endTime,
     const juce::String& filePath, const juce::String& format, double renderSampleRate, int bitDepth, int numChannels,
     bool normalize, bool addTail, double tailLengthMs, bool includeMetronome, const juce::StringArray& includedClipIds,
@@ -74846,6 +74877,14 @@ bool AudioEngine::renderProject(const juce::String& source, double startTime, do
 
     // ========== 3. Snapshot clip data ==========
     auto sessionClips = playbackEngine.getClipSnapshot(true);
+    const juce::File outputFile(filePath);
+    const auto canReplaceTarget = [&]
+    {
+        if (!renderTargetIsSessionMedia(outputFile, sessionClips)) return true;
+        logToDisk("renderProject: FAIL - choose a destination outside the project's source media: " + filePath);
+        return false;
+    };
+    if (!canReplaceTarget()) return false;
     std::vector<PlaybackEngine::ClipInfo> selectedClips;
     std::set<juce::String> selectedItemTrackIds;
     if (isSelectedItemRender)
@@ -75125,7 +75164,6 @@ bool AudioEngine::renderProject(const juce::String& source, double startTime, do
 
     // ========== 5. Create format writer ==========
     // For lossy formats (mp3/ogg) or sample rate conversion, render to temp WAV first
-    juce::File outputFile(filePath);
     juce::TemporaryFile stagedOutput(outputFile);
     juce::TemporaryFile intermediateRender(
         outputFile.getSiblingFile(
@@ -76689,7 +76727,17 @@ bool AudioEngine::renderProject(const juce::String& source, double startTime, do
 
     if (keepRunning && !keepRunning()) return false;
     if (beginPublication && !beginPublication()) return false;
-    if (! stagedOutput.overwriteTargetFileWithTemporary())
+    // A destination can become an alias of a source during a long render.
+    if (!canReplaceTarget()) return false;
+   #if JUCE_WINDOWS
+    const bool published = stagedOutput.overwriteTargetFileWithTemporary();
+   #else
+    // The files are siblings. JUCE can fall back to a non-atomic copy after
+    // rename fails on POSIX, potentially truncating an existing export.
+    const bool published = std::rename(stagedOutput.getFile().getFullPathName().toRawUTF8(),
+                                       outputFile.getFullPathName().toRawUTF8()) == 0;
+   #endif
+    if (!published)
     {
         logToDisk("renderProject: FAIL - could not atomically publish staged output to "
                   + outputFile.getFullPathName());
@@ -77767,6 +77815,9 @@ juce::var AudioEngine::runRenderExportRegression(const juce::File& outputDirecto
         addCheck("batch_missing_clip_acknowledgment_and_named_retry",mixedRejected&&remembered&&!addPlaybackClipsBatch("{}"),
             "A mixed ordinary batch reports rejection, preserves usable named voices, and distinguishes a recalled offline declaration.");
         setTrackMute(missingTrack, true);
+        addCheck("render_preserves_missing_clip_path", remembered && !renderProject("stem:" + trackId, 0, 1,
+            missingPath.getFullPathName(), "wav", fixtureSampleRate, 32, 2, false, false, 0) && !missingPath.exists(),
+            "Exporting another stem cannot silently relink a muted missing clip to the new mix.");
         const bool mutedOk = renderProject("master", 0, 1,
             outputDirectory.getChildFile("muted-missing-source.wav").getFullPathName(),
             "wav", fixtureSampleRate, 32, 2, false, false, 0, false);
@@ -77790,6 +77841,50 @@ juce::var AudioEngine::runRenderExportRegression(const juce::File& outputDirecto
         addCheck("removed_track_retires_playback_sources", startedWithBoth
             && std::none_of(remaining.begin(), remaining.end(), [&](const auto& clip) { return clip.trackId == missingTrack; }),
             "Retiring a track removes its sources before a recalled document can reuse its IDs.");
+    }
+
+    {
+        const auto original = outputDirectory.getChildFile("protected-original.wav");
+        const auto current = outputDirectory.getChildFile("protected-correction.wav");
+        const auto independent = outputDirectory.getChildFile("replaceable-copy.wav");
+        const auto alias = outputDirectory.getNonexistentChildFile("late-media-alias", ".wav");
+        const auto mediaTrack = addTrack("protected-media", "audio");
+        const bool ready = trackAdded && fixtureFile.copyFileTo(original) && fixtureFile.copyFileTo(current)
+            && fixtureFile.copyFileTo(independent)
+            && addPlaybackClip(mediaTrack, current.getFullPathName(), 0, 1, 0, 0, 0, 0, "corrected-media",
+                               original.getFullPathName(), 0);
+        const auto digest = juce::SHA256(fixtureFile);
+        const auto render = [&](const juce::File& file, const std::function<bool()>& publish = {})
+        {
+            return renderProject("stem:" + trackId, 0, .1, file.getFullPathName(), "wav", fixtureSampleRate,
+                                 24, 2, false, false, 0, false, {}, {}, {}, 0, publish);
+        };
+        addCheck("render_preserves_unselected_media_and_pitch_original",
+            ready && !render(current) && !render(original) && digest == juce::SHA256(current) && digest == juce::SHA256(original),
+            "Neither the current nor original source of a different track can be replaced by an export.");
+        bool linked = false;
+        const auto linkBeforeReplace = [&]
+        {
+            std::error_code error;
+            std::filesystem::create_hard_link(std::filesystem::u8path(original.getFullPathName().toRawUTF8()),
+                                              std::filesystem::u8path(alias.getFullPathName().toRawUTF8()), error);
+            linked = !error;
+            return true;
+        };
+        addCheck("render_rechecks_late_media_alias",
+            ready && !render(alias, linkBeforeReplace) && linked && digest == juce::SHA256(alias),
+            "A destination that became a hard link to a source during rendering is preserved.");
+        if (linked) alias.deleteFile();
+        addCheck("render_can_replace_independent_export",
+            ready && render(independent) && independent.getSize() > 0 && digest != juce::SHA256(independent),
+            "Identical bytes in a separate file do not block replacing an unrelated export.");
+        const auto occupied = outputDirectory.getNonexistentChildFile("late-directory", ".wav");
+        const auto marker = occupied.getChildFile("keep.txt");
+        addCheck("render_preserves_late_directory", ready && !render(occupied, [&] {
+                return occupied.createDirectory().wasOk() && marker.replaceWithText("keep");
+            }) && marker.loadFileAsString() == "keep",
+            "A folder created during export survives failed publication.");
+        removeTrack(mediaTrack);
     }
 
     {

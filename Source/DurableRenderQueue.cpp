@@ -89,6 +89,23 @@ juce::var read(const juce::File& dir) {
     if(!job.isObject()||static_cast<int>(job["version"])!=1||id(job["id"])!=dir.getFileName()||!job["options"].isObject()
        ||!plans||plans->isEmpty()||plans->size()>64||!deps||deps->size()>12000||!job["completed"].isArray()||job["completed"].size()>128
        ||!juce::StringArray{"pending","rendering","done","error","interrupted","cancelled"}.contains(job["status"].toString()))fail("Invalid render queue schema.");
+    // Discovery and cleanup run before prepare. Check nested data here so a
+    // broken checkpoint never drives a filesystem operation or array dereference.
+    std::set<juce::String> destinations;
+    for (const auto& plan : *plans) {
+        const auto* outputs = plan["outputs"].getArray();
+        if (!outputs || outputs->isEmpty() || outputs->size() > 2) fail("Invalid retained output plan.");
+        for (const auto& out : *outputs) {
+            const auto path = out["filePath"].toString();
+            if (!juce::File::isAbsolutePath(path) || !destinations.insert(path).second)
+                fail("Invalid retained output path.");
+        }
+    }
+    for (const auto& entry : *job["completed"].getArray()) {
+        if (!destinations.erase(entry["path"].toString())
+            || !juce::StringArray{"encoding","publishing","unpublished","done"}.contains(entry["state"].toString()))
+            fail("Invalid retained output checkpoint.");
+    }
     return job;
 }
 juce::Array<juce::File> directories(const juce::File& root) {
@@ -108,13 +125,6 @@ juce::File contained(const juce::File& dir,const juce::String& path) {
 }
 void removeWork(const juce::File& dir) {
     const auto work=dir.getChildFile("work");if(work.isAChildOf(dir)&&!work.isSymbolicLink())work.deleteRecursively();
-}
-void cleanStagedOutputs(const juce::var& job) {
-    for(const auto& entry:*job["completed"].getArray()) {
-        const auto path=entry["stage"].toString();if(path.isEmpty()||!juce::File::isAbsolutePath(path))continue;
-        const juce::File stage(path),target(entry["path"].toString());
-        if(stage.getParentDirectory()==target.getParentDirectory()&&stage.getFileName().startsWith(".openstudio-render-"+job["id"].toString()+"-")&&!stage.isSymbolicLink())stage.deleteFile();
-    }
 }
 bool reconcilePublications(juce::var& job) {
     bool changed=false;
@@ -207,7 +217,60 @@ void validate(const juce::File& dir,const juce::var& job) {
     for(const auto& output:*job["completed"].getArray())if(output["state"].toString()=="done")
         if(hash(juce::File(output["path"].toString()))!=output["sha256"].toString())fail("A previously completed export is missing or changed: "+output["path"].toString());
 }
-void checkDestinations(const juce::var& job) {
+std::filesystem::path queuePath(const juce::File& file) {
+    return std::filesystem::u8path(file.getFullPathName().toRawUTF8());
+}
+juce::String resolvedDirectory(const juce::File& directory, bool required = true) {
+    std::error_code error;
+    const auto path = std::filesystem::canonical(queuePath(directory), error);
+    if (error) {
+        if (required) fail("Cannot resolve the queued folder: " + directory.getFullPathName());
+        // An offline destination in a retained job must not block unrelated jobs.
+        return directory.getFullPathName().replaceCharacter('\\', '/');
+    }
+   #if JUCE_WINDOWS
+    return juce::String(path.c_str()).replaceCharacter('\\', '/');
+   #else
+    return juce::String::fromUTF8(path.c_str());
+   #endif
+}
+juce::String checkedOutputDirectory(const juce::var& out, const juce::File& vault) {
+    const juce::File file(out["filePath"].toString());
+    const auto parent = file.getParentDirectory();
+    if (!parent.isDirectory() || file.isSymbolicLink() || parent.isSymbolicLink())
+        fail("Output folder is missing or unsafe: " + file.getFullPathName());
+    const auto directory = resolvedDirectory(parent);
+    const auto storage = resolvedDirectory(vault);
+    // Queue cleanup can recursively remove any job inside this tree. A
+    // symlink higher in the path is just as dangerous as a direct child.
+    if (directory.equalsIgnoreCase(storage) || directory.startsWithIgnoreCase(storage + "/"))
+        fail("Choose an export folder outside render queue storage.");
+    if (out.hasProperty("capturedDirectory") && out["capturedDirectory"].toString() != directory)
+        fail("The queued output folder changed. Restore it or create a new job.");
+    return directory;
+}
+void cleanStagedOutputs(const juce::var& job) {
+    // An interrupted job can be discovered after a folder link has been
+    // redirected. A matching job prefix alone cannot establish ownership.
+    const auto prefix = ".openstudio-render-" + job["id"].toString() + "-";
+    for (const auto& entry : *job["completed"].getArray()) {
+        const auto path = entry["stage"].toString();
+        if (!juce::File::isAbsolutePath(path)) continue;
+        const juce::File stage(path), target(entry["path"].toString());
+        const auto token = stage.getFileNameWithoutExtension().substring(prefix.length());
+        if (!stage.getFileName().startsWith(prefix) || token.length() != 32
+            || !token.containsOnly("0123456789abcdef") || stage.getFileExtension() != target.getFileExtension()
+            || !stage.existsAsFile() || stage.isSymbolicLink()) continue;
+        for (const auto& plan : *job["plans"].getArray()) for (const auto& out : *plan["outputs"].getArray()) {
+            if (out["filePath"] != entry["path"]) continue;
+            const auto captured = out["capturedDirectory"].toString();
+            if (captured.isNotEmpty() && !target.getFileName().startsWithIgnoreCase(".openstudio-render-")
+                && resolvedDirectory(stage.getParentDirectory(), false) == captured)
+                stage.deleteFile();
+        }
+    }
+}
+std::set<juce::String> checkDestinations(const juce::var& job, const juce::File& vault, bool capture = false) {
     std::set<juce::String> completed;
     for(const auto& entry:*job["completed"].getArray())if(entry["state"].toString()=="done")completed.insert(entry["path"].toString());
     std::set<juce::String> seen;
@@ -215,19 +278,23 @@ void checkDestinations(const juce::var& job) {
         const double a=static_cast<double>(plan["startTime"]),b=static_cast<double>(plan["endTime"]);
         if(!std::isfinite(a)||!std::isfinite(b)||a<0||b<=a||b-a>3600)fail("Queued ranges must be finite and at most one hour each.");
         if(plan["source"].toString()!="master"&&!plan["source"].toString().startsWith("stem:")&&plan["source"].toString()!="selected_items"&&plan["source"].toString()!="selected_items_master")fail("Invalid queued source.");
-        const auto* outputs=plan["outputs"].getArray();if(!outputs||outputs->isEmpty()||outputs->size()>2)fail("Invalid output plan.");
-        for(const auto& out:*outputs) {
+        auto* outputs=plan["outputs"].getArray();if(!outputs||outputs->isEmpty()||outputs->size()>2)fail("Invalid output plan.");
+        for(auto& out:*outputs) {
             const auto path=out["filePath"].toString();if(!juce::File::isAbsolutePath(path))fail("Choose an absolute local output directory.");
             const juce::File file(path);const auto format=out["format"].toString();
+            if (file.getFileName().startsWithIgnoreCase(".openstudio-render-"))
+                fail("Choose a filename outside the reserved queue staging names.");
             if(!juce::StringArray{"wav","aiff","flac","mp3","ogg","raw"}.contains(format)||file.getFileExtension()!="."+format)fail("Invalid queued format.");
-            if(!seen.insert(path.replaceCharacter('\\','/').toLowerCase()).second)fail("Queued outputs collide.");
-            if(!file.getParentDirectory().isDirectory()||file.isSymbolicLink()||file.getParentDirectory().isSymbolicLink())fail("Output folder is missing or unsafe: "+path);
+            const auto directory = checkedOutputDirectory(out, vault);
+            if (!seen.insert((directory + "/" + file.getFileName()).toLowerCase()).second) fail("Queued outputs collide.");
+            if (capture) put(out, "capturedDirectory", directory);
             if(!completed.count(path)&&file.exists())fail("Output already exists; no file was overwritten: "+path+". Rename/move that file or create a new job.");
             const int bits=static_cast<int>(out["bits"]),dither=static_cast<int>(out["ditherMode"]);
             if(dither<0||dither>4|| (format=="mp3"?(bits<32||bits>320):format=="ogg"?(bits<0||bits>10):!juce::StringArray{"16","18","20","22","24","32"}.contains(juce::String(bits))))fail("Unsupported queued bit depth/codec quality/dither.");
             RenderMetadata::Tags tags;juce::String error;if(!RenderMetadata::parse(out["metadata"],format,tags,error))fail(error);
         }
     }
+    return seen;
 }
 void fingerprint(const juce::File& file, bool managed,const juce::File& dir,juce::Array<juce::var>& deps,std::set<juce::String>& seen) {
     if(!seen.insert(file.getFullPathName()).second)return;
@@ -344,14 +411,22 @@ juce::var DurableRenderQueue::run(const juce::String& action,const juce::var& re
                 put(job, "encoderSha256", hash(encoder));
             }
             put(job,"projectName",document["projectName"]);put(job,"project",project.getRelativePathFrom(creating));put(job,"projectSha256",hash(project));put(job,"appSha256",appHash());
-            put(job,"mediaBytes",mediaBytes);put(job,"dependencies",deps);put(job,"warnings",warnings);put(job,"options",request["options"]);put(job,"plans",request["plans"]);put(job,"completed",juce::Array<juce::var>());
+            put(job,"mediaBytes",mediaBytes);put(job,"dependencies",deps);put(job,"warnings",warnings);put(job,"options",request["options"]);put(job,"plans",request["plans"].clone());put(job,"completed",juce::Array<juce::var>());
             if(!job["plans"].isArray()||job["plans"].size()<1||job["plans"].size()>64)fail("Queue supports at most 64 ranges / 128 output files per job.");
             const int rate=static_cast<int>(job["options"]["sampleRate"]);
             if(!juce::StringArray{"44100","48000","88200","96000","192000"}.contains(juce::String(rate))||!juce::StringArray{"mono","stereo"}.contains(job["options"]["channels"].toString()))fail("Unsupported queue sample rate/channel count.");
-            checkDestinations(job);
+            const auto destinations = checkDestinations(job, root, true);
             if (encoder == juce::File()) validateWithoutEncoder(job, project);
-            std::set<juce::String> destinations;for(const auto& plan:*job["plans"].getArray())for(const auto& out:*plan["outputs"].getArray())destinations.insert(out["filePath"].toString().toLowerCase());
-            for(const auto& dir:dirs){const auto other=read(dir);for(const auto& plan:*other["plans"].getArray())for(const auto& out:*plan["outputs"].getArray())if(destinations.count(out["filePath"].toString().toLowerCase()))fail("An existing queued job already owns that output path. Choose another filename.");}
+            for (const auto& dir : dirs) {
+                const auto other = read(dir);
+                for (const auto& plan : *other["plans"].getArray()) for (const auto& out : *plan["outputs"].getArray()) {
+                    const juce::File file(out["filePath"].toString());
+                    const auto directory = out.hasProperty("capturedDirectory") ? out["capturedDirectory"].toString()
+                        : resolvedDirectory(file.getParentDirectory(), false);
+                    if (destinations.count((directory + "/" + file.getFileName()).toLowerCase()))
+                        fail("An existing queued job already owns that output path. Choose another filename.");
+                }
+            }
             save(creating,job);if(final.exists()||!creating.moveFileTo(final))fail("Could not publish render snapshot.");creating=juce::File();auto result=object();put(result,"success",true);put(result,"job",summary(job));return result;
         }
         const auto dir=root.getChildFile(id(request["id"]));auto job=read(dir);
@@ -362,12 +437,12 @@ juce::var DurableRenderQueue::run(const juce::String& action,const juce::var& re
             cleanStagedOutputs(job);retired.deleteRecursively();
         } else if(action=="retry") {
             if(!juce::StringArray{"error","interrupted","cancelled"}.contains(job["status"].toString()))fail("Only failed, interrupted or cancelled jobs can be retried.");
-            reconcilePublications(job);validate(dir,job);checkDestinations(job);put(job,"status","pending");put(job,"error","");save(dir,job);
+            reconcilePublications(job);validate(dir,job);checkDestinations(job,root);put(job,"status","pending");put(job,"error","");save(dir,job);
         } else if(action=="cancel") {
             if(job["status"].toString()=="done")fail("Completed jobs cannot be cancelled.");put(job,"status","cancelled");put(job,"error","Cancelled; completed files were kept.");save(dir,job);cleanStagedOutputs(job);removeWork(dir);
         } else if(action=="prepare") {
             if(job["status"].toString()!="pending")fail("This job is not pending; use Retry first.");
-            cancelled=false;validate(dir,job);checkDestinations(job);
+            cancelled=false;validate(dir,job);checkDestinations(job,root);
             put(job,"status","rendering");put(job,"error","");save(dir,job);
             const auto project=contained(dir,job["project"].toString());
             const auto json=ProjectMedia::resolveRelativePaths(project.loadFileAsString(),project);if(json.isEmpty())fail("Captured media paths could not be restored.");
@@ -388,7 +463,9 @@ juce::var DurableRenderQueue::run(const juce::String& action,const juce::var& re
                 if(!engine.renderProject(plan["source"].toString(),static_cast<double>(plan["startTime"]),static_cast<double>(plan["endTime"]),master.getFullPathName(),"wav",static_cast<double>(options["sampleRate"]),32,options["channels"].toString()=="mono"?1:2,static_cast<bool>(options["normalize"]),static_cast<bool>(options["addTail"]),static_cast<double>(options["tailLength"]),false,clips,keep,{},mediaLimit))fail(keep()?"Offline captured-project render failed.":"Render cancelled.");
                 for(const auto& out:*plan["outputs"].getArray()) {
                     const auto path=out["filePath"].toString();if(done(path))continue;if(!keep())fail("Render cancelled.");
-                    const juce::File target(path);if(target.exists())fail("Output already exists; it was kept: "+path);
+                    const auto physical = checkedOutputDirectory(out, root);
+                    const auto target = juce::File(physical).getChildFile(juce::File(path).getFileName());
+                    if(target.exists())fail("Output already exists; it was kept: "+path);
                     const auto stageFile=target.getSiblingFile(".openstudio-render-"+job["id"].toString()+"-"+juce::Uuid().toString()+"."+out["format"].toString());
                     if(stageFile.exists())fail("Queue staging path unexpectedly exists.");
                     juce::TemporaryFile stage(target,stageFile);
@@ -401,7 +478,8 @@ juce::var DurableRenderQueue::run(const juce::String& action,const juce::var& re
                     if(!keep())fail("Render cancelled before publication.");
                     // Hard-link publication is atomic and cannot replace an existing path.
                     // Both names are in the destination directory; unsupported filesystems fail closed.
-                    std::error_code ec;std::filesystem::create_hard_link(std::filesystem::path(stage.getFile().getFullPathName().toWideCharPointer()),std::filesystem::path(target.getFullPathName().toWideCharPointer()),ec);
+                    checkedOutputDirectory(out, root);
+                    std::error_code ec;std::filesystem::create_hard_link(queuePath(stage.getFile()),queuePath(target),ec);
                     if(ec)fail("Could not publish export without overwriting; use a local filesystem supporting hard links: "+path);
                     put(completed->getReference(completed->size()-1),"state","done");save(dir,job);
                 }
@@ -497,6 +575,82 @@ void DurableRenderQueue::regression(const juce::File& output,AudioEngine& engine
         if(!static_cast<bool>(enqueue["success"])) {check("durable_enqueue_detail",false,enqueue["error"].toString());return;}
         auto job=read(vault.getChildFile(jobId));project=contained(vault.getChildFile(jobId),job["project"].toString());copied=contained(vault.getChildFile(jobId),job["dependencies"][0]["path"].toString());
         check("durable_media_copied_and_hashed",copied!=source&&hash(copied)==hash(source),"Known media bytes and identities belong to this job.");
+        {
+            const auto requestAt = [&](const juce::File& file) {
+                auto candidate = request.clone(), range = plan.clone(), target = out.clone();
+                put(candidate, "id", juce::Uuid().toDashedString());
+                put(target, "filePath", file.getFullPathName());
+                put(range, "outputs", juce::Array<juce::var>{target});
+                put(candidate, "plans", juce::Array<juce::var>{range});
+                return candidate;
+            };
+            const auto collision = queue.run("enqueue", requestAt(root.getChildFile("MIX.wav")), engine, {}, alive);
+            check("durable_case_variant_collision", !static_cast<bool>(collision["success"])
+                && collision["error"].toString().contains("already owns"),
+                "Case variants cannot reserve the same destination across jobs.");
+            const auto stagedName = ".openstudio-render-" + jobId + "-" + juce::Uuid().toString() + ".wav";
+            const auto staged = root.getChildFile(stagedName);
+            const auto reserved = queue.run("enqueue", requestAt(staged), engine, {}, alive);
+            auto interrupted = job.clone(), intent = object();
+            put(intent, "path", out["filePath"]);
+            put(intent, "stage", staged.getFullPathName());
+            put(intent, "state", "encoding");
+            put(interrupted, "completed", juce::Array<juce::var>{intent});
+            const auto unrelated = staged.getSiblingFile(".openstudio-render-" + jobId + "-notes.wav");
+            const bool written = staged.replaceWithText("partial") && unrelated.replaceWithText("kept");
+            cleanStagedOutputs(interrupted);
+            put(intent, "stage", unrelated.getFullPathName());
+            cleanStagedOutputs(interrupted);
+            check("durable_cleanup_requires_owned_staging_name", written && !static_cast<bool>(reserved["success"])
+                && !staged.exists() && unrelated.loadFileAsString() == "kept",
+                "Only an exact staging name can be cleaned, and it cannot be reserved as an export.");
+            const auto inVault = vault.getChildFile(jobId).getChildFile("unsafe.wav");
+            const auto denied = queue.run("enqueue", requestAt(inVault), engine, {}, alive);
+            check("durable_rejects_vault_destination", !static_cast<bool>(denied["success"])
+                && denied["error"].toString().contains("queue storage") && !inVault.exists(),
+                "Clearing a different job must never delete a published export.");
+           #if JUCE_MAC || JUCE_LINUX
+            const auto link = root.getChildFile("exports-link");
+            const auto throughLink = requestAt(link.getChildFile(jobId).getChildFile("unsafe.wav"));
+            const bool linked = vault.createSymbolicLink(link, false);
+            const auto indirect = queue.run("enqueue", throughLink, engine, {}, alive);
+            check("durable_rejects_aliased_vault_destination", linked && !static_cast<bool>(indirect["success"])
+                && indirect["error"].toString().contains("queue storage"),
+                "An ancestor symlink cannot redirect a queued export into the cleanup tree.");
+            const auto first = root.getChildFile("first"), second = root.getChildFile("second");
+            const auto relative = juce::String("nested/mix.wav");
+            const bool preparedDirs = first.getChildFile("nested").createDirectory()
+                && second.getChildFile("nested").createDirectory() && first.createSymbolicLink(link, true);
+            const auto linkedRequest = requestAt(link.getChildFile(relative));
+            const auto captured = queue.run("enqueue", linkedRequest, engine, {}, alive);
+            const auto duplicate = queue.run("enqueue", requestAt(first.getChildFile(relative)), engine, {}, alive);
+            check("durable_rejects_aliased_output_collision", preparedDirs && static_cast<bool>(captured["success"])
+                && !static_cast<bool>(duplicate["success"]) && duplicate["error"].toString().contains("already owns"),
+                "Two paths to the same output folder reserve only one file.");
+            const bool changed = second.createSymbolicLink(link, true);
+            const auto moved = queue.run("prepare", linkedRequest, engine, {}, alive);
+            check("durable_rejects_redirected_output_folder", changed && !static_cast<bool>(moved["success"])
+                && moved["error"].toString().contains("folder changed") && !second.getChildFile(relative).exists(),
+                "A changed ancestor symlink stops a queued render before graph installation.");
+            const auto redirected = link.getChildFile("nested").getChildFile(stagedName);
+            const bool markerCreated = redirected.replaceWithText("keep");
+            put(intent, "stage", redirected.getFullPathName());
+            cleanStagedOutputs(interrupted);
+            check("durable_cleanup_preserves_redirected_stage", markerCreated && redirected.loadFileAsString() == "keep",
+                "A matching stage name outside the recorded output folder remains untouched.");
+            queue.run("remove", linkedRequest, engine, {}, alive);
+            link.deleteFile();
+           #endif
+            auto damaged = job.clone(), brokenPlan = plan.clone();
+            put(brokenPlan, "outputs", "truncated");
+            put(damaged, "plans", juce::Array<juce::var>{brokenPlan});
+            save(vault.getChildFile(jobId), damaged);
+            const auto refused = queue.run("list", {}, engine, {}, alive);
+            check("durable_rejects_malformed_retained_outputs", !static_cast<bool>(refused["success"])
+                && refused["error"].toString().contains("output plan") && copied.existsAsFile(),
+                "Unreadable range outputs stop discovery and leave recovery media intact.");
+            save(vault.getChildFile(jobId), job);
+        }
         {
             auto missing = job.clone();
             missing.getDynamicObject()->removeProperty("encoderPath");
