@@ -13,7 +13,7 @@ also checks retry after PATH changes and reuse of a working v0.1.09 runtime.
 These are prerequisites for the test machine.
 
 The test needs network access to public dependency archives and at least 10 GiB
-free under `/private/tmp`. It builds fresh virtual environments, deliberately
+free in the chosen work directory. It builds fresh virtual environments, deliberately
 interrupts one isolated installer process and checks recovery. No app data or
 installed models are needed. To include anonymous metadata checks, add
 `--anonymous-access`. That option expects public MiniMax metadata and a denied
@@ -24,13 +24,15 @@ used.
 From the checkout root, run the following in a shell on the test Mac.
 
 ```sh
-old="$(mktemp -d /private/tmp/openstudio-issue41-baseline.XXXXXXXX)"
+work="${TMPDIR:-/private/tmp}" # Set TMPDIR to an existing external directory if needed.
+old="$(mktemp -d "$work/openstudio-issue41-baseline.XXXXXXXX")"
 git archive v0.1.09 Source tools | tar -xf - -C "$old"
 /usr/bin/python3 -B tests/issue41_macos/run.py \
-  --deps "$PWD/build/_deps" --baseline "$old" \
+  --work-dir "$work" --deps "$PWD/build/_deps" --baseline "$old" \
   --legacy-python /absolute/path/to/python3.12 --anonymous-access
 ```
 
+The runner checks the selected volume before creating its own subdirectory.
 Omit `--legacy-python` and its path to skip the 3.12 checks. The runner removes
 its own temporary profiles on exit unless given `--keep`. The separately
 extracted baseline remains in `$old`. For retained runs, `results.jsonl` records

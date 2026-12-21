@@ -76,6 +76,7 @@ def environment(root, first=None, anonymous=False):
     home.mkdir(exist_ok=True)
     # No ambient credentials, pip config, shell profile or personal caches.
     return dict(HOME=str(home), TMPDIR=str(home), XDG_CACHE_HOME=str(home / "cache"),
+                OPENSTUDIO_ISSUE41_ROOT=str(root),
                 PATH=(str(first.parent) + ":" if first else "") + APPLE_PATH,
                 LANG="en_US.UTF-8", HF_HOME=str(home / "hf"), HF_HUB_DISABLE_IMPLICIT_TOKEN="1",
                 HF_HUB_DISABLE_TELEMETRY="1", DO_NOT_TRACK="1", PYTHONDONTWRITEBYTECODE="1",
@@ -312,10 +313,32 @@ def repair_tests(root, fresh, legacy):
         assert check["preflight"].get("modelId") == model and check["preflight"]["memory"], check
         assert check["worker"] == str(python) and check["retired"], check
 
-    data = root / "Retry/OpenStudio"
-    layout(data / "source", STABLE)
+    import_tests(root / "Retry/OpenStudio")
+
+
+def import_tests(data):
+    source = data / "source"
+    layout(source, STABLE)
+    # A linked folder must not pull an unrelated tree into the managed
+    # model, even if the required model components themselves are valid.
+    outside = data / "unrelated"
+    write(outside / "marker", b"outside the model")
+    link = source / "linked"
+    link.symlink_to(outside, target_is_directory=True)
+    rejected = run(data, STABLE, "import")
+    assert rejected["state"] == "error" and "linked folders" in rejected["error"]
+    assert not list((data / "models").glob(f"{STABLE}.import-*"))
+    assert not list((data / "models").glob(f"{STABLE}.previous-*"))
+    assert (outside / "marker").read_bytes() == b"outside the model"
+    link.unlink()
+    # Hub snapshots commonly store the weight data behind a file symlink.
+    weight = source / "vae/fixture.safetensors"
+    blob = outside / "weight"
+    weight.rename(blob)
+    weight.symlink_to(blob)
     result = run(data, STABLE, "import")
     assert result["state"] == "ready" and result["after"]["model"]["ready"]
+    assert not (data / "models" / STABLE / "vae/fixture.safetensors").is_symlink()
     assert check_ready(data, result["before"]) == check_ready(data, result["after"])
 
 
@@ -325,14 +348,19 @@ def main():
     parser.add_argument("--deps", type=Path, required=True, help="Existing JUCE build/_deps")
     parser.add_argument("--baseline", required=True, type=Path, help="v0.1.09 git archive extracted to its own directory")
     parser.add_argument("--legacy-python", type=Path, help="Native Python 3.12 for a healthy legacy fixture")
+    parser.add_argument("--work-dir", type=Path, default=Path("/private/tmp"),
+                        help="Existing directory for isolated builds, downloads and test profiles")
     parser.add_argument("--anonymous-access", action="store_true", help="Check MiniMax and Stable Audio metadata on the Hub")
     parser.add_argument("--keep", action="store_true", help="Retain the isolated test profile and JSONL evidence")
     args = parser.parse_args()
     if not __debug__ or platform.system() != "Darwin" or platform.machine() != "arm64":
         parser.error("Use an arm64 Mac with Python assertions enabled")
-    if shutil.disk_usage("/private/tmp").free < 10 * 1024**3:
-        parser.error("Allow at least 10 GiB in /private/tmp for the isolated tests")
-    root = Path(tempfile.mkdtemp(prefix="openstudio-issue41.", dir="/private/tmp"))
+    if not args.work_dir.is_dir():
+        parser.error("--work-dir must be an existing directory")
+    work_dir = args.work_dir.resolve(strict=True)
+    if shutil.disk_usage(work_dir).free < 10 * 1024**3:
+        parser.error(f"Allow at least 10 GiB in {work_dir} for the isolated tests")
+    root = Path(tempfile.mkdtemp(prefix="openstudio-issue41.", dir=work_dir))
     print("Working directory", root, flush=True)
     try:
         deps = args.deps.resolve()

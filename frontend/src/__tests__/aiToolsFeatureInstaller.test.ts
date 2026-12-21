@@ -67,7 +67,8 @@ describe("AI feature installer contract", () => {
     expect(stemSeparatorSource).toContain("stable_audio_command_started");
     expect(stemSeparatorSource).toContain("Diffusers audio dependencies can take several minutes to install.");
     expect(stemSeparatorSource).toContain("stable_audio_command_cancelled");
-    expect(stemSeparatorSource).toContain("copyDirectoryTo(importRoot)");
+    expect(stemSeparatorSource).toContain("copyModelSnapshot(source, importRoot, aiToolsCancelRequested, error)");
+    expect(stemSeparatorSource).not.toContain("source.copyDirectoryTo(importRoot)");
   });
 
   it("keeps Stable Audio runtime separate from the ACE runtime", () => {

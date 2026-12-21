@@ -5,6 +5,7 @@
 #include "AIHardwareProbe.h"
 #include "AIRuntimeMaintenance.h"
 #include "MacDiffusersRuntime.h"
+#include <filesystem>
 
 #if JUCE_MAC || JUCE_LINUX
  #include <sys/stat.h>
@@ -99,6 +100,55 @@ bool isOriginalStableAudioSnapshot(const juce::File& root)
              "t5gemma-b-b-ul2/config.json", "t5gemma-b-b-ul2/model.safetensors", "t5gemma-b-b-ul2/tokenizer.model" })
         if (! root.getChildFile(name).existsAsFile()) return false;
     return ! root.getChildFile("model_index.json").existsAsFile();
+}
+
+// A Hub snapshot can link individual files to its blob cache. Materialize
+// those files, but never walk a linked folder or copy the staging tree into
+// itself through an alias of the user's model directory.
+bool copyModelSnapshot(const juce::File& source, const juce::File& staging,
+                       const std::atomic<bool>& cancelled, juce::String& error)
+{
+    namespace fs = std::filesystem;
+    error = "Could not copy Diffusers audio files into the managed OpenStudio model folder.";
+    std::error_code ec;
+    const auto root = fs::canonical(fs::u8path(source.getFullPathName().toRawUTF8()), ec);
+    if (ec) return false;
+    const auto output = fs::u8path(staging.getFullPathName().toRawUTF8());
+    auto parent = fs::canonical(output.parent_path(), ec);
+    if (ec) return false;
+    for (;;)
+    {
+        if (fs::equivalent(root, parent, ec))
+        {
+            error = "Choose a model snapshot outside the folder containing OpenStudio's managed models.";
+            return false;
+        }
+        if (ec) return false;
+        if (parent == parent.root_path()) break;
+        parent = parent.parent_path();
+    }
+    if (!fs::create_directory(output, ec)) return false;
+    fs::recursive_directory_iterator it(root, ec), end;
+    for (; !ec && it != end; it.increment(ec))
+    {
+        if (cancelled.load()) return false;
+        const auto& path = it->path();
+        const auto destination = output / path.lexically_relative(root);
+        if (it->is_directory(ec))
+        {
+            if (it->is_symlink(ec) || ec || fs::canonical(path, ec) != path || ec)
+            {
+                error = "Model snapshots cannot contain linked folders. Choose a snapshot with ordinary component folders.";
+                return false;
+            }
+            if (!fs::create_directory(destination, ec)) return false;
+        }
+        else if (ec || !it->is_regular_file(ec) || !fs::copy_file(path, destination, ec))
+            return false;
+    }
+    if (ec) return false;
+    error.clear();
+    return true;
 }
 
 struct InstallWorkerLifetime
@@ -2845,9 +2895,7 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                                                             payload.setProperty("sourcePath", source.getFullPathName());
                                                             payload.setProperty("destinationPath", destination.getFullPathName());
                                                         }));
-                    success = source.copyDirectoryTo(importRoot);
-                    if (! success)
-                        error = "Could not copy Diffusers audio files into the managed OpenStudio model folder.";
+                    success = copyModelSnapshot(source, importRoot, aiToolsCancelRequested, error);
                     appendAiToolsLogLine(makeAiLogEvent("host",
                                                         "stable_audio_import",
                                                         success ? "stable_audio_copy_succeeded" : "stable_audio_copy_failed",

@@ -1,4 +1,5 @@
 """Build the installer driver from unmodified application sources in a scratch directory."""
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -25,6 +26,9 @@ def build(source: Path, deps: Path, target: Path):
         'namespace ProjectInfo { constexpr auto versionString = "qualification"; }\n')
     sources = ["StemSeparator", "AITrackEngine", "AIRuntimeSession", "OwnedChildProcess",
                "RecoveryJournal", "ProjectFileStore"]
+    # AITrackEngine owns this service on the candidate, but v0.1.09 predates it.
+    if (source / "Source/AceMusicManager.cpp").is_file():
+        sources.append("AceMusicManager")
     frameworks = ["Foundation", "IOKit", "Security", "CoreFoundation", "Cocoa", "CoreServices",
                   "SystemConfiguration", "Accelerate"]
     command = ["clang++", "-std=c++20", "-arch", "arm64", "-mmacosx-version-min=12.0", "-DNDEBUG=1",
@@ -35,4 +39,5 @@ def build(source: Path, deps: Path, target: Path):
                *(source / "Source" / (name + ".cpp") for name in sources),
                modules / "juce_cryptography/juce_cryptography.cpp", *objects.glob("juce_core*.o"),
                *(arg for framework in frameworks for arg in ("-framework", framework)), "-o", "native"]
-    subprocess.run(command, check=True, cwd=target, timeout=240)
+    subprocess.run(command, check=True, cwd=target, timeout=240,
+                   env=dict(os.environ, TMPDIR=str(target)))

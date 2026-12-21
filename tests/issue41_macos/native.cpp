@@ -137,11 +137,18 @@ int main(int argc, char** argv)
     if (argc != 4) return 1;
     const juce::String name(argv[1]), id(argv[2]);
     const auto directory = juce::File::getCurrentWorkingDirectory();
-    const auto profile = directory.getParentDirectory().getChildFile(name).getChildFile("OpenStudio");
-    if (!directory.getParentDirectory().getFullPathName().startsWith("/private/tmp/openstudio-issue41.")
-        || !name.containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -")
-        || !profile.getChildFile(".qualification").existsAsFile()
+    const auto root = directory.getParentDirectory();
+    if (root.getFullPathName() != juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_ISSUE41_ROOT", {})
+        || !root.getFileName().startsWith("openstudio-issue41.")
+        || (directory.getFileName() != "baseline" && directory.getFileName() != "candidate")
+        || name.trim().isEmpty() || !name.containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -")
         || (id != "minimax-music-3" && id != "stable-audio-3-medium"))
+        return 1;
+    const auto profile = root.getChildFile(name).getChildFile("OpenStudio");
+    const auto marker = profile.getChildFile(".qualification");
+    if (profile.getParentDirectory().isSymbolicLink() || profile.isSymbolicLink()
+        || marker.isSymbolicLink() || !marker.existsAsFile() || marker.getSize() != 8
+        || marker.loadFileAsString() != "isolated")
         return 1;
     return AIQualificationHarness::run(profile, id, argv[3]);
 }
