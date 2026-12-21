@@ -1,5 +1,14 @@
 import { expect, test } from "@playwright/test";
 
+declare global {
+  interface Window {
+    __aiWorkflow: Pick<typeof import("../src/store/useDAWStore"), "useDAWStore" | "createDefaultTrack"> & {
+      commandManager: typeof import("../src/store/commands").commandManager;
+      nativeBridge: Partial<Record<keyof typeof import("../src/services/NativeBridge").nativeBridge, unknown>>;
+    };
+  }
+}
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem("openstudio.inputProfiles.v1", JSON.stringify({ schemaVersion: 1, keyboardProfileId: "openstudio", mouseProfileId: "openstudio", onboardingSeen: true }));
@@ -7,16 +16,24 @@ test.beforeEach(async ({ page }) => {
   });
   await page.goto("/");
   await expect(page.getByText("Starting OpenStudio...", { exact: true })).toBeHidden({ timeout: 15000 });
-  await page.evaluate(async () => {
-    const moduleUrl = "/src/store/useDAWStore.ts";
-    const { useDAWStore, createDefaultTrack } = await import(/* @vite-ignore */ moduleUrl);
+  // A dynamic import inside page.evaluate can lose its pending promise to
+  // Chromium GC. Let the document own the module imports for this page.
+  await page.addScriptTag({ type: "module", content: `
+    import { useDAWStore, createDefaultTrack } from "/src/store/useDAWStore.ts";
+    import { commandManager } from "/src/store/commands/index.ts";
+    import { nativeBridge } from "/src/services/NativeBridge.ts";
+    window.__aiWorkflow = { useDAWStore, createDefaultTrack, commandManager, nativeBridge };
+  ` });
+  await page.waitForFunction(() => Boolean(window.__aiWorkflow));
+  await page.evaluate(() => {
+    const { useDAWStore, createDefaultTrack } = window.__aiWorkflow;
     const track = createDefaultTrack("ai-ui-test", "Bass arrangement with a very long name that must never cover track controls", "#628ea3", "ai");
     const reference = createDefaultTrack("audio-ui-test", "Bass DI", "#8d976f", "audio");
     const current = useDAWStore.getState();
     useDAWStore.setState({ tracks: [reference, track], trackHeight: 110, tcpWidth: 260,
       aiToolsStatus: { ...current.aiToolsStatus, musicModels: {
-        "minimax-music-3": { ready: true, modelReady: true, runtimeReady: true },
-        "stable-audio-3-medium": { ready: true, modelReady: true, runtimeReady: true },
+        "minimax-music-3": { id: "minimax-music-3", installed: true, ready: true, modelReady: true, runtimeReady: true },
+        "stable-audio-3-medium": { id: "stable-audio-3-medium", installed: true, ready: true, modelReady: true, runtimeReady: true },
       } },
     });
   });
@@ -56,9 +73,8 @@ test("AI header controls remain inside a narrow track and model forms expose onl
 
 test("Flash rechecks locally, gates consent and validates a vocal score in a compact editor", async ({ page }) => {
   await page.setViewportSize({ width: 760, height: 580 });
-  await page.evaluate(async () => {
-    const bridgeUrl = "/src/services/NativeBridge.ts";
-    const { nativeBridge } = await import(/* @vite-ignore */ bridgeUrl);
+  await page.evaluate(() => {
+    const { nativeBridge } = window.__aiWorkflow;
     const probes: unknown[][] = [];
     (window as any).__flashProbes = probes;
     nativeBridge.getAIGenerationPreflight = async (...args: unknown[]) => {
@@ -105,11 +121,8 @@ test("Flash rechecks locally, gates consent and validates a vocal score in a com
 
 test("Flash setup chooses local storage, cancels and retries once, then manages only an owned service", async ({ page }) => {
   await page.setViewportSize({ width: 860, height: 640 });
-  await page.evaluate(async () => {
-    const bridgeUrl = "/src/services/NativeBridge.ts";
-    const { nativeBridge } = await import(/* @vite-ignore */ bridgeUrl);
-    const storeUrl = "/src/store/useDAWStore.ts";
-    const { useDAWStore } = await import(/* @vite-ignore */ storeUrl);
+  await page.evaluate(() => {
+    const { nativeBridge, useDAWStore } = window.__aiWorkflow;
     const fixture = {
       root: "D:/models/ACE-Music", state: "missing", owned: false, installed: false, busy: false,
       probes: 0, actions: [] as [string, boolean][],
@@ -176,11 +189,8 @@ test("Flash setup chooses local storage, cancels and retries once, then manages 
 });
 
 test("Flash catalog follows setup across model changes without starting a background identity probe", async ({ page }) => {
-  await page.evaluate(async () => {
-    const bridgeUrl = "/src/services/NativeBridge.ts";
-    const { nativeBridge } = await import(/* @vite-ignore */ bridgeUrl);
-    const storeUrl = "/src/store/useDAWStore.ts";
-    const { useDAWStore } = await import(/* @vite-ignore */ storeUrl);
+  await page.evaluate(() => {
+    const { nativeBridge, useDAWStore } = window.__aiWorkflow;
     const fixture = { state: "installed", actions: [] as string[], probes: 0 };
     (window as any).__flashCatalog = fixture;
     nativeBridge.manageAceMusic = async (action: string) => {
@@ -219,9 +229,8 @@ test("Flash catalog follows setup across model changes without starting a backgr
 });
 
 test("Flash enables automatic start only when installed, accepted and offline", async ({ page }) => {
-  await page.evaluate(async () => {
-    const bridgeUrl = "/src/services/NativeBridge.ts";
-    const { nativeBridge } = await import(/* @vite-ignore */ bridgeUrl);
+  await page.evaluate(() => {
+    const { nativeBridge } = window.__aiWorkflow;
     const fixture = { calls: [] as string[], probe: "blocked" };
     (window as any).__flashAuto = fixture;
     nativeBridge.manageAceMusic = async (action: string) => {
@@ -251,11 +260,8 @@ test("Flash enables automatic start only when installed, accepted and offline", 
 });
 
 test("MiniMax form submits its model and sections, ignores stale progress, and cancels without importing late output", async ({ page }) => {
-  await page.evaluate(async () => {
-    const bridgeUrl = "/src/services/NativeBridge.ts";
-    const storeUrl = "/src/store/useDAWStore.ts";
-    const { nativeBridge } = await import(/* @vite-ignore */ bridgeUrl);
-    const { useDAWStore } = await import(/* @vite-ignore */ storeUrl);
+  await page.evaluate(() => {
+    const { nativeBridge, useDAWStore } = window.__aiWorkflow;
     const qa = { requests: [] as unknown[], polls: 0, imports: 0, cancels: 0, release: null as null | (() => void) };
     (window as any).__aiReview = qa;
     nativeBridge.startAIGeneration = async (...args: unknown[]) => {
@@ -289,13 +295,8 @@ test("MiniMax form submits its model and sections, ignores stale progress, and c
 });
 
 test("generation survives a collapsed folder, imports once while hidden, and remains undoable", async ({ page }) => {
-  await page.evaluate(async () => {
-    const storeUrl = "/src/store/useDAWStore.ts";
-    const bridgeUrl = "/src/services/NativeBridge.ts";
-    const commandUrl = "/src/store/commands/index.ts";
-    const { useDAWStore } = await import(/* @vite-ignore */ storeUrl);
-    const { nativeBridge } = await import(/* @vite-ignore */ bridgeUrl);
-    const { commandManager } = await import(/* @vite-ignore */ commandUrl);
+  await page.evaluate(() => {
+    const { useDAWStore, nativeBridge, commandManager } = window.__aiWorkflow;
     commandManager.clear();
     useDAWStore.setState(state => ({ tracks: state.tracks.map(track => track.id === "audio-ui-test"
       ? { ...track, isFolder: true, folderCollapsed: false } : { ...track, parentFolderId: "audio-ui-test" }) }));
@@ -321,10 +322,11 @@ test("generation survives a collapsed folder, imports once while hidden, and rem
   await expect.poll(() => page.evaluate(() => (window as any).__hiddenAI.imports)).toBe(1);
   await page.getByTitle("Expand folder", { exact: true }).click();
   await expect(header).toBeVisible();
-  const clipCount = () => page.evaluate(async () => {
-    const moduleUrl = "/src/store/useDAWStore.ts";
-    const { useDAWStore } = await import(/* @vite-ignore */ moduleUrl);
-    return useDAWStore.getState().tracks.find((track: any) => track.id === "ai-ui-test").clips.length;
+  const clipCount = () => page.evaluate(() => {
+    const { useDAWStore } = window.__aiWorkflow;
+    const track = useDAWStore.getState().tracks.find(track => track.id === "ai-ui-test");
+    if (!track) throw new Error("Missing AI track while checking generation and Undo");
+    return track.clips.length;
   });
   await expect.poll(clipCount).toBe(1);
   await page.keyboard.press("ControlOrMeta+z");
@@ -335,9 +337,8 @@ test("generation survives a collapsed folder, imports once while hidden, and rem
 });
 
 test("processor fault badge updates without reopening the chain and clears on explicit reset", async ({ page }) => {
-  await page.evaluate(async () => {
-    const bridgeUrl = "/src/services/NativeBridge.ts";
-    const { nativeBridge } = await import(/* @vite-ignore */ bridgeUrl);
+  await page.evaluate(() => {
+    const { nativeBridge } = window.__aiWorkflow;
     const qa = { fault: 0, bypassed: false, changed: () => {} };
     (window as any).__faultQA = qa;
     nativeBridge.onProcessorFaultsChanged = (callback: () => void) => { qa.changed = callback; return () => {}; };
@@ -369,11 +370,8 @@ test("processor fault badge updates without reopening the chain and clears on ex
 
 for (const workflow of ["variation", "inpaint-selection", "continue-clip"] as const) {
   test(`Stable Audio ${workflow} form preserves source coordinates and cancellation ownership`, async ({ page }) => {
-    await page.evaluate(async ({ workflow }) => {
-      const storeUrl = "/src/store/useDAWStore.ts";
-      const bridgeUrl = "/src/services/NativeBridge.ts";
-      const { useDAWStore } = await import(/* @vite-ignore */ storeUrl);
-      const { nativeBridge } = await import(/* @vite-ignore */ bridgeUrl);
+    await page.evaluate(({ workflow }) => {
+      const { useDAWStore, nativeBridge } = window.__aiWorkflow;
       const qa = { request: null as any, imports: 0, release: null as null | (() => void) };
       (window as any).__aiSourceReview = qa;
       nativeBridge.startAIGeneration = async (...args: unknown[]) => { qa.request = args; return { started: true, requestId: "source-edit" }; };
@@ -384,7 +382,7 @@ for (const workflow of ["variation", "inpaint-selection", "continue-clip"] as co
       nativeBridge.cancelAIGeneration = async () => true;
       useDAWStore.setState(state => ({
         tracks: state.tracks.map(track => track.id !== "audio-ui-test" ? track : { ...track, clips: [{
-          id: "source-edit-clip", name: "Bass DI", filePath: "C:/fixture/source.wav", startTime: 10, offset: 2,
+          id: "source-edit-clip", color: track.color, name: "Bass DI", filePath: "C:/fixture/source.wav", startTime: 10, offset: 2,
           duration: 4, sourceLength: 12, sampleRate: 48000, volumeDB: 0, fadeIn: 0, fadeOut: 0,
         }] }),
         timeSelection: { start: 12, end: 13 },
@@ -413,14 +411,13 @@ for (const [modelId, title, button] of [
   ["minimax-music-3", "MiniMax Music 3", "Set Up MiniMax"],
 ]) {
   test(`setup from ${modelId} keeps the requested model`, async ({ page }) => {
-    await page.evaluate(async () => {
-      const storeUrl = "/src/store/useDAWStore.ts";
-      const { useDAWStore } = await import(/* @vite-ignore */ storeUrl);
+    await page.evaluate(() => {
+      const { useDAWStore } = window.__aiWorkflow;
       const current = useDAWStore.getState();
       useDAWStore.setState({ aiToolsStatus: { ...current.aiToolsStatus,
         installInProgress: false, musicGenerationReady: false,
         musicModels: {}, features: { ...current.aiToolsStatus.features,
-          audioGeneration: { ready: false, compatible: true } },
+          audioGeneration: { id: "audioGeneration", label: "Audio Generation", ready: false, compatible: true } },
       }, refreshAiToolsStatus: async () => useDAWStore.getState().aiToolsStatus });
     });
     await page.locator('[data-qa="ai-track-header"]').getByRole("button", { name: "Open AI generation parameters" }).click();

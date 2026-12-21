@@ -5,6 +5,7 @@
   },
   "include": [
     "support/*.ts",
+    "ai-workflow-ui.spec.ts",
     "ui-audit-regressions.spec.ts",
     "modal-sizing.spec.ts",
     "dubbing-editor.spec.ts",

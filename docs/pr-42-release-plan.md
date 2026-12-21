@@ -294,3 +294,36 @@ all 20 WAVs each. Every run had five diagnostic results and one unasserted
 listening result. Evidence is local in `pr42-20261221/di-official` and
 `pr42-20261221/di-recheck`. Repeat after a model, routing or gain change.
 The live four-rack requirement in section 4 remains open.
+
+## 10. Clean build, installer and browser follow-up
+
+The [clean checkout of 1d9e9ea](https://github.com/sdevil7th/OpenStudio/commit/1d9e9eab6cd01a6ba3ce9b4b0a6c81268c445076)
+passed 4,481 frontend tests, 406 Chromium and WebKit tests with 37 skips,
+and 434 Python cases including 59 skips. The universal Mac Release build
+passed startup, 466 runtime safety checks, 595 render checks and all six
+independent metadata and audio comparisons. Two extra checks in Debug
+exercise development-only updates and a deliberately stalled MIDI preview.
+The isolated-plugin latency check still requires Windows. The A1 guitar
+control passed 17 objective checks in each slice. Under Rosetta, 18 of 20
+WAVs differed from native arm64. Decoded rates and dimensions matched,
+with maximum absolute sample difference below 0.000175. Treat this
+comparison as diagnostic only. It does not measure Intel hardware timing.
+
+**External installation.** The updater passed 31 local checks. The helper
+rejected a directory on a removable volume whose root permitted group
+writes. All 27 helper checks passed on a private APFS image stored on the
+same device. Preserve this rejection and manual DMG installation for
+locations with an untrusted ancestor. Test user-owned destinations and
+volume access separately. An external-drive grant does not change the
+installer's ownership and write-access requirements.
+
+**Browser setup.** The [hosted Mac run on b834217](https://github.com/sdevil7th/OpenStudio/actions/runs/50714377354/job/156491999817)
+reported a garbage-collected promise in the common AI setup before the
+Flash automatic-start case. All 631 requests in the trace succeeded.
+The test now uses a document module and waits for its exports before
+setting up each scenario. Keep page isolation, disabled auto-start under
+the original conditions, cancellation, source offsets, Undo and the
+existing assertions. Include this suite in the browser type check.
+A separate forced-collection probe passed 12 times under each method and
+did not reproduce the hosted fault. Recheck the complete hosted suite
+without retries or time extensions before closing the issue.
