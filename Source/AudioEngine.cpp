@@ -58896,31 +58896,31 @@ juce::var AudioEngine::runNAMRackDIRegression(const juce::File& inputFile,
         return denominator > 1.0e-12 ? numerator / denominator : 0.0;
     };
 
-    auto findFirstLocalModel = [] ()
+    // Use the NAM Core benchmark in a build checkout. The A2 feature
+    // fixture is generated with random weights, so zero-lag guitar
+    // correlation and usable output levels are undefined for that example.
+    // A2 still has load, process and model-swap coverage in runNAMRackRegression.
+    // An explicit --model-path must never silently select a different amp.
+    const bool requestedModel = requestedModelFile != juce::File();
+    const auto referenceModel = requestedModel ? juce::File() : findNAMCoreExample("wavenet_a1_standard.nam");
+    const bool useReference = referenceModel.existsAsFile();
+    auto chooseModel = [&] ()
     {
+        if (requestedModel)
+            return requestedModelFile;
+        if (useReference)
+            return referenceModel;
+
+        // Preserve the local library fallback in installed copies without
+        // build fixtures. Record the model source and digest in the report.
         juce::Array<juce::File> candidates;
         const auto libraryRoot = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
             .getChildFile("OpenStudio")
             .getChildFile("NAM")
             .getChildFile("library");
         libraryRoot.findChildFiles(candidates, juce::File::findFiles, true, "*.nam");
+        candidates.sort();
         return candidates.isEmpty() ? juce::File() : candidates.getFirst();
-    };
-
-    auto chooseModel = [&] ()
-    {
-        if (requestedModelFile.existsAsFile())
-            return requestedModelFile;
-
-        const auto localModel = findFirstLocalModel();
-        if (localModel.existsAsFile())
-            return localModel;
-
-        const auto a2 = findNAMCoreExample("wavenet_a2_max.nam");
-        if (a2.existsAsFile())
-            return a2;
-
-        return findNAMCoreExample("wavenet_a1_standard.nam");
     };
 
     auto writeFixtureIR = [] (const juce::File& irFile, double sampleRate)
@@ -61526,6 +61526,9 @@ juce::var AudioEngine::runNAMRackDIRegression(const juce::File& inputFile,
     root->setProperty("numSamples", numSamples);
     root->setProperty("inputPath", inputFile.getFullPathName());
     root->setProperty("modelPath", selectedModelFile.getFullPathName());
+    root->setProperty("modelSource", requestedModel ? "explicit"
+        : useReference ? "nam_core_a1_benchmark" : selectedModelFile.existsAsFile() ? "local_library" : "missing");
+    root->setProperty("modelSha256", modelLoaded ? juce::SHA256(selectedModelFile).toHexString() : juce::String());
     root->setProperty(
         "selectedPresetPath",
         selectedPreset.file.getFullPathName());

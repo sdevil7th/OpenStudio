@@ -5,6 +5,23 @@ The [run index](nam-monitoring-runs.csv) identifies the individual measurements.
 The linked reviews retain the detailed methods, failed trials and limitations.
 Dates refer to the work, including changes in the development checkout.
 
+## December 21 — offline guitar model selection
+
+The [PR #42 guitar checks](pr-42-release-plan.md#9-guitar-input-and-model-selection)
+use the same FreePats direct guitar riff and restored preset for all models.
+NAM Core's standard A1 benchmark passed 17 objective checks. The A2
+architecture example with generated weights failed the peak and wrong-input
+checks. The standalone Fender Twin capture failed the activity check with
+the test cabinet. The complete saved preset passed its checks. Keep these
+failures visible when selecting either model explicitly. Revisit the capture
+with measured gain at each stage and the saved cabinet before attributing
+the low level to routing. Local comparisons and artifacts are under
+`pr42-20261221/di-official` and `pr42-20261221/di-recheck`. These are
+offline signal checks. They do not measure callback deadlines or establish
+audible quality.
+
+## Worker scheduling history
+
 On December 21 the [PR #42 follow-up](pr-42-release-plan.md) exercised
 one-lane workgroups, resizing across zero and clearing the retained policy
 on stop. The Mac executor passed 23 checks and the engine passed 50.

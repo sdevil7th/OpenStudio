@@ -240,7 +240,57 @@ semitones passed their objective gates. No listening approval is implied.
 The first NAM run outside the workspace failed four checks because its
 example models could not be located from a Mac bundle. The corrected run
 found the actual models from the build directory and passed 205 checks.
-Eighteen results were diagnostic only and nine were unasserted. A separate
-exploratory sine-wave input failed the DI harness peak and wrong-channel
-correlation thresholds. Keep that observation separate from qualification
-on the prescribed guitar recording and live four-rack deadline tests.
+Eighteen results were diagnostic only and nine were unasserted.
+The initial sine-wave probe failed peak and channel checks. The guitar
+controls below use the prescribed direct guitar recording instead.
+
+The [next Verify run](https://github.com/sdevil7th/OpenStudio/actions/runs/50714377354)
+on b834217 passed [Windows 8/8](https://github.com/sdevil7th/OpenStudio/actions/runs/50714377354/job/156491999783).
+The [installer safety](https://github.com/sdevil7th/OpenStudio/actions/runs/50714377349)
+and [FFmpeg](https://github.com/sdevil7th/OpenStudio/actions/runs/50714377368)
+workflows passed on that revision. The clean local 0.1.10 Release build
+contained both x86_64 and arm64 slices. Two preview eviction checks used
+implicit capture of structured bindings, a C++20 extension. Use explicit
+reference captures for the project's C++17 baseline and repeat the streaming,
+render and worker regressions. The Debug repeat passed all 65 streaming
+checks, 596 export checks, the six independent decode comparisons and the
+worker suites without assertions or audio-device starts in the render test.
+
+Keep the existing Mac bundle identifier during this upgrade. The installer
+requires the incoming and installed identifiers to match. The current
+`com.yourcompany.OpenStudio` came from JUCE's default. Plan and test
+migration of older clients, settings and permission prompts before any
+rename. A new identifier by itself cannot preserve existing grants.
+
+## 9. Guitar input and model selection
+
+The offline DI test previously chose the first local model in filesystem
+order or the A2 example. Its 1,870 weights matched the seeded values from
+the feature example generator. This made the level and channel-correlation
+checks depend on the user's library or a synthetic network. The build now
+uses NAM Core's standard A1 benchmark for this routing test. A2 stays in
+load, processing and swap coverage. Installed copies without the fixture
+can still use the first sorted local model. An explicit path always wins,
+even when it fails. Record the selected source and model SHA-256 in the
+report. No audio processing, thresholds or user preset selection changed.
+
+For each control, run `--nam-rack-di-regression-headless` from outside
+the repository using the same 48 kHz FreePats CC0 direct guitar riff,
+the restored Bestest clean! preset and a separate output directory.
+Check the explicit path, digest, mono input 1 versus input 2, stereo
+routing, output activity and full-preset assertions. Compare the generated
+files against the earlier explicit controls. Keep user audio and captures
+out of the repository.
+
+| Model requested in the Debug repeat | Objective result | Interpretation |
+| --- | --- | --- |
+| Default A1 benchmark | 17 passed | All 20 WAVs matched the explicit A1 control byte for byte. |
+| Explicit A2 example | 15 passed, 2 failed | Peak 0.998451 exceeded 0.99. The difference in wrong-channel correlations was 0.006279 against a minimum of 0.02. No clipped samples were counted. |
+| Explicit restored Fender Twin amp with test cabinet | 16 passed, 1 failed | Three of 270 frames exceeded 0.001 RMS. Ten were required. The complete named preset passed its separate checks. Compare input trim, amp, saved IR and final output levels before revisiting this case. |
+| Explicit absent file | Rejected as expected | Exit code 2, model load and both mono checks failed. The requested path was retained and the digest was empty. |
+
+The two explicit model repeats also matched their earlier controls across
+all 20 WAVs each. Every run had five diagnostic results and one unasserted
+listening result. Evidence is local in `pr42-20261221/di-official` and
+`pr42-20261221/di-recheck`. Repeat after a model, routing or gain change.
+The live four-rack requirement in section 4 remains open.

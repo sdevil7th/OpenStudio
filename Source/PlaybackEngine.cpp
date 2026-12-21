@@ -1209,7 +1209,8 @@ bool PlaybackEngine::evictFullyDecodedSourcesToFitLocked(
     for (const auto& [clipId, segments] :
          renderedPreviewSegments)
     {
-        if (std::none_of(clips.begin(), clips.end(), [&](const auto& clip) { return clip.isActive && clip.clipId == clipId; })) continue;
+        if (std::none_of(clips.begin(), clips.end(), [&id = clipId](const auto& clip)
+            { return clip.isActive && clip.clipId == id; })) continue;
         for (const auto& segment : segments)
         {
             if (segment.readerKey.isNotEmpty())
@@ -1301,7 +1302,8 @@ void PlaybackEngine::evictOldReaders(const juce::String& protectedKey,
     }
     for (const auto& [clipId, segments] : renderedPreviewSegments)
     {
-        if (std::none_of(clips.begin(), clips.end(), [&](const auto& clip) { return clip.isActive && clip.clipId == clipId; })) continue;
+        if (std::none_of(clips.begin(), clips.end(), [&id = clipId](const auto& clip)
+            { return clip.isActive && clip.clipId == id; })) continue;
         for (const auto& segment : segments)
         {
             if (segment.readerKey.isNotEmpty())
