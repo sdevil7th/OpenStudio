@@ -27,13 +27,13 @@ declare global {
   }
 }
 
-async function ready(page: import('@playwright/test').Page) {
+async function ready(page: import('@playwright/test').Page, url = '/') {
   await page.addInitScript(() => {
     localStorage.setItem('openstudio.inputProfiles.v1', JSON.stringify({ schemaVersion: 1,
       keyboardProfileId: 'openstudio', mouseProfileId: 'openstudio', onboardingSeen: true }));
     localStorage.setItem('openstudio_essentialControlsDismissed', 'true');
   });
-  await page.goto('/');
+  await page.goto(url);
   await expect(page.getByText('Starting OpenStudio...', { exact: true })).toBeHidden({ timeout: 20000 });
   // Keep module loading owned by the document. Chromium can collect a pending
   // dynamic import returned from page.evaluate before it resolves.
@@ -171,6 +171,54 @@ test('new menus and tempo editing are usable at compact size and large type', as
   await expect(manager).toBeHidden();
 });
 
+test('Mac dialog Tab follows live controls and respects editor and nested dialog ownership', async ({ page }) => {
+  await ready(page, '/?platform=macos');
+  await page.getByRole('button', { name: 'Audio Settings', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Audio Settings', exact: true });
+  const close = dialog.getByRole('button', { name: 'Close modal' });
+  await close.focus();
+  // Exercise a real dialog with the same controls WebKit skips at the boundary.
+  await page.keyboard.press('Shift+Tab');
+  const footer = dialog.getByRole('button', { name: /^(Cancel|Apply|OK)$/, disabled: false });
+  await expect(footer.last()).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(close).toBeFocused();
+
+  await dialog.evaluate(root => {
+    // Limit the tab order without unmounting the component under test.
+    root.querySelector<HTMLElement>('[data-modal-panel]')!.inert = true;
+    root.insertAdjacentHTML('beforeend', `
+      <input aria-label="Editor" />
+      <button disabled>Disabled</button><button hidden>Hidden</button>
+      <button tabindex="-1">Skipped</button>
+      <div data-modal-root="true"><button>Nested</button></div>
+      <button>Last</button>`);
+  });
+  const editor = dialog.getByRole('textbox', { name: 'Editor' });
+  const last = dialog.getByRole('button', { name: 'Last', exact: true });
+  await editor.focus();
+  const nested = dialog.getByRole('button', { name: 'Nested' });
+  expect(await nested.evaluate(button => button.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'Tab', bubbles: true, cancelable: true,
+  })))).toBe(true);
+  await expect(editor).toBeFocused();
+  await editor.evaluate(input => input.addEventListener('keydown', e => e.preventDefault(), { once: true }));
+  await page.keyboard.press('Tab');
+  await expect(editor).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(last).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(editor).toBeFocused();
+  await last.evaluate(button => button.remove());
+  await page.keyboard.press('Shift+Tab');
+  await expect(editor).toBeFocused();
+  await editor.evaluate(input => input.tabIndex = -1);
+  await page.keyboard.press('Tab');
+  await expect(dialog).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+});
+
 for (const kind of ['settings', 'plugins']) {
   test(`${kind} traps focus, blocks background edits and closes with Escape`, async ({ page }) => {
     await ready(page);
@@ -182,6 +230,12 @@ for (const kind of ['settings', 'plugins']) {
     const root = page.locator('[data-modal-root]').last();
     await expect(root).toBeVisible();
     await expect.poll(() => root.evaluate(e => e.contains(document.activeElement))).toBe(true);
+    const first = root.getByRole('button', { name: kind === 'settings' ? 'Close modal' : 'Close plugin browser' });
+    await first.focus();
+    await page.keyboard.press('Tab');
+    await expect(first).not.toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(first).toBeFocused();
     for (let i = 0; i < 45; i++) {
       await page.keyboard.press(i < 30 ? 'Tab' : 'Shift+Tab');
       expect(await root.evaluate(e => e.contains(document.activeElement))).toBe(true);

@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { Dialog, DialogPanel, DialogTitle } from "@headlessui/react";
 import { matchesActionShortcut } from "../utils/globalShortcutDispatcher";
 import { routeModalShortcutEvent } from "../utils/modalShortcutScope";
+import { handleDialogTab } from "../utils/dialogTabNavigation";
 import { useShallow } from "zustand/shallow";
 import {
   X,
@@ -1364,6 +1365,7 @@ export function PluginBrowser({
           { kind: "browser" });
         if (routed.result !== "unmatched") event.preventDefault();
         if (routed.result !== "unmatched" || routed.suppressedHeadlessEscape) event.stopPropagation();
+        else handleDialogTab(event);
       }}
       onContextMenu={guardModalContextMenu}
     >

@@ -14,6 +14,7 @@ import {
   useModalShortcutScope,
 } from '../../../utils/modalShortcutScope';
 import { activateShortcutContext } from '../../../utils/shortcutContext';
+import { handleDialogTab } from '../../../utils/dialogTabNavigation';
 
 /**
  * Modal Component
@@ -106,6 +107,8 @@ export function Modal({
             // suppresses Headless UI, while this prevents a nested Dialog's key
             // from continuing through React to an outer modal owner.
             event.stopPropagation();
+          } else {
+            handleDialogTab(event);
           }
         }}
         static={!closeOnEscape && !closeOnOverlayClick}
