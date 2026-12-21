@@ -38,6 +38,7 @@
 #include "AppUpdater.h"
 #include "ARAHostController.h"
 #include <atomic>
+#include <filesystem>
 #include <limits>
 #include <stdexcept>
 #include <thread>
@@ -1344,6 +1345,41 @@ int RuntimeSafetyRegression::run(const juce::File& directory)
         const juce::String first = "{\"tracks\":[],\"projectName\":\"first\"}";
         const juce::String second = "{\"tracks\":[],\"projectName\":\"second\"}";
         check("checked_project_first_save", ProjectFileStore::save(target, first, false, 3).wasOk());
+        const auto version = directory.getChildFile("session_v2.osproj");
+        const ProjectFileStore::SaveOptions newVersion { {}, true };
+        check("project_new_version_never_overwrites",
+              ProjectFileStore::save(version, first, false, 3, {}, newVersion).wasOk()
+              && ProjectFileStore::save(version, second, false, 3, {}, newVersion).failed()
+              && version.loadFileAsString() == first
+              && !ProjectFileStore::recoveryFiles(version, 3).getFirst().exists());
+        const auto link = directory.getChildFile("hard-linked-project.osproj");
+        std::error_code ec;
+        std::filesystem::create_hard_link(std::filesystem::u8path(target.getFullPathName().toRawUTF8()),
+                                          std::filesystem::u8path(link.getFullPathName().toRawUTF8()), ec);
+        const ProjectFileStore::SaveOptions protectedPaths { { version.getFullPathName(), link.getFullPathName() }, false };
+        check("project_tab_detects_hard_link_before_backup", !ec
+              && ProjectFileStore::findPathConflict(target.getFullPathName(), protectedPaths.otherPaths) == 1
+              && ProjectFileStore::save(target, second, false, 3, {}, protectedPaths).failed()
+              && link.loadFileAsString() == first && target.loadFileAsString() == first
+              && !ProjectFileStore::recoveryFiles(target, 3).getFirst().exists());
+        check("project_tab_distinguishes_independent_files",
+              ProjectFileStore::findPathConflict(target.getFullPathName(), { "", "session.osproj", version.getFullPathName() }) == -1);
+       #if !JUCE_WINDOWS
+        const auto alias = directory.getChildFile("folder-alias");
+        const auto missing = directory.getChildFile("future.osproj");
+        const bool linked = directory.createSymbolicLink(alias, false);
+        check("project_tab_detects_alias_before_save_as", linked
+              && ProjectFileStore::findPathConflict(missing.getFullPathName(),
+                    { alias.getChildFile(missing.getFileName()).getFullPathName() }) == 0);
+        if (linked) alias.deleteFile();
+       #if JUCE_MAC
+        const auto caseVariant = directory.getChildFile("FUTURE.osproj");
+        const bool distinct = !directory.getChildFile("SESSION.osproj").existsAsFile();
+        check("project_missing_filename_uses_volume_case_rules",
+              ProjectFileStore::findPathConflict(missing.getFullPathName(),
+                  { caseVariant.getFullPathName() }) == (distinct ? -1 : 0));
+       #endif
+       #endif
         check("recovery_does_not_replace_explicit_save", ProjectFileStore::save(target, second, true, 3).wasOk()
             && target.loadFileAsString() == first);
         check("invalid_json_preserves_previous_project", ProjectFileStore::save(target, "{truncated", false, 3).failed()

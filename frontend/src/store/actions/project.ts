@@ -1,6 +1,6 @@
 // @ts-nocheck
 import { emptyProductionDocument, parseProductionDocument } from "../../utils/productionDocument";
-import { projectPathIdentity } from "./projectTabs";
+import { projectPathOwners } from "../../utils/projectTabPaths";
 import { parseStemHistory } from "../../utils/stemWorkflow";
 import { restoreAIHistory } from "../../utils/aiHistory";
 import { buildStarterTracks, findStarterContent, starterNotes, STOCK_SOUNDS } from "../../data/starterContent";
@@ -21,7 +21,7 @@ type GetFn = () => any;
 import { nativeBridge, type MissingMediaEntry } from "../../services/NativeBridge";
 import { commandManager } from "../commands";
 import { usePitchEditorStore } from "../pitchEditorStore";
-import { advanceProjectEpoch, getProjectActivation, getProjectEpoch, getRecoveryDocumentId, getProjectEditRevision, markProjectEdited, serializeProjectSave } from "../../utils/projectLifetime";
+import { advanceProjectEpoch, getProjectActivation, getProjectEpoch, getRecoveryDocumentId, getProjectEditRevision, markProjectEdited, projectSaveIsBusy, serializeProjectSave } from "../../utils/projectLifetime";
 import { currentRecordingStop, recordingInProgress } from "../../utils/recordingStop";
 import { logBridgeError } from "../../utils/bridgeErrorHandler";
 import { restoreProjectRouting } from "../../utils/projectRoutingRestore";
@@ -622,18 +622,25 @@ function recordingBlocksProjectChange(get: GetFn) {
 
 // Loading a second copy of an inactive tab's file would prevent either tab
 // from saving. Keep its in-memory edits and history when opening it again.
-function openRetainedTab(get: GetFn, path: string, options?: { bypassFX?: boolean; recoveryCopy?: boolean }) {
+async function openRetainedTab(get: GetFn, path: string, options?: { bypassFX?: boolean; recoveryCopy?: boolean }) {
   if (!path || options?.recoveryCopy) return;
-  const state = get();
-  const key = projectPathIdentity(path);
-  const tab = state.projectTabs.find(tab =>
-    tab.id !== state.activeTabId && tab.projectPath && projectPathIdentity(tab.projectPath) === key);
-  if (!tab) return;
-  if (options?.bypassFX) {
-    state.showToast("Close the existing tab before reopening that project in Safe Mode.", "info");
-    return Promise.resolve(false);
+  const other = projectPathOwners(get, get().activeTabId);
+  try {
+    const id = await other.find(path);
+    if (!other.current()) {
+      get().showToast("The project changed while checking open files. Try opening it again.", "info");
+      return false;
+    }
+    if (!id) return;
+    if (options?.bypassFX) {
+      get().showToast("Close the existing tab before reopening that project in Safe Mode.", "info");
+      return false;
+    }
+    return get().switchProjectTab(id);
+  } catch (error) {
+    get().showToast(`Could not check open project files: ${String(error)}`, "error");
+    return false;
   }
-  return state.switchProjectTab(tab.id);
 }
 
 async function teardownCurrentProject(get: GetFn, set: SetFn, transaction = false) {
@@ -647,28 +654,32 @@ async function teardownCurrentProject(get: GetFn, set: SetFn, transaction = fals
   if (beforeReset) return [beforeReset];
   const retiredDocumentId = getRecoveryDocumentId();
   await nativeBridge.resetClipLauncher();
-  const afterReset = blocker();
-  if (afterReset) {
+  const abortReset = (issue: NAMProjectStateIssue) => {
     // The native grid was retired, but the document and its slots are still
     // live. Ask ClipLauncherSync to prepare them again under a fresh revision.
     if (epoch === getProjectEpoch()) set(state => ({
       launcherRuntime: { ...emptyLauncherRuntime(), retry: state.launcherRuntime.retry + 1 },
     }));
-    return [afterReset];
-  }
+    return [issue];
+  };
+  const afterReset = blocker();
+  if (afterReset) return abortReset(afterReset);
   get().closeAudioWarpEditor();
-  advanceProjectEpoch();
   const freshProjectState = createFreshProjectDocumentState();
   const removalIssues: NAMProjectStateIssue[] = [];
   await get().stop();
   // Stop the session-only clock before changing any routing or removing FX.
   // A failed native stop must not be hidden by replacing the frontend state.
   if (!await get().setMetronomePracticeEnabled(false)) {
-    removalIssues.push({ phase: "remove", location: "Metronome", detail: "could not stop click-only playback" });
-    return removalIssues;
+    return abortReset({ phase: "remove", location: "Metronome", detail: "could not stop click-only playback" });
   }
   const editorsClosed=await nativeBridge.closeAllPluginWindows().catch(() => false);
-  if(transaction&&!editorsClosed)return [{location:"Plugin editors",phase:"remove",detail:"could not close the previous project's editors"}];
+  if(transaction&&!editorsClosed)return abortReset({location:"Plugin editors",phase:"remove",detail:"could not close the previous project's editors"});
+  // A final plugin edit can arrive while playback or its editor is stopping.
+  // Retire the document only when we are ready to remove its native graph.
+  const beforeRemoval = blocker();
+  if (beforeRemoval) return abortReset(beforeRemoval);
+  advanceProjectEpoch();
   for (const lane of get().masterAutomationLanes) {
     await nativeBridge.setAutomationMode("master", lane.param, "off");
     await nativeBridge.clearAutomation("master", lane.param);
@@ -767,6 +778,29 @@ async function teardownCurrentProject(get: GetFn, set: SetFn, transaction = fals
   }
   if (!transaction) commandManager.clear();
   return removalIssues;
+}
+
+// Ordinary New and Open share a destructive reset. Once graph removal starts,
+// even a rejected native call can leave the remaining tracks or FX incomplete.
+// Protect the last saved file and recovery copy until a successful reset.
+async function resetCurrentProject(get: GetFn, set: SetFn) {
+  const epoch = getProjectEpoch();
+  let detail: string;
+  try {
+    const issues = await teardownCurrentProject(get, set);
+    if (!issues.length) return true;
+    detail = issues.slice(0, 3).map(issue => `${issue.location}: ${issue.detail}`).join("; ");
+  } catch (error) {
+    detail = String(error);
+  }
+  let message = `Could not reset project. ${detail}`;
+  if (epoch !== getProjectEpoch()) {
+    message += " Reopen the saved project or recovery copy before saving.";
+    set({ projectRestoreError: message });
+  }
+  console.error("[newProject]", message);
+  get().showToast(message, "error");
+  return false;
 }
 
 async function performPendingProjectAction(action: any, get: GetFn) {
@@ -1244,7 +1278,7 @@ export async function applyProjectDocument(json: string, path: string, options: 
         const issues = options?.transaction ? await teardownCurrentProject(get, set, true) : undefined;
         if (issues?.length && options.projectTab && resetEpoch === getProjectEpoch())
           throw new Error(issues[0].detail);
-        const resetSucceeded = issues ? issues.length === 0 : await get().newProject();
+        const resetSucceeded = issues ? issues.length === 0 : await resetCurrentProject(get, set);
         if (!resetSucceeded) {
           set({ isProjectLoading: false, projectLoadingMessage: "" });
           return false;
@@ -2276,18 +2310,13 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
     },
 
     newProject: async () => {
-      if(get().projectTabBusy || recordingBlocksProjectChange(get))return false;
-      const removalIssues = await teardownCurrentProject(get, set);
-      if (removalIssues.length > 0) {
-        const detail = removalIssues
-          .slice(0, 3)
-          .map((issue) => `${issue.location}: ${issue.detail}`)
-          .join("; ");
-        console.error("[newProject] Native project teardown failed", removalIssues);
-        get().showToast(`Could not reset project. ${detail}`, "error");
-        return false;
+      if (get().projectTabBusy || get().isProjectLoading || projectSaveIsBusy() || recordingBlocksProjectChange(get)) return false;
+      set({ isProjectLoading: true, projectLoadingMessage: "Resetting current project..." });
+      try {
+        return await resetCurrentProject(get, set);
+      } finally {
+        set({ isProjectLoading: false, projectLoadingMessage: "" });
       }
-      return true;
     },
 
     requestNewProject: async () => {
@@ -2311,8 +2340,10 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
         path = await nativeBridge.showOpenDialog();
         if (!path || activation !== getProjectActivation() || get().projectTabBusy || recordingBlocksProjectChange(get)) return false;
       }
-      const retained = openRetainedTab(get, path, options);
-      if (retained) return retained;
+      if (get().projectTabs.length > 1 && (get().isModified || get().pictureDialogueDraft?.lines.length)) {
+        const retained = await openRetainedTab(get, path, options);
+        if (retained !== undefined) return retained;
+      }
       const action = { type: "openProject", path, options };
       if (!get().isModified)
         return performPendingProjectAction(action, get);
@@ -2341,7 +2372,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
     },
 
     requestQuit: async (installPreparedUpdate = false) => {
-      if(get().projectTabBusy || recordingBlocksProjectChange(get))return false;
+      if(get().projectTabBusy || get().isProjectLoading || recordingBlocksProjectChange(get))return false;
       if(!installPreparedUpdate&&(get().projectTabs.length>1||get().projectTabsEnabled))return get().requestQuitProjectTabs();
       if (installPreparedUpdate) {
         const state = get();
@@ -2436,87 +2467,97 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
     setModified: (modified) => { if (modified) markProjectEdited(); set({ isModified: modified }); },
 
     saveProject: (saveAs = false, recoveryOnly = false, newVersion = false) => serializeProjectSave(async () => {
-      if(get().projectTabBusy)return false;
       const activation = getProjectActivation();
+      const canSave = () => activation === getProjectActivation() && !get().projectTabBusy && !get().isProjectLoading
+        && (recoveryOnly || get().pendingProjectAction?.type !== "closeRetainedTab");
+      if (!canSave()) return false;
       // The transport is already idle while the native take is being drained.
       // Never capture that transient document for Save or a recovery backup.
       const stopping = currentRecordingStop();
       if (stopping) await stopping.done;
-      if (activation !== getProjectActivation() || get().projectTabBusy) return false;
-      if (!await get().cancelAutomationPreview()) return false;
+      if (!canSave() || !await get().cancelAutomationPreview() || !canSave()) return false;
       if (get().projectRestoreError) {
         get().showToast("Project restoration was incomplete. Reopen the original saved project before saving so its retained data is not overwritten.", "error");
         return false;
       }
-      const epoch = getProjectEpoch();
       const documentId = getRecoveryDocumentId();
       let path = get().projectPath;
       // Resolve inside the save queue. A rejected/cancelled write must never
       // change the path targeted by the next ordinary Save.
-      if (newVersion && path) {
+      const createOnly = Boolean(newVersion && path && !saveAs && !recoveryOnly);
+      if (createOnly) {
         const base = path.replace(/\.osproj$/i, "");
         const version = base.match(/_v(\d+)$/);
-        path = version ? base.slice(0, -version[0].length) + "_v" + (Number(version[1]) + 1) + ".osproj"
+        path = version ? base.slice(0, -version[0].length) + "_v" + (BigInt(version[1]) + 1n) + ".osproj"
           : base + "_v2.osproj";
       }
 
-
-      if (!recoveryOnly && (!path || saveAs)) {
-        path = await nativeBridge.showSaveDialog(path || undefined);
-        if (!path) return false;
-      }
-
       try {
-      const stopAfterDialog = currentRecordingStop();
-      if (stopAfterDialog) await stopAfterDialog.done;
-      const state = get();
-      if (activation !== getProjectActivation() || state.projectTabBusy || currentRecordingStop()) return false;
-      if(path&&state.projectTabs.some(tab=>tab.id!==state.activeTabId&&tab.projectPath&&projectPathIdentity(tab.projectPath)===projectPathIdentity(path))) {
-        get().showToast("That file belongs to another open project tab. Switch to it or choose another save path.","error");return false;
-      }
-      const savedRevision = commandManager.getRevision();
-      const savedEditRevision = getProjectEditRevision();
-      const savedFingerprint = documentFingerprint(state);
-      const projectData = await captureSerializedProject(state, true);
+        if (!recoveryOnly && (!path || saveAs)) {
+          path = await nativeBridge.showSaveDialog(path || undefined);
+          if (!path) return false;
+        }
 
-      if (epoch !== getProjectEpoch()) return false;
-      const success = await nativeBridge.saveProjectToFile(
-        path || "",
-        JSON.stringify(projectData, projectJsonReplacer, 2),
-        recoveryOnly,
-        state.autoSaveMaxVersions,
-        documentId,
-      );
+        const stopAfterDialog = currentRecordingStop();
+        if (stopAfterDialog) await stopAfterDialog.done;
+        if (!canSave() || currentRecordingStop()) return false;
+        const other = projectPathOwners(get, get().activeTabId);
+        const conflict = !recoveryOnly && path && other.paths.length && await other.find(path);
+        if (!canSave() || !other.current() || get().projectRestoreError || currentRecordingStop()) return false;
+        if (conflict) {
+          get().showToast("That file belongs to another open project tab. Switch to it or choose another save path.","error");return false;
+        }
+        const state = get();
+        const savedRevision = commandManager.getRevision();
+        const savedEditRevision = getProjectEditRevision();
+        const savedFingerprint = documentFingerprint(state);
+        const projectData = await captureSerializedProject(state, true);
 
-      if (epoch !== getProjectEpoch()) return false;
-      if (recoveryOnly) {
-        if (!success) get().showToast("Recovery backup failed; your last saved project was retained.", "error");
-        return success; // A recovery copy does not replace Save or clear dirty state.
-      }
-      if (success) {
-        get().showToast("Project saved", "success");
-        set((ctx) => {
-          const newRecent = [
-            path!,
-            ...ctx.recentProjects.filter((p) => p !== path),
-          ].slice(0, 10);
-          return {
-            projectPath: path,
-            isModified: commandManager.getRevision() !== savedRevision
-              || getProjectEditRevision() !== savedEditRevision
-              || documentFingerprint(ctx) !== savedFingerprint,
-            recentProjects: newRecent,
-          };
-        });
-        persistRecentProjects(get().recentProjects);
-        if (!get().isModified)
-          await nativeBridge.dismissProjectRecovery(documentId, true).catch(logBridgeError("sync"));
-      } else {
-        console.error(`[saveProject] Save failed for path: ${path}`);
-        get().showToast("Failed to save project", "error");
-      }
+        if (!canSave() || !other.current() || get().projectRestoreError || currentRecordingStop()) return false;
+        const options = !recoveryOnly && (createOnly || other.paths.length) ? [{
+          ...(createOnly && { createOnly: true }),
+          ...(other.paths.length && { otherPaths: other.paths }),
+        }] : [];
+        const success = await nativeBridge.saveProjectToFile(
+          path || "",
+          JSON.stringify(projectData, projectJsonReplacer, 2),
+          recoveryOnly,
+          state.autoSaveMaxVersions,
+          documentId,
+          ...options,
+        );
 
-      return success;
+        if (!canSave() || !other.current() || get().projectRestoreError) return false;
+        if (recoveryOnly) {
+          if (!success) get().showToast("Recovery backup failed; your last saved project was retained.", "error");
+          return success; // A recovery copy does not replace Save or clear dirty state.
+        }
+        if (success) {
+          get().showToast("Project saved", "success");
+          set((ctx) => {
+            const newRecent = [
+              path!,
+              ...ctx.recentProjects.filter((p) => p !== path),
+            ].slice(0, 10);
+            return {
+              projectPath: path,
+              isModified: commandManager.getRevision() !== savedRevision
+                || getProjectEditRevision() !== savedEditRevision
+                || documentFingerprint(ctx) !== savedFingerprint,
+              recentProjects: newRecent,
+            };
+          });
+          persistRecentProjects(get().recentProjects);
+          if (!get().isModified)
+            await nativeBridge.dismissProjectRecovery(documentId, true).catch(logBridgeError("sync"));
+        } else {
+          console.error(`[saveProject] Save failed for path: ${path}`);
+          get().showToast(createOnly
+            ? "Could not create the new version. The file may already exist. Use Save As to choose a different name."
+            : "Failed to save project", "error");
+        }
+
+        return success;
       } catch (e) {
         console.error("[saveProject] Exception during save:", e);
         get().showToast("Save failed: " + String(e), "error");
@@ -2529,7 +2570,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
     loadProject: async (path, options) => {
       const activation = getProjectActivation();
       const canOpen = () => activation === getProjectActivation() && !get().projectTabBusy
-        && !get().isProjectLoading && !recordingBlocksProjectChange(get);
+        && !get().isProjectLoading && !projectSaveIsBusy() && !recordingBlocksProjectChange(get);
       if (!canOpen()) return false;
       const unchanged = watchProjectEdits(get);
       if (!path) {
@@ -2538,8 +2579,11 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
       }
 
       if (!canOpen()) return false;
-      const retained = openRetainedTab(get, path, options);
-      if (retained) return retained;
+      if (get().projectTabs.length > 1) {
+        const retained = await openRetainedTab(get, path, options);
+        if (retained !== undefined) return retained;
+        if (!canOpen()) return false;
+      }
       if (!await get().cancelAutomationPreview()) return false;
       await resetSyncCache();
       if (!canOpen()) return false;

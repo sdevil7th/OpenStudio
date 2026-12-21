@@ -228,6 +228,45 @@ describe("retained project tabs",()=>{
     expect(await s().closeProjectTab(second)).toBe(true);expect(s().activeTabId).toBe(firstId);expect(s().pendingProjectAction).toEqual({type:"closeRetainedTab",tabId:second});
     await s().resolveUnsavedChanges("save");expect(s().activeTabId).toBe(firstId);expect(s().projectName).toBe("First");expect(s().projectTabs).toHaveLength(1);
     const saved=vi.mocked(nativeBridge.saveProjectToFile).mock.calls.find(([path,,recovery])=>path==="C:/second.osproj"&&!recovery);expect(JSON.parse(saved![1]).tracks[0].clips[0].volumeDB).toBe(-7);
+    expect(saved![5]).toEqual({ otherPaths: ["C:/first.osproj"] });
+  });
+  it("does not save or dismiss a retained tab if its path now aliases the active file", async () => {
+    await s().openProjectTab("C:/second.osproj");
+    const second = s().activeTabId;
+    s().setClipVolume("clip", -7);
+    await s().switchProjectTab(firstId);
+    vi.mocked(nativeBridge.fileExists).mockImplementation(async path => path !== "C:/second.wav");
+    expect(await s().closeProjectTab(second)).toBe(true);
+    vi.mocked(nativeBridge.saveProjectToFile).mockClear();
+    vi.spyOn(nativeBridge, "findProjectPathConflict").mockResolvedValue(0);
+    await s().resolveUnsavedChanges("save");
+    expect(s().pendingProjectAction).toEqual({ type: "closeRetainedTab", tabId: second });
+    expect(s().projectTabs).toHaveLength(2);
+    expect(nativeBridge.saveProjectToFile).not.toHaveBeenCalled();
+  });
+  it("does not publish or close a retained tab after Cancel during path verification", async () => {
+    await s().openProjectTab("C:/second.osproj");
+    const second = s().activeTabId;
+    s().setClipVolume("clip", -7);
+    await s().switchProjectTab(firstId);
+    vi.mocked(nativeBridge.fileExists).mockImplementation(async path => path !== "C:/second.wav");
+    expect(await s().closeProjectTab(second)).toBe(true);
+    const started = deferred<void>(), lookup = deferred<number>();
+    vi.spyOn(nativeBridge, "findProjectPathConflict").mockImplementation(() => {
+      started.resolve();
+      return lookup.promise;
+    });
+    vi.mocked(nativeBridge.saveProjectToFile).mockClear();
+    const saving = s().resolveUnsavedChanges("save");
+    await started.promise;
+    await s().resolveUnsavedChanges("save");
+    await s().resolveUnsavedChanges("cancel");
+    lookup.resolve(-1);
+    await saving;
+    expect(nativeBridge.findProjectPathConflict).toHaveBeenCalledOnce();
+    expect(nativeBridge.saveProjectToFile).not.toHaveBeenCalled();
+    expect(s().pendingProjectAction).toBeNull();
+    expect(s().projectTabs).toHaveLength(2);
   });
   it("checks inactive dirty tabs on Quit and excludes explicitly discarded state",async()=>{
     await s().addProjectTab("Second");const second=s().activeTabId;expect(await s().requestQuit()).toBe(true);expect(s().activeTabId).toBe(firstId);expect(s().showUnsavedChangesDialog).toBe(true);expect(nativeBridge.quitApplication).not.toHaveBeenCalled();
@@ -303,6 +342,87 @@ describe("retained project tabs",()=>{
     await s().addProjectTab("Second");useDAWStore.setState({projectPath:"C:/second.osproj"});await s().switchProjectTab(firstId);
     vi.spyOn(nativeBridge,"showSaveDialog").mockResolvedValue("C:\\SECOND.osproj");vi.mocked(nativeBridge.saveProjectToFile).mockClear();expect(await s().saveProject(true)).toBe(false);expect(nativeBridge.saveProjectToFile).not.toHaveBeenCalled();
   });
+  it.each([
+    ["C:/projects/first.osproj", "C:\\PROJECTS\\.\\tmp\\..\\FIRST.osproj"],
+    ["\\\\server\\share\\First.osproj", "//SERVER/share/tracks/../first.osproj"],
+    ["/home/studio/First.osproj", "/home/studio//tmp/.././First.osproj"],
+  ])("protects the owner of %s against equivalent paths even when offline", async (original, alias) => {
+    useDAWStore.setState({ projectPath: original });
+    await s().addProjectTab("Second");
+    const lookup = vi.spyOn(nativeBridge, "findProjectPathConflict");
+    vi.spyOn(nativeBridge, "showSaveDialog").mockResolvedValue(alias);
+    vi.mocked(nativeBridge.saveProjectToFile).mockClear();
+    expect(await s().saveProject(true)).toBe(false);
+    expect(nativeBridge.saveProjectToFile).not.toHaveBeenCalled();
+    expect(await s().openProjectTab(alias)).toBe(true);
+    expect(s().activeTabId).toBe(firstId);
+    expect(s().projectPath).toBe(original);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+  it("preserves distinct POSIX names and rechecks other tab paths at publication", async () => {
+    useDAWStore.setState({ projectPath: "/home/First.osproj" });
+    await s().addProjectTab("Second");
+    const lookup = vi.spyOn(nativeBridge, "findProjectPathConflict").mockResolvedValue(-1);
+    vi.spyOn(nativeBridge, "showSaveDialog").mockResolvedValue("/home/first.osproj");
+    expect(await s().saveProject(true)).toBe(true);
+    expect(lookup).toHaveBeenCalledWith("/home/first.osproj", ["/home/First.osproj"]);
+    expect(nativeBridge.saveProjectToFile).toHaveBeenLastCalledWith("/home/first.osproj", expect.any(String),
+      false, 3, expect.any(String), { otherPaths: ["/home/First.osproj"] });
+    expect(await s().saveNewVersion()).toBe(true);
+    expect(nativeBridge.saveProjectToFile).toHaveBeenLastCalledWith("/home/first_v2.osproj", expect.any(String),
+      false, 3, expect.any(String), { otherPaths: ["/home/First.osproj"], createOnly: true });
+    lookup.mockClear();
+    expect(await s().saveProject(false, true)).toBe(true);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(nativeBridge.saveProjectToFile).toHaveBeenLastCalledWith("/home/first_v2.osproj", expect.any(String),
+      true, 3, expect.any(String));
+  });
+  it.each(["tab", "ordinary", "load"])("preserves the retained owner's edits on a physical alias via %s Open", async kind => {
+    s().setClipVolume("clip", -4);
+    await s().addProjectTab("Second");
+    useDAWStore.setState({ isModified: true });
+    const alias = "D:/linked.osproj";
+    const lookup = vi.spyOn(nativeBridge, "findProjectPathConflict").mockResolvedValue(0);
+    vi.spyOn(nativeBridge, "showSaveDialog").mockResolvedValue(alias);
+    vi.mocked(nativeBridge.saveProjectToFile).mockClear();
+    expect(await s().saveProject(true)).toBe(false);
+    expect(nativeBridge.saveProjectToFile).not.toHaveBeenCalled();
+    expect(await s().requestOpenProject(alias, { bypassFX: true })).toBe(false);
+    const opened = kind === "tab" ? await s().openProjectTab(alias)
+      : kind === "ordinary" ? await s().requestOpenProject(alias) : await s().loadProject(alias);
+    expect(opened).toBe(true);
+    expect(lookup).toHaveBeenCalledWith(alias, ["C:/first.osproj"]);
+    expect(nativeBridge.loadProjectFromFile).not.toHaveBeenCalled();
+    expect(s().activeTabId).toBe(firstId);
+    expect(s().tracks[0].clips[0].volumeDB).toBe(-4);
+    expect(s().isModified).toBe(true);
+  });
+  it("refuses Save As and Open when file identity cannot be checked", async () => {
+    await s().addProjectTab("Second");
+    const active = s().activeTabId;
+    vi.spyOn(nativeBridge, "findProjectPathConflict").mockRejectedValue(new Error("Drive unavailable"));
+    vi.spyOn(nativeBridge, "showSaveDialog").mockResolvedValue("D:/linked.osproj");
+    vi.mocked(nativeBridge.saveProjectToFile).mockClear();
+    expect(await s().saveProject(true)).toBe(false);
+    expect(await s().openProjectTab("D:/linked.osproj")).toBe(false);
+    expect(await s().requestOpenProject("D:/linked.osproj")).toBe(false);
+    expect(nativeBridge.saveProjectToFile).not.toHaveBeenCalled();
+    expect(nativeBridge.loadProjectFromFile).not.toHaveBeenCalled();
+    expect(s().activeTabId).toBe(active);
+  });
+  it("does not apply a late owner lookup to a different active tab", async () => {
+    await s().addProjectTab("Second");
+    const lookup = deferred<number>();
+    vi.spyOn(nativeBridge, "findProjectPathConflict").mockReturnValueOnce(lookup.promise);
+    const opening = s().openProjectTab("D:/linked.osproj");
+    expect(nativeBridge.findProjectPathConflict).toHaveBeenCalledOnce();
+    expect(await s().switchProjectTab(firstId)).toBe(true);
+    lookup.resolve(-1);
+    expect(await opening).toBe(false);
+    expect(nativeBridge.loadProjectFromFile).not.toHaveBeenCalled();
+    expect(s().activeTabId).toBe(firstId);
+    expect(s().projectTabs).toHaveLength(2);
+  });
   it("focuses an already open path and preserves the existing dirty document",async()=>{
     await s().openProjectTab("C:/second.osproj");const second=s().activeTabId;s().setClipVolume("clip",-3);await s().switchProjectTab(firstId);
     expect(await s().openProjectTab("C:\\SECOND.osproj")).toBe(true);expect(s().activeTabId).toBe(second);expect(s().projectTabs).toHaveLength(2);expect(s().tracks[0].clips[0].volumeDB).toBe(-3);
@@ -366,6 +486,28 @@ describe("retained project tabs",()=>{
   });
   it("refuses session recall over nonempty or unsaved documents",async()=>{
     expect(await s().restoreProjectTabSession()).toBe(false);expect(nativeBridge.readProjectTabSession).not.toHaveBeenCalled();expect(s().projectName).toBe("First");
+  });
+  it.each(["lexical", "physical"])("keeps both restored edits without assigning two tabs to one %s file", async kind => {
+    s().setClipVolume("clip", -4);
+    await s().openProjectTab("C:/second.osproj");
+    s().setClipVolume("clip", -8);
+    await s().saveProjectTabSession();
+    const session = parseProjectTabSession(savedSession);
+    session.documents[1].projectPath = kind === "lexical" ? "C:/tmp/../FIRST.osproj" : "D:/linked.osproj";
+    savedSession = JSON.stringify(session);
+    expect(await s().newProject()).toBe(true);
+    useDAWStore.setState({ projectTabs: [{ id: s().activeTabId, name: "Empty", isActive: true }] });
+    vi.spyOn(nativeBridge, "findProjectPathConflict").mockResolvedValue(0);
+    expect(await s().restoreProjectTabSession()).toBe(true);
+    expect(s().projectTabs.map(tab => tab.projectPath)).toEqual(["C:/first.osproj", null]);
+    expect(s().tracks[0].clips[0].volumeDB).toBe(-8);
+    expect(s().isModified).toBe(true);
+    const dialog = vi.spyOn(nativeBridge, "showSaveDialog").mockResolvedValue("");
+    expect(await s().saveProject()).toBe(false);
+    expect(dialog).toHaveBeenCalledOnce();
+    expect(await s().switchProjectTab(firstId)).toBe(true);
+    expect(s().tracks[0].clips[0].volumeDB).toBe(-4);
+    expect(s().isModified).toBe(true);
   });
   it.each(["edit", "new tab"])("keeps newer work during a tab-session read (%s)", async kind => {
     expect(await s().saveProjectTabSession()).toBe(true);

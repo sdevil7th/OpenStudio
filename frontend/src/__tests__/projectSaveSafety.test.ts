@@ -939,6 +939,61 @@ describe("project save concurrency and recovery", () => {
     expect(closeEditors).not.toHaveBeenCalled();
     expect(useDAWStore.getState().tracks).toBe(tracks);
     expect(useDAWStore.getState().metronomePracticeEnabled).toBe(true);
+    expect(await useDAWStore.getState().saveProject()).toBe(true);
+  });
+  it.each(["new", "open"])("blocks writes to a partially removed document during %s and after a rejected removal", async operation => {
+    const state = useDAWStore.getState;
+    const original = [...state().tracks, createDefaultTrack("other", "Other", "#fff", "audio")];
+    useDAWStore.setState({ tracks: original, isModified: false });
+    const read = vi.spyOn(nativeBridge, "loadProjectFromFile")
+      .mockResolvedValue(JSON.stringify({ projectName: "Restored", tracks: original }));
+    const dismiss = vi.spyOn(nativeBridge, "dismissProjectRecovery").mockResolvedValue(true);
+    const paused = deferred(), resume = deferred();
+    const remove = vi.spyOn(nativeBridge, "removeTrack").mockResolvedValueOnce(true)
+      .mockImplementationOnce(() => { paused.resolve(true); return resume.promise; })
+      .mockResolvedValue(true);
+    const replacing = operation === "open" ? state().loadProject("C:/next.osproj") : state().newProject();
+    await paused.promise;
+    const during = await state().saveProject();
+    const backup = await state().saveProject(false, true);
+    resume.resolve(false);
+    expect(await replacing).toBe(false);
+    expect(remove.mock.calls.map(([id]) => id)).toEqual(["other", "track"]);
+    expect(during).toBe(false);
+    expect(backup).toBe(false);
+    expect(state()).toMatchObject({ isProjectLoading: false, projectPath: "C:/session.osproj" });
+    expect(state().projectRestoreError).toMatch(/reopen/i);
+    expect(await state().saveProject()).toBe(false);
+    expect(await state().saveProject(false, true)).toBe(false);
+    expect(nativeBridge.saveProjectToFile).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+
+    expect(await state().loadProject("C:/session.osproj")).toBe(true);
+    expect(read).toHaveBeenLastCalledWith("C:/session.osproj");
+    expect(state().projectRestoreError).toBe("");
+    expect(await state().saveProject()).toBe(true);
+    expect(JSON.parse(vi.mocked(nativeBridge.saveProjectToFile).mock.calls[0][1]).tracks).toHaveLength(2);
+  });
+  it("blocks a partial reset when the native removal throws and releases the loading indicator", async () => {
+    const state = useDAWStore.getState;
+    vi.spyOn(nativeBridge, "removeTrack").mockRejectedValueOnce(new Error("Bridge disconnected"));
+    expect(await state().newProject()).toBe(false);
+    expect(state().projectRestoreError).toMatch(/Bridge disconnected/);
+    expect(state().isProjectLoading).toBe(false);
+    expect(await state().saveProject()).toBe(false);
+    expect(nativeBridge.saveProjectToFile).not.toHaveBeenCalled();
+  });
+  it("retains edits received while stopping playback before graph removal", async () => {
+    const state = useDAWStore.getState;
+    const remove = vi.spyOn(nativeBridge, "removeTrack").mockResolvedValue(true);
+    vi.spyOn(nativeBridge, "setMetronomePracticeEnabled").mockImplementationOnce(async () => {
+      state().setProjectAuthor("Late edit");
+      return true;
+    });
+    expect(await state().newProject()).toBe(false);
+    expect(remove).not.toHaveBeenCalled();
+    expect(state()).toMatchObject({ projectAuthor: "Late edit", projectRestoreError: "", isModified: true });
+    expect(await state().saveProject()).toBe(true);
   });
   it("does not lose edits made while the file write is pending", async () => {
     const pending = deferred();
@@ -966,6 +1021,33 @@ describe("project save concurrency and recovery", () => {
     expect(nativeBridge.saveProjectToFile).toHaveBeenCalledWith("C:/session.osproj", expect.any(String), true, 3, expect.stringMatching(/^[a-f0-9]{32}$/));
     expect(useDAWStore.getState().isModified).toBe(true);
     expect(useDAWStore.getState().projectPath).toBe("C:/session.osproj");
+  });
+  it("creates new versions exclusively and keeps the original target when a version name is occupied", async () => {
+    const state = useDAWStore.getState;
+    const toast = vi.spyOn(state(), "showToast");
+    const lookup = vi.spyOn(nativeBridge, "findProjectPathConflict");
+    const write = vi.mocked(nativeBridge.saveProjectToFile).mockResolvedValueOnce(false);
+    expect(await state().saveNewVersion()).toBe(false);
+    expect(write).toHaveBeenCalledWith("C:/session_v2.osproj", expect.any(String), false, 3,
+      expect.any(String), { createOnly: true });
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining("Save As"), "error");
+    expect(state()).toMatchObject({ projectPath: "C:/session.osproj", isModified: true });
+    expect(await state().saveProject()).toBe(true);
+    expect(write).toHaveBeenLastCalledWith("C:/session.osproj", expect.any(String), false, 3, expect.any(String));
+    expect(lookup).not.toHaveBeenCalled();
+  });
+  it("uses the normal save dialog when Save New Version has no source file", async () => {
+    useDAWStore.setState({ projectPath: null });
+    vi.spyOn(nativeBridge, "showSaveDialog").mockResolvedValue("C:/chosen.osproj");
+    expect(await useDAWStore.getState().saveNewVersion()).toBe(true);
+    expect(nativeBridge.saveProjectToFile).toHaveBeenCalledWith("C:/chosen.osproj", expect.any(String),
+      false, 3, expect.any(String));
+  });
+  it("increments long numeric version suffixes without rounding back to the source", async () => {
+    useDAWStore.setState({ projectPath: "C:/session_v9007199254740992.osproj" });
+    expect(await useDAWStore.getState().saveNewVersion()).toBe(true);
+    expect(nativeBridge.saveProjectToFile).toHaveBeenCalledWith("C:/session_v9007199254740993.osproj",
+      expect.any(String), false, 3, expect.any(String), { createOnly: true });
   });
   it("never opens a save dialog for an untitled timer backup", async () => {
     const dialog = vi.spyOn(nativeBridge, "showSaveDialog");

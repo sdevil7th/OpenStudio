@@ -91,6 +91,16 @@ describe("native bridge deadlines during offline transactions", () => {
       expect(vi.getTimerCount()).toBe(0);
     },
   );
+  it.each([false, true])("waits for the native save result even on slow disks (recovery %s)", async recovery => {
+    vi.useFakeTimers();
+    const native = bridge();
+    const result = native.invoke("saveProjectToFile", "/session.osproj", "{}", recovery);
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(native.listeners.size).toBe(1);
+    native.complete(0, false);
+    await expect(result).resolves.toBe(false);
+    expect(native.listeners.size).toBe(0);
+  });
   it("retains the ordinary read deadline and removes its listener", async () => {
     vi.useFakeTimers();
     const native = bridge();

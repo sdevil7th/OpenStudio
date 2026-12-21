@@ -2847,12 +2847,14 @@ declare global {
         showOpenDialog?: (title?: string, filters?: string) => Promise<string>;
         showImportFilesDialog?: (title: string, filters: string) => Promise<string[]>;
         openFileExternal?: (path: string) => Promise<boolean>;
+        findProjectPathConflict?: (path: string, otherPaths: string[]) => Promise<number>;
         saveProjectToFile?: (
           filePath: string,
           jsonContent: string,
           recoveryOnly?: boolean,
           maxVersions?: number,
           documentId?: string,
+          options?: { otherPaths?: string[]; createOnly?: boolean },
         ) => Promise<boolean>;
         saveJsonDocumentToFile?: (filePath: string, jsonContent: string) => Promise<boolean>;
         userLibraryRequest?: (input: LibraryRequest | { action: "cancel" }) => Promise<LibrarySnapshot | { success: false; error: string } | boolean>;
@@ -6620,20 +6622,36 @@ class NativeBridge {
     return false;
   }
 
+  async findProjectPathConflict(path: string, otherPaths: string[]): Promise<number> {
+    if (!this.isNative || !path || !otherPaths.some(Boolean)) return -1;
+    const lookup = window.__JUCE__?.backend.findProjectPathConflict;
+    if (!lookup) throw new Error("Update OpenStudio to verify project tab ownership.");
+    const index = await lookup(path, otherPaths);
+    if (!Number.isInteger(index) || index < -1 || index >= otherPaths.length)
+      throw new Error("Could not verify whether another tab owns this file. Check access to the open project folders.");
+    return index;
+  }
+
   async saveProjectToFile(
     filePath: string,
     jsonContent: string,
     recoveryOnly = false,
     maxVersions = 3,
     documentId?: string,
+    options?: { otherPaths?: string[]; createOnly?: boolean },
   ): Promise<boolean> {
-    if (this.isNative && window.__JUCE__?.backend.saveProjectToFile) {
-      return await window.__JUCE__.backend.saveProjectToFile(
+    if (this.isNative) {
+      const backend = window.__JUCE__?.backend;
+      if (!backend?.saveProjectToFile) throw new Error("The native project writer is unavailable.");
+      if (options && !backend.findProjectPathConflict)
+        throw new Error("Update OpenStudio before saving a protected project path.");
+      return await backend.saveProjectToFile(
         filePath,
         jsonContent,
         recoveryOnly,
         maxVersions,
         documentId,
+        ...(options ? [options] : []),
       );
     }
     console.log(

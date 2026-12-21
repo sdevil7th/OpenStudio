@@ -9592,7 +9592,8 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                                    // takes; a browser timeout cannot cancel it and used to orphan the result.
                                    // Completed-take reads consume their native queues. They must
                                    // also retain the reply if another operation delays dispatch.
-                                   const NO_TIMEOUT_FUNCTIONS = ['finishLauncherCapture', 'getLauncherCapture', 'discardLauncherCapture', 'durableRenderQueue', 'scanForPlugins', 'renderProject', 'renderProjectWithDither', 'bounceTakeComp', 'freezeTrack', 'applyAudioDeviceSetup', 'setTransportStateWithToken', 'setTransportPlaying', 'setTransportRecording', 'setTransportPosition', 'getLastCompletedClips', 'getLastCompletedMIDIClips'];
+                                   // Slow project and recovery writes keep ownership until publication finishes.
+                                   const NO_TIMEOUT_FUNCTIONS = ['saveProjectToFile', 'finishLauncherCapture', 'getLauncherCapture', 'discardLauncherCapture', 'durableRenderQueue', 'scanForPlugins', 'renderProject', 'renderProjectWithDither', 'bounceTakeComp', 'freezeTrack', 'applyAudioDeviceSetup', 'setTransportStateWithToken', 'setTransportPlaying', 'setTransportRecording', 'setTransportPosition', 'getLastCompletedClips', 'getLastCompletedMIDIClips'];
                                    // These bindings can wait behind a duration-dependent offline transaction.
                                    // Rejecting them on a browser deadline would leave a live native mutation
                                    // that applies after the caller has already rolled back or reported failure.
@@ -12200,6 +12201,23 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                             }
                         });
                     })
+                    .withNativeFunction ("findProjectPathConflict", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        if (args.size() != 2 || !args[0].isString() || !args[1].isArray())
+                        { completion(-2); return; }
+                        juce::StringArray others;
+                        for (const auto& other : *args[1].getArray())
+                        {
+                            if (!other.isString()) { completion(-2); return; }
+                            others.add(other.toString());
+                        }
+                        const juce::Component::SafePointer<MainComponent> safeThis(this);
+                        projectFilePool.addJob([path = args[0].toString(), others, completion, safeThis] {
+                            const auto index = ProjectFileStore::findPathConflict(path, others);
+                            juce::MessageManager::callAsync([completion, index, safeThis] {
+                                if (safeThis && !safeThis->secondaryWindowClosing) completion(index);
+                            });
+                        });
+                    })
                     .withNativeFunction ("saveProjectToFile", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         // Save project JSON to file
                         // Args: [filePath, jsonContent]
@@ -12209,12 +12227,27 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                             const bool recoveryOnly = args.size() > 2 && static_cast<bool>(args[2]);
                             const int maxVersions = args.size() > 3 ? static_cast<int>(args[3]) : 3;
                             const auto documentId = args.size() > 4 ? args[4].toString() : juce::String();
+                            ProjectFileStore::SaveOptions options;
+                            if (args.size() > 5)
+                            {
+                                const auto& input = args[5];
+                                if (!input.isObject() || (input.hasProperty("createOnly") && !input["createOnly"].isBool())
+                                    || (input.hasProperty("otherPaths") && !input["otherPaths"].isArray()))
+                                { completion(false); return; }
+                                options.createOnly = static_cast<bool>(input.getProperty("createOnly", false));
+                                if (const auto* others = input["otherPaths"].getArray())
+                                    for (const auto& other : *others)
+                                    {
+                                        if (!other.isString()) { completion(false); return; }
+                                        options.otherPaths.add(other.toString());
+                                    }
+                            }
                             if ((!recoveryOnly || documentId.isEmpty()) && !juce::File::isAbsolutePath(filePath))
                             { completion(false); return; }
                             auto* recovery = &projectRecovery; // Pool drains before this member dies.
                             const juce::Component::SafePointer<MainComponent> safeThis(this);
                             projectFilePool.addJob(
-                                [filePath, jsonContent, completion, recoveryOnly, maxVersions, safeThis, documentId, recovery]() mutable
+                                [filePath, jsonContent, completion, recoveryOnly, maxVersions, safeThis, documentId, recovery, options]() mutable
                                 {
                                    #if JUCE_WINDOWS
                                     ::SetThreadPriority(
@@ -12223,7 +12256,7 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                                    #endif
                                     const auto result = recoveryOnly && documentId.isNotEmpty()
                                         ? recovery->write(documentId, filePath, jsonContent, maxVersions)
-                                        : ProjectFileStore::save(juce::File(filePath), jsonContent, recoveryOnly, maxVersions);
+                                        : ProjectFileStore::save(juce::File(filePath), jsonContent, recoveryOnly, maxVersions, {}, options);
                                     const bool success = result.wasOk();
                                     if (!success) OpenStudioCrashDiagnostics::recordBreadcrumb("project_save_failed", result.getErrorMessage());
                                     juce::MessageManager::callAsync(

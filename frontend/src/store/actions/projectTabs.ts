@@ -2,10 +2,11 @@ import type { DAWActions, DAWState } from "../useDAWStore";
 import { createFreshProjectDocumentState } from "../useDAWStore";
 import { nativeBridge } from "../../services/NativeBridge";
 import { CommandManager, activateCommandManager, getActiveCommandManager, commandManager } from "../commands/CommandManager";
-import { activateProjectLifetime, captureProjectLifetime, createProjectLifetime, getProjectActivation, getProjectEpoch, projectSaveIsBusy, retireProjectActivation, type ProjectLifetime } from "../../utils/projectLifetime";
+import { activateProjectLifetime, captureProjectLifetime, createProjectLifetime, getProjectActivation, getProjectEpoch, projectSaveIsBusy, retireProjectActivation, serializeProjectSave, type ProjectLifetime } from "../../utils/projectLifetime";
 import { drainProjectBridgeMutations } from "../../utils/projectBridgeLifetime";
 import { recordingInProgress } from "../../utils/recordingStop";
 import { MAX_PROJECT_TABS, parseProjectTabSession, projectTabView, type ProjectTabSession, type SavedProjectTab } from "../../utils/projectTabs";
+import { findProjectPathOwner, projectPathOwners } from "../../utils/projectTabPaths";
 import { applyProjectDocument, captureSerializedProject, projectJsonReplacer, watchProjectEdits } from "./project";
 import { parseValidatedProject } from "../../utils/projectValidation";
 import { rebindPluginParameterManifestLifetime } from "../../utils/pluginParameterManifest";
@@ -29,7 +30,6 @@ const localState = (state: Partial<DAWState>) => {
   const defaults = { clipboard: {}, midiNoteClipboard: {}, midiRangeClipboard: {}, pluginABStates: {}, razorEdits: [], cueDrafts: new Map(), translationDrafts: new Map(), productionCueId: "", pictureDialogueDraft: null };
   return structuredClone(Object.fromEntries(localKeys.map(key => [key, state[key] ?? defaults[key]]))) as Partial<State>;
 };
-export const projectPathIdentity=(path:string)=>/^(?:[a-z]:|\\\\)/i.test(path)?path.replace(/\\/g,"/").toLowerCase():path;
 
 export function projectTabsBlocked(state:State,queueTransaction=false):string {
   const pitch=usePitchEditorStore.getState();
@@ -274,22 +274,26 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
     },
     openProjectTab:async(path?:string)=>{
       const problem=projectTabsBlocked(get());if(problem)return fail(problem);
+      const activation = getProjectActivation();
       if(!path)path=await nativeBridge.showOpenDialog();if(!path)return false;
-      const pathKey = projectPathIdentity(path);
-      const findOwner = () => {
-        metadata();
-        return get().projectTabs.find(tab => tab.projectPath && projectPathIdentity(tab.projectPath) === pathKey);
-      };
-      const already = findOwner();
-      if(already)return get().switchProjectTab(already.id);
-      if(get().projectTabs.length>=MAX_PROJECT_TABS)return fail("Close a tab before opening another project; the limit is eight.");
+      if (activation !== getProjectActivation()) return changedDuringOperation();
       try{
+        const initial = projectPathOwners(get);
+        const already = await initial.find(path);
+        if (!initial.current()) return changedDuringOperation();
+        if (already) return get().switchProjectTab(already);
+        if(get().projectTabs.length>=MAX_PROJECT_TABS)return fail("Close a tab before opening another project; the limit is eight.");
         const json = await nativeBridge.loadProjectFromFile(path);
         // Save As may have claimed the file while the read was outstanding.
+        if (activation !== getProjectActivation()) return changedDuringOperation();
+        if (!initial.current()) {
+          const updated = projectPathOwners(get);
+          const owner = await updated.find(path);
+          if (!updated.current()) return changedDuringOperation();
+          if (owner) return get().switchProjectTab(owner);
+        }
         const blocked = projectTabsBlocked(get());
         if (blocked) return fail(blocked);
-        const owner = findOwner();
-        if (owner) return get().switchProjectTab(owner.id);
         const data=parseValidatedProject(json);
         currentOwner();return switchTo(makeOwner({id:crypto.randomUUID(),name:String(data.projectName||"Untitled Project"),projectPath:path,isModified:false,data,view:{scrollX:0,scrollY:0,pixelsPerSecond:50,currentTime:0}}));
       }catch(error){return fail(`Could not open project tab: ${String(error)}`);}
@@ -322,14 +326,31 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
     restoreProjectTabSession:async()=>{
       const problem=projectTabsBlocked(get());if(problem)return fail(problem);
       const activation = getProjectActivation();
+      const unchanged = watchProjectEdits(get);
       const empty = () => get().projectTabs.length === 1 && !get().isModified && !get().projectPath && !get().tracks.length;
       if(!empty())return fail("Restore a tab session into a single empty project. Your open documents were kept.");
       try{
         const saved=parseProjectTabSession(await nativeBridge.readProjectTabSession());
-        if (activation !== getProjectActivation() || !empty()) return changedDuringOperation();
+        const current = () => activation === getProjectActivation() && empty() && unchanged();
+        if (!current()) return changedDuringOperation();
+        // Older sessions may contain multiple edits of the same file. Keep
+        // every snapshot, but give only one tab permission to save in place.
+        const claimed: string[] = [];
+        let detached = false;
+        for (const tab of saved.documents) {
+          if (!tab.projectPath) continue;
+          const conflict = await findProjectPathOwner(tab.projectPath, claimed);
+          if (!current()) return changedDuringOperation();
+          if (conflict === -1) claimed.push(tab.projectPath);
+          else { tab.projectPath = null; detached = true; }
+        }
         // A session is a checkpoint, not proof that its source project file is current.
         const documents=saved.documents.map(tab=>makeOwner({...tab,isModified:true})), target=documents.find(owner=>owner.snapshot.id===saved.activeTabId)!;
-        currentOwner();return switchTo(target,undefined,documents);
+        currentOwner();
+        const restored = await switchTo(target,undefined,documents);
+        if (restored && detached)
+          get().showToast("Multiple tabs used the same project file. Save the unsaved copies under new names.", "info");
+        return restored;
       }catch(error){return fail(`Could not restore tab session: ${String(error)}`);}
     },
     requestQuitProjectTabs: () => continueQuit([]),
@@ -342,10 +363,29 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
       if(pending.type==="closeRetainedTab"){
         const retained=owners.get(pending.tabId);if(!retained||pending.tabId===get().activeTabId)return fail("The retained tab changed. Choose Close again.");
         if(choice==="save"){
-          const snapshot=retained.snapshot,path=snapshot.projectPath||await nativeBridge.showSaveDialog();if(!path || get().pendingProjectAction !== pending)return false;
-          if(get().projectTabs.some(tab=>tab.id!==pending.tabId&&projectPathIdentity((tab.id===get().activeTabId?get().projectPath:tab.projectPath)||"")===projectPathIdentity(path)))return fail("Choose a save path that is not owned by another open tab.");
-          try{if(!await nativeBridge.saveProjectToFile(path,JSON.stringify(snapshot.data,projectJsonReplacer),false,get().autoSaveMaxVersions,retained.lifetime.recoveryDocumentId))return fail("The retained project could not be saved. Its tab was kept.");}
-          catch(error){return fail(`The retained project could not be saved: ${String(error)}`);}
+          if (projectSaveIsBusy()) return fail("Wait for the current save to finish before closing this tab.");
+          const snapshot = retained.snapshot;
+          const other = projectPathOwners(get, pending.tabId);
+          const current = () => get().pendingProjectAction === pending && other.current()
+            && owners.get(pending.tabId)?.snapshot === snapshot;
+          const saved = await serializeProjectSave(async () => {
+            try {
+              if (!current()) return false;
+              const path = snapshot.projectPath || await nativeBridge.showSaveDialog();
+              if (!path || !current()) return false;
+              const conflict = await other.find(path);
+              if (!current()) return false;
+              if (conflict) return fail("Choose a save path that is not owned by another open tab.");
+              const options = other.paths.length ? [{ otherPaths: other.paths }] as const : [] as const;
+              if (!await nativeBridge.saveProjectToFile(path, JSON.stringify(snapshot.data, projectJsonReplacer),
+                false, get().autoSaveMaxVersions, retained.lifetime.recoveryDocumentId, ...options))
+                return fail("The retained project could not be saved. Its tab was kept.");
+              return true;
+            } catch (error) {
+              return fail(`The retained project could not be saved: ${String(error)}`);
+            }
+          });
+          if (!saved || !current()) return false;
         }
         if (get().pendingProjectAction !== pending) return false;
         get().dismissUnsavedChangesDialog();return closeInactive(pending.tabId);
