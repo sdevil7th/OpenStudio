@@ -76,6 +76,7 @@ jobs:
           tests.test_release_notes
           tests.test_verify_candidate
           tests.test_render_metadata_verification
+          tools.test_session_interchange
           tests.test_release_build_policy
           tests.test_support_identity
           tests.test_build_process_lifecycle
@@ -514,6 +515,19 @@ jobs:
           $process = Start-Process -FilePath $exe -ArgumentList @("--updater-self-test", "`"$report`"") -WindowStyle Hidden -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Signed updater regression failed." }
 
+      - name: Verify audio AAF round trip (Windows Release)
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $exe = Join-Path $env:GITHUB_WORKSPACE "$env:BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio.exe"
+          $report = Join-Path $env:RUNNER_TEMP "interchange.json"
+          $process = Start-Process -FilePath $exe -ArgumentList @("--interchange-regression-headless", "--report", "`"$report`"") -WindowStyle Hidden -Wait -PassThru
+          $result = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+          if ($process.ExitCode -ne 0 -or $result.overallPass -ne $true -or !$result.checks) {
+            Get-Content -LiteralPath $report
+            throw "Audio AAF regression failed."
+          }
+
       - name: Verify native FX processing order and automation (Windows Release)
         shell: pwsh
         timeout-minutes: 3
@@ -857,6 +871,14 @@ jobs:
           "$APP_BUNDLE/Contents/MacOS/OpenStudio" --updater-self-test "$RUNNER_TEMP/updater-regression"
           "$APP_BUNDLE/Contents/Helpers/OpenStudioUpdateInstaller" --self-test "$HOME/updater-installer-regression"
 
+      - name: Verify audio AAF round trip (macOS Release)
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          REPORT="$RUNNER_TEMP/interchange.json"
+          "$APP_BUNDLE/Contents/MacOS/OpenStudio" --interchange-regression-headless --report "$REPORT" || { cat "$REPORT"; exit 1; }
+          python3 -c 'import json, sys; r = json.load(open(sys.argv[1], encoding="utf-8-sig")); assert r["overallPass"] is True and r["checks"], r' "$REPORT"
+
       - name: Verify native FX processing order and automation (macOS Release)
         shell: bash
         timeout-minutes: 3
@@ -1114,6 +1136,14 @@ jobs:
         run: |
           xvfb-run -a "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio" --updater-self-test "$RUNNER_TEMP/updater-regression"
           "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudioUpdateInstaller" --self-test "$HOME/updater-installer-regression"
+
+      - name: Verify audio AAF round trip (Linux Release)
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          REPORT="$RUNNER_TEMP/interchange.json"
+          xvfb-run -a "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio" --interchange-regression-headless --report "$REPORT" || { cat "$REPORT"; exit 1; }
+          python3 -c 'import json, sys; r = json.load(open(sys.argv[1], encoding="utf-8-sig")); assert r["overallPass"] is True and r["checks"], r' "$REPORT"
 
       - name: Verify native FX processing order and automation (Linux Release)
         shell: bash

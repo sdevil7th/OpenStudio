@@ -51,27 +51,80 @@ double numeric(const juce::var& value, double minimum, double maximum)
 }
 juce::File script()
 {
-    auto folder = OpenStudioRuntime::executableFile().getParentDirectory();
-    for (int level = 0; level < 6; ++level) {
-        for (const auto* relative : { "scripts/session_interchange.py", "tools/session_interchange.py", "Resources/scripts/session_interchange.py" })
-            if (const auto file = folder.getChildFile(relative); file.existsAsFile()) return file;
-        folder = folder.getParentDirectory();
-    }
-    return {};
+    // CMake stages the adapter together with the pinned vendor manifest.
+    // A missing package must not fall through to a different checkout.
+    auto root = OpenStudioRuntime::executableFile().getParentDirectory();
+   #if JUCE_MAC
+    root = root.getSiblingFile("Resources");
+   #endif
+    return root.getChildFile("scripts/session_interchange.py");
 }
-juce::File python()
+
+juce::StringArray interpreterDirectories(const juce::String& path)
+{
+    juce::StringArray result, entries;
+   #if JUCE_WINDOWS
+    constexpr bool ignoreCase = true;
+    entries.addTokens(path, ";", "\"");
+   #else
+    constexpr bool ignoreCase = false;
+    // FileSearchPath splits on semicolons on every platform.
+    entries.addTokens(path, ":", "");
+   #endif
+    for (auto entry : entries) {
+       #if JUCE_WINDOWS
+        entry = entry.trim().unquoted();
+        if (entry.containsIgnoreCase("WindowsApps")) continue;
+       #else
+        if (!entry.startsWithChar('/')) continue;
+       #endif
+        if (juce::File::isAbsolutePath(entry)) result.addIfNotAlreadyThere(entry, ignoreCase);
+    }
+    return result;
+}
+
+juce::StringPairArray pythonEnvironment()
+{
+    juce::StringPairArray settings;
+    settings.set("PYTHON_MANAGER_AUTOMATIC_INSTALL", "false");
+    settings.set("PYLAUNCHER_ALLOW_INSTALL", "");
+    settings.set("PYLAUNCHER_ALWAYS_INSTALL", "");
+    return settings;
+}
+
+juce::File python(const std::atomic<bool>& cancelled)
 {
     const auto data = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
     juce::Array<juce::File> candidates;
     const auto managed = AIManagedRuntime::getActiveStemRuntimeRoot(AIRuntimeMaintenance::dataRoot());
-    for (const auto* relative : { "python.exe", "python/python.exe", "Scripts/python.exe", "bin/python3", "bin/python" }) candidates.add(managed.getChildFile(relative));
+    for (const auto* relative : { "python.exe", "python/python.exe", "Scripts/python.exe", "python3", "python/bin/python3", "bin/python3", "bin/python" }) candidates.add(managed.getChildFile(relative));
     for (const auto* relative : { "OpenStudio/python/python.exe", "OpenStudio/ai-runtime/python.exe", "OpenStudio/ai-runtime/bin/python3" }) candidates.add(data.getChildFile(relative));
-    const juce::FileSearchPath path(juce::SystemStats::getEnvironmentVariable("PATH", {}));
-    for (int i = 0; i < path.getNumPaths(); ++i) {
-        if (path[i].getFullPathName().containsIgnoreCase("WindowsApps")) continue;
-        for (const auto* name : { "python3", "python.exe", "python3.exe" }) candidates.add(path[i].getChildFile(name));
+    for (const auto& path : interpreterDirectories(juce::SystemStats::getEnvironmentVariable("PATH", {}))) {
+       #if JUCE_WINDOWS
+        for (const auto* name : { "python.exe", "python3.exe" }) candidates.add(juce::File(path).getChildFile(name));
+       #else
+        candidates.add(juce::File(path).getChildFile("python3"));
+       #endif
     }
-    for (const auto& file : candidates) if (file.existsAsFile()) return file;
+
+    // Only probe versions here. Never retry an actual read/write request
+    // with a second interpreter after an adapter failure.
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 10000.0;
+    for (const auto& file : candidates) {
+        if (cancelled.load()) fail("Interchange cancelled.");
+        if (juce::Time::getMillisecondCounterHiRes() >= deadline) break;
+        if (!file.existsAsFile()) continue;
+        OwnedChildProcess probe;
+        if (!probe.start({ file.getFullPathName(), "-I", "-B", "-S", "-c",
+                           "import sys;sys.exit(17 if sys.version_info >= (3,10) else 1)" }, 0, pythonEnvironment())) continue;
+        const auto until = juce::jmin(deadline, juce::Time::getMillisecondCounterHiRes() + 3000.0);
+        while (!cancelled.load() && probe.isRunning() && juce::Time::getMillisecondCounterHiRes() < until)
+            juce::Thread::sleep(10);
+        if (!probe.retirementConfirmed() && !probe.terminateAndWait())
+            fail("Could not stop the AAF Python version check.");
+        if (cancelled.load()) fail("Interchange cancelled.");
+        if (probe.getExitCode() == 17) return file;
+    }
     return {};
 }
 bool publishDirectory(const juce::File& from, const juce::File& to)
@@ -187,9 +240,14 @@ juce::var SessionExchange::request(const juce::String& action, const juce::var& 
             if (!static_cast<bool>(result["success"])) fail(result["error"].toString());
         } catch (const std::exception& exception) { error = juce::String::fromUTF8(exception.what()); }
         const bool published = result.isObject() && (result["directory"].toString().isNotEmpty() || static_cast<bool>(result["published"])) && static_cast<bool>(result["success"]);
-        if (ownsWorkspace && (input["mode"].toString() != "import" || error.isNotEmpty() || cancelled.load())
-            && workspace.getFileName() == jobId && !workspace.isSymbolicLink()) workspace.deleteRecursively();
-        const std::lock_guard<std::mutex> guard(mutex);
+        // Commit retention of the imported media and its terminal reply
+        // together. Cancellation must not strand an unpublished import.
+        std::unique_lock<std::mutex> guard(mutex);
+        if (ownsWorkspace && (input["mode"].toString() != "import" || error.isNotEmpty() || cancelled.load())) {
+            guard.unlock();
+            if (workspace.getFileName() == jobId && !workspace.isSymbolicLink()) workspace.deleteRecursively();
+            guard.lock();
+        }
         put(progress, "state", cancelled.load() && !published ? "cancelled" : error.isNotEmpty() ? "error" : "done");
         put(progress, "error", error); put(progress, "result", result); put(progress, "progress", error.isEmpty() ? 1.0 : 0.0);
         terminalReplies.push_back(progress.clone());
@@ -200,13 +258,17 @@ juce::var SessionExchange::request(const juce::String& action, const juce::var& 
 }
 juce::var SessionExchange::helper(juce::var options, const juce::File& workspace)
 {
-    const auto interpreter = python(), adapter = script();
-    if (!interpreter.existsAsFile() || !adapter.existsAsFile()) fail("AAF interchange needs Python 3.10+ and the bundled adapter. Install Python or repair this app's scripts; AI models are not required.");
+    const auto adapter = script();
+    if (!adapter.existsAsFile() || adapter.isSymbolicLink()) fail("The bundled AAF adapter is missing or linked. Repair the app's scripts.");
+    const auto interpreter = python(cancelled);
+    if (!interpreter.existsAsFile()) fail("AAF interchange needs Python 3.10 or newer. Check the app's PATH or its managed Python runtime. AI models are not required.");
     const auto requestFile = workspace.getChildFile("request.json"), response = workspace.getChildFile("response.json");
     response.deleteFile();
     if (!requestFile.replaceWithText(juce::JSON::toString(options))) fail("Cannot write the interchange request.");
     OwnedChildProcess process;
-    if (!process.start({ interpreter.getFullPathName(), "-I", "-B", adapter.getFullPathName(), requestFile.getFullPathName(), response.getFullPathName() })) fail("Could not start the AAF adapter.");
+    if (cancelled.load()) fail("Interchange cancelled.");
+    if (!process.start({ interpreter.getFullPathName(), "-I", "-B", "-S", adapter.getFullPathName(), requestFile.getFullPathName(), response.getFullPathName() },
+                       juce::ChildProcess::wantStdOut | juce::ChildProcess::wantStdErr, pythonEnvironment())) fail("Could not start the AAF adapter.");
     const auto started = juce::Time::getMillisecondCounterHiRes();
     juce::String diagnostics;
     bool timedOut = false;
@@ -385,6 +447,18 @@ juce::var SessionExchange::regression()
     const auto check = [&checks](const char* name, bool pass) { auto c = object(); put(c, "name", name); put(c, "status", pass ? "pass" : "fail"); checks.add(c); };
     SessionExchange exchange; exchange.jobId = juce::Uuid().toString(); exchange.progress = object();
     try {
+       #if JUCE_WINDOWS
+        const auto folders = interpreterDirectories(R"(;.;relative;"C:\Python Tools";C:\WindowsApps;C:\Python Tools;D:\bin)");
+        check("interchange_python_path_order_and_aliases", folders == juce::StringArray { "C:\\Python Tools", "D:\\bin" });
+       #else
+        const auto folders = interpreterDirectories(":/first path:.:relative:/first path::/more;tools:");
+        check("interchange_python_path_order_and_aliases", folders == juce::StringArray { "/first path", "/more;tools" });
+       #endif
+        exchange.cancelled.store(true);
+        bool discoveryCancelled = false;
+        try { python(exchange.cancelled); } catch (const std::exception&) { discoveryCancelled = true; }
+        exchange.cancelled.store(false);
+        check("interchange_can_cancel_python_discovery", discoveryCancelled);
         check("stock_speech_keeps_music_worker_available",
             !usesSpeechModel(juce::JSON::parse(R"({"mode":"speechSynthesize","provider":"windows-local"})"))
             && !usesSpeechModel(juce::JSON::parse(R"({"mode":"speechBatchRun","entries":[{"options":{"provider":"windows-local"}}]})")));

@@ -90,11 +90,25 @@ a successfully published package stays visible even if cancellation races it.
 **Check AAF adapter** probes Python 3.10+ and the bundled MIT-licensed pyaaf2 1.7.1
 at commit 08dcc3dfe823ea5781db1cb657d9c2606557fcdc. The dependency integrity manifest
 is checked during CMake configuration and before use. Existing managed AI-runtime
-Python or a PATH interpreter can be used; this workflow does not install Python,
-pip packages or AI models. Store aliases are ignored. See the
+Python or a PATH interpreter can be used. This workflow installs no Python,
+pip packages or AI models. Discovery skips relative and empty PATH entries
+and Windows Store aliases. On Mac and Linux, it searches for `python3` in
+each colon-separated folder. The app checks versions in isolated child
+processes before sending a request. An unsupported interpreter can yield
+to a later one. An actual transfer failure never triggers a second transfer.
+The adapter must be present in the package's scripts directory. See the
 [vendor provenance](../tools/interchange_vendor/PROVENANCE.md) and
 [third-party notices](../THIRD_PARTY_LICENSES.md) for licensing. Runtime files are
-copied into platform package asset roots; only the local Windows Debug build ran.
+copied into platform package asset roots.
+
+Run `OpenStudio --interchange-regression-headless --report <path-to-new-json>`
+with FFmpeg available to test an embedded AAF export, readback, timing,
+missing media, cancellation and existing destinations. The Mac Debug run
+passed 25 checks with Python 3.12, including when a 3.9 interpreter came
+first. A folder with spaces, a literal semicolon, a stalled candidate and
+a broken command were tested separately. Missing or old-only Python and
+missing or linked adapter scripts produced the expected errors. A transfer
+to another DAW still requires its own test.
 
 Each job owns a client request identity. Closing the window leaves it running;
 reopen for **Recheck worker** or **Cancel worker**. Lost start/progress replies
