@@ -74,6 +74,14 @@ graph, journals progress and offers explicit retry/cancel. Its primary/secondary
 encodings share one float master. The **manual Render dialog** still renders its
 secondary output separately. Vendor cold/repeated-render parity remains open.
 
+Direct audio export checks the destination against the playback snapshot
+before rendering and again before publication. This includes inactive
+tracks, missing clip paths and the original file behind pitch correction.
+It cannot identify every sample held internally by a vendor plug-in or
+used by a closed project. POSIX publication uses a same-directory rename
+and stops on failure. The queue separately reserves output folders and
+filenames, checks for redirects and retains unrelated files on cleanup.
+
 **November 16 metadata slice (development):** the Render dialog now offers
 explicit opt-in embedding and project-saved fields. WAV/MP3 write title, artist,
 album, genre, year, comment and ISRC; Ogg omits ISRC. FLAC/AIFF/RAW omit tags with

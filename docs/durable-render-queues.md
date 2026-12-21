@@ -32,6 +32,15 @@ still differ between separate jobs or a retried unfinished range.
 
 ## Recovery and file ownership
 
+New jobs keep the resolved destination folder. If a parent link leads
+elsewhere later, restore the original location or recapture the job.
+Queue storage and filenames beginning with `.openstudio-render-` are
+reserved for internal use. Case variants and paths through different
+links to the same destination cannot reserve a second export. Cleanup
+checks the captured folder and staging filename before removing a file.
+An old checkpoint without a captured folder can leave a temporary file
+behind. Keep the export and review the job before removing temporary data.
+
 Native job records atomically retain pending/rendering/done/error/interrupted/
 cancelled state, immutable snapshot/media fingerprints, settings, resolved plans
 and completed output paths/hashes. OpenStudio never starts recovered jobs by

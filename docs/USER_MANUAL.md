@@ -3195,6 +3195,11 @@ until you explicitly reset them, and failed saves report an error.
 
 ### 12.10 Render Queue
 
+Give exports their own filenames. Direct audio rendering refuses to replace
+the active project's known clip media, including muted tracks and originals
+used by pitch correction. A different project or plug-in can still depend
+on a file, so keep source media separate from exports.
+
 Instead of rendering immediately, click **Add to Queue** to add the render job to the Render Queue. Open the Render Queue via **View > Render Queue** to manage and batch-process multiple render jobs.
 
 **November 16 development checkout:** Add to Queue captures the current project,
@@ -3223,6 +3228,10 @@ existing second render pass. WAV/MP3/Ogg metadata support remains as in 12.8.
 Existing destination files are never overwritten: move/rename a conflicting file
 or create a new job with another filename. Queue publication currently requires a
 local filesystem supporting hard links (Windows NTFS is the qualified path).
+
+Use a folder outside OpenStudio's render queue storage. If a link to that
+folder changes after capture, restore it or add a new job. Queued filenames
+that differ only by letter case can conflict even on a case-sensitive disk.
 
 Bounds: eight retained jobs, 16 MiB project JSON, 2 GiB collected media per job,
 8 GiB aggregate retained media, 64 ranges / 128 outputs per job, at most one hour
@@ -3301,6 +3310,15 @@ listening and other-platform acceptance remain unasserted.
 | Save                | `Ctrl+S`         | Save to current file (or Save As if new) |
 | Save As             | `Ctrl+Shift+S`   | Save to a new file location              |
 | Save New Version    | File menu        | Save an incrementally versioned copy     |
+
+**Save New Version** stops if the next numbered copy already exists. Use
+**Save As** to choose another filename. If an older tab session has several
+copies of the same project, the first keeps the file path. Save the other
+copies under distinct names. This check includes links to the same file.
+
+If **New** or **Open** stops partway through removing the previous session,
+OpenStudio blocks saving from the incomplete session. Reopen the last saved
+project or recovery copy and check your tracks and effects before saving.
 
 ### 13.2 Opening Projects
 
@@ -4366,6 +4384,11 @@ MiniMax Music 3 and Stable Audio 3 Medium share one audio runtime for their
 Original versions. New installations require Apple Silicon and macOS 14 or
 later. OpenStudio checks existing environments first and downloads its own
 Python only when you confirm setup. You can leave your Mac's Python unchanged.
+
+For a local MiniMax or Stable Audio snapshot, use ordinary component folders.
+The importer follows links to individual weight files and copies their data.
+It rejects nested folder links to avoid copying unrelated folders or looping
+back into the model library. Check the snapshot layout before trying again.
 
 Check **Hardware check** in the generation window before starting a song.
 On supported Apple Metal systems, Stable Audio uses the original BF16 weights

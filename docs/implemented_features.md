@@ -292,6 +292,10 @@ See [built-in plugin contracts and limits](free-plugins.md); implemented feature
 
 ## Rendering / Export / Interchange
 
+The development build protects known playback media during direct exports.
+Queued exports reserve their resolved folders and reject redirects or output
+paths within queue storage. See [queue limits](durable-render-queues.md).
+
 | Feature | Impact | Complexity |
 |---|---:|---:|
 | Offline project render through the same playback/FX engine | H | H |
@@ -311,6 +315,9 @@ See [built-in plugin contracts and limits](free-plugins.md); implemented feature
 | Reviewed audio AAF import/export with consolidated media and explicit compatibility report (development; bounded subset) | H | H |
 
 ## Project / Media Management
+
+The development build checks file ownership across tabs, preserves existing
+numbered versions and blocks writes from an incomplete project reset.
 
 | Feature | Impact | Complexity |
 |---|---:|---:|

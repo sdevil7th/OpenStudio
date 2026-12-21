@@ -8,18 +8,21 @@ lives in [Testing](testing.md) and the
 
 ## December 21 release review
 
-The [0.1.10 plan for PR #42](pr-42-release-plan.md) tracks the failed
-verification jobs, project data safeguards, recording and rendering tests,
-and installed upgrade checks. Keep distribution on hold until the candidate
-and remaining platform checks have been reviewed.
+**Hold 0.1.10.** The [second review of PR #42](pr-42-release-plan.md#11-second-review-and-release-decision)
+found risks to saved projects, source recordings and queued exports after
+the original CI failures cleared. Verify the new safeguards on the final
+revision and reopen copies of 0.1.09 sessions with real plug-ins. Check
+signed upgrades, rollback and installed recovery before distribution.
 
-**Mac consent across updates remains open.** The same Debug process raised
-four external-volume prompts in six seconds. macOS could not match its
-stored signing requirement. The [Debug build](../WORKFLOWS.md#repeated-privacy-prompts-during-mac-development)
-now seals and verifies its helper and complete application. Test an unchanged
-relaunch, a same-certificate rebuild, denial and revocation under a separate
-Mac account. Check the microphone and external folders independently. The
-captured events establish only the external-volume failure.
+**Mac permissions.** The [signed Debug build](../WORKFLOWS.md#repeated-privacy-prompts-during-mac-development)
+kept its microphone, removable-volume and three user-folder grants over
+three builds and six launches. Test denial and revocation on another account
+and permission retention through a signed installed upgrade.
+
+**Optional audio generation.** The Mac installer reproduced the old Python
+failure and passed isolated setup and repair for [issue #41](https://github.com/sdevil7th/OpenStudio/issues/41).
+Verify a licensed download and generation through the packaged app on
+supported hardware. Preserve the model and project when setup fails.
 
 ## December 20 NAM Rack monitoring on Mac and Linux
 

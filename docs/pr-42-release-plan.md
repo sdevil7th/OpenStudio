@@ -1,7 +1,11 @@
 # PR #42 — OpenStudio 0.1.10 release plan
 
 **Decision on 21 December 2026 — hold release.** [PR #42](https://github.com/sdevil7th/OpenStudio/pull/42)
-is a draft against develop. The first review covered
+is a draft against develop. The original CI failures have cleared. Read
+[the second review](#11-second-review-and-release-decision) for the
+remaining checks and the evidence needed to change the decision.
+
+**Historical baseline.** The first review covered
 [the six commits from e989f7af to e8b243d5](https://github.com/sdevil7th/OpenStudio/compare/e989f7af0371e445be88fe5af112bf433fc7d640...e8b243d52a439d13a9f5e738768d0977a03d9fe8).
 There were 1,137 changed files and no submitted reviews or review threads.
 The [original Verify run](https://github.com/sdevil7th/OpenStudio/actions/runs/50525461524)
@@ -9,8 +13,8 @@ had 24 successes, six failures and two skips across all 32 jobs. The optional
 diagnostic Snap was skipped by design. The installed Intel DMG check never
 ran because its prerequisite failed. The separate
 [FFmpeg Runtime run](https://github.com/sdevil7th/OpenStudio/actions/runs/50525461565)
-passed. The branch can merge mechanically. The failures, version mismatch
-and unverified user workflows below prevent a release recommendation.
+passed. At that revision the failures, version mismatch and unverified
+user workflows prevented a release recommendation.
 
 ## 1. Establish the candidate and preserve the evidence
 
@@ -327,3 +331,100 @@ existing assertions. Include this suite in the browser type check.
 A separate forced-collection probe passed 12 times under each method and
 did not reproduce the hosted fault. Recheck the complete hosted suite
 without retries or time extensions before closing the issue.
+
+## 11. Second review and release decision
+
+The draft at [5cf545d](https://github.com/sdevil7th/OpenStudio/commit/5cf545d540182ea43ed60cd6796a15c85b8ff92f)
+had 1,155 changed files against develop at e989f7af. Comparing the trees
+from the peeled v0.1.09 tag at ecb2a1f7 gave 1,161 changed files. There
+were no submitted reviews or inline review threads. The three workflows
+reported 36 passes, three conditional skips and zero failures.
+[Verify](https://github.com/sdevil7th/OpenStudio/actions/runs/50777951810)
+covered Windows, Linux, installed Snap, both Mac architectures and the
+installed Intel DMG. [Updater safety](https://github.com/sdevil7th/OpenStudio/actions/runs/50777951690)
+and [FFmpeg](https://github.com/sdevil7th/OpenStudio/actions/runs/50777951859)
+also passed. The skipped checks were diagnostic Snap and FFmpeg's
+installed Windows and publication jobs. Verify the
+[newest revision](https://github.com/sdevil7th/OpenStudio/pull/42/checks)
+again after every push.
+
+### Defects found while reviewing the passing revision
+
+| Risk | Repair | Evidence required for acceptance |
+| --- | --- | --- |
+| New or Open failed after removing a track. A subsequent save could replace the good file with the partial graph. | Keep normal and recovery saves blocked through teardown, stop on a late edit and require recovery after a partial failure. Wait for native write completion on slow disks. | Inject failed and rejected removals and a pending write beyond the old browser timeout. Verify the last save, recovery document and user edits. Reopen the saved copy after a partial failure. |
+| Two paths could refer to one project. Save New Version could overwrite a numbered copy. | Resolve aliases off the UI thread and recheck ownership when publishing. Keep the first session tab's path and restore later duplicates as dirty untitled copies. Publish automatically numbered versions only if the destination is free. | Cover hard links, linked parents, missing leaves, case rules, changed owners during an await, an unavailable native writer and an existing version. Use Save As when a version is occupied. |
+| A direct export could replace the original recording behind a clip. Clearing the queue could delete an export placed inside its own storage. | Check all captured playback sources and originals before processing and publication. Reserve resolved queue folders, reject redirects, validate retained plans and restrict interrupted cleanup to owned staging names. | Test muted missing sources, unselected tracks, a hard link created during rendering, independent copies, malformed checkpoints, conflicting names, redirection and removal. Inspect six independently decoded exports. Closed projects and plug-in-private samples are outside this inventory. |
+| A local model import copied a linked folder outside the snapshot. The Mac installer regression no longer linked the current app code. | Copy individual linked files, refuse linked subdirectories and prevent staging inside the source. Build each revision with its own service dependencies and keep test downloads on the chosen volume. | The old importer copied an unrelated marker. The repeat rejected that folder, preserved the previous model and imported a linked weight as an independent file. See the installer evidence below. |
+| A branch dispatch with a prefixed version could generate different GitHub, updater and website tags. | Derive one version and tag. Bind publication to the checked-out commit, recheck an existing tag before publication and reject a published release. | Test prefixed, bare and invalid values, annotated and lightweight tags, a deleted or moved tag, API errors and published releases. Use offline fixtures. A live release is a separate operation. |
+
+### Installer and consent evidence
+
+The signed Mac Debug app retained microphone, removable-volume, Desktop,
+Documents and Downloads grants on three different builds and six fresh
+launches using `python build.py dev --run`. All 18 folder read, write and
+cleanup checks passed after initial approval. Normal quit and Ctrl-C both
+released the app and server. The local record is
+`mac-folder-retention-20261221/folder-permission-results.md`. Still test
+first denial, revocation and a signed installed upgrade under a separate
+account. Preserve the developer's grants during testing.
+
+For [issue #41](https://github.com/sdevil7th/OpenStudio/issues/41), the
+[isolated Mac harness](../tests/issue41_macos/README.md) reproduced the
+Python 3.9.6 downloader failure on v0.1.09, including a retry with a newer
+Python on PATH. The candidate installed and probed managed arm64 Python
+3.11.15 and reused a healthy 3.12 environment. Stale and broken installations,
+corrupt cache entries, missing consent, a busy lock, cancellation, a killed
+installer host, retry, import and worker startup passed. The runner
+deliberately stopped transfers before weights and simulated model access.
+Licensed downloads, inference and listening remain separate. Test evidence
+is local in `pr42-review-20261221`. No personal profiles or models enter Git.
+
+### Local checks on the second review changes
+
+The [review changes](https://github.com/sdevil7th/OpenStudio/compare/5cf545d540182ea43ed60cd6796a15c85b8ff92f...05846ae64337fd583e13fb470f91f83dde115f83)
+were tested before updating the draft. The isolated frontend and tooling
+checkout excluded the ten unrelated local AI edits. The signed CMake Debug
+build used the working checkout and its local worker assets. The native
+render checks ran offline with zero device starts and callbacks.
+
+| Check | Result | Scope |
+| --- | --- | --- |
+| Frontend | 4,511 passed across 350 test files | Includes project transitions, alias handling, Save New Version and delayed native acknowledgements. Browser test types, production frontend build and notices passed. |
+| Python Verify selection | 444 cases, 59 skipped, zero failures | Includes release workflow, tag and installer checks. Product naming, coverage inventory and 0.1.10 notes validated separately. |
+| Runtime safety | 472 passed on each of two volumes | Repeated on APFS and a disposable case-sensitive APFS image. Includes hard links and missing files under aliased folders. |
+| Render and export | 609 passed and one Windows-only isolated plug-in check unasserted | Six independent metadata and decoded sample comparisons passed. No subjective listening result. |
+| Mac installer | Passed on isolated baseline and candidate profiles | The expected baseline failure is part of the regression. No model weights transferred. |
+
+The current browser and installed package results belong to the revision
+shown by [the PR checks](https://github.com/sdevil7th/OpenStudio/pull/42/checks).
+Do not carry forward passing results from the review baseline as qualification
+of a later commit.
+
+### Before moving from draft to a release candidate
+
+1. **Protect customer work.** Review the project, render, model and
+   publication changes. Require fresh passing checks at the proposed
+   commit. Open copies of 0.1.09 projects with real plug-ins, altered
+   paths and missing media. Rehearse Save As, interrupted recording,
+   failed device reconnect, recovery and queued export after restart.
+   Compare the saved source files, FX settings and recovered takes.
+2. **Set the supported monitoring configuration.** Both four-rack buffer
+   sizes in section 4 still failed. Run the prescribed timing investigation
+   and 30-minute controls before advertising those settings. If deferred,
+   document a tested fallback with the intended interface. Qualify Linux
+   disk writes under contention separately. Retain listening and MIDI
+   hardware checks from sections 3–5, including an actual cymbal choke.
+3. **Qualify deliverables.** Use the exact installation matrix in section
+   6 and the [release smoke checklist](release-smoke-checklist.md). Run
+   Windows RC normal and safe startup, upgrade, repair and uninstall.
+   Verify the Mac signer, notarization decision, permissions after upgrade
+   and rollback. Exercise Linux package upgrades and cold startup. Track
+   private Store checks separately from public servicing.
+4. **Review release claims.** Check real speech and video delivery,
+   licensed model setup on supported hardware and independent interchange
+   readers. Record the tested limits or defer unsupported configurations.
+   Reconcile [website PR #38](https://github.com/sdevil7th/OpenStudioWebsite/pull/38)
+   with the final source. Review the exact tag-to-candidate diff again,
+   finalize 0.1.10 notes, validate them and verify the asset versions and
+   update URLs before authorizing any release action.
