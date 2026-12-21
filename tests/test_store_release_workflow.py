@@ -1,7 +1,9 @@
 """Exercise the release workflow's Store dependency graph and safety gates."""
 
 import ast
+import contextlib
 import fnmatch
+import io
 import json
 import os
 from pathlib import Path
@@ -9,9 +11,13 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import unittest
+from unittest import mock
 
 import yaml
+
+from tools import release_publication as publication
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +60,54 @@ def evaluate_condition(expression, values, cancelled=False):
         raise AssertionError(f"Unsupported release gate expression: {ast.dump(node)}")
 
     return evaluate(ast.parse(f"({expression})", mode="eval").body)
+
+
+class ApplicationReleaseIdentityTests(unittest.TestCase):
+    def test_version_matches_only_an_application_tag_or_branch(self):
+        for version in ("0.1.10", "0.1.09", "0.1.10.1"):
+            for raw in (version, "v" + version):
+                for ref in ("refs/heads/codex/release", "refs/tags/v" + version):
+                    with self.subTest(raw=raw, ref=ref):
+                        self.assertEqual(publication.application_version(raw, ref), version)
+        for raw in ("vv0.1.10", "0.1.10-rc1", "0.1", "0.1.10\ntag=other", " 0.1.10", "０.１.１０"):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                publication.application_version(raw, "refs/heads/develop")
+        for ref in ("refs/tags/v0.1.09", "refs/tags/0.1.10", "refs/tags/ai-runtime-v0.1.10",
+                    "refs/heads/", "refs/pull/42/merge", "refs/heads/main\nother=tag"):
+            with self.subTest(ref=ref), self.assertRaises(ValueError):
+                publication.application_version("0.1.10", ref)
+
+    def test_branch_and_tag_dispatch_publish_one_identity_only_after_remote_checks(self):
+        sha, other = "a" * 40, "b" * 40
+        branch, tag = "refs/heads/develop", "refs/tags/v0.1.10"
+        absent = subprocess.CompletedProcess([], 1, 'HTTP/2.0 404 Not Found\n\n{"message":"Not Found"}')
+        published = subprocess.CompletedProcess([], 0, 'HTTP/2.0 200 OK\n\n{"tag_name":"v0.1.10","draft":false}')
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "actions-output"
+
+            def check(ref, refs, response=absent):
+                args = ["release_publication.py", "--version", "v0.1.10", "--git-ref", ref,
+                        "--repository", "sdevil7th/OpenStudio", "--source-sha", sha, "--github-output", str(output)]
+                with mock.patch("sys.argv", args), mock.patch.object(publication.subprocess, "run", side_effect=[
+                    subprocess.CompletedProcess([], 0, refs), response,
+                ]), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    publication.main()
+
+            matching = f"{sha}\t{tag}\n"
+            annotated = f"{other}\t{tag}\n{sha}\t{tag}^{{}}\n"
+            moved = f"{other}\t{tag}\n"
+            for ref, refs in ((branch, ""), (branch, matching), (tag, matching), (tag, annotated)):
+                with self.subTest(ref=ref, refs=refs):
+                    output.write_text("other=value\n")
+                    check(ref, refs)
+                    self.assertEqual(output.read_text(), f"other=value\nversion=0.1.10\ntag=v0.1.10\nsource_sha={sha}\n")
+            for ref, refs, response in ((branch, moved, absent), (tag, moved, absent), (tag, "", absent),
+                                        (branch, "", published), (tag, matching, published)):
+                with self.subTest(ref=ref, refs=refs):
+                    output.write_text("other=value\n")
+                    with self.assertRaises(SystemExit):
+                        check(ref, refs, response)
+                    self.assertEqual(output.read_text(), "other=value\n")
 
 
 class StoreReleaseWorkflowTests(unittest.TestCase):
@@ -101,6 +155,42 @@ class StoreReleaseWorkflowTests(unittest.TestCase):
             with self.subTest(tag=tag):
                 self.assertFalse(any(fnmatch.fnmatchcase(tag, pattern) for pattern in patterns))
         self.assertIn("workflow_dispatch", triggers)
+
+    def test_builds_updater_publication_and_website_use_one_validated_source(self):
+        gate = self.jobs["validate-release-notes"]
+        self.assertEqual(gate["outputs"]["app_version"], "${{ steps.source.outputs.version }}")
+        self.assertEqual(gate["outputs"]["tag"], "${{ steps.source.outputs.tag }}")
+        self.assertEqual(gate["outputs"]["source_sha"], "${{ steps.source.outputs.source_sha }}")
+        source = next(step for step in gate["steps"] if step.get("id") == "source")
+        self.assertIn('--source-sha "$(git rev-parse HEAD)"', source["run"])
+        self.assertIn('--github-output "$GITHUB_OUTPUT"', source["run"])
+        for name in ("build-windows", "build-macos", "build-linux", "preflight-store", "submit-store", "publish"):
+            with self.subTest(job=name):
+                self.assertEqual(self.jobs[name]["env"]["VERSION"], "${{ needs.validate-release-notes.outputs.app_version }}")
+
+        publish = self.jobs["publish"]
+        tag = "${{ needs.validate-release-notes.outputs.tag }}"
+        sha = "${{ needs.validate-release-notes.outputs.source_sha }}"
+        self.assertEqual(publish["concurrency"], {"group": "app-publish-" + tag, "cancel-in-progress": False})
+        steps = publish["steps"]
+        metadata = next(step for step in steps if step.get("name") == "Generate checksums and updater metadata")
+        self.assertEqual(metadata["env"]["APP_TAG"], tag)
+        self.assertIn("$tag = $env:APP_TAG", metadata["run"])
+        self.assertNotIn("github.ref_name", metadata["run"])
+        index = next(i for i, step in enumerate(steps) if step.get("name") == "Publish GitHub release")
+        recheck = steps[index - 1]
+        self.assertEqual(recheck["env"]["SOURCE_SHA"], sha)
+        self.assertIn('test "$(git rev-parse HEAD)" = "$SOURCE_SHA"', recheck["run"])
+        for step in (source, recheck):
+            self.assertIn('tools/release_publication.py --version "$VERSION"', step["run"])
+            self.assertIn('--git-ref "$GITHUB_REF"', step["run"])
+            self.assertNotIn("if", step)
+            self.assertFalse(step.get("continue-on-error"))
+        self.assertEqual(steps[index]["with"]["tag_name"], tag)
+        self.assertEqual(steps[index]["with"]["target_commitish"], sha)
+        self.assertEqual(publish["outputs"]["tag"], tag)
+        dispatch = self.jobs["publish-website"]["steps"][-1]["with"]["client-payload"]
+        self.assertEqual(json.loads(dispatch)["tag"], "${{ needs.publish.outputs.tag }}")
 
     def test_enabled_tag_automatically_preflights_and_submits(self):
         self.assertTrue(self.job_runs("preflight-store"))
