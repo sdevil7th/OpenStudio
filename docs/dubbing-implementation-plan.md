@@ -37,6 +37,31 @@ For a matched provider trial, use the latency phrase above and “Scene line 1. 
 
 ElevenLabs documents source and target revisions and stale output after edits. OmniVoice documents an explicit duration parameter for generation. OpenStudio currently measures natural speech and offers a bounded offline timing fit. Published OmniVoice weights carry CC-BY-NC terms. Provider audio comparison and distribution decisions remain open. [ElevenLabs revisions](https://elevenlabs.io/docs/eleven-api/guides/how-to/dubbing/refine-and-regenerate) · [OmniVoice generation parameters](https://github.com/k2-fsa/OmniVoice/blob/master/docs/generation-parameters.md) · [OmniVoice weights](https://huggingface.co/k2-fsa/OmniVoice)
 
+### Verify the synthetic scene on macOS and Linux
+
+Use the executable inside the Mac app bundle or the native Linux executable.
+Point `--ffmpeg` to the program itself and keep FFprobe beside it or on
+`PATH`. With no override, the verifier searches the bundled Windows runtime
+or uses `PATH` on macOS and Linux. Choose a new output directory for each run.
+
+```sh
+python3 tools/verify-dubbing-scene.py --app "$APP" --ffmpeg "$FFMPEG" --output "$OUTPUT"
+```
+
+For macOS, `APP` ends in `OpenStudio.app/Contents/MacOS/OpenStudio`.
+`native.json` records the replacement, preview cleanup and delivery result.
+`decoded.json` includes independent FFprobe stream measurements and the
+decoded WAV and movie sample counts. Keep Python assertions enabled.
+
+On 21 December 2026, the clean Mac Release executable at
+[`ae189d4`](https://github.com/sdevil7th/OpenStudio/commit/ae189d47d7fe6dbfbd12f38bdadd7f9e9568b625)
+passed with FFmpeg and FFprobe 9.1 using both an explicit path containing
+spaces and automatic discovery. Both movie streams started at zero. The
+180-second movie had 900 frames at 5 fps and stereo audio at 48 kHz.
+Independent mono decoding recovered 8,640,000 samples from each file.
+Both subtitle files, the overlaps and the excluded signals passed their
+checks. Speech quality and physical playback sync remain unassessed.
+
 ## Findings checked against the checkout
 
 | Workflow | Current behavior | Implementation consequence |

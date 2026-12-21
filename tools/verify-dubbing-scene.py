@@ -1,15 +1,50 @@
 """Exercise the offline DAW and independently decode a three-minute, two-speaker dub."""
 import argparse
 import array
+from fractions import Fraction
 import json
 import math
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import wave
 
 
-def run(*args):
-    return subprocess.run(list(map(str, args)), check=True, capture_output=True).stdout
+def run(*args, env=None):
+    return subprocess.run(list(map(str, args)), check=True, capture_output=True, env=env).stdout
+
+
+def media_tool(parser, name, path):
+    if path is None:
+        parser.error(f"{name} was not found. Pass --ffmpeg /path/to/ffmpeg and keep FFprobe beside it or on PATH.")
+    # Keep the selected directory, even when both executables are symlinks.
+    path = Path(path).expanduser().absolute()
+    try:
+        version = subprocess.run([str(path), "-version"], check=True, capture_output=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as error:
+        parser.error(f"Cannot run {name} at {path} ({error})")
+    if not version.stdout.lower().startswith(name.lower().encode() + b" version "):
+        parser.error(f"Expected {name} at {path}. Check the executable path.")
+    return path
+
+
+def probe_movie(ffprobe, path):
+    # Count decoded frames and inspect the source streams before any downmix
+    # or rate conversion in the independent audio checks.
+    info = json.loads(run(ffprobe, "-v", "error", "-count_frames", "-show_entries",
+                          "stream=codec_type,start_time,nb_read_frames,width,height,avg_frame_rate,"
+                          "sample_rate,channels:format=duration", "-of", "json", path))
+    streams = info["streams"]
+    tracks = {s["codec_type"]: s for s in streams}
+    assert len(streams) == 2 and tracks.keys() == {"audio", "video"}, info
+    audio, video = tracks["audio"], tracks["video"]
+    assert int(audio["sample_rate"]) == 48000 and audio["channels"] == 2, info
+    assert (video["width"], video["height"]) == (160, 90), info
+    assert int(video["nb_read_frames"]) == 900 and Fraction(video["avg_frame_rate"]) == 5, info
+    assert all(math.isclose(float(s["start_time"]), 0, abs_tol=.001) for s in streams), info
+    assert math.isclose(float(info["format"]["duration"]), 180, abs_tol=.001), info
+    return info
 
 
 def write_tone(path, hz, seconds):
@@ -22,12 +57,30 @@ def write_tone(path, hz, seconds):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--app", default="build/OpenStudio_artefacts/Debug/OpenStudio.exe")
+    parser.add_argument("--app", default="build/OpenStudio_artefacts/Debug/OpenStudio.exe",
+                        help="OpenStudio executable (inside Contents/MacOS on macOS)")
+    parser.add_argument("--ffmpeg", type=Path, help="FFmpeg executable (default: bundled on Windows, PATH elsewhere)")
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
-    app, root = Path(args.app).resolve(), Path(args.output).resolve()
-    root.mkdir(parents=True, exist_ok=False)
-    ffmpeg = next(app.parent.rglob("ffmpeg.exe"))
+    if not __debug__:
+        parser.error("Run without Python optimization so that the fixture assertions execute.")
+    app, root = Path(args.app).expanduser().resolve(), Path(args.output).expanduser().absolute()
+    if not app.is_file() or not os.access(app, os.X_OK):
+        parser.error(f"--app must point to the OpenStudio executable. Cannot run {app}")
+    ffmpeg = args.ffmpeg
+    if ffmpeg is None:
+        if os.name == "nt":
+            ffmpeg = next((file for file in app.parent.rglob("ffmpeg.exe") if file.is_file()), None)
+        else:
+            ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = media_tool(parser, "FFmpeg", ffmpeg)
+    sibling = ffmpeg.with_name("ffprobe.exe" if os.name == "nt" else "ffprobe")
+    ffprobe = media_tool(parser, "FFprobe", sibling if sibling.is_file() else shutil.which("ffprobe"))
+    app_env = {**os.environ, "PATH": str(ffmpeg.parent) + os.pathsep + os.environ.get("PATH", "")}
+    try:
+        root.mkdir(parents=True, exist_ok=False)
+    except OSError as error:
+        parser.error(f"Choose a new output directory ({error})")
     picture = root / "station.mkv"
     run(ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=160x90:r=5:d=180", "-c:v", "ffv1", picture)
     clips = []
@@ -56,7 +109,7 @@ def main():
                 sidecars=[dict(scope="fr",text=second)],audioLanguage="en",deliveryItems=[mira,ravi,late,bed])
     fixture, report = root/"fixture.json", root/"native.json"
     fixture.write_text(json.dumps(dict(clips=clips,plan=plan)),encoding="utf-8")
-    run(app,"--dubbing-scene-headless","--fixture",fixture,"--report",report)
+    run(app,"--dubbing-scene-headless","--fixture",fixture,"--report",report,env=app_env)
     native = json.loads(report.read_text(encoding="utf-8-sig"))
     assert native.get("overallPass") and native.get("checkedReplacement") and native.get("scopedPreviewReleased"), native
     delivered = root/"delivery"
@@ -65,6 +118,7 @@ def main():
     assert manifest["includedItems"]==plan["deliveryItems"] and set(manifest["subtitleFiles"])=={"subtitles.srt","subtitles-fr.srt"}
     for name, expected in [("subtitles.srt",srt),("subtitles-fr.srt",second)]:
         assert (delivered/name).read_text(encoding="utf-8-sig")==expected
+    movie = probe_movie(ffprobe, delivered/"video.mkv")
     diagnostics = {}
     for name in ["mix.wav","video.mkv"]:
         raw = run(ffmpeg,"-v","error","-i",delivered/name,"-map","0:a:0","-ar","48000","-ac","1","-f","f32le","-")
@@ -84,7 +138,9 @@ def main():
                 else:
                     assert measured<bed_level*.005,(name,t,hz,measured)
         diagnostics[name]=dict(samples=len(samples),bedAmplitude=bed_level)
-    (root/"decoded.json").write_text(json.dumps(dict(status="pass",files=diagnostics,subjectiveQuality="not_asserted"),indent=2),encoding="utf-8")
+    result = dict(status="pass", files=diagnostics, movie=movie,
+                  subjectiveQuality="not_asserted", physicalSync="not_asserted")
+    (root/"decoded.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(json.dumps(diagnostics))
 
 
