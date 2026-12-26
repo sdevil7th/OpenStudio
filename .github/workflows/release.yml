@@ -888,6 +888,7 @@ jobs:
 
           codesign --verify --deep --strict --verbose=2 "$APP_PATH"
           codesign --verify --deep --strict --verbose=2 "$MOUNT_DIR/OpenStudio Support.app"
+          python3 tools/test-packaged-support.py --bundle "$APP_PATH/Contents/Helpers/OpenStudioSupport.app"
 
           if [[ "${OPENSTUDIO_MACOS_PACKAGE_NOTARIZED:-false}" == "true" ]]; then
             spctl --assess --type execute --verbose=2 "$APP_PATH"
