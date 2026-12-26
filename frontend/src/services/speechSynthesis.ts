@@ -114,20 +114,37 @@ export async function cloningStatus(provider:CloneEngine="qwen3-local",installPa
     ...(typeof r.supportsCuda==="boolean"?{supportsCuda:r.supportsCuda}:{}),
     ...(r.device==="cpu"||r.device==="cuda"?{device:r.device}:{})};
 }
+export type VoiceReferenceIssue = {id:string;error:string;damagedHash?:string};
+export type VoiceDeletionTarget = CloneReference | VoiceReferenceIssue;
 export async function cloningReferences(){
   const r=await productionLibrary("speechCloneList",{});
   if(!Array.isArray(r.references)||r.references.length>32||!Array.isArray(r.issues)||r.issues.length>32)throw new Error("Invalid local reference catalogue.");
   const refs=r.references.map(parseCloneReference),ids=new Set(refs.map(v=>v.id));if(ids.size!==refs.length)throw new Error("Duplicate local reference identity.");
-  const issues=r.issues.map((v:unknown)=>{
+  const issues:VoiceReferenceIssue[]=r.issues.map((v:unknown)=>{
     if(!v||typeof v!=="object"||!("id" in v)||typeof v.id!=="string"||!(/^[a-f0-9]{32}$/).test(v.id))throw new Error("Invalid unreadable reference identity.");
-    return{id:v.id,error:"Protected reference unreadable/changed. Delete it explicitly if no longer needed."};
+    if(ids.has(v.id))throw new Error("Duplicate local reference identity.");
+    ids.add(v.id);
+    const damagedHash="damagedHash" in v?v.damagedHash:undefined;
+    if(damagedHash!==undefined && (typeof damagedHash!=="string"||!/^[a-f0-9]{64}$/.test(damagedHash)))throw new Error("Invalid protected recording fingerprint.");
+    return{id:v.id,error:"This saved voice cannot be verified. Check the original account and recording.",damagedHash};
   });return{references:refs,issues};
 }
 export async function addCloningReference(options:{filePath:string;start:number;duration:number;label:string;rights:CloneReference["rights"];scope:string;evidence:string;confirmed:boolean}){
   unlocked();if(options.rights!=="self"&&options.rights!=="permission")throw Error("Save original designed samples through the voice design workflow.");if(!options.confirmed)throw new Error("Explicit synthetic-voice permission is required.");
   return parseCloneReference((await productionLibrary("speechCloneAdd",options)).reference);
 }
-export async function deleteCloningReference(referenceId:string){await productionLibrary("speechCloneDelete",{referenceId});}
+export async function deleteCloningReference(target:VoiceDeletionTarget,confirmed:boolean){
+  if(confirmed!==true||!/^[a-f0-9]{32}$/.test(target.id))throw Error("Confirm permanent deletion of this saved voice.");
+  // Capture the reviewed row. Never look up a replacement by ID or send private permission details.
+  if("sha256" in target){
+    const ref=parseCloneReference(target);
+    await productionLibrary("speechCloneDelete",{referenceId:ref.id,referenceHash:ref.sha256,
+      previousLabel:ref.label,transcriptRevision:ref.transcript?.revision??0,confirmed:true});
+  }else{
+    if(!target.damagedHash||!/^[a-f0-9]{64}$/.test(target.damagedHash))throw Error("Reopen the voice library and check this recording.");
+    await productionLibrary("speechCloneDelete",{referenceId:target.id,damagedHash:target.damagedHash,confirmed:true});
+  }
+}
 export async function setupCloningRuntime(provider:CloneEngine="qwen3-local", device:"cpu"|"cuda"="cpu",sourcePath="",installParent=""){
   unlocked();
   if(provider==="qwen3-local"&&(device!=="cpu"||sourcePath))throw Error("Qwen3-TTS setup supports a CPU download only.");

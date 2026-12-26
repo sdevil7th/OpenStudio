@@ -1,4 +1,5 @@
 #include "VoiceReferenceProtection.h"
+#include "ProductionDataRoot.h"
 
 #if JUCE_MAC || JUCE_LINUX
 #include <monocypher.h>
@@ -62,7 +63,10 @@ void loadKey(Key& key, bool allowCreation)
     if (!query) throw std::bad_alloc();
     const juce::ScopeGuard releaseQuery{[&] { CFRelease(query); }};
     CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
-    CFDictionarySetValue(query, kSecAttrService, CFSTR("com.openstudio.OpenStudio.VoiceReferences"));
+    const bool review = OpenStudioProductionData::useReviewCredentials;
+    CFDictionarySetValue(query, kSecAttrService, review ? CFSTR("com.openstudio.OpenStudio.VoiceReferences.Review")
+                                                      : CFSTR("com.openstudio.OpenStudio.VoiceReferences"));
+    if (review) CFDictionarySetValue(query, kSecUseAuthenticationUI, kSecUseAuthenticationUIFail);
     CFDictionarySetValue(query, kSecAttrAccount, CFSTR("local-v1"));
     CFDictionarySetValue(query, kSecReturnData, kCFBooleanTrue);
     CFDictionarySetValue(query, kSecMatchLimit, kSecMatchLimitOne);
@@ -95,7 +99,8 @@ void loadKey(Key& key, bool allowCreation)
     const juce::ScopeGuard releaseAttributes{[&] { CFRelease(attributes); }};
     CFDictionaryRemoveValue(attributes, kSecReturnData);
     CFDictionaryRemoveValue(attributes, kSecMatchLimit);
-    CFDictionarySetValue(attributes, kSecAttrLabel, CFSTR("OpenStudio voice references"));
+    CFDictionarySetValue(attributes, kSecAttrLabel, review ? CFSTR("OpenStudio isolated review")
+                                                         : CFSTR("OpenStudio voice references"));
     CFDictionarySetValue(attributes, kSecValueData, data);
     // Concurrent first saves converge on the item that won the atomic add.
     // Never update a key, even when the user declines access to the old one.
@@ -174,7 +179,9 @@ void loadKey(Key& key, bool allowCreation)
         throw std::runtime_error("Unlock the default desktop keyring to use voice references.");
     auto* attributes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     const juce::ScopeGuard releaseAttributes{[&] { g_hash_table_unref(attributes); }};
-    g_hash_table_insert(attributes, g_strdup("application"), g_strdup("com.openstudio.OpenStudio.VoiceReferences"));
+    const bool review = OpenStudioProductionData::useReviewCredentials;
+    g_hash_table_insert(attributes, g_strdup("application"), g_strdup(review ? "com.openstudio.OpenStudio.VoiceReferences.Review"
+                                                                           : "com.openstudio.OpenStudio.VoiceReferences"));
     g_hash_table_insert(attributes, g_strdup("account"), g_strdup("local-v1"));
 
     const auto read = [&] {
@@ -224,7 +231,7 @@ void loadKey(Key& key, bool allowCreation)
     if (!value) throw std::runtime_error("Could not prepare the desktop keyring item.");
     const juce::ScopeGuard releaseValue{[&] { api.release(value); }};
     constexpr int createWithoutReplacement = 0;
-    auto* item = api.create(collection, nullptr, attributes, "OpenStudio voice references",
+    auto* item = api.create(collection, nullptr, attributes, review ? "OpenStudio isolated review" : "OpenStudio voice references",
                             value, createWithoutReplacement, cancellation, &error);
     if (item) g_object_unref(item);
     if (!item || error || !read() || crypto_verify32(candidate.bytes.data(), key.bytes.data()) != 0)
@@ -249,7 +256,8 @@ juce::MemoryBlock crypt(const juce::MemoryBlock& source, bool protect, Purpose p
         throw std::runtime_error("Unsupported voice reference format. Use the original platform and account.");
 
     Key key;
-    loadKey(key, protect);
+    try { loadKey(key, protect); }
+    catch (const std::runtime_error& error) { throw AccessError(error.what()); }
     juce::MemoryBlock result(protect ? size + overhead : size - overhead);
     auto* output = static_cast<uint8_t*>(result.getData());
     if (protect)

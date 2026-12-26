@@ -1,3 +1,4 @@
+import { deleteVoiceFixture } from "./voice-fixture-cleanup.mjs";
 // Exercise the real native journal, owned child and cancellation through the packaged WebView.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -95,7 +96,7 @@ try {
     await task('cancel',{requestId:activeRequest}).catch(()=>{});
     await terminal().catch(()=>{});
   }
-  if (ownedReference) report.referenceDeleted = (await library('speechCloneDelete',{referenceId:ownedReference.id})).success;
+  if (ownedReference) report.referenceDeleted = (await deleteVoiceFixture(library,ownedReference)).success;
   await writeFile(path.join(output,'native-warm-batch.json'),JSON.stringify(report,null,2));
   if (page) await page.evaluate(()=>window.qaCloneBridge?.quitApplication()).catch(()=>{});
   if (browser) await browser.close().catch(()=>{});

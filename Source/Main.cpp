@@ -1816,6 +1816,7 @@ public:
         }
         if (commandLineHasFlag(commandLine, "--collaboration-regression-headless"))
         {
+            OpenStudioProductionData::useReviewCredentials = true;
             ScopedHeadlessRegressionMessages headlessMessages(true);
             const auto report=getCommandLineOptionValue(commandLine,"--report");
             if(report.isEmpty()){setApplicationReturnValue(1);quit();return;}
@@ -1825,6 +1826,7 @@ public:
         }
         if (commandLineHasFlag(commandLine, "--voice-cloning-regression-headless"))
         {
+            OpenStudioProductionData::useReviewCredentials = true;
             ScopedHeadlessRegressionMessages headlessMessages(true);
             const auto report=getCommandLineOptionValue(commandLine,"--report");
             if(report.isEmpty()){setApplicationReturnValue(1);quit();return;}
@@ -2003,7 +2005,10 @@ public:
             setProcessEnvironmentVariable("OPENSTUDIO_FORCE_PACKAGED_UI", "1");
             if (commandLineHasFlag(commandLine, "--isolated-production-review")
                 && juce::File::isAbsolutePath(startupSelfTestReportPath))
+            {
+                OpenStudioProductionData::useReviewCredentials = true;
                 OpenStudioProductionData::reviewRoot = juce::File(startupSelfTestReportPath).getSiblingFile("production-data");
+            }
         }
         const bool windowLifecycleOffline = windowLifecycleHarnessMode
             && commandLineHasFlag(commandLine, "--window-lifecycle-offline");

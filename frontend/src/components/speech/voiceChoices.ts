@@ -4,6 +4,7 @@ import {
   cloningStatus,
   installedSpeechVoices,
   type CloningStatus,
+  type VoiceReferenceIssue,
 } from "../../services/speechSynthesis";
 import {
   cloneEngines,
@@ -92,7 +93,7 @@ export function useVoiceChoices() {
   const [voices, setVoices] = useState<SpeechVoice[]>([]),
     [refs, setRefs] = useState<CloneReference[]>([]);
   const [statuses, setStatuses] = useState<Partial<Record<CloneEngine, CloningStatus>>>({});
-  const [issues, setIssues] = useState<{ id: string; error: string }[]>([]);
+  const [issues, setIssues] = useState<VoiceReferenceIssue[]>([]);
   const [warning, setWarning] = useState("");
   const [revision, reload] = useState(0);
   useEffect(() => {
@@ -113,7 +114,11 @@ export function useVoiceChoices() {
         }
       })
       .catch((e) => {
-        if (live) setWarning(String(e));
+        if (live) {
+          setRefs([]);
+          setIssues([]);
+          setWarning(String(e));
+        }
       });
     for (const provider of engines)
       void cloningStatus(provider)

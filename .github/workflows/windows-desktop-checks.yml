@@ -113,12 +113,22 @@ jobs:
             tools/indic-speech-models.json
             .github/workflows/windows-desktop-checks.yml
       - name: Install CPU test dependencies without fetching model weights
+        working-directory: tools
         run: |
-          python -m pip install --only-binary=:all: numpy==1.26.4 scipy==1.17.1 soundfile==0.13.1 safetensors==0.5.3
+          $arrow = python -B -c "import indic_speech_install as i; print(i.INDICF5_ARROW_VERSION)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --only-binary=:all: numpy==1.26.4 scipy==1.17.1 soundfile==0.13.1 safetensors==0.5.3 "pyarrow==$arrow"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install --only-binary=:all: --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip check
+      - name: Import the actual Arrow and NumPy wheels used by IndicF5
+        working-directory: tools
+        run: >-
+          python -B -c "import numpy, pyarrow, indic_speech_install as i;
+          assert 'numpy==' + numpy.__version__ in i.spec_for('indicf5-local')['packages'];
+          assert pyarrow.__version__ == i.INDICF5_ARROW_VERSION;
+          print('Arrow', pyarrow.__version__, 'NumPy', numpy.__version__)"
       - name: Exercise DPAPI receipts, recovery, audio and model adapters with local fixtures
         working-directory: tools
         run: python -B -m unittest -v test_indic_speech test_voice_design

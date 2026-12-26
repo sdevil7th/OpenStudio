@@ -6,7 +6,7 @@ import {useDAWStore} from "../store/useDAWStore";
 import {prepareSpeech} from "../utils/speechPreparation";
 import type {LyricCue} from "../utils/productionDocument";
 import type {CloneReference,SpeechResult} from "../utils/speechSynthesis";
-import {cloningStatus,cloningReferences,deleteCloningReference,generateClonedSpeech,type CloningStatus} from "../services/speechSynthesis";
+import {cloningStatus,cloningReferences,deleteCloningReference,generateClonedSpeech,type CloningStatus,type VoiceReferenceIssue,type VoiceDeletionTarget} from "../services/speechSynthesis";
 import {saveCloneCharacterVoice} from "../services/characterVoice";
 import {ReferenceTranscriptEditor} from "./ReferenceTranscriptEditor";
 import {VoiceDesignPanel} from "./VoiceDesignPanel";
@@ -56,11 +56,11 @@ export function VoiceCloningPanel({cue,saved,blocked,run,onResult,deliveryReques
   const preparation=useDAWStore(useShallow(s=>s.productionDocument.speechPreparation));
   const [status,setStatus]=useState<CloningStatus|null>(null);
   const statusRevision=useRef(0);
-  const [references,setReferences]=useState<CloneReference[]>([]),[issues,setIssues]=useState<Array<{id:string;error:string}>>([]),[id,setId]=useState("");
-  const [enrolling,setEnrolling]=useState(false),[remove,setRemove]=useState("");
+  const [references,setReferences]=useState<CloneReference[]>([]),[issues,setIssues]=useState<VoiceReferenceIssue[]>([]),[id,setId]=useState("");
+  const [enrolling,setEnrolling]=useState(false),[remove,setRemove]=useState<VoiceDeletionTarget>();
   const savedSelect=useRef<HTMLSelectElement|null>(null),transcriptSummary=useRef<HTMLElement|null>(null);
   const currentProject=useDAWStore(s=>s.projectPersistentId);
-  useEffect(()=>{setEnrolling(false);setRemove("");},[currentProject,provider]);
+  useEffect(()=>{setEnrolling(false);setRemove(undefined);},[currentProject,provider]);
   const alive=useRef(true);useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   const refresh=async()=>{
     const ticket=++statusRevision.current;
@@ -79,7 +79,10 @@ export function VoiceCloningPanel({cue,saved,blocked,run,onResult,deliveryReques
         });
       }
     } catch(error) {
-      if(alive.current&&ticket===statusRevision.current)setStatus({available:false,ready:false,reason:error instanceof Error?error.message:String(error)});
+      if(alive.current&&ticket===statusRevision.current){
+        setReferences([]);setIssues([]);setRemove(undefined);
+        setStatus({available:false,ready:false,reason:error instanceof Error?error.message:String(error)});
+      }
     }
   };
   useEffect(()=>{void refresh();return()=>{++statusRevision.current;};},[provider,currentProject]);
@@ -108,10 +111,10 @@ export function VoiceCloningPanel({cue,saved,blocked,run,onResult,deliveryReques
       </WorkflowHelp>}
       {status.available&&(!status.ready||provider!=="qwen3-local")&&<CloneEngineSetup key={provider+String(status.installed)+String(status.ready)} provider={provider} blocked={blocked} status={status} run={run} onSetup={refresh}/>}
       {status.available&&<>
-        {references.length>0&&<NativeSelect ref={el=>{savedSelect.current=el;deliveryTarget?.(el);}} label="Saved voice" value={id} options={[{value:"",label:"Choose a saved voice"},...references.map(v=>({value:v.id,label:v.label+" · "+Number(v.duration.toFixed(2))+" s"}))]} onChange={v=>{setId(String(v));setRemove("");}} disabled={blocked||enrolling} fullWidth/>}
+        {references.length>0&&<NativeSelect ref={el=>{savedSelect.current=el;deliveryTarget?.(el);}} label="Saved voice" value={id} options={[{value:"",label:"Choose a saved voice"},...references.map(v=>({value:v.id,label:v.label+" · "+Number(v.duration.toFixed(2))+" s"}))]} onChange={v=>{setId(String(v));setRemove(undefined);}} disabled={blocked||enrolling} fullWidth/>}
         <Button ref={references.length?undefined:deliveryTarget} size="sm" variant={references.length?"default":"primary"} icon={<Mic size={14} aria-hidden/>} aria-expanded={enrolling} disabled={blocked} onClick={()=>setEnrolling(!enrolling)}>{enrolling?"Cancel adding voice":"Record or import a voice"}</Button>
         {enrolling&&<VoiceReferenceEnrollment key={currentProject+":"+provider} language={language} blocked={blocked} run={run} onSaved={added=>{
-          setReferences(current=>[...current.filter(v=>v.id!==added.id),added]);setId(added.id);setRemove("");setEnrolling(false);
+          setReferences(current=>[...current.filter(v=>v.id!==added.id),added]);setId(added.id);setRemove(undefined);setEnrolling(false);
           requestAnimationFrame(()=>savedSelect.current?.focus());
         }}/>}
         {reference&&!enrolling&&<div className="space-y-2 text-xs break-words">
@@ -125,10 +128,10 @@ export function VoiceCloningPanel({cue,saved,blocked,run,onResult,deliveryReques
           </details>
           {!onNarrator&&<Button data-speech-generate="clone" disabled={blocked||!!scriptError||!saved||cue?.kind!=="speech"||!cue.text.trim()||cue.text.trim().length>model.maxChars||needsReferenceWords(provider,reference)||!languageMatches(cue.dialogue?.language,language)||!status.ready} onClick={()=>run(async()=>{if(cue){const result=await generateClonedSpeech(cue.id,reference,language,provider);if(alive.current)await onResult(result);}})}>Generate saved cue with this reference</Button>}
           {cue?.dialogue?.characterId&&<><Button disabled={blocked||!saved||needsReferenceWords(provider,reference)||!languageMatches(cue.dialogue.language,language)} onClick={()=>run(()=>saveCloneCharacterVoice(cue.id,reference,language,false,provider))}>Save reference for character</Button><Button disabled={blocked||!saved||needsReferenceWords(provider,reference)||!languageMatches(cue.dialogue.language,language)} onClick={()=>run(()=>saveCloneCharacterVoice(cue.id,reference,language,true,provider))}>Use reference for this line only</Button><p>Replaces this character's saved voice with this exact permitted reference, the selected output language and normal controls. It does not copy reference audio into the project.</p></>}
-          <details><summary className="cursor-pointer text-daw-text-secondary">Manage saved voice</summary><Button className="mt-2" disabled={blocked} onClick={()=>setRemove(reference.id)}>Delete owned reference</Button></details>
+          <details><summary className="cursor-pointer text-daw-text-secondary">Manage saved voice</summary><Button className="mt-2" disabled={blocked} onClick={()=>setRemove(reference)}>Delete owned reference</Button></details>
         </div>}
-        {issues.map(issue=><div key={issue.id} className="text-xs"><p role="alert">{issue.error} ({issue.id.slice(0,8)})</p><Button disabled={blocked} onClick={()=>setRemove(issue.id)}>Delete unreadable reference</Button></div>)}
-        {remove&&<div className="space-y-2 rounded border border-daw-border p-2 text-xs"><p>Delete this encrypted owned copy permanently? Original recordings and accepted speech files are preserved. You must register a new permitted reference to generate with it again.</p><Button disabled={blocked} onClick={()=>run(async()=>{await deleteCloningReference(remove);if(alive.current){setRemove("");await refresh();}})}>Confirm reference deletion</Button><Button disabled={blocked} onClick={()=>setRemove("")}>Keep reference</Button></div>}
+        {issues.map(issue=><div key={issue.id} className="text-xs"><p role="alert">{issue.error} ({issue.id.slice(0,8)})</p>{issue.damagedHash&&<Button disabled={blocked} onClick={()=>setRemove(issue)}>Delete unreadable reference {issue.id.slice(0,8)}</Button>}</div>)}
+        {remove&&<div className="space-y-2 rounded border border-daw-border p-2 text-xs"><p>Permanently delete {"label" in remove?remove.label:"unreadable voice"} ({remove.id.slice(0,8)}) and its saved words? Original recordings and accepted speech files are preserved. You must register a new permitted reference to generate with it again.</p><Button disabled={blocked} onClick={()=>run(async()=>{await deleteCloningReference(remove,true);if(alive.current){setRemove(undefined);await refresh();}})}>Confirm reference deletion</Button><Button disabled={blocked} onClick={()=>setRemove(undefined)}>Keep reference</Button></div>}
         <WorkflowHelp title="Reference storage">OpenStudio protects the mono recording and permission record for your local user account. It keeps the reference audio outside project archives and saves no speaker embeddings. Accepted speech includes the reference hash, label and permitted use. Deleting the reference blocks new readings and keeps existing takes.</WorkflowHelp>
       </>}
     </>}

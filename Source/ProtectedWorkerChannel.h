@@ -1,6 +1,7 @@
 #pragma once
 #include "OwnedChildProcess.h"
 #include "VoiceReferenceProtection.h"
+#include <atomic>
 
 #if !JUCE_WINDOWS
  #include <sys/socket.h>
@@ -18,6 +19,7 @@ class ProtectedWorkerChannel final
 public:
     enum class Purpose { collaboration, inventory };
     explicit ProtectedWorkerChannel(Purpose type) : purpose(type) {}
+    bool credentialAccessFailed() const noexcept { return denied.load(); }
     ~ProtectedWorkerChannel()
     {
        #if !JUCE_WINDOWS
@@ -54,6 +56,7 @@ public:
 
 private:
     const Purpose purpose;
+    std::atomic<bool> denied{false};
    #if !JUCE_WINDOWS
     std::thread service;
     int fd = -1;
@@ -94,6 +97,13 @@ private:
                                                                 : VoiceReferenceProtection::Purpose::collaboration;
                 juce::MemoryBlock result;
                 try { result=VoiceReferenceProtection::crypt(request,header[0]!=0,domain); }
+                catch (const VoiceReferenceProtection::AccessError&)
+                {
+                    // A locked or denied key must not trigger another prompt on
+                    // the same operation. The parent reports this separately.
+                    denied.store(true);
+                    return;
+                }
                 catch (const std::runtime_error&)
                 {
                     // Reject just this record. A repair must be able to seal a new

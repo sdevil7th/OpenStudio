@@ -1,3 +1,4 @@
+import { deleteVoiceFixture } from "./voice-fixture-cleanup.mjs";
 // Packaged WebView/native generation with an artificial, permitted reference.
 // These checks establish language routing and publication, not spoken quality.
 import {createRequire} from 'node:module';
@@ -9,7 +10,7 @@ const fixture=JSON.parse(await readFile(new URL('../output/review/reference-tran
 const cases=[{tag:'es',name:'Spanish',text:'Hola. Esta es una prueba local.'},{tag:'de',name:'German',text:'Hallo. Dies ist ein lokaler Test.'},{tag:'ja',name:'Japanese',text:'こんにちは。これは音声のテストです。'}];
 await mkdir(output,{recursive:true});
 const bridgeFile=(await readdir(path.join(path.dirname(app),'webui/assets'))).find(n=>/^NativeBridge-.*\.js$/.test(n));
-let browser,page,ownedReference;const checks=[],errors=[],generated=[];
+let browser,page,ownedReference,fixtureHash;const checks=[],errors=[],generated=[];
 const check=(name,pass)=>{checks.push({name,pass});if(!pass)throw Error(name);};
 const dialog=()=>page.getByRole('dialog',{name:/^(Dialogue & Dubbing|Speech & Voices|Video & Export|Project Versions & Review|Score Exchange)$/}),btn=n=>dialog().getByRole('button',{name:n,exact:true}),field=n=>dialog().getByLabel(n,{exact:true});
 const doc=()=>page.evaluate(()=>window.__languageUI.store.getState().productionDocument);
@@ -36,10 +37,15 @@ try{
  }
  await page.getByRole('menuitem',{name:'View menu',exact:true}).click();await page.getByRole('menuitem',{name:/^Dialogue & Dubbing/}).click();
  if(phase==='initial'){
-  try{const prior=JSON.parse(await readFile(path.join(output,'initial-failure.json'),'utf8'));if(prior.ownedReference&&(await library('speechCloneList')).references.some(r=>r.id===prior.ownedReference))check('prior failed-run test reference deleted',(await library('speechCloneDelete',{referenceId:prior.ownedReference})).success===true);}catch(e){if(e.code!=='ENOENT')throw e;}
+  try {
+   const prior=JSON.parse(await readFile(path.join(output,'initial-failure.json'),'utf8'));
+   const row=prior.ownedReference && (await library('speechCloneList')).references.find(r=>r.id===prior.ownedReference);
+   if (row && row.label==='Language QA artificial reference' && row.sha256===prior.fixtureHash)
+    check('prior failed-run test reference deleted',(await deleteVoiceFixture(library,row)).success===true);
+  }catch(e){if(e.code!=='ENOENT')throw e;}
   check('pinned runtime ready without setup',(await library('speechCloneStatus')).ready===true);
   const registered=await library('speechCloneAdd',{filePath:fixture.filePath,start:0,duration:fixture.duration,label:'Language QA artificial reference',rights:'permission',scope:'Private multilingual software QA; no human likeness claim.',evidence:fixture.permission,confirmed:true});
-  check('protected artificial reference registered',registered.success===true);ownedReference=registered.reference.id;
+  check('protected artificial reference registered',registered.success===true);ownedReference=registered.reference.id;fixtureHash=registered.reference.sha256;
   // Cross-language output with a reviewed English reference transcript.
   const updated=await library('speechCloneSaveTranscript',{referenceId:ownedReference,referenceHash:registered.reference.sha256,transcriptRevision:0,transcriptText:fixture.text,confirmed:true});check('English reference transcript saved',updated.success===true);
   for(let i=0;i<cases.length;i++){
@@ -73,17 +79,17 @@ try{
   check('native project save',await page.evaluate(()=>window.__languageUI.store.getState().saveProject()));await btn('Close').click();
   const json=await readFile(path.join(output,'languages.osproj'),'utf8');check('private reference words excluded from project',!json.includes(fixture.text)&&!json.includes('.voice'));
   const collection=await page.evaluate(({json,output})=>window.__languageUI.bridge.collectProjectMedia(json,`${output}/languages.osproj`,output,'Collected languages'),{json,output});check('collection carries three adopted outputs',collection.success&&collection.copied===3);
-  await writeFile(path.join(output,'fixture.json'),JSON.stringify({reference:registered.reference,generated,fit,collection},null,2));
+  await writeFile(path.join(output,'fixture.json'),JSON.stringify({reference:updated.reference,generated,fit,collection},null,2));
  }else{
   for(let i=0;i<cases.length;i++){
    const c=cases[i],d=await doc();check(`${c.name}: binding and accepted source recall`,d.characters[i].voiceBinding.language===c.tag&&d.voices.find(v=>v.speech?.language===c.name)&&d.cues[i].dialogue.accepted.language===c.tag);
    await openCue(i);await btn('Check character voice').click();await dialog().getByRole('region',{name:'Character voice binding'}).getByText(/Protected reference verified/).waitFor();await btn('Dialogue & Dubbing').click();
   }
-  check('owned test reference deleted',(await library('speechCloneDelete',{referenceId:ownedReference,confirmed:true})).success===true);
+  check('owned test reference deleted',(await deleteVoiceFixture(library,saved.reference)).success===true);
   for(const j of saved.generated){const verified=await library('speechGet',{projectId:j.projectId,requestId:j.requestId});check(`${j.language}: audio remains verifiable after reference deletion`,verified.success&&verified.job.sha256===j.sha256&&verified.job.language===j.language);}
  }
  check('no uncaught frontend errors',errors.length===0);await page.screenshot({path:path.join(output,`${phase}.png`)});
  await writeFile(path.join(output,`${phase}-checks.json`),JSON.stringify({checks,errors,pronunciation:'not_asserted',humanLikeness:'not_asserted',nativeSpeakerAcceptance:'pending',deadlineQualification:'pending'},null,2));console.log(JSON.stringify({pass:true,phase,checks:checks.length}));
  await page.evaluate(()=>window.__languageUI.bridge.quitApplication()).catch(e=>{if(!/closed|disconnected|destroyed/i.test(String(e)))throw e;});
-}catch(error){if(page){await page.screenshot({path:path.join(output,`${phase}-failure.png`)}).catch(()=>{});await writeFile(path.join(output,`${phase}-body.txt`),await page.locator('body').innerText()).catch(()=>{});}await writeFile(path.join(output,`${phase}-failure.json`),JSON.stringify({checks,errors,error:String(error),ownedReference},null,2));throw error;}
+}catch(error){if(page){await page.screenshot({path:path.join(output,`${phase}-failure.png`)}).catch(()=>{});await writeFile(path.join(output,`${phase}-body.txt`),await page.locator('body').innerText()).catch(()=>{});}await writeFile(path.join(output,`${phase}-failure.json`),JSON.stringify({checks,errors,error:String(error),ownedReference,fixtureHash},null,2));throw error;}
 finally{if(browser)await browser.close().catch(()=>{});}

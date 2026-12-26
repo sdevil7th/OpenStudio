@@ -225,11 +225,31 @@ describe("bounded local voice cloning",()=>{
  it("rejects late completion after document retirement",async()=>{
   let resolve!:(v:Record<string,unknown>)=>void;vi.mocked(jobs.runProductionTask).mockReturnValue(new Promise(done=>{resolve=done;}));const pending=generateClonedSpeech("cue",ref());advanceProjectEpoch();resolve({success:true,job:result()});await expect(pending).rejects.toThrow(/original project/);
  });
+ it("requires confirmation and sends only the reviewed deletion identity",async()=>{
+  const reference={...ref(),transcript};
+  await expect(deleteCloningReference(reference,false)).rejects.toThrow(/Confirm/);
+  await expect(deleteCloningReference({id:reference.id,error:"Access unavailable"},true)).rejects.toThrow(/Reopen/);
+  expect(jobs.productionLibrary).not.toHaveBeenCalled();
+  await deleteCloningReference(reference,true);
+  expect(jobs.productionLibrary).toHaveBeenLastCalledWith("speechCloneDelete",{referenceId:reference.id,confirmed:true,
+    referenceHash:reference.sha256,previousLabel:reference.label,transcriptRevision:1});
+ });
+ it("only enables recovery deletion when an unreadable record has a valid fingerprint",async()=>{
+  const id="d".repeat(32),damagedHash="e".repeat(64);
+  vi.mocked(jobs.productionLibrary).mockResolvedValueOnce({success:true,references:[],issues:[{id,damagedHash}]});
+  const catalog=await cloningReferences();
+  await deleteCloningReference(catalog.issues[0],true);
+  expect(jobs.productionLibrary).toHaveBeenLastCalledWith("speechCloneDelete",{referenceId:id,confirmed:true,damagedHash});
+  vi.mocked(jobs.productionLibrary).mockResolvedValueOnce({success:true,references:[],issues:[{id,damagedHash:"bad"}]});
+  await expect(cloningReferences()).rejects.toThrow(/fingerprint/);
+  vi.mocked(jobs.productionLibrary).mockRejectedValueOnce(new Error("Unlock the desktop keyring"));
+  await expect(cloningReferences()).rejects.toThrow(/Unlock/);
+ });
  it("adopts with one Undo/Redo and recalls provenance without requiring a retained reference",async()=>{
   await adoptSpeechResult(requestId,true);expect(state().productionDocument.voices[0]).toMatchObject({rights:"synthetic",speech:{provider:"qwen3-local",clone:ref()}});expect(commandManager.getUndoStack()).toHaveLength(1);
   commandManager.undo();await commandManager.whenIdle();expect(state().productionDocument.voices).toEqual([]);commandManager.redo();await commandManager.whenIdle();
   expect(parseProductionDocument(state().productionDocument).voices[0].speech?.clone).toEqual(ref());
-  const before=state().productionDocument;await deleteCloningReference(ref().id);expect(jobs.productionLibrary).toHaveBeenLastCalledWith("speechCloneDelete",{referenceId:ref().id});expect(state().productionDocument).toBe(before);
+  const before=state().productionDocument;await deleteCloningReference(ref(),true);expect(jobs.productionLibrary).toHaveBeenLastCalledWith("speechCloneDelete",{referenceId:ref().id,referenceHash:ref().sha256,previousLabel:ref().label,transcriptRevision:0,confirmed:true});expect(state().productionDocument).toBe(before);
   expect(projectMediaInventory(state()).map(v=>v.path)).toEqual(["C:/generated.wav"]);expect(JSON.stringify(state().productionDocument)).not.toContain("C:/private");
  });
 });

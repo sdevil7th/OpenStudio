@@ -62,9 +62,20 @@ class PackTests(unittest.TestCase):
             login.assert_not_called()
             self.assertFalse(opener.return_value.open.call_args.args[0].has_header("Authorization"))
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX interpreter links")
+    def test_setup_resolves_python_link_before_venv_copies(self):
+        link = self.root / "python3.11"
+        link.symlink_to(sys.executable)
+        expected = [str(Path(sys.executable).resolve())]
+        with patch.object(install.sys, "version_info", (3, 11)), patch.object(install.sys, "executable", str(link)):
+            self.assertEqual(install.python_command(), expected)
+        with patch.object(install.sys, "version_info", (3, 13)), patch.object(install.shutil, "which", return_value=str(link)), \
+             patch.object(install.subprocess, "run", return_value=SimpleNamespace(returncode=0)):
+            self.assertEqual(install.python_command(), expected)
+
     def test_setup_discovers_versioned_python_when_default_is_newer(self):
         name = "python3.11.exe" if sys.platform == "win32" else "python3.11"
-        commands = {name: "C:/Python/bin/python3.11.exe" if sys.platform == "win32" else "/bin/python3.11"}
+        commands = {name: "C:/Python/bin/python3.11.exe" if sys.platform == "win32" else str(self.root / name)}
         with patch.object(install.sys, "version_info", (3, 13)), patch.object(install.shutil, "which", side_effect=commands.get), \
              patch.object(install.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as probe:
             self.assertEqual(install.python_command(), [commands[name]])

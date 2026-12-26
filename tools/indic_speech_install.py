@@ -313,8 +313,14 @@ def verify(root, provider, cache=None, verified_hash=None):
 
 
 def python_command():
+    # With --copies, venv records the invoked executable's parent as its
+    # standard-library home. A versioned link in ~/.local/bin (e.g. uv)
+    # points outside the installation and ensurepip then cannot load encodings.
+    def interpreter(path):
+        return str(Path(path).resolve()) if os.name != "nt" and Path(path).is_file() else path
+
     if sys.maxsize > 2**32 and sys.version_info[:2] in ((3, 10), (3, 11)):
-        return [sys.executable]
+        return [interpreter(sys.executable)]
     launcher = shutil.which("py") if os.name == "nt" else None
     probe_env = dict(os.environ, PYTHON_MANAGER_AUTOMATIC_INSTALL="false")
     probe_env.pop("PYLAUNCHER_ALLOW_INSTALL", None)
@@ -325,7 +331,7 @@ def python_command():
         for name in (("python" + version + "-64.exe", "python" + version + ".exe") if os.name == "nt" else ("python" + version,)):
             exe = shutil.which(name)
             if exe:
-                candidates.append([exe])
+                candidates.append([interpreter(exe)])
         if launcher:
             candidates.append([launcher, "-" + version])
         probe = f"import sys;sys.exit(not (sys.maxsize > 2**32 and sys.version_info[:2] == (3,{minor})))"

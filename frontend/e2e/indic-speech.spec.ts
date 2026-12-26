@@ -63,6 +63,15 @@ async function openSpeech(page: Page, installed = true, emptyVault = false, work
         return {success:true,reference};
       }
       if (action === "speechCloneList") return { success: true, references: refs, issues: [] };
+      if (action === "speechCloneDelete") {
+        const index = refs.findIndex(ref => ref.id === options.referenceId);
+        const ref = refs[index];
+        if (!ref || options.confirmed !== true || options.referenceHash !== ref.sha256 ||
+            options.previousLabel !== ref.label || options.transcriptRevision !== (ref.transcript?.revision ?? 0))
+          return { success: false, error: "The reviewed voice changed." };
+        refs.splice(index, 1);
+        return { success: true };
+      }
       if (action === "speechCloneTranscript" || action === "speechCloneSaveTranscript") {
         const index = refs.findIndex(ref => ref.id === options.referenceId);
         const reference = refs[index];
@@ -815,6 +824,44 @@ test("Speech workspace private library auditions stop and renaming keeps the sam
   expect(listen?.options).toMatchObject({referenceId:reviewedId,referenceHash:"c".repeat(64)});
   expect(calls.some(c=>c.action==="voiceMicDiscard"&&c.options.session===listen?.options.session)).toBe(true);
   expect(calls.filter(c=>c.action==="speechSynthesize"||c.action==="voiceMicStart")).toHaveLength(0);
+});
+
+test("Speech workspace requires confirmation before deleting exactly the reviewed voice",async({page})=>{
+  const panel=await openSpeech(page,true,false,true);
+  await panel.getByLabel("Output language").selectOption("bn");
+  await panel.getByRole("button",{name:"Voice library"}).click();
+  const library=page.getByRole("dialog",{name:"Voice library"});
+  const remove=library.getByRole("button",{name:"Delete Reviewed reference"});
+  const deletions=()=>page.evaluate(()=>window.__indicCalls.filter(c=>c.action==="speechCloneDelete"));
+  await remove.click();
+  await expect(library.getByRole("alert")).toContainText("Reviewed reference (aaaaaaaa)");
+  await library.getByRole("button",{name:"Keep voice"}).click();
+  expect(await deletions()).toEqual([]);
+  await remove.click();
+  await library.getByRole("button",{name:"Delete permanently"}).click();
+  await expect(remove).toHaveCount(0);
+  await expect(library.getByRole("button",{name:"Delete Reference without words"})).toBeVisible();
+  expect(await deletions()).toEqual([{action:"speechCloneDelete",options:{
+    referenceId:reviewedId,referenceHash:"c".repeat(64),previousLabel:"Reviewed reference",transcriptRevision:1,confirmed:true,
+  }}]);
+});
+
+test("Speech workspace hides deletion when opening a locked voice vault",async({page})=>{
+  const panel=await openSpeech(page,true,false,true);
+  await page.evaluate(()=>{
+    const bridge=window.__dubbingEditorBridge;
+    const previous=bridge.productionLibrary.bind(bridge);
+    bridge.productionLibrary=async(action,options)=>action==="speechCloneList"
+      ? {success:false,error:"Unlock the desktop keyring."} : previous(action,options);
+    window.__dubbingEditorStore.setState({productionPanel:null});
+  });
+  await expect(panel).toHaveCount(0);
+  await page.getByText("Insert",{exact:true}).first().click();
+  await page.getByText("Text to Speech…",{exact:true}).click();
+  await panel.getByRole("button",{name:"Voice library"}).click();
+  const library=page.getByRole("dialog",{name:"Voice library"});
+  await expect(library.getByText(/Unlock the desktop keyring/)).toBeVisible();
+  await expect(library.getByRole("button",{name:/Delete/})).toHaveCount(0);
 });
 
 test("Speech workspace flags a take, recalls it, and guards unsaved reference dismissal",async({page})=>{
