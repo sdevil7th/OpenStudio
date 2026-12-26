@@ -1,13 +1,12 @@
 """Qualify universal support and its Finder launcher in a mounted, disposable DMG."""
 import argparse
-import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 
-from macos_qa_dmg import mounted_qa_dmg
+from macos_qa_dmg import mounted_qa_dmg, test_finder_support
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -33,8 +32,7 @@ def main():
             subprocess.run([sys.executable, str(ROOT / 'tools/test-packaged-support.py'), '--bundle',
                             str(mount / 'OpenStudio.app/Contents/Helpers/OpenStudioSupport.app')], check=True)
             report = work / 'finder-launch.json'
-            subprocess.run(['open', '-n', '-W', str(mount / 'OpenStudio Support.app'), '--args', '--self-test', str(report)], timeout=90, check=True)
-            assert json.loads(report.read_text())['status'] == 'pass'
+            test_finder_support(mount / 'OpenStudio Support.app', report)
     print('PASS universal support, mounted DMG, Finder launcher, native diagnostics; main DAW not launched.')
 
 

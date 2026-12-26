@@ -192,6 +192,26 @@ class StoreReleaseWorkflowTests(unittest.TestCase):
         dispatch = self.jobs["publish-website"]["steps"][-1]["with"]["client-payload"]
         self.assertEqual(json.loads(dispatch)["tag"], "${{ needs.publish.outputs.tag }}")
 
+    def test_mac_release_checks_the_actual_dmg_and_preserves_the_free_route(self):
+        mac = self.jobs["build-macos"]["steps"]
+        gate = next(step for step in mac if step.get("name") == "Run packaged macOS native-window lifecycle release gate")
+        self.assertFalse(gate.get("continue-on-error"))
+        self.assertIn("::warning::", gate["run"])
+        if os.name == "nt" or not shutil.which("bash"):
+            return
+        for trusted in ("false", "true"):
+            command = 'python3() { printf "%s\\n" "$@"; }\n' + gate["run"]
+            result = subprocess.run(["bash", "-eo", "pipefail", "-c", command], timeout=10,
+                                    text=True, capture_output=True, check=True,
+                                    env={**os.environ, "RUNNER_TEMP": "/test space", "VERSION": "0.1.10",
+                                         "OPENSTUDIO_MACOS_PACKAGE_NOTARIZED": trusted})
+            args = result.stdout.splitlines()
+            self.assertIn("tools/test-macos-candidate.py", args)
+            self.assertIn("dist/macos/OpenStudio-macOS.dmg", args)
+            self.assertIn("/test space/macos-packaged-qualification", args)
+            self.assertEqual("--require-notarization" in args, trusted == "true")
+            self.assertEqual("::warning::" in result.stdout, trusted == "false")
+
     def test_missing_update_or_site_credentials_stop_before_build(self):
         steps = self.jobs["validate-release-notes"]["steps"]
         gate = next(step for step in steps if step.get("name") == "Check update and website configuration before building")

@@ -110,6 +110,11 @@ class DirectPackagingNotesTests(unittest.TestCase):
                if not key.startswith(("MACOS_", "APPLE_"))}
         cases = [
             ({"MACOS_CODESIGN_KIND": "developer-id"}, "requires a certificate identity"),
+            ({"MACOS_CODESIGN_IDENTITY": "Apple Development: Test"}, "requires Developer ID Application"),
+            ({"MACOS_CODESIGN_IDENTITY": "Developer ID Installer: Test"}, "requires Developer ID Application"),
+            ({"MACOS_CODESIGN_IDENTITY": "Apple Distribution: Test"}, "requires Developer ID Application"),
+            ({"MACOS_CODESIGN_IDENTITY": "Developer ID Application: Example", "APPLE_ID": "test",
+              "APPLE_TEAM_ID": "invalid", "APPLE_APP_PASSWORD": "test"}, "ten-character Apple team ID"),
             ({"MACOS_CODESIGN_KIND": "ad-hoc", "MACOS_CODESIGN_IDENTITY": "test"}, "cannot use a certificate"),
             ({"APPLE_ID": "test"}, "requires APPLE_ID"),
             ({"APPLE_ID": "test", "APPLE_TEAM_ID": "test", "APPLE_APP_PASSWORD": "test"}, "Only Developer ID"),

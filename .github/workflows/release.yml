@@ -874,38 +874,24 @@ jobs:
       - name: Run packaged macOS native-window lifecycle release gate
         shell: bash
         run: |
-          MOUNT_DIR="$(mktemp -d)"
-          REPORT_PATH="$RUNNER_TEMP/OpenStudio_PackagedWindowLifecycleHarness.json"
-          cleanup() {
-            hdiutil detach "$MOUNT_DIR" -quiet || true
-            rmdir "$MOUNT_DIR" 2>/dev/null || true
-          }
-          trap cleanup EXIT
-
-          hdiutil attach "dist/macos/OpenStudio-macOS.dmg" -nobrowse -readonly -mountpoint "$MOUNT_DIR"
-          APP_PATH="$MOUNT_DIR/OpenStudio.app"
-          test -x "$APP_PATH/Contents/MacOS/OpenStudio"
-
-          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
-          codesign --verify --deep --strict --verbose=2 "$MOUNT_DIR/OpenStudio Support.app"
-          python3 tools/test-packaged-support.py --bundle "$APP_PATH/Contents/Helpers/OpenStudioSupport.app"
-
+          set -- --dmg dist/macos/OpenStudio-macOS.dmg --version "$VERSION" \
+            --output "$RUNNER_TEMP/macos-packaged-qualification"
           if [[ "${OPENSTUDIO_MACOS_PACKAGE_NOTARIZED:-false}" == "true" ]]; then
-            spctl --assess --type execute --verbose=2 "$APP_PATH"
+            set -- "$@" --require-notarization
+          else
+            echo "::warning::The Mac DMG is not notarized. Gatekeeper may block first launch."
           fi
-
-          pwsh -NoProfile -File ./tools/run-window-lifecycle-smoke.ps1 \
-            -AppPath "$APP_PATH/Contents/MacOS/OpenStudio" \
-            -ReportPath "$REPORT_PATH" \
-            -TimeoutSeconds 180
+          python3 tools/test-macos-candidate.py "$@"
 
       - name: Retain packaged macOS qualification evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos-packaged-qualification
-          path: ${{ runner.temp }}/OpenStudio_PackagedWindowLifecycleHarness*
-          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/macos-packaged-qualification/
+            dist/macos/OpenStudio-macOS.signing.txt
+          if-no-files-found: error
           retention-days: 30
 
       - name: Verify macOS release outputs

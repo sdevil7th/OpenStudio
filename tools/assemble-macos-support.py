@@ -4,7 +4,7 @@ from pathlib import Path
 import plistlib
 import shutil
 import subprocess
-from support_package import validate, write_inventory
+from support_package import MACOS_EXTERNAL_FILES, validate, write_inventory
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -19,7 +19,8 @@ def make_launcher(target, version, shortcut=False):
             'CFBundleName': 'OpenStudio Support', 'CFBundleDisplayName': 'OpenStudio Support',
             'CFBundleExecutable': 'OpenStudioSupport', 'CFBundlePackageType': 'APPL',
             'CFBundleVersion': version, 'CFBundleShortVersionString': version,
-            'LSMinimumSystemVersion': '11.0', 'NSHighResolutionCapable': True}
+            'LSMinimumSystemVersion': '11.0', 'NSHighResolutionCapable': True,
+            'NSRemovableVolumesUsageDescription': MACOS_EXTERNAL_FILES}
     (contents / 'Info.plist').write_bytes(plistlib.dumps(info))
     subprocess.run(['xcrun', 'clang', '-Wall', '-Wextra', '-Werror', '-fobjc-arc',
                     '-arch', 'arm64', '-arch', 'x86_64', '-mmacosx-version-min=11.0',

@@ -395,15 +395,14 @@ Local NAM captures and IR files remain usable offline.
 
 ## macOS First Launch Note
 
-The v1 macOS package is unsigned. Verify the published SHA-256 checksum, try to open the app once, then use **System Settings > Privacy & Security > Open Anyway** and confirm **Open**. This is Apple's per-app override and preserves the diagnostic distinction between Gatekeeper and an OpenStudio startup failure.
-
-Only when diagnosing a verified artifact that still cannot be approved through the macOS UI, compare behavior after removing quarantine:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/OpenStudio.app
-```
-
-Removing quarantine is not the preferred installation path because it recursively removes download provenance from the bundle.
+Check the DMG against the official release checksum. Drag **OpenStudio** and
+**OpenStudio Support** into the same Applications folder and eject the DMG.
+Open the installed app. On a build without Apple notarization, macOS may be
+unable to verify the developer. If you trust the verified download, choose
+**Done**, then **System Settings > Privacy & Security > Open Anyway** for
+OpenStudio and confirm **Open**. The optional Support app may need separate
+approval. Stop if the checksum differs or macOS reports malware or damage.
+See [Apple's first-launch guidance](https://support.apple.com/en-us/102445).
 
 ## Application Updates
 
@@ -414,7 +413,7 @@ after restart. Windows opens its installer; eligible user-owned macOS bundles an
 Linux AppImages offer **Install update & restart**, with save checks and a retained
 previous version. Protected or package-manager installations require manual updates.
 
-Unsigned macOS updates still go through Gatekeeper and may require approval.
+Mac updates without notarization may require approval again.
 Real packaged upgrades and Store delivery remain release-qualification work;
 these source changes do not retrofit published v0.1.01 binaries. Debug builds
 must be rebuilt instead of using the updater. See [in-app updates](docs/USER_MANUAL.md#in-app-updates)

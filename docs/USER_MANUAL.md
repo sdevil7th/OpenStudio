@@ -5185,9 +5185,22 @@ files consume disk space; remove them manually only after confirming the new
 version works and no recovery is needed. Project files are not replaced by the
 installer.
 
-**Unsigned macOS builds:** relaunch uses normal macOS security checks. The updater
-does not remove quarantine or bypass Gatekeeper. An unsigned update may require
-approval through macOS before it can open; unattended success is not guaranteed.
+**Mac first launch and updates**
+
+Verify the SHA-256 checksum against the official release. Drag both apps into
+the same Applications folder and eject the DMG. Open the installed OpenStudio.
+On a build without notarization, macOS may be unable to verify the developer.
+If you trust the verified download, choose **Done** and go to
+**System Settings > Privacy & Security**. Scroll to Security, select
+**Open Anyway** beside OpenStudio, then confirm **Open**. On Monterey use
+**System Preferences > Security & Privacy > General**.
+Stop if the checksum differs or macOS reports
+malware or damage. See [Apple's guidance](https://support.apple.com/en-us/102445).
+
+After quitting OpenStudio, the optional Support app may need its own approval.
+Microphone, folder and external drive access are separate decisions for the app
+named in the prompt. A new version may require approval again. The updater
+preserves quarantine and normal macOS security checks.
 Use the manual package path if replacement is refused. Native helper fixtures
 have passed on Linux and both Mac architectures, but real downloaded packages,
 Gatekeeper, AppImage/FUSE, and old-to-new project upgrades still require release

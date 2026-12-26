@@ -405,6 +405,30 @@ Optional future additions:
 
 ### macOS field-test qualification
 
+The local **Apple Development** identity used by Debug is for development.
+For normal Gatekeeper acceptance on publicly downloaded builds, configure a
+**Developer ID Application** identity, its key and all three Apple notarization
+inputs. The packager checks the actual signing requirement, including the Apple
+team when supplied. The release test validates the stapled DMG and assesses
+both installed apps before exercising them. The [Apple certificate
+guide](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)
+explains this distinction.
+
+For a free release, leave the Mac signing and notarization inputs unset. The
+image includes [Start Here.txt](../packaging/macos/Start%20Here.txt). Publish
+the checksum and per-app approval instructions. Test both apps from a verified
+browser download on a fresh Mac account, preserving quarantine. Follow the
+[manual](USER_MANUAL.md#in-app-updates) and record what happens on relaunch.
+An automated integrity pass does not establish Gatekeeper acceptance. Do not
+approve warnings about malware, corruption or unexpected apps.
+
+Run `python3 tools/test-macos-candidate.py --dmg <image> --version <version> --output <new-directory>`
+to exercise a disposable installation. Add `--require-notarization` for a
+notarized release. When using an external disk, respond to the Support
+removable drive request to let it save the Finder report. If that step times
+out, check the report and the access decision before retrying. The test
+supervises its own new LaunchServices instance and preserves earlier results.
+
 `tools/package-macos-release.sh` uses ad-hoc signing by default when no identity is configured. For the planned
 zero-cost identity experiment only, set `MACOS_CODESIGN_KIND=self-signed` with an
 existing persistent `MACOS_CODESIGN_IDENTITY`. It disables timestamping, rejects

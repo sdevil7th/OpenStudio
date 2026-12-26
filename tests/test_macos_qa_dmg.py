@@ -2,10 +2,44 @@ import errno
 from pathlib import Path
 import plistlib
 import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
 from tools import macos_qa_dmg
+
+
+class FinderTests(unittest.TestCase):
+    def test_requires_a_new_successful_report_and_never_overwrites_evidence(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(macos_qa_dmg.subprocess, 'run') as run:
+            report = Path(directory) / 'finder.json'
+            shortcut = Path(directory) / 'OpenStudio Support.app'
+            run.return_value = subprocess.CompletedProcess([], 0, stderr='')
+            with self.assertRaises(FileNotFoundError):
+                macos_qa_dmg.test_finder_support(shortcut, report)
+            self.assertEqual(run.call_args.args[0][-3:], [str(shortcut), str(report), '90'])
+            report.write_text('{"status":"pass"}')
+            with self.assertRaises(FileExistsError):
+                macos_qa_dmg.test_finder_support(shortcut, report)
+            self.assertEqual(run.call_count, 1)
+            report.unlink()
+            for status in ('fail', 'pass'):
+                def launch(*args, **kwargs):
+                    report.write_text('{"status":"' + status + '"}')
+                    return subprocess.CompletedProcess([], 0, stderr='')
+                run.side_effect = launch
+                if status == 'fail':
+                    with self.assertRaisesRegex(RuntimeError, 'failed self-test'):
+                        macos_qa_dmg.test_finder_support(shortcut, report)
+                else:
+                    macos_qa_dmg.test_finder_support(shortcut, report)
+                report.unlink()
+
+    def test_launcher_diagnostic_is_preserved_on_timeout(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(macos_qa_dmg.subprocess, 'run') as run:
+            run.return_value = subprocess.CompletedProcess([], 1, stderr='Support timed out. Check removable drive access.')
+            with self.assertRaisesRegex(RuntimeError, 'removable drive'):
+                macos_qa_dmg.test_finder_support(Path('OpenStudio Support.app'), Path(directory) / 'report.json')
 
 
 class MountedImageTests(unittest.TestCase):

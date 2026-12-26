@@ -1,10 +1,29 @@
 """Mount a read-only qualification image outside the test's cleanup tree."""
 from contextlib import contextmanager
 import errno
+import json
 from pathlib import Path
 import plistlib
 import subprocess
 import time
+
+
+def test_finder_support(shortcut, report, timeout=90):
+    """Launch the actual shortcut via LaunchServices and require a fresh report."""
+    if report.exists() or report.is_symlink():
+        raise FileExistsError(f'Refusing to reuse a Finder test report: {report}')
+    if not 1 <= timeout <= 300:
+        raise ValueError('Invalid Finder test timeout')
+    print(f'Finder test saving {report}. Check for a macOS removable drive prompt.', flush=True)
+    # Killing "open -W" only kills the waiter. Use the LaunchServices handle
+    # to stop our own test instance if a permission dialog remains unanswered.
+    script = Path(__file__).with_name('run-macos-support-test.swift')
+    result = subprocess.run(['xcrun', 'swift', str(script), str(shortcut), str(report), str(timeout)],
+                            stderr=subprocess.PIPE, text=True, timeout=timeout + 90)
+    if result.returncode:
+        raise RuntimeError(f'Finder launch failed: {result.stderr.strip()}')
+    if json.loads(report.read_text(encoding='utf-8')).get('status') != 'pass':
+        raise RuntimeError('OpenStudio Support reported a failed self-test')
 
 
 def _detach(device):
