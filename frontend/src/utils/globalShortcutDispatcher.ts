@@ -1,5 +1,6 @@
 import { nativeBridge, type NativeGlobalShortcutEvent } from "../services/NativeBridge";
 import {
+  actionShortcutConditionIsActive,
   getRegisteredAction,
   hasActiveScopedActionExecutor,
   getRegisteredActions,
@@ -163,22 +164,7 @@ function findMatchingAction(
   ));
 }
 
-export function actionShortcutConditionIsActive(action: ActionDef): boolean {
-  const state = useDAWStore.getState();
-  switch (action.shortcutWhen) {
-    case "transport_running":
-      return state.transport.isPlaying || state.transport.isRecording;
-    case "transport_stopped":
-      return !state.transport.isPlaying && !state.transport.isRecording;
-    case "step_input_enabled":
-      return state.stepInputEnabled;
-    case "step_input_disabled":
-      return !state.stepInputEnabled;
-    case "always":
-    case undefined:
-      return true;
-  }
-}
+export { actionShortcutConditionIsActive } from "../store/actionRegistry";
 
 function activeRegistryScope(): ActionShortcutScope | null {
   const context = getActiveShortcutContext();
@@ -381,12 +367,12 @@ export function dispatchGlobalShortcut(
     role,
   );
 
-  if (payload.targetIsNonTextControl) {
+  if (payload.targetIsNonTextControl && !payload.targetIsEditable) {
     // A focused button/slider normally owns Space, Enter, and navigation keys.
-    // Transport Play is the one reserved exception: only its current effective
+    // Outside dialogs, Transport Play is the reserved exception: only its current effective
     // profile/custom binding may take the gesture. Consequently, unbinding or
     // remapping Play immediately gives plain Space back to the control.
-    if (matchesTransportPlay) {
+    if (matchesTransportPlay && !payload.targetIsModal) {
       return dispatchApplicationShortcut(payload, platform, options);
     }
     if (shouldPreserveNonTextControlShortcut(payload)) return false;
@@ -394,7 +380,7 @@ export function dispatchGlobalShortcut(
 
   if (payload.targetIsEditable) {
     // Typing a space while naming a track or editing lyrics must not stop an
-    // ongoing recording. Text ownership does not depend on transport state.
+    // ongoing recording. Text owns the event even inside a sortable control.
     if (shouldPreserveEditableShortcut(
       payload,
       Boolean(registeredApplicationAction),

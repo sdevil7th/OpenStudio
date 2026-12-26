@@ -16,10 +16,21 @@ namespace ProjectFileStore
     }
    #endif
 
+    struct SaveOptions
+    {
+        juce::StringArray otherPaths;
+        bool createOnly = false;
+    };
+
+    // Filesystem I/O. Returns the first matching tab index, -1 for no match
+    // or -2 when an identity could not be verified.
+    int findPathConflict(const juce::String& path, const juce::StringArray& otherPaths);
+
     // Worker/control threads only. Checked temporary writes and serialized
     // replacement; recovery generations are ordinary loadable .osproj files.
     juce::Result save(const juce::File& target, const juce::String& json,
-                      bool recoveryOnly, int maxVersions, const juce::File& workRecoveryRoot = {});
+                      bool recoveryOnly, int maxVersions, const juce::File& workRecoveryRoot = {},
+                      const SaveOptions& options = {});
     juce::Array<juce::File> recoveryFiles(const juce::File& target, int maxVersions);
 
     class RecoverySession

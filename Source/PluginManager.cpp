@@ -606,6 +606,76 @@ private:
     std::shared_ptr<PluginProbeState> state;
     juce::File searchPathsFile;
 };
+
+// A damaged catalog must never clear the live list or displace the last readable
+// copy. A missing primary means the user may have intentionally reset the cache.
+std::unique_ptr<juce::XmlElement> readCatalog(const juce::File& file)
+{
+    if (!file.existsAsFile()) return {};
+    auto xml = juce::parseXML(file);
+    if (xml == nullptr || !xml->hasTagName("KNOWNPLUGINS")) return {};
+    for (const auto* item : xml->getChildIterator())
+    {
+        if (item->hasTagName("BLACKLISTED") && item->getStringAttribute("id").isNotEmpty()) continue;
+        if (!item->hasTagName("PLUGIN") || item->getStringAttribute("format").isEmpty()
+            || item->getStringAttribute("file").isEmpty()) return {};
+    }
+    return xml;
+}
+
+juce::File previousCatalogFile(const juce::File& file)
+{
+    return file.getSiblingFile(file.getFileName() + ".previous");
+}
+
+bool loadCatalog(const juce::File& file, juce::KnownPluginList& list)
+{
+    auto xml = readCatalog(file);
+    if (xml == nullptr && file.existsAsFile())
+    {
+        xml = readCatalog(previousCatalogFile(file));
+        if (xml != nullptr)
+            juce::Logger::writeToLog("PluginManager: Recovered the previous plugin catalog. Rescan to refresh.");
+    }
+    if (xml == nullptr) return false;
+    list.recreateFromXml(*xml);
+    return true;
+}
+
+bool writeCatalog(const juce::File& file, const juce::XmlElement& xml)
+{
+    juce::TemporaryFile pending(file);
+    if (!xml.writeTo(pending.getFile()) || readCatalog(pending.getFile()) == nullptr) return false;
+    if (auto previous = readCatalog(file))
+    {
+        juce::TemporaryFile backup(previousCatalogFile(file));
+        if (!previous->writeTo(backup.getFile()) || !backup.overwriteTargetFileWithTemporary()) return false;
+    }
+    return pending.overwriteTargetFileWithTemporary();
+}
+
+bool testCatalogRecovery(const juce::KnownPluginList& original)
+{
+    juce::TemporaryFile fixture(".xml");
+    const auto file = fixture.getFile();
+    const auto backup = previousCatalogFile(file);
+    const juce::ScopeGuard cleanup { [&] { backup.deleteFile(); } };
+    const auto xml = original.createXml();
+    juce::KnownPluginList recovered;
+    if (xml == nullptr || !writeCatalog(file, *xml)
+        || !writeCatalog(file, juce::XmlElement("KNOWNPLUGINS"))
+        || !loadCatalog(file, recovered) || recovered.getNumTypes() != 0) return false;
+    for (const auto* damage : { "<KNOWNPLUGINS>", "<OTHER/>", "<KNOWNPLUGINS><PLUGIN/></KNOWNPLUGINS>" })
+    {
+        recovered.clear();
+        if (!file.replaceWithText(damage) || !loadCatalog(file, recovered)
+            || recovered.getNumTypes() != original.getNumTypes()) return false;
+    }
+    if (writeCatalog(file, juce::XmlElement("OTHER")) || !writeCatalog(file, *xml)
+        || !file.replaceWithText("<broken") || !loadCatalog(file, recovered)) return false;
+    return backup.replaceWithText("<broken") && !loadCatalog(file, recovered)
+        && recovered.getNumTypes() == original.getNumTypes() && file.loadFileAsString() == "<broken";
+}
 }
 
 juce::var PluginManager::runDiscoveryIdentityRegression()
@@ -692,15 +762,17 @@ juce::var PluginManager::runDiscoveryIdentityRegression()
         && files.contains(normaliseCandidateIdentifier("/fixtures/other.lv2"))
         && vst3.metadataReads == 0 && vst3.instanceCreations == 0;
     auto* result = new juce::DynamicObject();
+    const auto catalogRecovery = testCatalogRecovery(catalog);
     result->setProperty("plugin", "Plugin discovery catalog identities");
+    result->setProperty("catalogRecovery", catalogRecovery);
     result->setProperty("pass", stableUris && boundedMetadata && catalogMatches
-        && caseSensitiveRemoval && fileFormatsUnchanged);
+        && caseSensitiveRemoval && fileFormatsUnchanged && catalogRecovery);
     result->setProperty("stableLV2Uris", stableUris);
     result->setProperty("oneMetadataReadPerBundle", boundedMetadata);
     result->setProperty("catalogEntriesMatchActiveCandidates", catalogMatches);
     result->setProperty("caseSensitiveUriRemoval", caseSensitiveRemoval);
     result->setProperty("fileFormatDiscoveryUnchanged", fileFormatsUnchanged);
-    result->setProperty("scope", "Metadata-only multi-plugin LV2 bundle discovery, stable case-sensitive URI catalog matching/removal and unchanged filesystem format isolation. Actual module processing/editor behavior is not asserted.");
+    result->setProperty("scope", "Metadata-only multi-plugin LV2 bundle discovery, stable case-sensitive URI matching/removal, disk catalog recovery and unchanged filesystem format isolation. Actual module processing/editor behavior is not asserted.");
     return juce::var(result);
 }
 
@@ -789,10 +861,9 @@ bool PluginManager::loadSettingsIfNeeded()
     return true;
 }
 
-PluginManager::~PluginManager()
-{
-    if (settingsLoaded) savePluginList();
-}
+// Both scan paths persist at commit. A read-only or stale instance must never
+// overwrite a newer catalog (or an unreadable file) during shutdown.
+PluginManager::~PluginManager() = default;
 
 juce::var PluginManager::scanForPlugins(bool forceRescan)
 {
@@ -1369,10 +1440,7 @@ bool PluginManager::savePluginList()
     if (auto xml = knownPluginList.createXml())
     {
         pluginListFile.getParentDirectory().createDirectory();
-        juce::TemporaryFile temporaryFile(pluginListFile);
-
-        if (xml->writeTo(temporaryFile.getFile())
-            && temporaryFile.overwriteTargetFileWithTemporary())
+        if (writeCatalog(pluginListFile, *xml))
         {
             juce::Logger::writeToLog("PluginManager: Saved plugin list to " + pluginListFile.getFullPathName());
             return true;
@@ -1391,12 +1459,13 @@ void PluginManager::loadPluginList()
 {
     if (pluginListFile.existsAsFile())
     {
-        if (auto xml = juce::parseXML(pluginListFile))
+        if (loadCatalog(pluginListFile, knownPluginList))
         {
-            knownPluginList.recreateFromXml(*xml);
             juce::Logger::writeToLog("PluginManager: Loaded " + juce::String(knownPluginList.getNumTypes()) +
                                    " plugins from " + pluginListFile.getFullPathName());
         }
+        else
+            juce::Logger::writeToLog("PluginManager: Cannot read the plugin catalog. Rescan to rebuild it.");
     }
     else
     {

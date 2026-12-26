@@ -1,5 +1,5 @@
 import { AUDIO_FILE_FILTER, VIDEO_FILE_FILTER } from "../utils/fileDialogFilters";
-import { getProjectEpoch } from "../utils/projectLifetime";
+import { getProjectActivation } from "../utils/projectLifetime";
 import { nativeBridge } from "./NativeBridge";
 import { appDialogs } from "./appDialogs";
 import { useDAWStore } from "../store/useDAWStore";
@@ -13,7 +13,7 @@ let importing = false;
 export async function importMediaWithDialog(kind: MediaImportKind): Promise<void> {
   if (importing || useDAWStore.getState().globalLocked) return;
   importing = true;
-  const epoch = getProjectEpoch();
+  const activation = getProjectActivation();
   const initial = useDAWStore.getState();
   const startTime = initial.transport.currentTime;
   const selectedId = initial.selectedTrackIds[0] ?? initial.selectedTrackId ?? undefined;
@@ -22,7 +22,7 @@ export async function importMediaWithDialog(kind: MediaImportKind): Promise<void
   try {
     const paths = await nativeBridge.showImportFilesDialog(`Import ${kind === "midi" ? "MIDI" : kind === "audio" ? "Audio" : "Media"} Files`, filter);
     for (const filePath of paths) {
-      if (getProjectEpoch() !== epoch || useDAWStore.getState().globalLocked) return;
+      if (getProjectActivation() !== activation || useDAWStore.getState().globalLocked) return;
       const state = useDAWStore.getState();
       const selected = state.tracks.find((track) => track.id === selectedId);
       if (/\.(mid|midi)$/i.test(filePath)) {

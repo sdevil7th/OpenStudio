@@ -1,5 +1,6 @@
 import { editorButton, editorSelect } from "./PluginEditorControls";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { useAnalyzerPopup } from "./useAnalyzerPopup";
 import { useShallow } from "zustand/shallow";
 import { nativeBridge, type BuiltInPluginAddress, type BuiltInPluginSchema } from "../../services/NativeBridge";
 import { useDAWStore } from "../../store/useDAWStore";
@@ -77,16 +78,10 @@ export function useEQAnalyzerReferences(address: BuiltInPluginAddress, size: num
 }
 
 export function EQAnalyzerReferences({ model }: { model: ReturnType<typeof useEQAnalyzerReferences> }) {
-  const details = useRef<HTMLDetailsElement>(null);
-  useEffect(() => {
-    const outside = (event: PointerEvent) => { if (details.current && !details.current.contains(event.target as Node)) details.current.open = false; };
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape" && details.current?.open) { details.current.open = false; details.current.querySelector("summary")?.focus(); event.stopPropagation(); } };
-    document.addEventListener("pointerdown", outside); document.addEventListener("keydown", escape, true);
-    return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape, true); };
-  }, []);
+  const details = useAnalyzerPopup();
   return <details ref={details} className="relative">
     <summary className={`${editorButton} list-none`} aria-label="Analyzer references">References</summary>
-    <div className="absolute right-0 top-9 z-30 flex max-h-[65vh] w-64 flex-col gap-3 overflow-y-auto rounded border border-daw-border-light bg-daw-panel p-3 shadow-xl" aria-label="Analyzer reference controls">
+    <div className="absolute z-30 flex max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain [&>*]:shrink-0 w-64 flex-col gap-3 rounded border border-daw-border-light bg-daw-panel p-3 shadow-xl" aria-label="Analyzer reference controls">
       {[0, 1].map(index => <label key={index} className="flex min-w-0 flex-col gap-1">Reference {index + 1}<select className={`${editorSelect} min-w-0 max-w-full`} aria-label={`Analyzer reference ${index + 1}`} value={model.selected[index]} onChange={event => model.setSelected(old => old.map((id, i) => i === index ? event.target.value : id) as [string, string])}>
         <option value="">Off</option>{model.candidates.map(item => <option key={item.instanceId} value={item.instanceId} disabled={model.selected[1 - index] === item.instanceId}>{model.name(item)}</option>)}
       </select><span className="text-[10px] text-daw-text-muted" role="status">{model.statuses[index]}</span></label>)}

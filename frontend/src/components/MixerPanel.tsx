@@ -1,3 +1,4 @@
+import { createStateFieldSelector } from "../utils/stateFieldSelector";
 import { appDialogs } from "../services/appDialogs";
 import {
   DndContext,
@@ -57,12 +58,31 @@ export function MixerPanel({
   onAttach,
   onClose,
 }: MixerPanelProps) {
+  const [selectMixerPanelControls] = useState(() => createStateFieldSelector<ReturnType<typeof useDAWStore.getState>>()({
+    tracks: (s) => s.tracks,
+    masterVolume: (s) => s.masterVolume,
+    masterPan: (s) => s.masterPan,
+    masterFxCount: (s) => s.masterFxCount,
+    masterAutomationLanes: (s) => s.masterAutomationLanes,
+    showMasterAutomation: (s) => s.showMasterAutomation,
+    masterAutomationReadEnabled: (s) => s.masterAutomationReadEnabled,
+    masterAutomationWriteEnabled: (s) => s.masterAutomationWriteEnabled,
+    toggleMixer: (s) => s.toggleMixer,
+    reorderTrack: (s) => s.reorderTrack,
+    selectedTrackIds: (s) => s.selectedTrackIds,
+    selectTrack: (s) => s.selectTrack,
+    deselectAllTracks: (s) => s.deselectAllTracks,
+    mixerSnapshots: (s) => s.mixerSnapshots,
+    saveMixerSnapshot: (s) => s.saveMixerSnapshot,
+    recallMixerSnapshot: (s) => s.recallMixerSnapshot,
+    deleteMixerSnapshot: (s) => s.deleteMixerSnapshot,
+  }));
+
   const mixerId = useId();
   const {
     tracks,
     masterVolume,
     masterPan,
-    masterLevel,
     masterFxCount,
     masterAutomationLanes,
     showMasterAutomation,
@@ -77,26 +97,7 @@ export function MixerPanel({
     saveMixerSnapshot,
     recallMixerSnapshot,
     deleteMixerSnapshot,
-  } = useDAWStore(useShallow((s) => ({
-    tracks: s.tracks,
-    masterVolume: s.masterVolume,
-    masterPan: s.masterPan,
-    masterLevel: s.masterLevel,
-    masterFxCount: s.masterFxCount,
-    masterAutomationLanes: s.masterAutomationLanes,
-    showMasterAutomation: s.showMasterAutomation,
-    masterAutomationReadEnabled: s.masterAutomationReadEnabled,
-    masterAutomationWriteEnabled: s.masterAutomationWriteEnabled,
-    toggleMixer: s.toggleMixer,
-    reorderTrack: s.reorderTrack,
-    selectedTrackIds: s.selectedTrackIds,
-    selectTrack: s.selectTrack,
-    deselectAllTracks: s.deselectAllTracks,
-    mixerSnapshots: s.mixerSnapshots,
-    saveMixerSnapshot: s.saveMixerSnapshot,
-    recallMixerSnapshot: s.recallMixerSnapshot,
-    deleteMixerSnapshot: s.deleteMixerSnapshot,
-  })));
+  } = useDAWStore(useShallow(selectMixerPanelControls));
 
   const handleDetach = useCallback(() => onDetach?.(), [onDetach]);
   const handleAttach = useCallback(() => onAttach?.(), [onAttach]);
@@ -274,7 +275,7 @@ export function MixerPanel({
     setAvailablePlugins(builtInPlugins);
     try {
       const [builtIns, external] = await Promise.allSettled([nativeBridge.getAvailableBuiltInFX(), nativeBridge.getAvailablePlugins()]);
-      if (builtIns.status === "fulfilled") builtInPlugins = builtIns.value.filter(plugin => !plugin.isInstrument)
+      if (builtIns.status === "fulfilled") builtInPlugins = builtIns.value.filter(plugin => !plugin.isInstrument && plugin.name !== "OpenStudio FX Rack")
         .map(plugin => ({ name: plugin.name, fileOrIdentifier: plugin.name, identifier: plugin.name }));
       const plugins = external.status === "fulfilled" ? external.value : [];
       setAvailablePlugins(
@@ -391,8 +392,8 @@ export function MixerPanel({
     inputFxCount: 0,
     trackFxCount: masterFxCount,
     fxBypassed: false,
-    meterLevel: masterLevel,
-    peakLevel: masterLevel,
+    meterLevel: 0,
+    peakLevel: 0,
     clipping: false,
     automationLanes: masterAutomationLanes,
     showAutomation: showMasterAutomation,

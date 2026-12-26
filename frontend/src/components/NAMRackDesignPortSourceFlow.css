@@ -961,7 +961,7 @@
 .nam-rack-source-flow-design-port .tone-selected-meta span,
 .nam-rack-source-flow-design-port .tone-selected-stats span { color: #858c96; font-size: 10px; white-space: nowrap; }
 .nam-rack-source-flow-design-port .tone-selected-stats { flex: none; }
-.nam-rack-source-flow-design-port .tone-action-grid {
+.nam-rack-source-flow-design-port .tone-source-v2 .tone-action-grid {
   position: relative;
   z-index: 2;
   width: 100%;
@@ -972,14 +972,16 @@
   gap: 8px;
 }
 .nam-rack-source-flow-design-port .tone-source-v2 .tone-action-grid button {
-  min-width: 118px;
+  min-width: 0;
   min-height: 40px;
-  padding: 0 16px;
+  padding: 3px 10px;
   border-radius: 5px;
   color: #c7cbd1;
   background: linear-gradient(180deg, #1b1f26, #111419);
   font-size: 11px;
   font-weight: 730;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .nam-rack-source-flow-design-port .tone-source-v2 .tone-action-grid button[data-primary="true"] {
   border-color: #dea04d;
@@ -1353,8 +1355,8 @@
   .nam-rack-source-flow-design-port .tone-compact-selection-copy { min-width: 0; display: grid; gap: 2px; }
   .nam-rack-source-flow-design-port .tone-compact-selection-copy span { color: #b47c37; font-size: 7px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
   .nam-rack-source-flow-design-port .tone-compact-selection-copy strong { overflow: hidden; color: #e8e9eb; font-size: 10px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
-  .nam-rack-source-flow-design-port .tone-compact-selection .tone-action-grid { width: 100%; max-width: none; gap: 5px; }
-  .nam-rack-source-flow-design-port .tone-source-v2 .tone-compact-selection .tone-action-grid button { min-width: 0; min-height: 32px; padding: 0 6px; font-size: 8px; white-space: nowrap; }
+  .nam-rack-source-flow-design-port .tone-source-v2 .tone-compact-selection .tone-action-grid { max-width: none; gap: 5px; }
+  .nam-rack-source-flow-design-port .tone-source-v2 .tone-compact-selection .tone-action-grid button { min-height: 32px; padding: 3px 6px; font-size: 8px; }
   .nam-rack-source-flow-design-port .tone-source-v2 .tone-breadcrumb { display: none; }
   .nam-rack-source-flow-design-port .tone-source-v2 .tone-tab-row { flex-wrap: nowrap; overflow-x: auto; }
   .nam-rack-source-flow-design-port .tone-source-v2 .tone-tab-row button { flex: 1 0 auto; }

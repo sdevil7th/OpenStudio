@@ -1,5 +1,14 @@
 import { expect, test } from "@playwright/test";
 
+declare global {
+  interface Window {
+    __aiWorkflow: Pick<typeof import("../src/store/useDAWStore"), "useDAWStore" | "createDefaultTrack"> & {
+      commandManager: typeof import("../src/store/commands").commandManager;
+      nativeBridge: Partial<Record<keyof typeof import("../src/services/NativeBridge").nativeBridge, unknown>>;
+    };
+  }
+}
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem("openstudio.inputProfiles.v1", JSON.stringify({ schemaVersion: 1, keyboardProfileId: "openstudio", mouseProfileId: "openstudio", onboardingSeen: true }));
@@ -7,16 +16,24 @@ test.beforeEach(async ({ page }) => {
   });
   await page.goto("/");
   await expect(page.getByText("Starting OpenStudio...", { exact: true })).toBeHidden({ timeout: 15000 });
-  await page.evaluate(async () => {
-    const moduleUrl = "/src/store/useDAWStore.ts";
-    const { useDAWStore, createDefaultTrack } = await import(/* @vite-ignore */ moduleUrl);
+  // A dynamic import inside page.evaluate can lose its pending promise to
+  // Chromium GC. Let the document own the module imports for this page.
+  await page.addScriptTag({ type: "module", content: `
+    import { useDAWStore, createDefaultTrack } from "/src/store/useDAWStore.ts";
+    import { commandManager } from "/src/store/commands/index.ts";
+    import { nativeBridge } from "/src/services/NativeBridge.ts";
+    window.__aiWorkflow = { useDAWStore, createDefaultTrack, commandManager, nativeBridge };
+  ` });
+  await page.waitForFunction(() => Boolean(window.__aiWorkflow));
+  await page.evaluate(() => {
+    const { useDAWStore, createDefaultTrack } = window.__aiWorkflow;
     const track = createDefaultTrack("ai-ui-test", "Bass arrangement with a very long name that must never cover track controls", "#628ea3", "ai");
     const reference = createDefaultTrack("audio-ui-test", "Bass DI", "#8d976f", "audio");
     const current = useDAWStore.getState();
     useDAWStore.setState({ tracks: [reference, track], trackHeight: 110, tcpWidth: 260,
       aiToolsStatus: { ...current.aiToolsStatus, musicModels: {
-        "minimax-music-3": { ready: true, modelReady: true, runtimeReady: true },
-        "stable-audio-3-medium": { ready: true, modelReady: true, runtimeReady: true },
+        "minimax-music-3": { id: "minimax-music-3", installed: true, ready: true, modelReady: true, runtimeReady: true },
+        "stable-audio-3-medium": { id: "stable-audio-3-medium", installed: true, ready: true, modelReady: true, runtimeReady: true },
       } },
     });
   });
@@ -54,12 +71,197 @@ test("AI header controls remain inside a narrow track and model forms expose onl
   await page.screenshot({ path: "../output/playwright/ai-form-compact-review.png", animations: "disabled" });
 });
 
+test("Flash rechecks locally, gates consent and validates a vocal score in a compact editor", async ({ page }) => {
+  await page.setViewportSize({ width: 760, height: 580 });
+  await page.evaluate(() => {
+    const { nativeBridge } = window.__aiWorkflow;
+    const probes: unknown[][] = [];
+    (window as any).__flashProbes = probes;
+    nativeBridge.getAIGenerationPreflight = async (...args: unknown[]) => {
+      probes.push(args);
+      return probes.length === 1
+        ? { status: "unavailable", notes: ["Open ACE Music."], memory: [] }
+        : { status: "ready", deviceName: "Fixture", precision: "BF16", notes: [], memory: [] };
+    };
+  });
+  const header = page.locator('[data-qa="ai-track-header"]');
+  await header.getByRole("button", { name: "Open AI generation parameters" }).click();
+  const dialog = page.getByRole("dialog", { name: "AI Generation", exact: true });
+  await dialog.getByLabel("Model", { exact: true }).selectOption("ace-music-v1-flash");
+  const generate = dialog.getByRole("button", { name: "Generate", exact: true });
+  await expect(dialog.getByText("Connect ACE Music", { exact: true })).toBeVisible();
+  await dialog.getByRole("textbox", { name: "Song description" }).fill("Quiet guitar");
+  await dialog.getByLabel("Workflow", { exact: true }).selectOption("lyrics-style");
+  await dialog.getByRole("textbox", { name: "Lyrics", exact: false }).fill("नदी के उस पार");
+  await dialog.getByLabel("Vocal language", { exact: true }).selectOption("hi");
+  await expect(dialog.getByText(/Latin letters/)).toBeVisible();
+  await expect(generate).toBeDisabled();
+  await dialog.getByRole("button", { name: "Recheck" }).click();
+  await expect(dialog.getByText(/Review and accept the Flash license above/)).toBeVisible();
+  await expect(generate).toBeDisabled();
+  await dialog.getByText(/I’ve read and accepted the ACE Music/).click();
+  await expect(generate).toBeEnabled();
+  await dialog.locator("summary").filter({ hasText: "Melody & chords" }).click();
+  const score = dialog.getByRole("textbox", { name: "ABC notation" });
+  await score.fill("K:C\nC D");
+  await expect(generate).toBeDisabled();
+  await score.fill("K:C\nC D E G |");
+  await dialog.getByLabel("Transpose score").selectOption("2");
+  await expect(generate).toBeEnabled();
+  await expect(generate).toBeInViewport({ ratio: 1 });
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  const probes = await page.evaluate(() => (window as any).__flashProbes);
+  expect(probes.length).toBeGreaterThanOrEqual(2);
+  for (const probe of probes) expect(probe).toEqual(["ace-music-v1-flash", "text-to-music", {}]);
+  await dialog.getByRole("button", { name: "Close", exact: true }).last().click();
+  const credit = header.getByRole("link", { name: "ACE Music" });
+  await expect(credit).toHaveAttribute("href", "https://acemusic.ai");
+  await expect(credit).toBeInViewport({ ratio: 1 });
+});
+
+test("Flash setup chooses local storage, cancels and retries once, then manages only an owned service", async ({ page }) => {
+  await page.setViewportSize({ width: 860, height: 640 });
+  await page.evaluate(() => {
+    const { nativeBridge, useDAWStore } = window.__aiWorkflow;
+    const fixture = {
+      root: "D:/models/ACE-Music", state: "missing", owned: false, installed: false, busy: false,
+      probes: 0, actions: [] as [string, boolean][],
+    };
+    (window as any).__flashSetup = fixture;
+    nativeBridge.manageAceMusic = async (action: string, accepted: boolean) => {
+      if (action !== "status") fixture.actions.push([action, accepted]);
+      if (action === "choose") fixture.root = "E:/Music/ACE-Music";
+      if (action === "install") fixture.state = "installing";
+      if (action === "cancel") fixture.state = "incomplete";
+      if (action === "stop") { fixture.state = "stopped"; fixture.owned = false; }
+      if (action === "start") { fixture.state = "starting"; fixture.owned = true; }
+      return { ...fixture, progress: 0.25, message: "" };
+    };
+    nativeBridge.getAIGenerationPreflight = async () => {
+      fixture.probes++;
+      return { status: fixture.state === "ready" ? "ready" : "unavailable", offline: fixture.state !== "ready", notes: [], memory: [] };
+    };
+    useDAWStore.getState().openAiToolsSetup("audioGeneration", "ace-music-v1-flash");
+  });
+  const panel = page.getByRole("region", { name: "Flash connection" });
+  const catalogEntry = page.locator("aside").getByRole("button", { name: /ACE Music V1 Flash/ });
+  const install = panel.getByRole("button", { name: "Install and start" });
+  await expect(install).toBeDisabled();
+  await expect(catalogEntry).toHaveAttribute("title", "Set up");
+  await panel.getByRole("button", { name: "Choose folder" }).click();
+  await expect(panel.getByText("E:/Music/ACE-Music", { exact: true })).toBeVisible();
+  await panel.getByText(/I’ve read and accepted the ACE Music/).click();
+  await install.click();
+  await expect(panel.getByRole("progressbar", { name: "Flash setup progress" })).toHaveAttribute("value", "0.25");
+  await expect(catalogEntry).toHaveAttribute("title", "Installing 25%");
+  await panel.getByRole("button", { name: "Cancel setup" }).click();
+  await expect(catalogEntry).toHaveAttribute("title", "Incomplete");
+  await panel.getByRole("button", { name: "Retry setup" }).click();
+  await expect(panel.getByText("Setting up Flash…", { exact: true })).toBeVisible();
+  const beforePoll = await page.evaluate(() => {
+    const fixture = (window as any).__flashSetup;
+    Object.assign(fixture, { state: "starting", owned: true, installed: true });
+    return fixture.probes;
+  });
+  await expect(panel.getByRole("button", { name: "Stop Flash" })).toBeEnabled();
+  await expect(catalogEntry).toHaveAttribute("title", "Starting");
+  expect(await page.evaluate(() => {
+    const fixture = (window as any).__flashSetup;
+    fixture.state = "ready";
+    return fixture.probes;
+  })).toBe(beforePoll);
+  await expect(panel.getByText("Flash is ready", { exact: true })).toBeVisible();
+  await expect(catalogEntry).toHaveAttribute("title", "Ready");
+  await panel.getByRole("button", { name: "Stop Flash" }).click();
+  await expect(catalogEntry).toHaveAttribute("title", "Installed");
+  await panel.getByRole("button", { name: "Start Flash" }).click();
+  await expect(panel.getByText("Starting Flash…", { exact: true })).toBeVisible();
+  await page.evaluate(() => { Object.assign((window as any).__flashSetup, { state: "ready", busy: true }); });
+  await expect(panel.getByRole("button", { name: "Stop Flash" })).toBeDisabled();
+  await expect(catalogEntry).toHaveAttribute("title", "Busy");
+  await page.evaluate(() => { Object.assign((window as any).__flashSetup, { busy: false, owned: false }); });
+  await expect(panel.getByText("Flash is ready", { exact: true })).toBeVisible();
+  await expect(catalogEntry).toHaveAttribute("title", "External · Ready");
+  await expect(panel.getByRole("button", { name: "Stop Flash" })).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__flashSetup.actions)).toEqual([
+    ["choose", false], ["install", true], ["cancel", false], ["install", true], ["stop", false], ["start", true],
+  ]);
+});
+
+test("Flash catalog follows setup across model changes without starting a background identity probe", async ({ page }) => {
+  await page.evaluate(() => {
+    const { nativeBridge, useDAWStore } = window.__aiWorkflow;
+    const fixture = { state: "installed", actions: [] as string[], probes: 0 };
+    (window as any).__flashCatalog = fixture;
+    nativeBridge.manageAceMusic = async (action: string) => {
+      fixture.actions.push(action);
+      if (action === "start") fixture.state = "starting";
+      return { state: fixture.state, installed: true, owned: fixture.state !== "installed",
+        busy: false, root: "E:/ACE-Music", message: "" };
+    };
+    nativeBridge.getAIGenerationPreflight = async () => {
+      fixture.probes++;
+      return { status: fixture.state === "ready" ? "ready" : "unavailable", offline: true, notes: [], memory: [] };
+    };
+    useDAWStore.getState().openAiToolsSetup("stemSeparation");
+  });
+  const catalog = page.getByRole("dialog", { name: "AI Tools Setup" }).locator("aside");
+  const flash = catalog.getByRole("button", { name: /ACE Music V1 Flash/ });
+  await expect(flash).toHaveAttribute("title", "Installed");
+  await expect(flash).toHaveAttribute("aria-pressed", "false");
+  expect(await page.evaluate(() => (window as any).__flashCatalog)).toMatchObject({ probes: 0, actions: ["status"] });
+  await flash.click();
+  const panel = page.getByRole("region", { name: "Flash connection" });
+  await panel.getByText(/I’ve read and accepted the ACE Music/).click();
+  await panel.getByRole("button", { name: "Start Flash" }).click();
+  await expect(flash).toHaveAttribute("title", "Starting");
+  await catalog.getByRole("button", { name: /Stem Separation/ }).click();
+  await expect(panel).toHaveCount(0);
+  await page.evaluate(() => { (window as any).__flashCatalog.state = "ready"; });
+  await expect(flash).toHaveAttribute("title", "Ready");
+  expect(await page.evaluate(() => (window as any).__flashCatalog.probes)).toBe(1);
+  await flash.click();
+  await expect(panel.getByText("Flash is ready")).toBeVisible();
+  await expect(flash).toHaveAttribute("aria-pressed", "true");
+  const final = await page.evaluate(() => (window as any).__flashCatalog);
+  expect(final.probes).toBe(2);
+  expect(final.actions.filter((action: string) => action !== "status")).toEqual(["start"]);
+});
+
+test("Flash enables automatic start only when installed, accepted and offline", async ({ page }) => {
+  await page.evaluate(() => {
+    const { nativeBridge } = window.__aiWorkflow;
+    const fixture = { calls: [] as string[], probe: "blocked" };
+    (window as any).__flashAuto = fixture;
+    nativeBridge.manageAceMusic = async (action: string) => {
+      fixture.calls.push(action);
+      return { state: "stopped", installed: true, owned: false, busy: false, root: "E:/ACE-Music", message: "" };
+    };
+    nativeBridge.getAIGenerationPreflight = async () => ({
+      status: fixture.probe, offline: fixture.probe === "unavailable", notes: ["Wrong model active"], memory: [],
+    });
+  });
+  await page.locator('[data-qa="ai-track-header"]').getByRole("button", { name: "Open AI generation parameters" }).click();
+  const dialog = page.getByRole("dialog", { name: "AI Generation", exact: true });
+  await dialog.getByLabel("Model", { exact: true }).selectOption("ace-music-v1-flash");
+  await expect(dialog.getByText("Wrong model active")).toBeVisible();
+  await dialog.getByText(/I’ve read and accepted the ACE Music/).click();
+  await dialog.getByRole("textbox", { name: "Song description" }).fill("Gentle jazz");
+  const generate = dialog.getByRole("button", { name: "Generate", exact: true });
+  await expect(generate).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "Start Flash" })).toHaveCount(0);
+  await page.evaluate(() => { (window as any).__flashAuto.probe = "unavailable"; });
+  await dialog.getByRole("button", { name: "Recheck" }).click();
+  await expect(dialog.getByText(/Generate starts Flash automatically/)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Start Flash" })).toBeEnabled();
+  await expect(generate).toBeEnabled();
+  const actions = await page.evaluate(() => (window as any).__flashAuto.calls as string[]);
+  expect(actions.filter(action => action !== "status")).toEqual(["refresh"]);
+});
+
 test("MiniMax form submits its model and sections, ignores stale progress, and cancels without importing late output", async ({ page }) => {
-  await page.evaluate(async () => {
-    const bridgeUrl = "/src/services/NativeBridge.ts";
-    const storeUrl = "/src/store/useDAWStore.ts";
-    const { nativeBridge } = await import(/* @vite-ignore */ bridgeUrl);
-    const { useDAWStore } = await import(/* @vite-ignore */ storeUrl);
+  await page.evaluate(() => {
+    const { nativeBridge, useDAWStore } = window.__aiWorkflow;
     const qa = { requests: [] as unknown[], polls: 0, imports: 0, cancels: 0, release: null as null | (() => void) };
     (window as any).__aiReview = qa;
     nativeBridge.startAIGeneration = async (...args: unknown[]) => {
@@ -93,13 +295,8 @@ test("MiniMax form submits its model and sections, ignores stale progress, and c
 });
 
 test("generation survives a collapsed folder, imports once while hidden, and remains undoable", async ({ page }) => {
-  await page.evaluate(async () => {
-    const storeUrl = "/src/store/useDAWStore.ts";
-    const bridgeUrl = "/src/services/NativeBridge.ts";
-    const commandUrl = "/src/store/commands/index.ts";
-    const { useDAWStore } = await import(/* @vite-ignore */ storeUrl);
-    const { nativeBridge } = await import(/* @vite-ignore */ bridgeUrl);
-    const { commandManager } = await import(/* @vite-ignore */ commandUrl);
+  await page.evaluate(() => {
+    const { useDAWStore, nativeBridge, commandManager } = window.__aiWorkflow;
     commandManager.clear();
     useDAWStore.setState(state => ({ tracks: state.tracks.map(track => track.id === "audio-ui-test"
       ? { ...track, isFolder: true, folderCollapsed: false } : { ...track, parentFolderId: "audio-ui-test" }) }));
@@ -125,10 +322,11 @@ test("generation survives a collapsed folder, imports once while hidden, and rem
   await expect.poll(() => page.evaluate(() => (window as any).__hiddenAI.imports)).toBe(1);
   await page.getByTitle("Expand folder", { exact: true }).click();
   await expect(header).toBeVisible();
-  const clipCount = () => page.evaluate(async () => {
-    const moduleUrl = "/src/store/useDAWStore.ts";
-    const { useDAWStore } = await import(/* @vite-ignore */ moduleUrl);
-    return useDAWStore.getState().tracks.find((track: any) => track.id === "ai-ui-test").clips.length;
+  const clipCount = () => page.evaluate(() => {
+    const { useDAWStore } = window.__aiWorkflow;
+    const track = useDAWStore.getState().tracks.find(track => track.id === "ai-ui-test");
+    if (!track) throw new Error("Missing AI track while checking generation and Undo");
+    return track.clips.length;
   });
   await expect.poll(clipCount).toBe(1);
   await page.keyboard.press("ControlOrMeta+z");
@@ -139,9 +337,8 @@ test("generation survives a collapsed folder, imports once while hidden, and rem
 });
 
 test("processor fault badge updates without reopening the chain and clears on explicit reset", async ({ page }) => {
-  await page.evaluate(async () => {
-    const bridgeUrl = "/src/services/NativeBridge.ts";
-    const { nativeBridge } = await import(/* @vite-ignore */ bridgeUrl);
+  await page.evaluate(() => {
+    const { nativeBridge } = window.__aiWorkflow;
     const qa = { fault: 0, bypassed: false, changed: () => {} };
     (window as any).__faultQA = qa;
     nativeBridge.onProcessorFaultsChanged = (callback: () => void) => { qa.changed = callback; return () => {}; };
@@ -173,11 +370,8 @@ test("processor fault badge updates without reopening the chain and clears on ex
 
 for (const workflow of ["variation", "inpaint-selection", "continue-clip"] as const) {
   test(`Stable Audio ${workflow} form preserves source coordinates and cancellation ownership`, async ({ page }) => {
-    await page.evaluate(async ({ workflow }) => {
-      const storeUrl = "/src/store/useDAWStore.ts";
-      const bridgeUrl = "/src/services/NativeBridge.ts";
-      const { useDAWStore } = await import(/* @vite-ignore */ storeUrl);
-      const { nativeBridge } = await import(/* @vite-ignore */ bridgeUrl);
+    await page.evaluate(({ workflow }) => {
+      const { useDAWStore, nativeBridge } = window.__aiWorkflow;
       const qa = { request: null as any, imports: 0, release: null as null | (() => void) };
       (window as any).__aiSourceReview = qa;
       nativeBridge.startAIGeneration = async (...args: unknown[]) => { qa.request = args; return { started: true, requestId: "source-edit" }; };
@@ -188,7 +382,7 @@ for (const workflow of ["variation", "inpaint-selection", "continue-clip"] as co
       nativeBridge.cancelAIGeneration = async () => true;
       useDAWStore.setState(state => ({
         tracks: state.tracks.map(track => track.id !== "audio-ui-test" ? track : { ...track, clips: [{
-          id: "source-edit-clip", name: "Bass DI", filePath: "C:/fixture/source.wav", startTime: 10, offset: 2,
+          id: "source-edit-clip", color: track.color, name: "Bass DI", filePath: "C:/fixture/source.wav", startTime: 10, offset: 2,
           duration: 4, sourceLength: 12, sampleRate: 48000, volumeDB: 0, fadeIn: 0, fadeOut: 0,
         }] }),
         timeSelection: { start: 12, end: 13 },
@@ -217,14 +411,13 @@ for (const [modelId, title, button] of [
   ["minimax-music-3", "MiniMax Music 3", "Set Up MiniMax"],
 ]) {
   test(`setup from ${modelId} keeps the requested model`, async ({ page }) => {
-    await page.evaluate(async () => {
-      const storeUrl = "/src/store/useDAWStore.ts";
-      const { useDAWStore } = await import(/* @vite-ignore */ storeUrl);
+    await page.evaluate(() => {
+      const { useDAWStore } = window.__aiWorkflow;
       const current = useDAWStore.getState();
       useDAWStore.setState({ aiToolsStatus: { ...current.aiToolsStatus,
         installInProgress: false, musicGenerationReady: false,
         musicModels: {}, features: { ...current.aiToolsStatus.features,
-          audioGeneration: { ready: false, compatible: true } },
+          audioGeneration: { id: "audioGeneration", label: "Audio Generation", ready: false, compatible: true } },
       }, refreshAiToolsStatus: async () => useDAWStore.getState().aiToolsStatus });
     });
     await page.locator('[data-qa="ai-track-header"]').getByRole("button", { name: "Open AI generation parameters" }).click();

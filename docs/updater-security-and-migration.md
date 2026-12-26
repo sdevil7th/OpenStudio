@@ -64,6 +64,15 @@ Publish the signed metadata to both existing feed locations before distributing 
 
 ## Regression coverage
 
+November 13 development review: installation now also checks project loading,
+FX recovery, incomplete restoration and pending native history, including after
+Save and before prepared-update quit consent. Staged metadata uses the checked
+atomic JSON publisher. Both native startup-report transports preserve terminal
+states when a delayed initial progress message arrives. These corrections retain
+the signature, verified package, explicit consent and primary-ready contracts;
+they do not establish a successful installed upgrade. Current evidence is in
+[the item 8 review](recovery-lifecycle-review.md) and [testing](testing.md).
+
 `OpenStudio --updater-self-test <absolute output directory>` runs headless fixtures with an ephemeral test key. It does not download from the network or launch an installer. The tests cover signature tampering, wrong keys, the RFC 8032 verification vector, architecture/OS/libc eligibility, primary/fallback behavior, staged-download restart, path escape, and package tampering before installation. CI runs this on Windows, macOS and Linux Release builds.
 
 `OpenStudio --updater-feed-self-test <absolute output directory>` performs an explicit read-only live signed-feed check, including in Debug. It writes a report and exits without downloading or launching an application package.

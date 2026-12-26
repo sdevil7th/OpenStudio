@@ -1,5 +1,6 @@
 import { nativeBridge } from "./NativeBridge";
 import { commandManager } from "../store/commands";
+import { restoredProjectFXInstance } from "../utils/projectFXInstances";
 import type { Track, AutomationLane } from "../store/useDAWStore";
 import { getProjectEpoch } from "../utils/projectLifetime";
 import { notifyFXChainChanged } from "../utils/fxChain";
@@ -43,23 +44,25 @@ export function retryUnavailableFX(set: SetState, get: () => Store, trackId: str
     const reorder = (from: number, to: number) => input ? nativeBridge.reorderTrackInputFX(trackId, from, to) : nativeBridge.reorderTrackFX(trackId, from, to);
     const copy = (owner: Track) => ({ lanes: structuredClone(owner.automationLanes), safe: [...(owner.automationSafeParams ?? [])], missing: structuredClone(owner.unavailableFX ?? []) });
     const before = copy(track);
-    const clearRoutes = async () => {
+    const clearRoutes = async (lanes?: AutomationLane[]) => {
       const owner = get().tracks.find(item => item.id === trackId);
-      for (const lane of owner?.automationLanes ?? []) {
+      for (const lane of lanes ?? owner?.automationLanes ?? []) {
         if (epoch !== getProjectEpoch()) return;
         if (lane.unavailableParameter || /^(builtin|plugin)_(input|track)_/.exec(lane.param)?.[2] !== slot.chain) continue;
-        await nativeBridge.setAutomationMode(trackId, lane.param, "off");
-        await nativeBridge.setAutomationPoints(trackId, lane.param, []);
+        if (!await nativeBridge.setAutomationMode(trackId, lane.param, "off")) throw new Error("The FX automation route could not be suspended");
+        if (epoch !== getProjectEpoch()) return;
+        if (!await nativeBridge.setAutomationPoints(trackId, lane.param, [])) throw new Error("The FX automation points could not be cleared");
       }
     };
     const apply = async (snapshot: ReturnType<typeof copy>) => {
       if (epoch !== getProjectEpoch()) return;
       const slots = await list();
       if (epoch !== getProjectEpoch()) return;
+      for (const lane of snapshot.lanes) if (epoch === getProjectEpoch() && !lane.unavailableParameter) await syncAutomationLaneToBackend(trackId, lane, true);
+      if (epoch !== getProjectEpoch()) return;
       set(current => ({ tracks: current.tracks.map(owner => owner.id === trackId ? { ...owner,
         automationLanes: structuredClone(snapshot.lanes), automationSafeParams: [...snapshot.safe], unavailableFX: structuredClone(snapshot.missing),
         [input ? "inputFxCount" : "trackFxCount"]: slots.length } : owner), isModified: true }));
-      for (const lane of snapshot.lanes) if (epoch === getProjectEpoch() && !lane.unavailableParameter) await syncAutomationLaneToBackend(trackId, lane);
       if (epoch === getProjectEpoch()) notifyFXChainChanged({ trackId, chainType: slot.chain });
     };
     let installedId: string | undefined;
@@ -112,7 +115,7 @@ export function retryUnavailableFX(set: SetState, get: () => Store, trackId: str
             ? builtInAutomationParamId(input, appended, parameter.paramId) : pluginAutomationParamId(input, appended, parameter.index) });
       }
       const target = Math.max(0, Math.min(initial.length, slot.originalIndex));
-      await clearRoutes(); routesCleared = true;
+      routesCleared = true; await clearRoutes(before.lanes);
       if (epoch !== getProjectEpoch()) return false;
       if (target !== appended && !await reorder(appended, target)) throw new Error("The recovered FX could not be placed in its original chain position");
       installedIndex = target;
@@ -142,21 +145,32 @@ export function retryUnavailableFX(set: SetState, get: () => Store, trackId: str
       } catch (error) {
         if (epoch === getProjectEpoch() && ownsSlot) {
           const currentSlots = await list();
-          const index = installedId ? currentSlots.findIndex(item => item.instanceId === installedId) : installedIndex;
+          const expectedInstanceId=installedId&&restoredProjectFXInstance(installedId);
+          const index = expectedInstanceId ? currentSlots.findIndex(item => item.instanceId === expectedInstanceId) : installedIndex;
           if (index < 0 || currentSlots[index]?.pluginPath !== slot.pluginPath || !await remove(index))
           {
             set({ projectRestoreError: "Could not roll back FX recovery" });
             throw new Error("Could not roll back FX recovery; the added slot needs review");
           }
         }
-        if (epoch === getProjectEpoch() && routesCleared) await apply(before);
+        if (epoch === getProjectEpoch() && routesCleared) {
+          try { await apply(before); }
+          catch (rollbackError) {
+            set({ projectRestoreError: "Could not restore automation after failed FX recovery" });
+            throw new Error(`FX recovery and automation rollback failed: ${String(error)}; ${String(rollbackError)}`);
+          }
+        }
         throw error;
       }
     };
     const withBusy = async (operation: () => Promise<void>) => {
-      if (epoch !== getProjectEpoch()) return;
+      if (epoch !== getProjectEpoch()) return false;
+      const current = get();
+      if (current.isProjectLoading || current.transport.isPlaying || current.transport.isRecording)
+        throw new Error("Stop playback and finish project loading before changing recovered FX");
       set({ automationRecoveryBusy: true });
-      try { await operation(); } finally { if (epoch === getProjectEpoch()) set({ automationRecoveryBusy: false }); }
+      try { await operation(); return epoch === getProjectEpoch(); }
+      finally { if (epoch === getProjectEpoch()) set({ automationRecoveryBusy: false }); }
     };
     try {
       if (!await install()) return false;
@@ -164,22 +178,38 @@ export function retryUnavailableFX(set: SetState, get: () => Store, trackId: str
       if (!restoredTrack || epoch !== getProjectEpoch()) return false;
       const after = copy(restoredTrack);
       commandManager.push({ type: "RECOVER_UNAVAILABLE_FX", description: `Recover ${slot.pluginPath}`, timestamp: Date.now(),
-        execute: () => { void enqueue(() => withBusy(async () => {
+        execute: () => enqueue(() => withBusy(async () => {
           if (epoch !== getProjectEpoch()) return;
-          if (await install()) await apply(after);
-        })).catch(error => { if (epoch === getProjectEpoch()) get().showToast(`FX recovery: ${String(error)}`, "error"); }); },
-        undo: () => { void enqueue(() => withBusy(async () => {
+          if (!await install()) throw new Error("The recovered FX could not be reloaded; its history position was retained");
+        })).catch(error => { if (epoch === getProjectEpoch()) get().showToast(`FX recovery: ${String(error)}`, "error"); throw error; }),
+        undo: () => enqueue(() => withBusy(async () => {
           if (epoch !== getProjectEpoch()) return;
           clearPluginParameterManifests(trackId, slot.chain);
           const slots = await list();
-          const index = installedId ? slots.findIndex(item => item.instanceId === installedId) : installedIndex;
+          const expectedInstanceId=installedId&&restoredProjectFXInstance(installedId);
+          const index = expectedInstanceId ? slots.findIndex(item => item.instanceId === expectedInstanceId) : installedIndex;
           if (epoch !== getProjectEpoch()) return;
           if (index < 0 || slots[index]?.pluginPath !== slot.pluginPath) throw new Error("The recovered FX instance is no longer present");
-          await clearRoutes();
-          if (epoch !== getProjectEpoch()) return;
-          if (!await remove(index)) { await apply(after); throw new Error("The recovered FX could not be removed; original data is retained in history"); }
-          await apply(before);
-        })).catch(error => { if (epoch === getProjectEpoch()) get().showToast(`Undo FX recovery: ${String(error)}`, "error"); }); } });
+          let removed = false;
+          try {
+            await clearRoutes();
+            if (epoch !== getProjectEpoch()) return;
+            if (!await remove(index)) throw new Error("The recovered FX could not be removed; original data is retained in history");
+            removed = true;
+            await apply(before);
+          } catch (error) {
+            if (epoch === getProjectEpoch()) {
+              try {
+                if (removed && !await install()) throw new Error("The recovered processor could not be reinstated");
+                if (!removed) await apply(after);
+              } catch (rollbackError) {
+                set({ projectRestoreError: "Could not restore the FX chain after failed Undo" });
+                throw new Error(`FX recovery Undo and rollback failed: ${String(error)}; ${String(rollbackError)}`);
+              }
+            }
+            throw error;
+          }
+        })).catch(error => { if (epoch === getProjectEpoch()) get().showToast(`Undo FX recovery: ${String(error)}`, "error"); throw error; }) });
       set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
       return true;
     } finally { if (epoch === getProjectEpoch()) set({ automationRecoveryBusy: false }); }

@@ -1,0 +1,29 @@
+OpenStudio for Mac
+
+1. Check that you got the disk image from the official OpenStudio release.
+   Compare its SHA-256 checksum with the one published for this version.
+   Stop if they differ.
+
+2. Drag OpenStudio and OpenStudio Support together into the same Applications
+   folder. Eject the disk image. Open the installed OpenStudio app.
+
+3. This build is not notarized by Apple. If macOS says it cannot verify the
+   developer or check the app for malicious software, select Done. Only if you
+   trust this download, go to System Settings > Privacy & Security, scroll to
+   Security, choose Open Anyway for OpenStudio and confirm Open. On Monterey,
+   use System Preferences > Security & Privacy > General.
+
+   If macOS reports damage or malware, stop. Do not override that warning.
+   If your Mac is managed and approval is unavailable, contact your administrator.
+
+4. OpenStudio Support is optional. Open it separately after quitting OpenStudio.
+   If prompted, verify that the warning names OpenStudio Support before following
+   the same steps. An update may require another approval. To update Support,
+   copy it from the DMG for the new version. The in-app updater replaces only
+   the main app.
+
+Microphone and file permissions are separate. Allow microphone access for
+recording and monitoring. A folder or external drive prompt applies to the app
+named in that prompt. Approve it only for a location you intend to use.
+
+https://support.apple.com/en-us/102445

@@ -5,9 +5,12 @@ endif()
 include("${CMAKE_CURRENT_LIST_DIR}/ApplyJUCEVST3StatePatch.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/ApplyJUCEAutomationPatch.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/ApplyJUCELV2IdentifierPatch.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/ApplyJUCEVorbisMetadataPatch.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/ApplyJUCEMacBrowserNavigationPatch.cmake")
 
 include("${CMAKE_CURRENT_LIST_DIR}/ApplyJUCEHeapBlockPatch.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/ApplyJUCEConvolutionPatch.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/ApplyJUCEStreamingPatches.cmake")
 
 set(JUCE_ASIO_DEVICE_SOURCE
     "${JUCE_SOURCE_DIR}/modules/juce_audio_devices/native/juce_ASIO_windows.cpp")

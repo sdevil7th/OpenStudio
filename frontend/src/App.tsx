@@ -1,10 +1,22 @@
+import { createStateKeySelector } from "./utils/stateKeySelector";
+import { ArrangementAnnouncement } from "./components/ArrangementAnnouncement";
+import { aiModelReadiness } from "./utils/aiReadiness";
+import { FirstSessionReminder } from "./components/FirstSessionGuide";
+import { requestWorkspaceFocus } from "./utils/workspaceNavigation";
+import { PanelResizeHandle } from "./components/PanelResizeHandle";
+import { AccessibilitySettings } from "./components/AccessibilitySettings";
+import { ClipLauncherSync } from "./components/ClipLauncherSync";
+import { ChordTrackLane } from "./components/ChordTrackLane";
 import { startPitchEditorSessionController, usePitchWindowState, detachPitchEditor, dockPitchEditor, recoverPitchCheckpoint } from "./utils/pitchEditorSession";
 import { usePanelLayout } from "./utils/usePanelLayout";
 import { AudioConversionStatus } from "./components/AudioConversionStatus";
 import React, { useCallback, useEffect, useMemo, useRef, useState, Suspense } from "react";
+import { createPortal } from "react-dom";
 import { useShallow } from "zustand/shallow";
-import { ExternalLink, GripHorizontal, X } from "lucide-react";
+import { ExternalLink, X } from "lucide-react";
 import { nativeBridge, type NativeGlobalShortcutEvent } from "./services/NativeBridge";
+import { useAudioMonitoring } from "./store/audioMonitoring";
+import { refreshAllMIDIInputs } from "./utils/midiInput";
 import { bootstrapTONE3000Session } from "./services/tone3000Session";
 import { startPluginAutomationCapture } from "./services/pluginAutomationCapture";
 import { startAutomationPreviewLifecycle } from "./services/automationPreviewLifecycle";
@@ -12,6 +24,7 @@ import { startBuiltInHostBypassHistory } from "./utils/builtInHostBypassHistory"
 import {
   getGlobalShortcutConflicts,
   getRegisteredAction,
+  registerScopedActionExecutor,
 } from "./store/actionRegistry";
 import {
   useDAWStore,
@@ -45,7 +58,8 @@ import {
   isLiveDetachedMidiSessionId,
 } from "./utils/detachedMainActionRouting";
 import { maybeRunPitchRegressionDriver } from "./utils/pitchRegressionDriver";
-import { shouldAutoStopPlayback } from "./utils/transportAutoStop";
+import { shouldAutoStopPlayback, createPlaybackContentBoundsReader } from "./utils/transportAutoStop";
+import { isDialogueRehearsalActive } from "./store/dialogueRehearsalStore";
 import { getShortcutPlatform } from "./utils/platform";
 import { getMouseBehaviorProfile, toMouseBehaviorPlatform } from "./utils/mouseBehaviorProfiles";
 import { resolveWheelGesture } from "./utils/wheelGestureResolver";
@@ -69,6 +83,7 @@ import { InputProfileOnboardingCard } from "./components/InputProfileOnboardingC
 import { UnsavedChangesDialog } from "./components/UnsavedChangesDialog";
 import { ProjectRecoveryDialog } from "./components/ProjectRecoveryDialog";
 import { RecordingFailureBanner } from "./components/RecordingFailureBanner";
+import { StreamingCapacityBanner } from "./components/StreamingCapacityBanner";
 import { AppUpdatePanel } from "./components/AppUpdatePanel";
 import {
   createMultipleTracks,
@@ -82,9 +97,15 @@ const RenderModal = React.lazy(() => import("./components/RenderModal").then(m =
 const VirtualPianoKeyboard = React.lazy(() => import("./components/VirtualPianoKeyboard").then(m => ({ default: m.VirtualPianoKeyboard })));
 const PianoRoll = React.lazy(() => import("./components/PianoRoll").then(m => ({ default: m.PianoRoll })));
 const UndoHistoryPanel = React.lazy(() => import("./components/UndoHistoryPanel").then(m => ({ default: m.UndoHistoryPanel })));
+const CustomActionsEditor = React.lazy(() => import("./components/CustomActionsEditor").then(m => ({ default: m.CustomActionsEditor })));
 const CommandPalette = React.lazy(() => import("./components/CommandPalette").then(m => ({ default: m.CommandPalette })));
 const RegionMarkerManager = React.lazy(() => import("./components/RegionMarkerManager").then(m => ({ default: m.RegionMarkerManager })));
 const ClipPropertiesPanel = React.lazy(() => import("./components/ClipPropertiesPanel").then(m => ({ default: m.ClipPropertiesPanel })));
+const GrooveExchange = React.lazy(() => import("./components/GrooveExchange").then(m => ({ default: m.GrooveExchange })));
+const TakeCompEditor = React.lazy(() => import("./components/TakeCompEditor").then(m => ({ default: m.TakeCompEditor })));
+const CompositionEditor = React.lazy(() => import("./components/CompositionEditor").then(m => ({ default: m.CompositionEditor })));
+const DrumPatternEditor = React.lazy(() => import("./components/DrumPatternEditor").then(m => ({ default: m.DrumPatternEditor })));
+const AudioWarpEditor = React.lazy(() => import("./components/AudioWarpEditor").then(m => ({ default: m.AudioWarpEditor })));
 const BigClock = React.lazy(() => import("./components/BigClock").then(m => ({ default: m.BigClock })));
 const KeyboardShortcutsModal = React.lazy(() => import("./components/KeyboardShortcutsModal").then(m => ({ default: m.KeyboardShortcutsModal })));
 const PreferencesModal = React.lazy(() => import("./components/PreferencesModal").then(m => ({ default: m.PreferencesModal })));
@@ -93,6 +114,11 @@ const DynamicSplitModal = React.lazy(() => import("./components/DynamicSplitModa
 const RegionRenderMatrix = React.lazy(() => import("./components/RegionRenderMatrix").then(m => ({ default: m.RegionRenderMatrix })));
 const RoutingMatrix = React.lazy(() => import("./components/RoutingMatrix").then(m => ({ default: m.RoutingMatrix })));
 const MediaExplorer = React.lazy(() => import("./components/MediaExplorer").then(m => ({ default: m.MediaExplorer })));
+const WorkspaceNavigator = React.lazy(() => import("./components/WorkspaceNavigator").then(m => ({default:m.WorkspaceNavigator})));
+const StarterLibrary = React.lazy(() => import("./components/StarterLibrary").then(m => ({default:m.StarterLibrary})));
+const AIHistory = React.lazy(() => import("./components/AIHistory").then(m => ({default:m.AIHistory})));
+const LocalAssistant = React.lazy(() => import("./components/LocalAssistant").then(m => ({default:m.LocalAssistant})));
+const ProjectManager = React.lazy(() => import("./components/ProjectManager").then(m => ({ default: m.ProjectManager })));
 const CleanProjectModal = React.lazy(() => import("./components/CleanProjectModal").then(m => ({ default: m.CleanProjectModal })));
 const BatchConverterModal = React.lazy(() => import("./components/BatchConverterModal").then(m => ({ default: m.BatchConverterModal })));
 const CrossfadeEditor = React.lazy(() => import("./components/CrossfadeEditor").then(m => ({ default: m.CrossfadeEditor })));
@@ -101,6 +127,7 @@ const VideoWindow = React.lazy(() => import("./components/VideoWindow").then(m =
 const ScriptEditor = React.lazy(() => import("./components/ScriptEditor").then(m => ({ default: m.ScriptEditor })));
 const PitchEditorLowerZone = React.lazy(() => import("./components/PitchEditorLowerZone").then(m => ({ default: m.PitchEditorLowerZone })));
 const DDPExportModal = React.lazy(() => import("./components/DDPExportModal").then(m => ({ default: m.DDPExportModal })));
+const ProductionToolsModal = React.lazy(() => import("./components/ProductionToolsModal").then(m => ({ default: m.ProductionToolsModal })));
 const ProjectCompareModal = React.lazy(() => import("./components/ProjectCompareModal").then(m => ({ default: m.ProjectCompareModal })));
 const EnvelopeManagerModal = React.lazy(() => import("./components/EnvelopeManagerModal").then(m => ({ default: m.EnvelopeManagerModal })));
 const ChannelStripEQModal = React.lazy(() => import("./components/ChannelStripEQModal").then(m => ({ default: m.ChannelStripEQModal })));
@@ -110,6 +137,7 @@ const MissingMediaResolver = React.lazy(() => import("./components/MissingMediaR
 const TimecodeSettingsPanel = React.lazy(() => import("./components/TimecodeSettingsPanel").then(m => ({ default: m.TimecodeSettingsPanel })));
 const HelpOverlay = React.lazy(() => import("./components/HelpOverlay").then(m => ({ default: m.HelpOverlay })));
 const GettingStartedGuide = React.lazy(() => import("./components/GettingStartedGuide").then(m => ({ default: m.GettingStartedGuide })));
+const SessionInterchangeModal = React.lazy(() => import("./components/SessionInterchangeModal").then(module => ({ default: module.SessionInterchangeModal })));
 const StemSeparationModal = React.lazy(() => import("./components/StemSeparationModal"));
 const AIClipGenerationModal = React.lazy(() => import("./components/AIClipGenerationModal"));
 const TempoDetectionModal = React.lazy(() => import("./components/TempoDetectionModal").then(m => ({ default: m.TempoDetectionModal })));
@@ -128,6 +156,32 @@ import {
   SortableContext,
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
+
+const selectAppLayoutState = createStateKeySelector<ReturnType<typeof useDAWStore.getState>>()([
+  "tracks", "addTrack", "showMixer", "showMasterTrackInTCP",
+  "toggleMasterTrackInTCP", "toggleMixer", "showSettings", "showProjectSettings",
+  "showRenderModal", "showVirtualKeyboard", "openSettings", "closeSettings",
+  "closeProjectSettings", "closeRenderModal", "batchUpdateMeterLevels", "reorderTrack",
+  "setCurrentTime", "showPianoRoll", "pianoRollTrackId", "pianoRollClipId",
+  "midiEditorSessions", "dockedMidiEditorSessionId", "selectedClipIds", "closePianoRoll",
+  "lowerZoneHeight", "takeCompTarget", "compositionEditor", "audioWarpTarget", "showGrooveExchange",
+  "showStepSequencer", "showDrumEditor", "setLowerZoneHeight", "mixerHeight",
+  "setMixerHeight", "tempoDetectionTarget", "showUndoHistory", "showCommandPalette",
+  "showRegionMarkerManager", "showClipProperties", "showBigClock", "showKeyboardShortcuts",
+  "showPreferences", "showRenderQueue", "showDynamicSplit", "showRegionRenderMatrix",
+  "showRoutingMatrix", "showMediaExplorer", "showCleanProject", "showMediaPool",
+  "showWorkspaceNavigator", "showStarterLibrary", "showAIHistory", "showLocalAssistant",
+  "productionPanel", "showBatchConverter", "showCrossfadeEditor", "showThemeEditor",
+  "showScriptEditor", "showPitchEditor", "pitchEditorTrackId", "pitchEditorClipId",
+  "showToolbarEditor", "showCustomActions", "showDDPExport", "showProjectCompare",
+  "showPluginBrowser", "pluginBrowserTrackId", "showEnvelopeManager", "envelopeManagerTrackId",
+  "showChannelStripEQ", "closeChannelStripEQ", "showTrackRouting", "closeTrackRouting",
+  "tcpWidth", "setTcpWidth", "detachedPanels", "showClipLauncher",
+  "showTimecodeSettings", "showContextualHelp", "showGettingStarted", "showMissingMedia",
+  "missingMediaFiles", "resolveMissingNAMAsset", "masterAutomationLanes", "showMasterAutomation",
+  "showStemSeparation", "showInterchange", "showAIClipGeneration", "showAiToolsSetup",
+  "hydrateRecentProjects",
+]);
 
 function App() {
   const startupReadyReportedRef = useRef(false);
@@ -171,6 +225,8 @@ function App() {
     selectedClipIds,
     closePianoRoll,
     lowerZoneHeight,
+    takeCompTarget, showGrooveExchange,
+    audioWarpTarget,
     setLowerZoneHeight,
     mixerHeight,
     setMixerHeight,
@@ -186,8 +242,8 @@ function App() {
     showDynamicSplit,
     showRegionRenderMatrix,
     showRoutingMatrix,
-    showMediaExplorer,
-    showCleanProject,
+    showMediaExplorer, showStepSequencer, showDrumEditor, compositionEditor,
+    showCleanProject, showMediaPool, showWorkspaceNavigator, showStarterLibrary, showAIHistory, showLocalAssistant, productionPanel,
     showBatchConverter,
     showCrossfadeEditor,
     showThemeEditor,
@@ -196,6 +252,7 @@ function App() {
     pitchEditorTrackId,
     pitchEditorClipId,
     showToolbarEditor,
+    showCustomActions,
     showDDPExport,
     showProjectCompare,
     showPluginBrowser,
@@ -218,91 +275,12 @@ function App() {
     resolveMissingNAMAsset,
     masterAutomationLanes,
     showMasterAutomation,
-    showStemSeparation,
+    showStemSeparation, showInterchange,
     showAIClipGeneration,
     showAiToolsSetup,
-    closeAiToolsSetup,
     hydrateRecentProjects,
   } = useDAWStore(
-    useShallow((state) => ({
-      tracks: state.tracks,
-      addTrack: state.addTrack,
-      showMixer: state.showMixer,
-      showMasterTrackInTCP: state.showMasterTrackInTCP,
-      toggleMasterTrackInTCP: state.toggleMasterTrackInTCP,
-      toggleMixer: state.toggleMixer,
-      showSettings: state.showSettings,
-      showProjectSettings: state.showProjectSettings,
-      showRenderModal: state.showRenderModal,
-      showVirtualKeyboard: state.showVirtualKeyboard,
-      openSettings: state.openSettings,
-      closeSettings: state.closeSettings,
-      closeProjectSettings: state.closeProjectSettings,
-      closeRenderModal: state.closeRenderModal,
-      batchUpdateMeterLevels: state.batchUpdateMeterLevels,
-      reorderTrack: state.reorderTrack,
-      setCurrentTime: state.setCurrentTime,
-      showPianoRoll: state.showPianoRoll,
-      pianoRollTrackId: state.pianoRollTrackId,
-      pianoRollClipId: state.pianoRollClipId,
-      midiEditorSessions: state.midiEditorSessions,
-      dockedMidiEditorSessionId: state.dockedMidiEditorSessionId,
-      selectedClipIds: state.selectedClipIds,
-      closePianoRoll: state.closePianoRoll,
-      lowerZoneHeight: state.lowerZoneHeight,
-      setLowerZoneHeight: state.setLowerZoneHeight,
-      mixerHeight: state.mixerHeight,
-      setMixerHeight: state.setMixerHeight,
-      tempoDetectionTarget: state.tempoDetectionTarget,
-      showUndoHistory: state.showUndoHistory,
-      showCommandPalette: state.showCommandPalette,
-      showRegionMarkerManager: state.showRegionMarkerManager,
-      showClipProperties: state.showClipProperties,
-      showBigClock: state.showBigClock,
-      showKeyboardShortcuts: state.showKeyboardShortcuts,
-      showPreferences: state.showPreferences,
-      showRenderQueue: state.showRenderQueue,
-      showDynamicSplit: state.showDynamicSplit,
-      showRegionRenderMatrix: state.showRegionRenderMatrix,
-      showRoutingMatrix: state.showRoutingMatrix,
-      showMediaExplorer: state.showMediaExplorer,
-      showCleanProject: state.showCleanProject,
-      showBatchConverter: state.showBatchConverter,
-      showCrossfadeEditor: state.showCrossfadeEditor,
-      showThemeEditor: state.showThemeEditor,
-      showScriptEditor: state.showScriptEditor,
-      showPitchEditor: state.showPitchEditor,
-      pitchEditorTrackId: state.pitchEditorTrackId,
-      pitchEditorClipId: state.pitchEditorClipId,
-      showToolbarEditor: state.showToolbarEditor,
-      showDDPExport: state.showDDPExport,
-      showProjectCompare: state.showProjectCompare,
-      showPluginBrowser: state.showPluginBrowser,
-      pluginBrowserTrackId: state.pluginBrowserTrackId,
-      showEnvelopeManager: state.showEnvelopeManager,
-      envelopeManagerTrackId: state.envelopeManagerTrackId,
-      showChannelStripEQ: state.showChannelStripEQ,
-      closeChannelStripEQ: state.closeChannelStripEQ,
-      showTrackRouting: state.showTrackRouting,
-      closeTrackRouting: state.closeTrackRouting,
-      tcpWidth: state.tcpWidth,
-      setTcpWidth: state.setTcpWidth,
-      detachedPanels: state.detachedPanels,
-      showClipLauncher: state.showClipLauncher,
-      showTimecodeSettings: state.showTimecodeSettings,
-      showContextualHelp: state.showContextualHelp,
-      showGettingStarted: state.showGettingStarted,
-      showMissingMedia: state.showMissingMedia,
-      missingMediaFiles: state.missingMediaFiles,
-      resolveMissingNAMAsset: state.resolveMissingNAMAsset,
-      masterAutomationLanes: state.masterAutomationLanes,
-      showMasterAutomation: state.showMasterAutomation,
-      showStemSeparation: state.showStemSeparation,
-      showAIClipGeneration: state.showAIClipGeneration,
-      showAiToolsSetup: state.showAiToolsSetup,
-      closeAiToolsSetup: state.closeAiToolsSetup,
-      hydrateRecentProjects: state.hydrateRecentProjects,
-    }))
+    useShallow(selectAppLayoutState)
   );
 
 
@@ -363,32 +341,9 @@ function App() {
     ...(pitchVisible ? { pitch: lowerZoneHeight } : {}),
     ...(midiVisible ? { midi: lowerZoneHeight } : {}),
     ...(showMixer && !isMixerDetached ? { mixer: mixerHeight } : {}),
-    ...(showClipLauncher ? { launcher: 256 } : {}),
+    ...(showClipLauncher ? { launcher: 440 } : {}),
   });
   const panelHeightStyle = (height: number): React.CSSProperties => ({ "--pane-height": `${height}px` } as React.CSSProperties);
-
-  const beginLowerZoneResize = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    const startY = event.clientY;
-    const startHeight = panelHeights.midi ?? lowerZoneHeight;
-    document.body.style.cursor = "row-resize";
-    document.body.style.userSelect = "none";
-
-    const onMove = (moveEvent: MouseEvent) => {
-      const maxHeight = Math.max(180, panelAvailable - 180);
-      const nextHeight = Math.max(180, Math.min(maxHeight, startHeight - (moveEvent.clientY - startY)));
-      setLowerZoneHeight(nextHeight);
-    };
-    const onUp = () => {
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-  }, [lowerZoneHeight, setLowerZoneHeight, panelHeights.midi, panelAvailable]);
 
   // OS file drag-drop visual indicator
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
@@ -398,8 +353,10 @@ function App() {
   const prewarmedMidiEditorSessionRef = useRef<string | null>(null);
 
   // Project loading state (separate selector to avoid unnecessary re-renders)
-  const isProjectLoading = useDAWStore((state) => state.isProjectLoading);
-  const projectLoadingMessage = useDAWStore((state) => state.projectLoadingMessage);
+  const { isProjectLoading, projectLoadingMessage, historyBusy, queueRenderId } = useDAWStore(useShallow(state => ({
+    isProjectLoading: state.isProjectLoading, projectLoadingMessage: state.projectLoadingMessage, historyBusy: state.historyBusy,
+    queueRenderId:state.renderQueueBusy?state.renderQueue.find(job=>job.status==="rendering")?.id:undefined,
+  })));
 
   useEffect(() => {
     void maybeRunPitchRegressionDriver();
@@ -438,6 +395,10 @@ function App() {
     : Math.max(0, Math.min(aiToolsStatus.progress ?? 0, 1));
   const aiToolsVisualProgressPercent = Math.round(aiToolsVisualProgressRatio * 100);
 
+  useEffect(() => { void useAudioMonitoring.getState().load(); }, []);
+  useEffect(() => nativeBridge.onMIDIDevicesChanged(({ inputs }) => {
+    void refreshAllMIDIInputs(inputs).catch(error => console.warn("MIDI input refresh failed", error));
+  }), []);
   useEffect(() => startMixerUISync(), []);
   useEffect(() => startPluginAutomationCapture(), []);
   useEffect(() => startAutomationPreviewLifecycle(), []);
@@ -540,8 +501,9 @@ function App() {
     return () => unsubscribe();
   }, [applyAiToolsStatusUpdate]);
 
+  const checkingAudioRuntime = Object.values(aiToolsStatus.musicModels ?? {}).some(model => model?.runtimeState === "checking");
   useEffect(() => {
-    const shouldPollAiToolsStatus = aiToolsStatus.state === "checking" || aiToolsStatus.installInProgress;
+    const shouldPollAiToolsStatus = checkingAudioRuntime || aiToolsStatus.state === "checking" || aiToolsStatus.installInProgress;
 
     if (!shouldPollAiToolsStatus) {
       return;
@@ -552,7 +514,7 @@ function App() {
     }, aiToolsStatus.installInProgress ? 2000 : 1500);
 
     return () => window.clearInterval(timer);
-  }, [aiToolsStatus.installInProgress, aiToolsStatus.state, refreshAiToolsStatus]);
+  }, [checkingAudioRuntime, aiToolsStatus.installInProgress, aiToolsStatus.state, refreshAiToolsStatus]);
 
   useEffect(() => {
     if (!aiToolsStatus.installInProgress) {
@@ -589,13 +551,15 @@ function App() {
     const previousInstallInProgress = previousAiToolsInstallInProgressRef.current;
     const previousFullReady = previousAiToolsFullReadyRef.current;
     const currentState = aiToolsStatus.state;
-    const currentFullReady = Boolean(
+    const selectedModelReady = aiToolsStatus.requestedModelId
+      ? aiModelReadiness(aiToolsStatus, aiToolsStatus.requestedModelId, aiToolsStatus.requestedModelVariant ?? "original").installed : undefined;
+    const currentFullReady = selectedModelReady !== undefined ? currentState === "ready" && selectedModelReady : Boolean(
       currentState === "ready"
       && aiToolsStatus.musicGenerationReady
       && aiToolsStatus.musicGenerationLayoutValid
       && hasNativeMusicProfile,
     );
-    const currentPartialReady = Boolean(
+    const currentPartialReady = selectedModelReady !== undefined ? currentState === "ready" && !selectedModelReady : Boolean(
       currentState === "ready"
       && (
         !aiToolsStatus.musicGenerationReady
@@ -617,14 +581,18 @@ function App() {
     const wasInstallAttempt = previousInstallInProgress || installAttemptStates.has(previousState);
     const readyStateChanged = previousState !== currentState;
     const fullReadyChanged = previousFullReady !== currentFullReady;
+    const reopenRequestedSetup = () => {
+      if (!useDAWStore.getState().showAiToolsSetup) openAiToolsSetup(aiToolsStatus.requestedFeature,
+        aiToolsStatus.requestedModelId, aiToolsStatus.requestedModelVariant ?? "original");
+    };
 
     if (wasInstallAttempt && (readyStateChanged || fullReadyChanged)) {
       if (currentFullReady && (readyStateChanged || !previousFullReady)) {
         showToast("AI tools are ready", "success");
-        closeAiToolsSetup();
       } else if (currentPartialReady && readyStateChanged) {
         showToast(
-          (!hasNativeMusicProfile
+          (aiToolsStatus.requestedModelId ? "The selected model setup still needs attention. Recheck its runtime and model files."
+            : !hasNativeMusicProfile
             ? "Stem separation is ready, but the ACE-Step Diffusers backend is still missing required music-generation assets."
             : "")
             ||
@@ -632,15 +600,15 @@ function App() {
             || "Stem separation is ready, but music generation is not fully ready yet.",
           "info",
         );
-        openAiToolsSetup();
+        reopenRequestedSetup();
       } else if (currentState === "error" && aiToolsStatus.error) {
         showToast(aiToolsStatus.error, "error");
-        openAiToolsSetup();
+        reopenRequestedSetup();
       } else if (currentState === "cancelled") {
         showToast("AI tools installation cancelled", "info");
-        openAiToolsSetup();
+        reopenRequestedSetup();
       } else if (currentState === "pythonMissing" && wasInstallAttempt) {
-        openAiToolsSetup();
+        reopenRequestedSetup();
       }
     }
 
@@ -656,7 +624,10 @@ function App() {
     aiToolsStatus.musicGenerationPerformanceStatusMessage,
     aiToolsStatus.musicGenerationReady,
     aiToolsStatus.state,
-    closeAiToolsSetup,
+    aiToolsStatus.requestedModelId,
+    aiToolsStatus.requestedModelVariant,
+    aiToolsStatus.requestedFeature,
+    aiToolsStatus.musicModels,
     hasNativeMusicProfile,
     openAiToolsSetup,
     showToast,
@@ -956,12 +927,6 @@ function App() {
     state.popOutMidiEditorSession(sessionId);
   }, []);
 
-  // Accessibility: UI font scale — apply to root element
-  const uiFontScale = useDAWStore((state) => state.uiFontScale);
-  useEffect(() => {
-    document.documentElement.style.fontSize = `${16 * uiFontScale}px`;
-  }, [uiFontScale]);
-
   // Playback Loop - updates time smoothly at 60fps
   // Memoization in Timeline prevents expensive recalculations
   useEffect(() => {
@@ -970,6 +935,7 @@ function App() {
     let lastTime = performance.now();
     let lastAutoUpdate = 0; // throttle automation value updates to ~30fps
     let autoStopInFlight = false;
+    const readContentBounds = createPlaybackContentBoundsReader();
     let frameId: number;
 
     const loop = () => {
@@ -982,10 +948,14 @@ function App() {
         let newTime = currentState.transport.currentTime + dt;
 
         const autoStopDecision = shouldAutoStopPlayback({
+          rehearsalActive: isDialogueRehearsalActive(),
+          contentBounds: readContentBounds(currentState.tracks, currentState.transport),
           tracks: currentState.tracks,
           transport: currentState.transport,
           metronomeEnabled: currentState.metronomeEnabled,
           metronomePracticeEnabled: currentState.metronomePracticeEnabled,
+          launcherActive: currentState.launcherRuntime.launchPending || currentState.launcherRuntime.capturing
+            || currentState.launcherRuntime.slots.some(slot => slot.state === "playing" || slot.state === "queued"),
           nextTime: newTime,
         });
         if (autoStopDecision.shouldStop) {
@@ -1007,7 +977,7 @@ function App() {
         if (loopEnabled && loopEnd > loopStart && newTime >= loopEnd) {
           newTime = loopStart + (newTime - loopEnd);
           // Sync backend position on loop wrap
-          nativeBridge.setTransportPosition(newTime);
+          if (!currentState.recordSession?.nativeAudioCycle) nativeBridge.setTransportPosition(newTime);
         }
 
         currentState.setCurrentTime(newTime);
@@ -1172,7 +1142,7 @@ function App() {
       // MIDI
       ".mid", ".midi",
       // Video (audio will be extracted via FFmpeg)
-      ".mp4", ".mkv", ".avi", ".mov", ".webm", ".wmv", ".flv", ".m4v",
+      ".mp4", ".mkv", ".avi", ".mov", ".webm", ".wmv", ".flv", ".m4v", ".mpeg", ".mpg",
     ]);
     const MIDI_EXTENSIONS = new Set([".mid", ".midi"]);
     const MAX_DROP_SIZE = 500 * 1024 * 1024; // 500MB limit for base64 transfer
@@ -1259,6 +1229,10 @@ function App() {
           }
 
           // Create a new track for this file (MIDI track for .mid/.midi, audio track otherwise)
+          if (/\.(mp4|mov|m4v|mkv|avi|webm|wmv|flv|mpeg|mpg)$/i.test(savedPath)) {
+            await useDAWStore.getState().importExternalMediaAtTimeline({ filePath: savedPath, startTime: useDAWStore.getState().transport.currentTime });
+            continue;
+          }
           const { tracks, transport, importMedia } = useDAWStore.getState();
           const result = await nativeBridge.addTrack(undefined, isMidi ? "midi" : "audio");
           const trackId = typeof result === "string" ? result : `${Date.now()}`;
@@ -1294,6 +1268,7 @@ function App() {
 
   // Track workspace bounds so the fixed-position tcp-master-overlay stays pinned
   // to the bottom of the visible TCP area regardless of scroll position.
+  const [workspaceTop, setWorkspaceTop] = useState(0);
   const [tcpOverlayBottom, setTcpOverlayBottom] = useState(0);
   const [tcpOverlayLeft, setTcpOverlayLeft] = useState(0);
   useEffect(() => {
@@ -1301,6 +1276,7 @@ function App() {
     if (!workspace) return;
     const updateOverlayPos = () => {
       const rect = workspace.getBoundingClientRect();
+      setWorkspaceTop(rect.top);
       setTcpOverlayBottom(window.innerHeight - rect.bottom);
       setTcpOverlayLeft(rect.left);
     };
@@ -1344,21 +1320,33 @@ function App() {
     await createTrackOfType("audio");
   };
 
-  const openAddMultipleTracksModal = (type: InsertableTrackType = "audio") => {
+  const openAddMultipleTracksModal = useCallback((type: InsertableTrackType = "audio") => {
+    if (useDAWStore.getState().globalLocked) return;
     setAddMultipleTracksType(type);
     setShowAddMultipleTracksModal(true);
-  };
+  }, []);
+
+  useEffect(() => registerScopedActionExecutor(
+    { kind: "application" },
+    (id) => {
+      if (id !== "insert.multipleTracks") return "unmatched";
+      openAddMultipleTracksModal();
+      return "handled";
+    },
+    ["insert.multipleTracks"],
+  ), [openAddMultipleTracksModal]);
 
   const handleAddMultipleTracks = async (config: {
     count: number;
     trackType: InsertableTrackType;
     namingPrefix: string;
   }) => {
-    await createMultipleTracks(
+    const ids = await createMultipleTracks(
       config.count,
       config.trackType,
       config.namingPrefix,
     );
+    return ids.length === config.count;
   };
 
   const openTcpContextMenu = (event: React.MouseEvent) => {
@@ -1484,10 +1472,17 @@ function App() {
 
   return (
     <div className="app-container" ref={layoutRootRef}>
+      <AccessibilitySettings />
+      <ArrangementAnnouncement />
+      <nav aria-label="Skip to workspace" className="absolute left-3 top-3 z-[9999] flex gap-2">
+        <button className="sr-only rounded bg-daw-panel p-2 text-daw-text focus:not-sr-only" onClick={()=>requestWorkspaceFocus("timeline")}>Skip to timeline</button>
+        <button className="sr-only rounded bg-daw-panel p-2 text-daw-text focus:not-sr-only" onClick={()=>useDAWStore.getState().toggleWorkspaceNavigator()}>Navigate tracks and clips</button>
+      </nav>
       {/* Project Tab Bar (Phase 15C) */}
       <ProjectTabBar />
       {/* Menu Bar */}
       <div role="banner">
+        <ClipLauncherSync />
         <MenuBar />
       </div>
       {/* Main Toolbar with Mixer Toggle */}
@@ -1500,6 +1495,7 @@ function App() {
       {/* Custom Toolbars (Phase 15D) */}
       <CustomToolbarStrip />
       <RecordingFailureBanner />
+      <StreamingCapacityBanner />
 
       {/* Media Explorer (left panel) + Main Workspace */}
       <div data-layout-pane="timeline" className="flex flex-1 min-h-[180px] overflow-hidden">
@@ -1522,7 +1518,14 @@ function App() {
         data-shortcut-context="timeline"
       >
         <InputProfileOnboardingCard />
-        <EssentialControlsCard />
+        <EssentialControlsCard workspaceTop={workspaceTop} bottomInset={tcpOverlayBottom} />
+        {showRegionMarkerManager && (
+          <div className="absolute right-2 top-10 z-1000 h-96 max-h-[calc(100%-3rem)] w-80 max-w-[calc(100%-1rem)] overflow-hidden rounded border border-daw-border shadow-lg">
+            <Suspense fallback={null}>
+              <RegionMarkerManager />
+            </Suspense>
+          </div>
+        )}
         <div className="workspace-sticky-header">
           <div className="workspace-sticky-tcp-header" style={{ width: tcpWidth }}>
             <Button
@@ -1538,10 +1541,12 @@ function App() {
           <div className="workspace-sticky-resize-spacer" aria-hidden="true" />
           <TimelineRuler />
         </div>
+        <ChordTrackLane tcpWidth={tcpWidth} />
         <div className="workspace-main-row">
 
-        {/* Track Control Panel (Left Sidebar) */}
-        <div className="track-control-panel" role="region" aria-label="Track control panel" style={{ width: tcpWidth }} onClick={(e) => {
+        {/* Keep positioned track controls in one hit-testing/paint stack. The
+            drag overlay uses a portal so it can still cross adjacent panes. */}
+        <div id="workspace-tracks" data-workspace-region="tracks" tabIndex={-1} onFocusCapture={()=>activateShortcutContext({kind:"track_control_panel"})} className="track-control-panel isolate" role="region" aria-label="Track control panel" style={{ width: tcpWidth }} onClick={(e) => {
           // Click on empty space (not a track header) → deselect all
           if (e.target === e.currentTarget) {
             useDAWStore.getState().deselectAllTracks();
@@ -1625,7 +1630,7 @@ function App() {
                   );
                 })}
               </SortableContext>
-              <DragOverlay dropAnimation={null}>
+              {createPortal(<DragOverlay dropAnimation={null}>
                 {activeDragId && (() => {
                   const dragTracks = tracks.filter((track) => trackDragIdsRef.current.includes(track.id));
                   const isMulti = dragTracks.length > 1;
@@ -1650,7 +1655,7 @@ function App() {
                     </div>
                   );
                 })()}
-              </DragOverlay>
+              </DragOverlay>, document.body)}
             </DndContext>
 
             {/* Empty state prompt in TCP when no tracks */}
@@ -1675,32 +1680,7 @@ function App() {
 
         </div>
 
-        {/* Draggable resize handle between TCP and Timeline */}
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize track panel"
-          className="w-1.5 shrink-0 self-stretch cursor-col-resize group/resize z-50"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            const startX = e.clientX;
-            const startWidth = tcpWidth;
-            document.body.style.cursor = "col-resize";
-            const onMove = (me: MouseEvent) => {
-              setTcpWidth(startWidth + (me.clientX - startX));
-            };
-            const onUp = () => {
-              document.body.style.cursor = "";
-              window.removeEventListener("mousemove", onMove);
-              window.removeEventListener("mouseup", onUp);
-            };
-            window.addEventListener("mousemove", onMove);
-            window.addEventListener("mouseup", onUp);
-          }}
-          title="Drag to resize track panel"
-        >
-          <div className="w-full h-full bg-neutral-900 group-hover/resize:bg-daw-accent/50 group-active/resize:bg-daw-accent transition-colors" />
-        </div>
+        <PanelResizeHandle label="Resize track panel" controls="workspace-tracks" orientation="vertical" height={tcpWidth} min={150} max={600} defaultHeight={310} onResize={setTcpWidth} className="w-1.5 z-50 bg-neutral-900"/>
 
         {showMasterTrackInTCP && (
           <div className="tcp-master-overlay" style={{ width: tcpWidth, bottom: tcpOverlayBottom, left: tcpOverlayLeft }}>
@@ -1745,6 +1725,8 @@ function App() {
           className="shrink-0 h-[var(--pane-height)] min-h-0 overflow-auto bg-neutral-950 border-t border-neutral-700 flex flex-col"
           data-layout-pane="midi"
           style={panelHeightStyle(panelHeights.midi ?? 96)}
+          data-workspace-region="midi"
+          id="workspace-midi" tabIndex={-1}
           aria-label="Docked Piano Roll editor"
           data-shortcut-context={`piano_roll:${dockedMidiEditorSession.sessionId}`}
           data-qa="docked-piano-roll"
@@ -1761,17 +1743,7 @@ function App() {
             sessionId: dockedMidiEditorSession.sessionId,
           })}
         >
-          <div
-            role="separator"
-            aria-orientation="horizontal"
-            aria-label="Resize Piano Roll editor"
-            className="h-2 shrink-0 cursor-row-resize bg-neutral-900 hover:bg-daw-accent/40 flex items-center justify-center text-neutral-500"
-            onMouseDown={beginLowerZoneResize}
-            title="Resize Piano Roll editor"
-            data-qa="piano-roll-resize-handle"
-          >
-            <GripHorizontal size={16} />
-          </div>
+          <PanelResizeHandle label="Resize Piano Roll editor" controls="workspace-midi" height={panelHeights.midi??lowerZoneHeight} min={96} max={Math.max(96,panelAvailable-180)} defaultHeight={280} onResize={setLowerZoneHeight} className="h-3 w-full bg-neutral-900"/>
           <div className="h-9 shrink-0 flex items-center justify-between px-3 bg-neutral-850 border-b border-neutral-700">
             <h2 className="text-xs font-semibold text-neutral-100 truncate" data-qa="docked-midi-editor-title">{dockedMidiEditorTitle}</h2>
             <div className="flex items-center gap-1">
@@ -1813,10 +1785,16 @@ function App() {
 
       <UnsavedChangesDialog />
       <ProjectRecoveryDialog />
+      {takeCompTarget && <Suspense fallback={null}><TakeCompEditor /></Suspense>}
+      {compositionEditor && <Suspense fallback={null}><CompositionEditor /></Suspense>}
+      {(showStepSequencer || showDrumEditor) && <Suspense fallback={null}><DrumPatternEditor /></Suspense>}
+      {audioWarpTarget && <Suspense fallback={null}><AudioWarpEditor /></Suspense>}
+      {showGrooveExchange && <Suspense fallback={null}><GrooveExchange /></Suspense>}
       <AppUpdatePanel />
 
+      <FirstSessionReminder />
       {/* Transport Bar (above Mixer like Reaper) */}
-      <div role="contentinfo" aria-label="Transport controls">
+      <div data-workspace-region="transport" tabIndex={-1} onFocusCapture={()=>activateShortcutContext({kind:"application"})} role="contentinfo" aria-label="Transport controls" data-comfortable-controls>
         <BottomTransportBar />
       </div>
 
@@ -1849,18 +1827,12 @@ function App() {
 
       {/* Clip Properties Panel */}
       {showClipProperties && (
-        <div className="fixed left-2 top-20 z-1000">
+        <div
+          className="fixed left-2 bottom-2 z-[2500] flex flex-col items-start pointer-events-none"
+          style={{ top: `min(${workspaceTop + 8}px, 40dvh)` }}
+        >
           <Suspense fallback={null}>
             <ClipPropertiesPanel />
-          </Suspense>
-        </div>
-      )}
-
-      {/* Region/Marker Manager */}
-      {showRegionMarkerManager && (
-        <div className="fixed right-2 top-20 z-1000 w-72 h-96 rounded border border-daw-border shadow-lg overflow-hidden">
-          <Suspense fallback={null}>
-            <RegionMarkerManager />
           </Suspense>
         </div>
       )}
@@ -1924,7 +1896,7 @@ function App() {
       )}
 
       {/* Mixer Panel */}
-      <div data-layout-pane="mixer" className="shrink-0" role="complementary" aria-label="Mixer panel">
+      <div data-layout-pane="mixer" data-workspace-region="mixer" tabIndex={-1} onFocusCapture={()=>activateShortcutContext({kind:"mixer"})} className="shrink-0" role="complementary" aria-label="Mixer panel">
       <MixerPanel
         dockedHeight={panelHeights.mixer ?? 0}
         maxDockedHeight={Math.min(1200, Math.max(96, panelAvailable - 180
@@ -2009,6 +1981,12 @@ function App() {
       )}
 
       {/* Clean Project Directory (Phase 12B) */}
+      {showWorkspaceNavigator && <Suspense fallback={null}><WorkspaceNavigator onClose={()=>useDAWStore.getState().toggleWorkspaceNavigator()}/></Suspense>}
+      {showStarterLibrary && <Suspense fallback={null}><StarterLibrary onClose={()=>useDAWStore.getState().toggleStarterLibrary()}/></Suspense>}
+      {showAIHistory && <Suspense fallback={null}><AIHistory onClose={()=>useDAWStore.getState().toggleAIHistory()}/></Suspense>}
+      {productionPanel && <Suspense fallback={null}><ProductionToolsModal /></Suspense>}
+      {showLocalAssistant && <Suspense fallback={null}><LocalAssistant onClose={()=>useDAWStore.getState().toggleLocalAssistant()}/></Suspense>}
+      {showMediaPool && <Suspense fallback={null}><ProjectManager onClose={() => useDAWStore.getState().toggleMediaPool()} /></Suspense>}
       {showCleanProject && (
         <Suspense fallback={null}>
           <CleanProjectModal
@@ -2060,6 +2038,8 @@ function App() {
         </Suspense>
       )}
 
+      {showCustomActions && <Suspense fallback={null}><CustomActionsEditor isOpen={showCustomActions} onClose={() => useDAWStore.getState().toggleCustomActions()} /></Suspense>}
+
       {/* Toolbar Editor (Phase 15D) */}
       {showToolbarEditor && (
         <Suspense fallback={null}>
@@ -2104,6 +2084,7 @@ function App() {
         </Suspense>
       )}
 
+      {showInterchange && <Suspense fallback={null}><SessionInterchangeModal /></Suspense>}
       {/* Stem Separation Modal */}
       {showStemSeparation && (
         <Suspense fallback={null}>
@@ -2165,6 +2146,17 @@ function App() {
               useDAWStore.getState().resolveMissingMedia(originalPath, newPath)
             }
             onResolveNAMAsset={(target, newPath) => resolveMissingNAMAsset(target, newPath)}
+            onRebuildLinkedAudio={async path=>(await import("./services/linkedVideoReplacement")).rebuildLinkedAudio(path)}
+            onOpenLinkedPicture={path=>{
+              const s=useDAWStore.getState();
+              const entry=s.missingMediaFiles.find(e=>e.path===path&&e.kind==="linked-picture");
+              const track=s.tracks.find(t=>t.linkedVideoOwner&&t.clips.some(c=>entry?.clipIds?.includes(c.id)));
+              const clip=track?.clips.find(c=>entry?.clipIds?.includes(c.id));
+              if(!track||!clip)return;
+              s.selectTrack(track.id,{linkedVideoPart:"picture",linkedClipId:clip.id});
+              s.closeMissingMedia();
+              useDAWStore.setState({productionPanel:"delivery",linkedVideoRepairClipId:clip.id});
+            }}
             onResolveAll={() => useDAWStore.getState().closeMissingMedia()}
           />
         </Suspense>
@@ -2198,13 +2190,22 @@ function App() {
       )}
 
       {/* Project Loading Overlay */}
-      {isProjectLoading && (
-        <div className="fixed inset-0 z-[10000] flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm">
+      {(isProjectLoading || historyBusy) && (
+        <div role="status" aria-label="Session operation in progress" tabIndex={-1}
+          ref={element => { if (element && !element.contains(document.activeElement)) element.focus({ preventScroll: true }); }}
+          onKeyDown={event => {
+            if(!(event.target instanceof HTMLButtonElement&&["Enter"," "].includes(event.key)))event.preventDefault();
+            if(event.key==="Tab")event.currentTarget.querySelector<HTMLButtonElement>("button")?.focus();
+            event.stopPropagation();
+          }}
+          className="fixed inset-0 z-[10001] flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm">
           <div className="flex flex-col items-center gap-4">
             <div className="w-10 h-10 border-3 border-daw-accent border-t-transparent rounded-full animate-spin" />
             <p className="text-sm text-neutral-300 font-medium">
-              {projectLoadingMessage || "Loading project..."}
+              {projectLoadingMessage || (historyBusy ? "Finishing edit…" : "Loading project...")}
             </p>
+            {queueRenderId&&<button type="button" className="rounded border border-daw-border px-4 py-2 text-sm"
+              onClick={()=>void useDAWStore.getState().cancelRenderQueueJob(queueRenderId)}>Cancel queued render</button>}
           </div>
         </div>
       )}
@@ -2235,7 +2236,7 @@ function App() {
       )}
 
       {/* AI Tools Background Install Popup */}
-      {!showStemSeparation &&
+      {!productionPanel && !showInterchange && !showStemSeparation &&
         !showAIClipGeneration &&
         !showAiToolsSetup &&
         showAiToolsBackgroundInstallPopup &&
@@ -2283,7 +2284,7 @@ function App() {
               <button
                 type="button"
                 onClick={() => {
-                  openAiToolsSetup();
+                  openAiToolsSetup(aiToolsStatus.requestedFeature, aiToolsStatus.requestedModelId, aiToolsStatus.requestedModelVariant ?? "original");
                 }}
                 className="rounded-lg border border-neutral-700 px-3 py-1.5 text-xs font-medium text-neutral-200 transition-colors hover:border-neutral-500 hover:bg-neutral-800"
               >
@@ -2307,7 +2308,7 @@ function App() {
       {/* Toast Notification */}
       <AudioConversionStatus />
       {toastVisible && (
-        <div className={`fixed bottom-20 left-1/2 -translate-x-1/2 z-[10000] px-4 py-2 rounded-lg shadow-lg text-sm font-medium transition-all animate-in fade-in slide-in-from-bottom-2 duration-200 ${
+        <div role={toastType==="error"?"alert":"status"} aria-atomic="true" data-ui-motion className={`pointer-events-none max-w-[calc(100vw-2rem)] break-words fixed bottom-20 left-1/2 -translate-x-1/2 z-[10000] px-4 py-2 rounded-lg shadow-lg text-sm font-medium transition-all animate-in fade-in slide-in-from-bottom-2 duration-200 ${
           toastType === "success" ? "bg-green-600 text-white" :
           toastType === "error" ? "bg-red-600 text-white" :
           "bg-neutral-700 text-white"

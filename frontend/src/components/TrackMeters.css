@@ -1,0 +1,7 @@
+.track-activity-fill {
+  height: var(--activity-height);
+  background: var(--activity-color);
+}
+[data-meter-source="midi_input"] > .track-activity-fill {
+  background: linear-gradient(to top, #22d3ee, #a5f3fc);
+}

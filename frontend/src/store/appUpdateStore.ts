@@ -1,6 +1,11 @@
 import { create } from "zustand";
 import { nativeBridge, type AppUpdateStatus } from "../services/NativeBridge";
 import { getProjectEpoch } from "../utils/projectLifetime";
+import { commandManager } from "./commands";
+
+function recoveryOrEditPending(state: { isProjectLoading: boolean; automationRecoveryBusy?: boolean; projectRestoreError?: string | null }) {
+  return state.isProjectLoading || state.automationRecoveryBusy || !!state.projectRestoreError || commandManager.isBusy();
+}
 
 const preferenceKey = "openstudio.checkForAppUpdates";
 function readPreference() {
@@ -79,6 +84,8 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
       const { useDAWStore } = await import("./useDAWStore");
       const epoch = getProjectEpoch();
       const state = useDAWStore.getState();
+      if (recoveryOrEditPending(state))
+        throw new Error("Finish project loading, recovery and pending edits before installing the update.");
       if (state.transport.isPlaying || state.transport.isRecording)
         throw new Error("Stop playback and recording before installing the update.");
       if (state.isModified && !await state.saveProject()) {
@@ -86,7 +93,7 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
         return;
       }
       const current = useDAWStore.getState();
-      if (epoch !== getProjectEpoch() || current.isModified || current.transport.isPlaying || current.transport.isRecording)
+      if (epoch !== getProjectEpoch() || recoveryOrEditPending(current) || current.isModified || current.transport.isPlaying || current.transport.isRecording)
         throw new Error("The session changed while saving. Review and save it before installing.");
       installAttempted = true;
       const result = await nativeBridge.installDownloadedUpdate();
@@ -95,7 +102,7 @@ export const useAppUpdateStore = create<AppUpdateState>((set, get) => ({
       if (result.status === "install-started" && result.updateSource !== "microsoft-store") {
         if (result.platform === "macos" || result.platform === "linux") {
           const latest = useDAWStore.getState();
-          if (epoch !== getProjectEpoch() || latest.isModified || latest.transport.isPlaying || latest.transport.isRecording) {
+          if (epoch !== getProjectEpoch() || recoveryOrEditPending(latest) || latest.isModified || latest.transport.isPlaying || latest.transport.isRecording) {
             await nativeBridge.cancelUpdateDownload();
             get().acceptStatus({ ...result, status: "download-ready", message: "Installation postponed because the session changed. Save your work and try again." });
             return;

@@ -327,6 +327,9 @@ juce::var AudioEngine::runFXStageAutomationRegression()
     if (monitorStage && !monitorStage->slots.empty()) applyStageAutomation(monitorStage->slots[0], 0.0);
     check("monitor_read", (monitorId.startsWith("builtin_monitor_") || monitorId.startsWith("plugin_monitor_")) && std::abs(stageAutomationDefault(monitorId) - 0.4f) < 1.0e-5f);
     check("invalid_snapshot_unchanged", !setFXStageState("monitor", "[{}]") && resolveMasterAutomation(monitorId));
+    check("stage_automation_keeps_hardware_closed", deviceStartupMode == DeviceStartup::offline
+        && deviceManager.getCurrentAudioDevice() == nullptr && hardwareCallbackRegistrationCount.load() == 0
+        && audioDeviceStartCount.load() == 0 && audioCallbackCounter.load() == 0);
     bool pass = true; for (const auto& item : checks) pass = pass && static_cast<bool>(item["pass"]);
     auto* result = new juce::DynamicObject(); result->setProperty("name", "stage_automation"); result->setProperty("pass", pass); result->setProperty("checks", checks);
     return juce::var(result);

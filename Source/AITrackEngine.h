@@ -6,6 +6,7 @@
 #include <string>
 #include <thread>
 #include "OwnedChildProcess.h"
+#include "AceMusicManager.h"
 
 struct AIGenerationProgress
 {
@@ -15,6 +16,7 @@ struct AIGenerationProgress
     juce::String message;
     juce::String backend { "unknown" };
     juce::String outputFile;
+    juce::String previewFile; // Temporary audition only. Never a completed take or journal artifact.
     juce::String modelId;
     juce::String workflowId;
     juce::String sourceClipId;
@@ -49,7 +51,7 @@ struct AIGenerationProgress
 class AITrackEngine
 {
 public:
-    AITrackEngine() = default;
+    AITrackEngine();
     ~AITrackEngine();
 
     bool startGeneration(const juce::String& modelId,
@@ -64,6 +66,10 @@ public:
     bool releaseIdleWorker();
     bool hasIdleWorker() const;
     bool hasUnretiredWorker() const;
+    juce::var manageAceMusic(const juce::String& action, bool accepted, const juce::File& directory, bool busy);
+    bool flashTransitionActive() const { return flashManager.transitionActive(); }
+    bool flashResident() const { return flashManager.ownsService(); }
+    bool waitForFlashStop() { return flashManager.waitForStop(shuttingDown_); }
     // Background/control thread only. Reads hardware and checkpoint headers without loading weights.
     juce::var getGenerationPreflight(const juce::String& modelId, const juce::String& workflowId,
                                     const juce::String& paramsJson,
@@ -81,6 +87,9 @@ private:
     juce::File getStableAudioModelRoot(const juce::String& modelId) const;
     juce::File findPython() const;
     juce::File findStableAudioPython() const;
+    juce::File findFlashPython() const;
+    void runFlashAdapter(const juce::File& python, const juce::File& script,
+                         const juce::String& workflow, const juce::String& params, const juce::File& output);
     juce::File findCompilerPython() const;
     juce::File findMiniMaxPython() const;
     static juce::File qualifiedMiniMaxPython(const juce::File& candidateRoot);
@@ -113,6 +122,7 @@ private:
 
     std::unique_ptr<OwnedChildProcess> workerProcess_;
     std::atomic<bool> stopRequested_ { false };
+    std::atomic<bool> shuttingDown_ { false };
     std::thread readerThread_;
     std::thread generationThread_;
     std::atomic<bool> readerShouldExit_ { false };
@@ -149,4 +159,5 @@ private:
     juce::int64 workerLaunchAtMs_ = 0;
     juce::int64 firstOutputByteAtMs_ = 0;
     juce::int64 firstOutputLineAtMs_ = 0;
+    AceMusicManager flashManager;
 };

@@ -402,16 +402,13 @@ void NAMPolyOctaver::prepare(double sampleRate, int maximumBlockSize) noexcept
     smoothedDirectLevel.reset(safeSampleRate, levelRampSeconds);
     smoothedOctaveDownLevel.reset(safeSampleRate, levelRampSeconds);
     smoothedOctaveUpLevel.reset(safeSampleRate, levelRampSeconds);
+    const float initialProfile = requestedInstrumentProfile.load(std::memory_order_relaxed) == 1 ? 1.0f : 0.0f;
     for (auto& profile : smoothedBassProfile)
     {
         profile.reset(
             safeSampleRate / static_cast<double>(resampleFactor),
             levelRampSeconds);
-        profile.setCurrentAndTargetValue(
-            requestedInstrumentProfile.load(
-                std::memory_order_relaxed) == 1
-                ? 1.0f
-                : 0.0f);
+        profile.setCurrentAndTargetValue(initialProfile);
     }
     smoothedDirectLevel.setCurrentAndTargetValue(
         requestedDirectLevel.load(std::memory_order_relaxed));
@@ -529,6 +526,22 @@ void NAMPolyOctaver::resetDspState() noexcept
     for (auto& state : channelRateStates)
         state.reset();
     dspStateIsReset = true;
+    sharedHistory = true;
+}
+
+void NAMPolyOctaver::splitChannelHistory() noexcept
+{
+    if (! sharedHistory) return;
+    // Materialize the untouched right lane once, before either lane reads
+    // different samples. Include pending polyphase samples and profile ramps.
+    // Subsequent matching inputs cannot erase a different band or FIR tail.
+    if (! dspStateIsReset)
+    {
+        channelStates[1] = channelStates[0];
+        channelRateStates[1] = channelRateStates[0];
+        smoothedBassProfile[1] = smoothedBassProfile[0];
+    }
+    sharedHistory = false;
 }
 
 void NAMPolyOctaver::retireWetPath() noexcept
@@ -552,16 +565,13 @@ void NAMPolyOctaver::reset() noexcept
     smoothedDirectLevel.reset(sampleRate, levelRampSeconds);
     smoothedOctaveDownLevel.reset(sampleRate, levelRampSeconds);
     smoothedOctaveUpLevel.reset(sampleRate, levelRampSeconds);
+    const float initialProfile = requestedInstrumentProfile.load(std::memory_order_relaxed) == 1 ? 1.0f : 0.0f;
     for (auto& profile : smoothedBassProfile)
     {
         profile.reset(
             sampleRate / static_cast<double>(resampleFactor),
             levelRampSeconds);
-        profile.setCurrentAndTargetValue(
-            requestedInstrumentProfile.load(
-                std::memory_order_relaxed) == 1
-                ? 1.0f
-                : 0.0f);
+        profile.setCurrentAndTargetValue(initialProfile);
     }
     smoothedDirectLevel.setCurrentAndTargetValue(
         requestedDirectLevel.load(std::memory_order_relaxed));
@@ -971,6 +981,10 @@ void NAMPolyOctaver::processBlock(juce::AudioBuffer<float>& buffer,
         channelData[static_cast<std::size_t>(channel)] =
             buffer.getWritePointer(channel);
 
+    const bool shared = sharedHistory && processedChannels == 2
+        && std::memcmp(channelData[0], channelData[1], sizeof(float) * static_cast<size_t>(numSamples)) == 0;
+    if (! shared) splitChannelHistory();
+    const int wetChannels = shared ? 1 : processedChannels;
     std::uint64_t nonFiniteCount = 0;
     float downPeak = 0.0f;
     float upPeak = 0.0f;
@@ -1003,7 +1017,7 @@ void NAMPolyOctaver::processBlock(juce::AudioBuffer<float>& buffer,
             continue;
         }
 
-        for (int channel = 0; channel < processedChannels; ++channel)
+        for (int channel = 0; channel < wetChannels; ++channel)
         {
             auto* const samples = channelData[static_cast<std::size_t>(channel)];
             float direct = samples[sample];
@@ -1036,6 +1050,11 @@ void NAMPolyOctaver::processBlock(juce::AudioBuffer<float>& buffer,
             buffer.getWritePointer(channel)[sample] *= directLevel;
     }
 
+    if (shared)
+    {
+        buffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
+        nonFiniteCount *= 2; // Count recoveries per logical lane as before.
+    }
     diagnosticProcessedBlocks.fetch_add(1, std::memory_order_relaxed);
     diagnosticProcessedSamples.fetch_add(
         static_cast<std::uint64_t>(numSamples),
@@ -1068,6 +1087,7 @@ void NAMPolyOctaver::processVoicesForTesting(
 
     const int processedChannels = juce::jlimit(
         0, maximumChannels, numChannels);
+    if (processedChannels > 0) splitChannelHistory();
     std::uint64_t nonFiniteCount = 0;
     float downPeak = 0.0f;
     float upPeak = 0.0f;

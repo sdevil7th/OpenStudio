@@ -477,6 +477,47 @@ inline void fillInput(juce::AudioBuffer<float>& audio, int start,
     }
 }
 
+inline bool supportedInput(const juce::String& input)
+{
+    return input == "guitar" || input == "bass" || input == "silence"
+        || input == "guitar-dynamics" || input == "bass-dynamics" || input == "burst";
+}
+
+// Deterministic inputs for headroom and decay checks. A silent prefix
+// separates the warmup from the audible fixture's time origin.
+inline float reviewSignal(double seconds, bool bass, bool burst, bool right) noexcept
+{
+    if (seconds < 0.0) return 0.0f;
+    const auto wave = [](double hz, double t) {
+        return std::sin(juce::MathConstants<double>::twoPi * hz * t);
+    };
+    if (burst)
+    {
+        // A single short packet then silence. Keep the right lane empty so
+        // the return reveals crossfeed and stereo tails independently.
+        if (right || seconds >= 0.04) return 0.0f;
+        const double taper = wave(12.5, seconds);
+        return static_cast<float>(0.19 * taper * taper * (wave(350, seconds) + 0.3 * wave(2425, seconds)));
+    }
+    const double hz = (bass ? 30.8677063 : 82.4068892) * (right ? 1.334839854 : 1.0);
+    // Four identical picks at decreasing level, an open low string, a
+    // three-note chord, then a hard mute and a four-second free decay.
+    if (seconds >= 5.0) return 0.0f;
+    const bool picks = seconds < 2.0;
+    const bool chord = seconds >= 3.5;
+    const int note = picks ? static_cast<int>(seconds * 2.0) : 0;
+    const double t = seconds - (picks ? note * 0.5 : chord ? 3.5 : 2.0);
+    const double length = picks ? 0.5 : 1.5;
+    const double gain = 0.19 * (picks ? 1.0 / (1 << note) : 0.75);
+    const double envelope = std::min(1.0, t * 1000.0) * std::min(1.0, (length - t) * 250.0)
+        * std::exp(-(picks ? 7.0 : 0.6) * t);
+    const double signal = chord
+        ? (wave(hz, t) + wave(1.498307077 * hz, t) + wave(2.5198421 * hz, t)) / 3.0
+        : wave(hz, t) + 0.24 * wave(3.0 * hz, t) + 0.13 * wave(7.0 * hz, t)
+            + 0.3 * std::exp(-105.0 * t) * wave(2750.0, t);
+    return static_cast<float>(gain * envelope * signal);
+}
+
 // Explicit local scenario manifests keep user-preset qualification separate
 // from the bundled-model stress fixture. All file access, model publication,
 // allocation and report construction happen outside the timed callback.
@@ -615,7 +656,7 @@ inline juce::var runScenarios(const juce::File& manifestFile)
                     const auto presetPath = rackConfig.getProperty("presetPath", {});
                     valid = valid && rackConfig.getDynamicObject() != nullptr && presetPath.isString()
                         && presetPath.toString().trim().isNotEmpty() && input.isString()
-                        && (input.toString() == "guitar" || input.toString() == "bass" || input.toString() == "silence")
+                        && supportedInput(input.toString())
                         && (!rackConfig.hasProperty("overrides")
                             || rackConfig.getProperty("overrides", {}).getDynamicObject() != nullptr);
                 }
@@ -692,6 +733,10 @@ inline juce::var runScenarios(const juce::File& manifestFile)
                 resource->setProperty("presetSha256", preset.existsAsFile() ? juce::SHA256(preset).toHexString() : juce::String());
                 resource->setProperty("migrated", migrated);
                 resource->setProperty("requestedOverrides", overrides);
+                // A bypassed capture can still run to preserve latency and
+                // warm history. Observe execution independently of wet mix.
+                resource->setProperty("ampLoaded", rack->hasAmpModel());
+                resource->setProperty("pedalLoaded", rack->hasPedalModel());
                 resource->setProperty("ampExpected", static_cast<float>(tree.getProperty("ampEnabled", 1.0f)) >= 0.5f);
                 resource->setProperty("pedalExpected", tree.getProperty("pedalModelPath").toString().isNotEmpty()
                     && static_cast<float>(tree.getProperty("pedalMix", 1.0f)) > 0.0f);
@@ -727,11 +772,19 @@ inline juce::var runScenarios(const juce::File& manifestFile)
                 racks.push_back(std::move(rack));
                 audio.emplace_back(2, totalFrames);
                 const auto input = rackConfig.getProperty("input", "guitar").toString();
-                const bool bass = input == "bass";
-                valid = valid && (bass || input == "guitar" || input == "silence");
+                const bool bass = input == "bass" || input == "bass-dynamics";
+                const bool burst = input == "burst";
+                const bool review = burst || input.endsWith("-dynamics");
+                if (review) resource->setProperty("signalOriginFrame", warmupFrames);
                 resource->setProperty("input", input + " synthetic diagnostic, not a recorded performance");
                 for (int channel = 0; channel < 2; ++channel) for (int sample = 0; sample < totalFrames; ++sample)
                 {
+                    if (review)
+                    {
+                        audio.back().setSample(channel, sample, reviewSignal((sample - warmupFrames) / rate,
+                            bass, burst, channels == 2 && channel == 1));
+                        continue;
+                    }
                     const double time = sample / rate;
                     const double fundamental = bass ? 30.8677063 : 82.4068892;
                     const double stereo = channels == 2 && channel == 1 ? 1.334839854 : 1.0;
@@ -788,9 +841,9 @@ inline juce::var runScenarios(const juce::File& manifestFile)
                     for (size_t index = 0; index < racks.size(); ++index)
                     {
                         auto* witness = evidence.getReference(static_cast<int>(index)).getDynamicObject();
-                        const bool needAmp = static_cast<bool>(witness->getProperty("ampExpected"))
+                        const bool needAmp = static_cast<bool>(witness->getProperty("ampLoaded"))
                             && !static_cast<bool>(witness->getProperty("ampExecuted"));
-                        const bool needPedal = static_cast<bool>(witness->getProperty("pedalExpected"))
+                        const bool needPedal = static_cast<bool>(witness->getProperty("pedalLoaded"))
                             && !static_cast<bool>(witness->getProperty("pedalExecuted"));
                         if (!needAmp && !needPedal) continue;
                         const auto state = racks[index]->getDiagnosticState();

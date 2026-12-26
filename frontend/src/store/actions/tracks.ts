@@ -1,7 +1,11 @@
 // @ts-nocheck
+import { duplicateTrackCompData } from "../../utils/takeComp";
+import { linkedSegmentSelection } from "../../utils/linkedVideo";
+import { cloneWarpData } from "../../utils/audioWarp";
 import { forkCopiedCrossfades } from "../../utils/clipCrossfades";
-import { nativeBridge } from "../../services/NativeBridge";
+import { nativeBridge, type TrackFreezeResult } from "../../services/NativeBridge";
 import { commandManager } from "../commands";
+import { canToggleInputMonitor, toggledMonitor } from "../audioMonitoring";
 import { logBridgeError, toastBridgeError } from "../../utils/bridgeErrorHandler";
 import { createDefaultTrack, type Track } from "../useDAWStore";
 import { syncTrackMIDIClipsToBackend } from "../../utils/midiClipSerialization";
@@ -12,6 +16,9 @@ import { notifyInstrumentChanged } from "../../utils/fxChain";
 import { isClipEditLocked } from "../../utils/clipEditLock";
 import { markTrackMonitorUserMutation } from "../../utils/trackMonitorOwnership";
 import { getClipPlaybackGainEnvelope } from "../../utils/clipCrossfades";
+import { getProjectActivation, getProjectEpoch } from "../../utils/projectLifetime";
+import { recordingInProgress } from "../../utils/recordingStop";
+import { beginRenderBatch } from "../../utils/renderBatch";
 import {
   getLinkedTrackIds,
   _linkingInProgress,
@@ -56,7 +63,6 @@ const clipVolumeEditModifiedSnapshots = new Map<string, boolean>();
 type BatchTrackBooleanField =
   | "muted"
   | "soloed"
-  | "armed"
   | "fxBypassed"
   | "phaseInverted";
 
@@ -136,6 +142,97 @@ function executeSelectedTrackBooleanBatch(
   return true;
 }
 
+type MonitorFlags = { monitorEnabled: boolean; monitorAutoOff: boolean };
+
+// Wait for native acceptance, including a possible first-run microphone
+// permission request, before lighting the arm button or committing history.
+async function toggleArmedTracks(set: SetFn, get: GetFn, roots: string[]) {
+  const epoch = getProjectEpoch();
+  const state = get();
+  const byId = new Map<string, Track>(state.tracks.map((track: Track) => [track.id, track]));
+  type Arm = { armed: boolean; monitorAutoOff: boolean };
+  const before = new Map<string, Arm>(), after = new Map<string, Arm>();
+  for (const rootId of roots) {
+    const root = byId.get(rootId);
+    if (!root || before.has(rootId) || root.linkedVideoOwner || (!root.armed && root.recordSafe)) continue;
+    for (const id of getLinkedTrackIds(rootId, state.trackGroups, "armed")) {
+      const track = byId.get(id);
+      if (!track || before.has(id) || track.linkedVideoOwner || (!root.armed && track.recordSafe)) continue;
+      before.set(id, { armed: track.armed, monitorAutoOff: !!track.monitorAutoOff });
+      after.set(id, { armed: !root.armed, monitorAutoOff: !root.armed && track.armed && !!track.monitorAutoOff });
+    }
+  }
+  if (!before.size) return false;
+  const send = async (id: string, value: Arm, current: () => boolean) => {
+    const track = get().tracks.find((entry: Track) => entry.id === id);
+    if (!track || !current()) return false;
+    if (value.armed && isMidiInputTrack(track)) {
+      const added = await nativeBridge.addTrack(id, track.type);
+      if (!current() || (nativeBridge.hasNativeBackend() && added !== id)) return false;
+      const typed = await nativeBridge.setTrackType(id, track.type);
+      if (!current() || (nativeBridge.hasNativeBackend() && !typed)) return false;
+      const routed = await nativeBridge.setTrackMIDIInput(id, track.midiInputDevice || "", track.midiChannel ?? 0);
+      if (!current() || (nativeBridge.hasNativeBackend() && !routed)) return false;
+      await ensureMIDIInputDeviceReady(track, { openAllWhenUnassigned: true });
+    }
+    if (value.monitorAutoOff && !await nativeBridge.setTrackInputMonitoring(id, track.monitorEnabled, true))
+      return false;
+    return current() && await nativeBridge.setTrackRecordArm(id, value.armed);
+  };
+  const apply = async (values: Map<string, Arm>, rollback: Map<string, Arm>) => {
+    const activation = getProjectActivation();
+    const current = () => epoch === getProjectEpoch() && activation === getProjectActivation();
+    const attempted: string[] = [];
+    for (const [id, value] of values) {
+      if (!current()) return false;
+      attempted.push(id);
+      if (!await send(id, value, current).catch(() => false)) {
+        let restored = true;
+        for (const previous of attempted.reverse()) {
+          if (!current()) return false;
+          if (!await send(previous, rollback.get(previous)!, current).catch(() => false)) restored = false;
+        }
+        if (current()) get().showToast(restored
+          ? "Could not change record arm. Check the input device and microphone permission."
+          : "Could not restore every record arm switch. Check the audio device before recording.", "error");
+        return false;
+      }
+    }
+    if (!current()) return false;
+    set((s: any) => ({
+      tracks: s.tracks.map((t: Track) => values.has(t.id) ? { ...t, ...values.get(t.id) } : t),
+      isModified: true,
+    }));
+    return true;
+  };
+  const accepted = await commandManager.execute({
+    type: roots.length > 1 ? "TOGGLE_SELECTED_TRACKS_ARM" : "TOGGLE_TRACK_ARM",
+    description: roots.length > 1 ? "Toggle selected track record arm" : after.get(roots[0])?.armed ? "Arm track(s)" : "Disarm track(s)",
+    timestamp: Date.now(),
+    execute: () => apply(after, before),
+    undo: () => apply(before, after),
+  });
+  if (epoch === getProjectEpoch()) set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
+  return accepted;
+}
+
+function readMonitorFlags(track: Track): MonitorFlags {
+  return { monitorEnabled: !!track.monitorEnabled, monitorAutoOff: !!track.monitorAutoOff };
+}
+
+async function applyMonitorFlags(track: Track, flags: MonitorFlags, previous: MonitorFlags) {
+  // Opening a port is independent from routing its events. All Inputs
+  // must also find devices that were already connected before Monitor.
+  if (flags.monitorEnabled && isMidiInputTrack(track)) {
+    const activation = getProjectActivation();
+    const ready = await ensureMIDIInputDeviceReady(track, { openAllWhenUnassigned: true });
+    if (activation !== getProjectActivation() || (nativeBridge.hasNativeBackend() && !ready)) return false;
+  }
+  return flags.monitorAutoOff !== previous.monitorAutoOff
+    ? nativeBridge.setTrackInputMonitoring(track.id, flags.monitorEnabled, flags.monitorAutoOff)
+    : nativeBridge.setTrackInputMonitoring(track.id, flags.monitorEnabled);
+}
+
 async function executeSelectedTrackMonitorBatchNow(
   set: SetFn,
   get: GetFn,
@@ -144,46 +241,44 @@ async function executeSelectedTrackMonitorBatchNow(
   const roots = selectedExistingTrackIds(state);
   if (roots.length === 0) return false;
 
-  const oldStates = new Map<string, boolean>();
-  const newStates = new Map<string, boolean>();
-  const claimedIds = new Set<string>();
-  for (const rootId of roots) {
-    if (claimedIds.has(rootId)) continue;
-    const root = state.tracks.find((track: any) => track.id === rootId);
-    if (!root) continue;
-    const nextValue = !Boolean(root.monitorEnabled);
-    for (const trackId of [rootId]) {
-      if (claimedIds.has(trackId)) continue;
-      const track = state.tracks.find((candidate: any) => candidate.id === trackId);
-      if (!track) continue;
-      claimedIds.add(trackId);
-      oldStates.set(trackId, Boolean(track.monitorEnabled));
-      newStates.set(trackId, nextValue);
-    }
+  const epoch = getProjectEpoch();
+  const oldStates = new Map<string, MonitorFlags>();
+  const newStates = new Map<string, MonitorFlags>();
+  for (const id of roots) {
+    const track = state.tracks.find((entry: Track) => entry.id === id);
+    if (!track || !canToggleInputMonitor(track)) continue;
+    oldStates.set(id, readMonitorFlags(track));
+    newStates.set(id, toggledMonitor(track));
   }
   if (newStates.size === 0) return false;
 
   const applyAcceptedStates = async (
-    values: ReadonlyMap<string, boolean>,
-    rollbackValues: ReadonlyMap<string, boolean>,
+    values: ReadonlyMap<string, MonitorFlags>,
+    rollbackValues: ReadonlyMap<string, MonitorFlags>,
   ): Promise<boolean> => {
+    if (epoch !== getProjectEpoch()) return false;
+    const activation = getProjectActivation();
     const acceptedTrackIds: string[] = [];
     try {
-      for (const [trackId, monitorEnabled] of values) {
-        const accepted = await nativeBridge.setTrackInputMonitoring(trackId, monitorEnabled);
+      for (const [trackId, flags] of values) {
+        if (activation !== getProjectActivation()) return false;
+        const target = get().tracks.find((entry: Track) => entry.id === trackId);
+        const accepted = target && await applyMonitorFlags(target, flags, rollbackValues.get(trackId)!);
         if (!accepted) {
           throw new Error(
-            `Native track monitoring rejected ${monitorEnabled ? "enable" : "disable"} for ${trackId}`,
+            `Native track monitoring rejected ${flags.monitorEnabled ? "enable" : "disable"} for ${trackId}`,
           );
         }
         acceptedTrackIds.push(trackId);
       }
     } catch (error) {
       for (const trackId of acceptedTrackIds.reverse()) {
+        if (activation !== getProjectActivation()) return false;
         const rollbackValue = rollbackValues.get(trackId);
-        if (rollbackValue === undefined) continue;
+        const target = get().tracks.find((entry: Track) => entry.id === trackId);
+        if (rollbackValue === undefined || !target) continue;
         try {
-          const rolledBack = await nativeBridge.setTrackInputMonitoring(trackId, rollbackValue);
+          const rolledBack = await applyMonitorFlags(target, rollbackValue, values.get(trackId)!);
           if (!rolledBack) {
             console.error(`[tracks] Native track monitoring rollback was rejected for ${trackId}`);
           }
@@ -195,10 +290,11 @@ async function executeSelectedTrackMonitorBatchNow(
       return false;
     }
 
+    if (activation !== getProjectActivation()) return false;
     for (const trackId of values.keys()) markTrackMonitorUserMutation(trackId);
     set((current: any) => ({
       tracks: current.tracks.map((track: any) => values.has(track.id)
-        ? { ...track, monitorEnabled: values.get(track.id) }
+        ? { ...track, ...values.get(track.id), previewMonitorActive: false }
         : track),
       isModified: true,
     }));
@@ -215,13 +311,15 @@ async function executeSelectedTrackMonitorBatchNow(
     description: "Toggle selected track input monitoring",
     timestamp: Date.now(),
     execute: () => {
-      void enqueueTrackMonitorMutation(() => applyAcceptedStates(newStates, oldStates)).then((accepted) => {
+      return enqueueTrackMonitorMutation(() => applyAcceptedStates(newStates, oldStates)).then((accepted) => {
         if (!accepted) get().showToast("Could not redo the selected track monitoring change.", "error");
+        return accepted;
       });
     },
     undo: () => {
-      void enqueueTrackMonitorMutation(() => applyAcceptedStates(oldStates, newStates)).then((accepted) => {
+      return enqueueTrackMonitorMutation(() => applyAcceptedStates(oldStates, newStates)).then((accepted) => {
         if (!accepted) get().showToast("Could not undo the selected track monitoring change.", "error");
+        return accepted;
       });
     },
   });
@@ -289,6 +387,7 @@ function buildMovedSelectedTrackOrder(
   selectedTrackIds: readonly string[],
   direction: "up" | "down",
 ): string[] | null {
+  if (!selectedTrackIds.length) return null;
   const trackById = new Map(tracks.map((track) => [track.id, track]));
   const selected = new Set(selectedTrackIds.filter((trackId) => trackById.has(trackId)));
   if (selected.size === 0) return null;
@@ -385,6 +484,7 @@ const BUILT_IN_PLUGIN_NAMES = new Set([
   "OpenStudio Chorus",
   "OpenStudio Saturator",
   "OpenStudio NAM Rack",
+  "OpenStudio FX Rack",
   "OpenStudio Pitch Correct",
   "OpenStudio EQ",
   "OpenStudio Compressor",
@@ -395,6 +495,7 @@ const BUILT_IN_PLUGIN_NAMES = new Set([
   "OpenStudio Chorus",
   "OpenStudio Saturator",
   "OpenStudio NAM Rack",
+  "OpenStudio FX Rack",
   "OpenStudio Pitch Correct",
 ]);
 
@@ -405,6 +506,7 @@ function isBuiltInPluginPath(pluginPath: string | undefined): boolean {
 function cloneAudioClip(clip: any): any {
   return {
     ...clip,
+    warp: clip.warp ? cloneWarpData(clip.warp) : undefined,
     id: crypto.randomUUID(),
     gainEnvelope: clip.gainEnvelope?.map((point: any) => ({ ...point })),
     takes: clip.takes?.map((take: any) => cloneAudioClip(take)),
@@ -421,8 +523,10 @@ function cloneMidiClip(clip: any): any {
 }
 
 function cloneTrackForDuplication(track: any, newTrackId: string) {
-  return {
+  return duplicateTrackCompData(track, {
     ...JSON.parse(JSON.stringify(track)),
+    monitorEnabled: track.monitorEnabled && !track.previewMonitorActive,
+    previewMonitorActive: false,
     id: newTrackId,
     name: `${track.name} (copy)`,
     meterLevel: 0,
@@ -435,7 +539,7 @@ function cloneTrackForDuplication(track: any, newTrackId: string) {
     frozenOriginalClips: track.frozenOriginalClips ? forkCopiedCrossfades(track.frozenOriginalClips.map((clip: any) => cloneAudioClip(clip))) : undefined,
     takes: track.takes?.map((lane: any[]) => forkCopiedCrossfades(lane.map((clip: any) => cloneAudioClip(clip)))) ?? [],
     midiClips: track.midiClips.map((clip: any) => cloneMidiClip(clip)),
-  };
+  });
 }
 
 function collectTrackClipIds(track: any): Set<string> {
@@ -505,46 +609,61 @@ function isMidiInputTrack(track: any) {
   return track.type === "midi" || track.type === "instrument" || track.inputType === "midi";
 }
 
-async function ensureMIDIInputDeviceReady(track: any, options?: { openAllWhenUnassigned?: boolean }) {
-  if (!isMidiInputTrack(track)) return;
-
+async function ensureMIDIInputDeviceReady(track: Track, options?: { openAllWhenUnassigned?: boolean }) {
+  if (!isMidiInputTrack(track)) return true;
   const deviceName = track.midiInputDevice?.trim();
-  if (deviceName) {
-    await nativeBridge.openMIDIDevice(deviceName).catch(logBridgeError("midi:openInput"));
-    return;
+  if (!deviceName && !options?.openAllWhenUnassigned) return true;
+  const owner = getProjectActivation();
+  const devices = deviceName ? [deviceName] : await nativeBridge.getMIDIInputDevices().catch(logBridgeError("midi:getInputDevices"));
+  if (!Array.isArray(devices)) return false;
+  // An empty All Inputs route can still receive the virtual keyboard. When
+  // physical devices are present, at least one must actually open.
+  let ready = devices.length === 0;
+  for (const device of new Set(devices)) {
+    if (owner !== getProjectActivation()) return false;
+    if (await nativeBridge.openMIDIDevice(device).catch(logBridgeError("midi:openInput"))) ready = true;
   }
-
-  if (!options?.openAllWhenUnassigned) return;
-
-  const devices = await nativeBridge.getMIDIInputDevices().catch(logBridgeError("midi:getInputDevices"));
-  const availableDevices = Array.isArray(devices) ? devices : [];
-  for (const availableDevice of availableDevices) {
-    await nativeBridge.openMIDIDevice(availableDevice).catch(logBridgeError("midi:openInput"));
-  }
+  return ready;
 }
 
-export async function syncTrackCoreToBackend(track: any, options?: { includeAddTrack?: boolean; openAllMIDIInputs?: boolean }) {
+async function activateTrackInputs(track: Track, activation: number) {
+  if (activation !== getProjectActivation()) return;
+  // Newly created native tracks start disarmed. Publishing false after
+  // asynchronous setup would undo an arm or monitor click made meanwhile.
+  if (track.monitorAutoOff || track.monitorEnabled) {
+    const accepted = track.monitorAutoOff
+      ? await nativeBridge.setTrackInputMonitoring(track.id, track.monitorEnabled, true)
+      : await nativeBridge.setTrackInputMonitoring(track.id, true);
+    if (!accepted) throw new Error(`Could not restore monitoring for ${track.name}`);
+  }
+  if (track.armed && activation === getProjectActivation() && !await nativeBridge.setTrackRecordArm(track.id, true))
+    throw new Error(`Could not arm ${track.name}`);
+}
+
+export async function syncTrackCoreToBackend(track: any, options?: { includeAddTrack?: boolean; deferInputs?: boolean }) {
+  const activation = getProjectActivation();
   if (options?.includeAddTrack) {
     await nativeBridge.addTrack(track.id, track.type);
   }
 
+  if (usesPostInsertFreeze(track)) await setFreezePlayback(track.id, true);
   await nativeBridge.setTrackType(track.id, track.type).catch(() => false);
   await nativeBridge.setAutomationTrimValue(track.id, track.trimVolumeDB ?? 0).catch(() => false);
-  await nativeBridge.setTrackRecordArm(track.id, track.armed).catch(() => false);
-  await nativeBridge.setTrackInputMonitoring(track.id, track.monitorEnabled).catch(() => false);
-  await nativeBridge.setTrackInputChannels(
+  const routed = await nativeBridge.setTrackInputChannels(
     track.id,
     track.inputStartChannel ?? 0,
     track.inputChannelCount ?? 2,
   ).catch(() => false);
+  if (!routed && track.type === "audio" && (track.armed || track.monitorEnabled))
+    throw new Error(`Could not restore the input route for ${track.name}`);
 
   if (isMidiInputTrack(track)) {
-    await ensureMIDIInputDeviceReady(track, { openAllWhenUnassigned: options?.openAllMIDIInputs });
     await nativeBridge.setTrackMIDIInput(
       track.id,
       track.midiInputDevice || "",
       track.midiChannel ?? 0,
     ).catch(() => false);
+    await ensureMIDIInputDeviceReady(track, { openAllWhenUnassigned: track.armed || track.monitorEnabled });
   }
 
   await nativeBridge.setTrackMIDIOutputMergeKeys(track.id, Boolean(track.midiOutputMergeKeys)).catch(() => false);
@@ -561,6 +680,17 @@ export async function syncTrackCoreToBackend(track: any, options?: { includeAddT
       "instrumentMode",
       modeMap[track.builtInInstrument] ?? 0,
     ).catch(() => false);
+  }
+  if (!options?.deferInputs) await activateTrackInputs(track, activation);
+}
+
+function usesPostInsertFreeze(track: Pick<Track, "frozen" | "freezeCaptureStage"> | undefined): boolean {
+  return track?.frozen === true && track.freezeCaptureStage === "postInsert";
+}
+
+async function setFreezePlayback(trackId: string, postInsert: boolean): Promise<void> {
+  if (!await nativeBridge.setTrackFreezePlayback(trackId, postInsert)) {
+    throw new Error(`Could not set frozen playback on ${trackId}`);
   }
 }
 
@@ -602,7 +732,8 @@ async function restoreTrackFxChain(sourceTrackId: string, newTrackId: string, is
 }
 
 async function syncDuplicatedTrackToBackend(sourceTrack: any, newTrack: any, insertIndex: number) {
-  await syncTrackCoreToBackend(newTrack);
+  const activation = getProjectActivation();
+  await syncTrackCoreToBackend(newTrack, { deferInputs: true });
   await nativeBridge.reorderTrack(newTrack.id, insertIndex).catch(() => false);
   await nativeBridge.setTrackVolume(newTrack.id, newTrack.volumeDB).catch(() => false);
   await nativeBridge.setTrackPan(newTrack.id, newTrack.pan).catch(() => false);
@@ -669,6 +800,7 @@ async function syncDuplicatedTrackToBackend(sourceTrack: any, newTrack: any, ins
       await nativeBridge.setAutomationMode(newTrack.id, lane.param, "off").catch(() => false);
     }
   }
+  await activateTrackInputs(newTrack, activation);
 }
 
 async function captureTrackFxSlots(trackId: string, isInputFX: boolean) {
@@ -677,6 +809,7 @@ async function captureTrackFxSlots(trackId: string, isInputFX: boolean) {
     : await nativeBridge.getTrackFX(trackId);
   return Promise.all((slots || []).map(async (slot: any, index: number) => ({
     pluginPath: slot?.pluginPath || "",
+    type: slot?.type || "plugin",
     bypassed: Boolean(slot?.bypassed),
     precisionOverride: slot?.precisionOverride === "float32" ? "float32" : "auto",
     state: await nativeBridge.getPluginState(trackId, index, isInputFX).catch(() => ""),
@@ -705,6 +838,8 @@ async function restoreCapturedTrackFxSlots(trackId: string, slots: any[], isInpu
   for (const slot of slots) {
     const added = isBuiltInPluginPath(slot.pluginPath)
       ? await nativeBridge.addTrackBuiltInFX(trackId, slot.pluginPath, isInputFX).catch(() => false)
+      : slot.type === "jsfx" || /\.jsfx$/i.test(slot.pluginPath)
+        ? await nativeBridge.addTrackJSFX(trackId, slot.pluginPath, isInputFX)
       : isInputFX
         ? await nativeBridge.addTrackInputFX(trackId, slot.pluginPath, false).catch(() => false)
         : await nativeBridge.addTrackFX(trackId, slot.pluginPath, false).catch(() => false);
@@ -745,7 +880,8 @@ async function restoreRemovedTrackToBackend(
   externalState: any,
   backendAlreadyAdded = false,
 ) {
-  await syncTrackCoreToBackend(track, { includeAddTrack: !backendAlreadyAdded });
+  const activation = getProjectActivation();
+  await syncTrackCoreToBackend(track, { includeAddTrack: !backendAlreadyAdded, deferInputs: true });
   await nativeBridge.setTrackVolume(track.id, track.volumeDB).catch(() => false);
   await nativeBridge.setTrackPan(track.id, track.pan).catch(() => false);
   await nativeBridge.setTrackMute(track.id, track.muted).catch(() => false);
@@ -809,6 +945,7 @@ async function restoreRemovedTrackToBackend(
     }
   }
   await nativeBridge.reorderTrack(track.id, insertIndex).catch(() => false);
+  await activateTrackInputs(track, activation);
 }
 
 export const trackActions = (set: SetFn, get: GetFn) => ({
@@ -843,16 +980,18 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
             }
 
             inserted = true;
+            // A compound timeline gesture owns the dirty flag for its temporary track.
+            const isModified = state.isModified || options.recordUndo !== false;
             const insertAfter = (trackData as any).insertAfterTrackId as string | undefined;
             if (insertAfter) {
               const idx = state.tracks.findIndex((t) => t.id === insertAfter);
               if (idx >= 0) {
                 const newTracks = [...state.tracks];
                 newTracks.splice(idx + 1, 0, fullTrack);
-                return { tracks: newTracks };
+                return { tracks: newTracks, isModified };
               }
             }
-            return { tracks: [...state.tracks, fullTrack] };
+            return { tracks: [...state.tracks, fullTrack], isModified };
           });
 
           if (!inserted) {
@@ -872,6 +1011,7 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
           );
           set((state) => ({
             tracks: state.tracks.filter((t) => t.id !== trackData.id),
+            isModified: true,
             selectedTrackId:
               state.selectedTrackId === trackData.id ? null : state.selectedTrackId,
             selectedTrackIds: state.selectedTrackIds.filter((id) => id !== trackData.id),
@@ -1233,6 +1373,11 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
 
     toggleSelectedTracksFreeze: async (requestedTrackIds?: string[]) => {
       const invocationState = get();
+      const invocationActivation = getProjectActivation();
+      if (recordingInProgress(invocationState)) {
+        invocationState.showToast("Finish recording before changing track freeze.", "info");
+        return false;
+      }
       if (invocationState.globalLocked || invocationState.lockSettings?.items) return false;
       const requestedSet = requestedTrackIds ? new Set(requestedTrackIds) : null;
       const selectedIds = requestedSet
@@ -1242,11 +1387,11 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
         : selectedExistingTrackIds(invocationState);
       const targetIds = selectedIds.filter((trackId) => {
         const track = invocationState.tracks.find((candidate) => candidate.id === trackId);
-        return Boolean(track && (track.frozen || track.clips.length > 0 || track.midiClips.length > 0));
+        return Boolean(track && !track.linkedVideoOwner && (track.frozen || track.clips.length > 0 || track.midiClips.length > 0));
       });
       if (targetIds.length === 0) return false;
       const lockAbort = new Error("Freeze cancelled because item editing became locked");
-      const invocationLocked = () => Boolean(get().globalLocked || get().lockSettings?.items);
+      const invocationLocked = () => Boolean(recordingInProgress(get()) || get().globalLocked || get().lockSettings?.items);
 
       const clone = (value) => value == null ? value : JSON.parse(JSON.stringify(value));
       const originalById = new Map(targetIds.map((trackId) => {
@@ -1280,7 +1425,7 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
         );
         return false;
       }
-      if (invocationLocked()) return false;
+      if (invocationActivation !== getProjectActivation() || invocationLocked()) return false;
 
       const captureEditorRealm = (state) => ({
         midiEditorSessions: (state.midiEditorSessions || []).map((session) => ({
@@ -1340,7 +1485,7 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
           if (!success) throw new Error(`Could not set track FX bypass on ${trackId}`);
         }
       };
-      const frozenTrackSnapshot = (original, result, external) => {
+      const frozenTrackSnapshot = (original, result: TrackFreezeResult, external) => {
         const sourceAudio = clone(original.frozen ? original.frozenOriginalClips || [] : original.clips || []);
         const sourceMIDI = clone(original.frozen ? original.frozenOriginalMIDIClips || [] : original.midiClips || []);
         const previousFreezeClip = original.frozen ? original.clips?.[0] : null;
@@ -1362,6 +1507,7 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
           ...clone(original),
           frozen: true,
           freezeFilePath: result.filePath,
+          freezeCaptureStage: result.captureStage === "postInsert" ? result.captureStage : undefined,
           frozenOriginalClips: sourceAudio,
           frozenOriginalMIDIClips: sourceMIDI,
           frozenOriginalFxBypassed: original.frozen
@@ -1383,6 +1529,7 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
             ...clone(original),
             frozen: false,
             freezeFilePath: undefined,
+            freezeCaptureStage: undefined,
             frozenOriginalClips: undefined,
             frozenOriginalMIDIClips: undefined,
             frozenOriginalFxBypassed: undefined,
@@ -1394,16 +1541,28 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
           }
         : clone(original);
 
-      const transition = async (toggled: boolean, verifyInvocation = false) => {
+      const applyFreeze = async (toggled: boolean, savedTracks?: Map<string, Track>) => {
+        const verifyInvocation = !savedTracks;
+        const activation = getProjectActivation();
+        const ensureCurrent = () => {
+          if (activation !== getProjectActivation()) throw new Error("The project changed during freeze");
+          if (recordingInProgress(get())) throw new Error("Finish recording before changing track freeze.");
+          if (verifyInvocation && invocationLocked()) throw lockAbort;
+        };
+        const ensureRenderSourcesCurrent = () => {
+          ensureCurrent();
+          if (verifyInvocation && targetIds.some(trackId =>
+            get().tracks.find(track => track.id === trackId) !== invocationRefs.get(trackId))) {
+            throw new Error("A selected track changed while freeze rendering was in progress");
+          }
+        };
+        const tracksAtStart = get().tracks as Track[];
         const desiredFrozen = new Map(targetIds.map((trackId) => {
           const original = originalById.get(trackId);
           return [trackId, toggled ? !original.frozen : Boolean(original.frozen)];
         }));
-        // Start the native state reads before changing freeze state, but do not
-        // await them here.  This lets undo/redo issue their native freeze call
-        // synchronously while still capturing the pre-transition bypass state
-        // for rollback.
-        const transitionExternalPromise = Promise.all(targetIds.map(async (trackId) => {
+        ensureCurrent();
+        const transitionExternal = new Map(await Promise.all(targetIds.map(async (trackId) => {
           const [inputFX, trackFX] = await Promise.all([
             nativeBridge.getTrackInputFX(trackId),
             nativeBridge.getTrackFX(trackId),
@@ -1412,68 +1571,66 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
             inputBypass: inputFX.map((slot) => Boolean(slot?.bypassed)),
             trackBypass: trackFX.map((slot) => Boolean(slot?.bypassed)),
           }] as const;
-        }));
-        let transitionExternal = new Map<string, { inputBypass: boolean[]; trackBypass: boolean[] }>();
-        if (verifyInvocation && invocationLocked()) throw lockAbort;
-        const renderResults = new Map<string, any>();
-        const transitionedTrackIds: string[] = [];
+        })));
+        ensureCurrent();
+        const renderResults = new Map<string, TrackFreezeResult>();
+        const transitionedTrackIds = new Set<string>();
+        const stageUpdates = new Set<string>();
         const rollbackNativeTransitions = async () => {
-          if (transitionExternal.size === 0) {
-            transitionExternal = new Map(await transitionExternalPromise.catch(() => []));
-          }
+          if (activation !== getProjectActivation()) return;
           for (const trackId of [...transitionedTrackIds].reverse()) {
-            const original = originalById.get(trackId);
-            if (original?.frozen) {
-              await nativeBridge.freezeTrack(trackId).catch(() => null);
-            } else {
+            if (activation !== getProjectActivation()) return;
+            const previous = tracksAtStart.find(track => track.id === trackId);
+            if (previous && !previous.frozen) {
               await nativeBridge.unfreezeTrack(trackId).catch(() => false);
             }
-          }
-          for (const [trackId, external] of transitionExternal) {
-            await setFXBypassStates(trackId, external.inputBypass, external.trackBypass).catch(() => undefined);
+            if (stageUpdates.has(trackId)) {
+              await setFreezePlayback(trackId, usesPostInsertFreeze(previous)).catch(logBridgeError("restore freeze playback"));
+            }
+            const external = transitionExternal.get(trackId);
+            await setFXBypassStates(trackId, external.inputBypass, external.trackBypass).catch(logBridgeError("restore freeze FX"));
           }
         };
         try {
+          if (verifyInvocation && [...desiredFrozen.values()].some(Boolean)) {
+            // Clip edits may still be queued for native publication. Capture
+            // the committed sources and gain envelopes only after it drains.
+            await get().syncClipsWithBackend();
+            ensureRenderSourcesCurrent();
+          }
           for (const trackId of targetIds) {
-            if (verifyInvocation && invocationLocked()) throw lockAbort;
+            ensureCurrent();
             if (desiredFrozen.get(trackId)) {
+              // History owns the original cache and its capture stage. Rendering
+              // again would use the current graph and could replace legacy audio.
+              if (savedTracks) continue;
               const result = await nativeBridge.freezeTrack(trackId);
               if (!result?.success || !result.filePath) {
                 throw new Error(result?.error || `Could not freeze ${trackId}`);
               }
               renderResults.set(trackId, result);
-              transitionedTrackIds.push(trackId);
+              transitionedTrackIds.add(trackId);
             } else {
               const original = originalById.get(trackId);
               const external = externalById.get(trackId);
-              const unfreezePromise = nativeBridge.unfreezeTrack(trackId);
-              // Restoring the processing graph is part of the same native
-              // transition.  Start it immediately so a synchronous undo also
-              // leaves no interval where the UI is unfrozen but FX remain
-              // bypassed.
-              const restoreFXPromise = setFXBypassStates(
+              transitionedTrackIds.add(trackId);
+              if (!await nativeBridge.unfreezeTrack(trackId)) throw new Error(`Could not unfreeze ${trackId}`);
+              ensureCurrent();
+              await setFXBypassStates(
                 trackId,
                 original.frozenInputFXBypassSnapshot || external.inputBypass,
                 original.frozenTrackFXBypassSnapshot || external.trackBypass,
               );
-              const success = await unfreezePromise;
-              if (!success) throw new Error(`Could not unfreeze ${trackId}`);
-              transitionedTrackIds.push(trackId);
-              await restoreFXPromise;
             }
-            if (verifyInvocation && invocationLocked()) throw lockAbort;
+            ensureCurrent();
           }
-          transitionExternal = new Map(await transitionExternalPromise);
-          if (verifyInvocation && targetIds.some((trackId) =>
-            get().tracks.find((track) => track.id === trackId) !== invocationRefs.get(trackId))) {
-            throw new Error("A selected track changed while freeze rendering was in progress");
-          }
+          ensureRenderSourcesCurrent();
         } catch (error) {
           await rollbackNativeTransitions();
           throw error;
         }
 
-        const tracksPrior = get().tracks;
+        const { tracks: tracksPrior, isModified: modifiedPrior } = get();
         const editorPrior = captureEditorRealm(get());
         if (!editorBefore) {
           editorBefore = editorPrior;
@@ -1506,51 +1663,76 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
           }
         }
 
-        const nextById = new Map(targetIds.map((trackId) => {
+        const nextById = savedTracks ?? new Map(targetIds.map((trackId) => {
           const original = originalById.get(trackId);
           return [trackId, desiredFrozen.get(trackId)
             ? frozenTrackSnapshot(original, renderResults.get(trackId), externalById.get(trackId))
             : unfrozenTrackSnapshot(original)];
         }));
+        let published = false;
         try {
           for (const session of windowedToClose) {
             const closed = await nativeBridge.closeMidiEditorWindow(session.sessionId, "sourceFreeze").catch(() => false);
             if (closed) closedWindowSessions.push(session);
-            if (verifyInvocation && invocationLocked()) throw lockAbort;
+            ensureCurrent();
           }
-          if (verifyInvocation && invocationLocked()) throw lockAbort;
+          ensureCurrent();
           set((current) => ({
             tracks: current.tracks.map((track) => nextById.get(track.id) || track),
             ...(toggled ? editorAfter : editorBefore),
             isModified: true,
           }));
+          published = true;
           await get().syncClipsWithBackend();
-          if (verifyInvocation && invocationLocked()) throw lockAbort;
+          ensureCurrent();
           for (const trackId of targetIds) {
-            const original = originalById.get(trackId);
+            const previous = tracksAtStart.find(track => track.id === trackId);
+            const postInsert = usesPostInsertFreeze(nextById.get(trackId));
+            if (postInsert !== usesPostInsertFreeze(previous)) {
+              transitionedTrackIds.add(trackId);
+              stageUpdates.add(trackId);
+              await setFreezePlayback(trackId, postInsert);
+              ensureCurrent();
+            }
             const external = externalById.get(trackId);
             if (desiredFrozen.get(trackId)) {
+              transitionedTrackIds.add(trackId);
               await setFXBypassStates(
                 trackId,
                 external.inputBypass.map(() => true),
                 external.trackBypass.map(() => true),
               );
             }
-            if (verifyInvocation && invocationLocked()) throw lockAbort;
+            ensureCurrent();
           }
         } catch (error) {
-          set({ tracks: tracksPrior, ...editorPrior, isModified: true });
-          await get().syncClipsWithBackend().catch(() => undefined);
+          if (activation !== getProjectActivation()) throw error;
+          if (published) {
+            set({ tracks: tracksPrior, ...editorPrior, isModified: modifiedPrior });
+            await get().syncClipsWithBackend().catch(logBridgeError("restore freeze clips"));
+          }
           await rollbackNativeTransitions();
           for (const session of closedWindowSessions) {
+            if (activation !== getProjectActivation()) break;
             await nativeBridge.openMidiEditorWindow(session.sessionId).catch(() => false);
           }
           throw error;
         }
       };
 
+      const transition = async (toggled: boolean, savedTracks?: Map<string, Track>) => {
+        // Native freeze temporarily owns the live processors. Keep recording
+        // out until the entire group is published or rollback has completed.
+        const batch = beginRenderBatch(get);
+        try {
+          await applyFreeze(toggled, savedTracks);
+        } finally {
+          batch.release();
+        }
+      };
+
       try {
-        await transition(true, true);
+        await transition(true);
       } catch (error) {
         if (error !== lockAbort) {
           toastBridgeError("Freeze selected tracks")(
@@ -1563,38 +1745,14 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
         trackId,
         clone(get().tracks.find((track) => track.id === trackId)),
       ]));
-      const applyFrontendSnapshot = (trackSnapshots, editorSnapshot) => {
-        set((current) => ({
-          tracks: current.tracks.map((track) => trackSnapshots.get(track.id) || track),
-          ...editorSnapshot,
-          isModified: true,
-        }));
-      };
-      let resourceQueue: Promise<void> | null = null;
-      const enqueue = (description: string, work: () => Promise<void>) => {
-        const run = resourceQueue
-          ? resourceQueue.then(work, work)
-          : work();
-        const settled = run.catch(logBridgeError(description));
-        resourceQueue = settled;
-        void settled.finally(() => {
-          if (resourceQueue === settled) resourceQueue = null;
-        });
-      };
       commandManager.push({
         type: "TOGGLE_SELECTED_TRACKS_FREEZE",
         description: targetIds.length === 1
           ? "Freeze or unfreeze selected track"
           : `Freeze or unfreeze ${targetIds.length} selected tracks`,
         timestamp: Date.now(),
-        execute: () => {
-          applyFrontendSnapshot(toggledById, editorAfter);
-          enqueue("redo freeze selected tracks", () => transition(true));
-        },
-        undo: () => {
-          applyFrontendSnapshot(originalById, editorBefore);
-          enqueue("undo freeze selected tracks", () => transition(false));
-        },
+        execute: () => transition(true, toggledById),
+        undo: () => transition(false, originalById),
       });
       set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
       return true;
@@ -1694,12 +1852,8 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
           type: "DUPLICATE_TRACK",
           description: `Duplicate track "${sourceTrack.name}"`,
           timestamp: Date.now(),
-          execute: () => {
-            void applyDuplicate(false).catch(toastBridgeError("Redo duplicate track"));
-          },
-          undo: () => {
-            void removeDuplicate().catch(toastBridgeError("Undo duplicate track"));
-          },
+          execute: () => applyDuplicate(false),
+          undo: () => removeDuplicate(),
         });
         set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
       } catch (error) {
@@ -1807,12 +1961,8 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
           type: "DUPLICATE_SELECTED_TRACKS",
           description: `Duplicate ${duplicates.length} selected track${duplicates.length === 1 ? "" : "s"}`,
           timestamp: Date.now(),
-          execute: () => {
-            void applyDuplicates(false).catch(toastBridgeError("Redo duplicate selected tracks"));
-          },
-          undo: () => {
-            void removeDuplicates().catch(toastBridgeError("Undo duplicate selected tracks"));
-          },
+          execute: () => applyDuplicates(false),
+          undo: () => removeDuplicates(),
         });
         set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
         return duplicateIds;
@@ -1827,69 +1977,13 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
     },
 
     removeTrack: async (id) => {
-      const state = get();
-      const track = state.tracks.find((t) => t.id === id);
-      if (!track || state.globalLocked) return;
-
-      // Capture full track data and its index for undo
-      const trackSnapshot = JSON.parse(JSON.stringify(track)) as Track;
-      const trackIndex = state.tracks.findIndex((t) => t.id === id);
-
-      const command: Command = {
-        type: "REMOVE_TRACK",
-        description: `Remove track "${track.name}"`,
-        timestamp: Date.now(),
-        execute: async () => {
-          await clearTrackBoundUiBeforeRemoval(get(), id, trackSnapshot);
-
-          // Clear clips from backend playback engine
-          for (const clip of trackSnapshot.clips) {
-            if (clip.filePath) {
-              await nativeBridge.removePlaybackClipById(id, clip.id).catch(() => {});
-            }
-          }
-          await nativeBridge.removeTrack(id).catch(() => {});
-          set((s) => ({
-            tracks: s.tracks.filter((t) => t.id !== id),
-            selectedTrackId: s.selectedTrackId === id ? null : s.selectedTrackId,
-            selectedTrackIds: s.selectedTrackIds.filter((trackId) => trackId !== id),
-            lastSelectedTrackId: s.lastSelectedTrackId === id ? null : s.lastSelectedTrackId,
-            selectedClipId: s.selectedClipId && collectTrackClipIds(trackSnapshot).has(s.selectedClipId) ? null : s.selectedClipId,
-            selectedClipIds: s.selectedClipIds.filter((clipId) => !collectTrackClipIds(trackSnapshot).has(clipId)),
-            metronomeTrackId: s.metronomeTrackId === id ? null : s.metronomeTrackId,
-          }));
-        },
-        undo: async () => {
-          // Re-add track to backend
-          await nativeBridge.addTrack(id, trackSnapshot.type).catch(() => {});
-          // Restore track at original position
-          set((s) => {
-            const newTracks = [...s.tracks];
-            newTracks.splice(Math.min(trackIndex, newTracks.length), 0, trackSnapshot);
-            return { tracks: newTracks };
-          });
-          // Re-add clips to backend
-          for (const clip of trackSnapshot.clips) {
-            if (clip.filePath) {
-              await nativeBridge.addPlaybackClip(
-                id, clip.filePath, clip.startTime, clip.duration,
-                clip.offset || 0, clip.volumeDB || 0, clip.fadeIn || 0, clip.fadeOut || 0,
-                clip.id,
-                clip.pitchCorrectionSourceFilePath, clip.pitchCorrectionSourceOffset,
-                clip.fadeInShape ?? 0, clip.fadeOutShape ?? 0,
-              ).catch(() => {});
-            }
-          }
-          // Restore backend track order
-          nativeBridge.reorderTrack(id, trackIndex).catch(() => {});
-        },
-      };
-
-      commandManager.execute(command);
-      set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
+      // The same complete native/media/FX snapshot backs every deletion entry point.
+      await get().deleteSelectedTracks({ trackIds: [id] });
     },
 
     updateTrack: (id, updates) => {
+      if (get().tracks.find(t => t.id === id)?.linkedVideoOwner &&
+          ["clips", "midiClips", "type", "armed", "recordSafe", "linkedVideoOwner", "frozen", "takes", "instrumentPlugin", "builtInInstrument"].some(key => key in updates)) return;
       set((state) => ({
         tracks: state.tracks.map((t) => {
           if (t.id === id) {
@@ -2322,6 +2416,11 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
 
       const state = get();
       const { shift, ctrl } = modifiers || {};
+      const part = modifiers?.linkedVideoPart;
+      const owner = part && state.tracks.find((track: Track) => track.id === id && track.linkedVideoOwner);
+      const target = owner && !shift && !ctrl
+        ? linkedSegmentSelection(owner.clips, state, part, state.transport.currentTime, modifiers?.linkedClipId)
+        : { selectedLinkedVideoPart: "picture" };
 
       if (shift && state.lastSelectedTrackId) {
         // Range selection: select all tracks between lastSelectedTrackId and id
@@ -2336,7 +2435,7 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
           const newSelection = [
             ...new Set([...state.selectedTrackIds, ...rangeIds]),
           ];
-          set({ selectedTrackIds: newSelection, selectedTrackId: id });
+          set({ ...target, selectedTrackIds: newSelection, selectedTrackId: id });
         }
       } else if (ctrl) {
         // Toggle selection: add or remove from selection
@@ -2346,6 +2445,7 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
             (tid) => tid !== id,
           );
           set({
+            ...target,
             selectedTrackIds: newSelection,
             selectedTrackId:
               newSelection.length > 0
@@ -2355,6 +2455,7 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
           });
         } else {
           set({
+            ...target,
             selectedTrackIds: [...state.selectedTrackIds, id],
             selectedTrackId: id,
             lastSelectedTrackId: id,
@@ -2364,6 +2465,7 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
         // Single selection: replace selection with this track + all linked group members
         const linkedIds = getLinkedTrackIds(id, state.trackGroups);
         set({
+          ...target,
           selectedTrackId: id,
           selectedTrackIds: linkedIds,
           lastSelectedTrackId: id,
@@ -2413,11 +2515,19 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
       }));
     },
 
-    deleteSelectedTracks: async () => {
+    deleteSelectedTracks: async (options?: { trackIds?: readonly string[] }) => {
       const state = get();
+      if (recordingInProgress(state)) {
+        state.showToast("Finish recording before deleting tracks.", "info");
+        return;
+      }
       if (state.globalLocked) return;
-      const selectedIds = new Set(selectedExistingTrackIds(state));
+      const selectedIds = new Set(options?.trackIds ?? selectedExistingTrackIds(state));
       if (selectedIds.size === 0) return;
+      if (!options?.trackIds && state.selectedLinkedVideoPart === "audio" && [...selectedIds].some(id=>state.tracks.find(t=>t.id===id)?.linkedVideoOwner)) {
+        if(selectedIds.size!==1) throw new Error("Select one linked audio header to remove its source audio.");
+        const video=await import("../../services/linkedVideo");if(get().tracks!==state.tracks||recordingInProgress(get()))return;await video.removeLinkedVideoSourceAudio([...selectedIds][0] as string);return;
+      }
 
       // Deleting a folder removes its complete subtree. This prevents dangling
       // parentFolderId values and mirrors the visible TCP hierarchy.
@@ -2452,7 +2562,7 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
       // External plug-in capture can await native dialogs/bridges.  A newly
       // enabled Global Lock or a replaced target invalidates this user
       // invocation, while undo/redo below intentionally remains replayable.
-      if (get().globalLocked || removedEntries.some(({ track }) => (
+      if (get().globalLocked || recordingInProgress(get()) || removedEntries.some(({ track }) => (
         get().tracks.find((candidate) => candidate.id === track.id) !== track
       ))) return;
 
@@ -2638,12 +2748,8 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
         type: "DELETE_SELECTED_TRACKS",
         description: `Delete ${removedEntries.length} selected track${removedEntries.length === 1 ? "" : "s"}`,
         timestamp: Date.now(),
-        execute: () => {
-          void applyRemoval().catch(toastBridgeError("Redo delete selected tracks"));
-        },
-        undo: () => {
-          void restoreRemoval().catch(toastBridgeError("Undo delete selected tracks"));
-        },
+        execute: () => applyRemoval(),
+        undo: () => restoreRemoval(),
       });
       set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
     },
@@ -2819,65 +2925,7 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
       set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
     },
 
-    toggleTrackArmed: async (id) => {
-      const state = get();
-      const track = state.tracks.find((t) => t.id === id);
-      if (!track) return;
-
-      // Record-safe: prevent arming
-      if (track.recordSafe && !track.armed) return;
-
-      const linkedIds = getLinkedTrackIds(id, state.trackGroups, "armed");
-      const newArmed = !track.armed;
-
-      // Filter out record-safe tracks from linked set when trying to arm
-      const effectiveIds = newArmed
-        ? linkedIds.filter((tid) => !state.tracks.find((t) => t.id === tid)?.recordSafe)
-        : linkedIds;
-      if (effectiveIds.length === 0) return;
-
-      const oldStates = new Map<string, boolean>();
-      for (const tid of effectiveIds) {
-        const candidate = state.tracks.find((t) => t.id === tid);
-        if (candidate) oldStates.set(tid, candidate.armed);
-      }
-      const newStates = new Map(effectiveIds.map((tid) => [tid, newArmed]));
-
-      const applyArmedStates = async (armedStates: Map<string, boolean>) => {
-        set((s) => ({
-          tracks: s.tracks.map((candidate) => {
-            const armed = armedStates.get(candidate.id);
-            return armed === undefined ? candidate : { ...candidate, armed };
-          }),
-          isModified: true,
-        }));
-        for (const [tid, armed] of armedStates) {
-          const updatedTrack = get().tracks.find((candidate) => candidate.id === tid);
-          if (armed && updatedTrack && isMidiInputTrack(updatedTrack)) {
-            await syncTrackCoreToBackend(updatedTrack, {
-              includeAddTrack: true,
-              openAllMIDIInputs: true,
-            }).catch(logBridgeError("track arm"));
-          } else {
-            await nativeBridge.setTrackRecordArm(tid, armed).catch(logBridgeError("track arm"));
-          }
-        }
-      };
-
-      await applyArmedStates(newStates);
-      commandManager.push({
-        type: "TOGGLE_TRACK_ARM",
-        description: newArmed ? "Arm track(s)" : "Disarm track(s)",
-        timestamp: Date.now(),
-        execute: () => {
-          void applyArmedStates(newStates).catch(logBridgeError("redo track arm"));
-        },
-        undo: () => {
-          void applyArmedStates(oldStates).catch(logBridgeError("undo track arm"));
-        },
-      });
-      set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
-    },
+    toggleTrackArmed: async (id) => { await toggleArmedTracks(set, get, [id]); },
 
     toggleTrackFXBypass: async (id) => {
       const state = get();
@@ -2918,10 +2966,10 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
         description: newBypassed ? "Bypass track FX" : "Enable track FX",
         timestamp: Date.now(),
         execute: () => {
-          void applyBypassStates(newStates).catch(logBridgeError("redo track FX bypass"));
+          return applyBypassStates(newStates);
         },
         undo: () => {
-          void applyBypassStates(oldStates).catch(logBridgeError("undo track FX bypass"));
+          return applyBypassStates(oldStates);
         },
       });
       set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
@@ -2930,13 +2978,19 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
     toggleTrackMonitor: (id) => enqueueTrackMonitorMutation(async () => {
       const state = get();
       const track = state.tracks.find((t) => t.id === id);
-      if (!track) return;
+      if (!track || !canToggleInputMonitor(track)) return;
 
-      const newMonitor = !track.monitorEnabled;
-      const applyMonitor = async (monitorEnabled: boolean) => {
-        const applied = await nativeBridge.setTrackInputMonitoring(id, monitorEnabled);
+      const epoch = getProjectEpoch();
+      const previous = readMonitorFlags(track);
+      const next = toggledMonitor(track);
+      const applyMonitor = async (flags: MonitorFlags) => {
+        const activation = getProjectActivation();
+        const target = get().tracks.find((entry: Track) => entry.id === id);
+        if (!target || epoch !== getProjectEpoch()) return false;
+        const applied = await applyMonitorFlags(target, flags, readMonitorFlags(target));
+        if (activation !== getProjectActivation()) return false;
         if (!applied) {
-          throw new Error(`Native track monitoring rejected ${monitorEnabled ? "enable" : "disable"}`);
+          throw new Error(`Native track monitoring rejected ${flags.monitorEnabled ? "enable" : "disable"}`);
         }
         // A failed user request must not steal ownership from an active NAM
         // preview lease. Commit the user revision only after native accepted
@@ -2944,24 +2998,23 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
         markTrackMonitorUserMutation(id);
         set((s) => ({
           tracks: s.tracks.map((candidate) =>
-            candidate.id === id ? { ...candidate, monitorEnabled } : candidate,
+            candidate.id === id ? { ...candidate, ...flags, previewMonitorActive: false } : candidate,
           ),
           isModified: true,
         }));
+        return true;
       };
 
-      await applyMonitor(newMonitor);
+      if (!await applyMonitor(next)) return;
       commandManager.push({
         type: "TOGGLE_TRACK_MONITOR",
-        description: newMonitor ? "Enable track monitoring" : "Disable track monitoring",
+        description: next.monitorEnabled || previous.monitorAutoOff && !next.monitorAutoOff ? "Enable track monitoring" : "Disable track monitoring",
         timestamp: Date.now(),
         execute: () => {
-          void enqueueTrackMonitorMutation(() => applyMonitor(newMonitor))
-            .catch(logBridgeError("redo track monitoring"));
+          return enqueueTrackMonitorMutation(() => applyMonitor(next));
         },
         undo: () => {
-          void enqueueTrackMonitorMutation(() => applyMonitor(track.monitorEnabled))
-            .catch(logBridgeError("undo track monitoring"));
+          return enqueueTrackMonitorMutation(() => applyMonitor(previous));
         },
       });
       set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
@@ -2969,14 +3022,15 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
 
     setTrackMonitorTransient: (id, monitorEnabled) => enqueueTrackMonitorMutation(async () => {
       const track = get().tracks.find((candidate) => candidate.id === id);
-      if (!track) return false;
+      if (!track || (monitorEnabled && !canToggleInputMonitor(track))) return false;
       if (track.monitorEnabled === monitorEnabled) return true;
 
+      const activation = getProjectActivation();
       const applied = await nativeBridge.setTrackInputMonitoring(id, monitorEnabled);
-      if (!applied) return false;
+      if (!applied || activation !== getProjectActivation()) return false;
       set((state) => ({
         tracks: state.tracks.map((candidate) =>
-          candidate.id === id ? { ...candidate, monitorEnabled } : candidate,
+          candidate.id === id ? { ...candidate, monitorEnabled, previewMonitorActive: monitorEnabled } : candidate,
         ),
       }));
       return true;
@@ -3012,23 +3066,7 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
       },
     }),
 
-    toggleSelectedTracksArmed: () => executeSelectedTrackBooleanBatch(set, get, {
-      field: "armed",
-      linkedParam: "armed",
-      type: "TOGGLE_SELECTED_TRACKS_ARM",
-      description: "Toggle selected track record arm",
-      eligible: (track, armed) => !armed || !track.recordSafe,
-      sync: (track, armed) => {
-        if (armed && isMidiInputTrack(track)) {
-          void syncTrackCoreToBackend(track, {
-            includeAddTrack: true,
-            openAllMIDIInputs: true,
-          }).catch(logBridgeError("selected track arm"));
-        } else {
-          void nativeBridge.setTrackRecordArm(track.id, armed).catch(logBridgeError("selected track arm"));
-        }
-      },
-    }),
+    toggleSelectedTracksArmed: () => toggleArmedTracks(set, get, selectedExistingTrackIds(get())),
 
     toggleSelectedTracksFXBypass: () => executeSelectedTrackBooleanBatch(set, get, {
       field: "fxBypassed",

@@ -1,5 +1,6 @@
 """Selection and memory safety invariants without requiring model downloads."""
 from pathlib import Path
+import hashlib
 import sys
 import json
 import os
@@ -17,6 +18,77 @@ from ai_execution_policy import release_idle_weights, qualified_minimax_options,
 
 
 class PolicyTests(unittest.TestCase):
+    def test_warm_metal_only_credits_owned_live_allocations_and_respects_driver_limit(self):
+        from ai_execution_policy import require_metal_capacity
+        api = NS(recommended_max_memory=lambda: 10 * GIB, current_allocated_memory=lambda: 5 * GIB)
+        torch = NS(mps=api)
+        with patch("ai_execution_policy.host_available", return_value=4 * GIB):
+            self.assertEqual(require_metal_capacity(torch, 7 * GIB, resident_bytes=3 * GIB), 7 * GIB)
+            with self.assertRaises(ValueError):
+                require_metal_capacity(torch, 10 * GIB, resident_bytes=7 * GIB)
+        with patch("ai_execution_policy.host_available", return_value=9 * GIB):
+            with self.assertRaises(ValueError):
+                require_metal_capacity(torch, 11 * GIB, resident_bytes=4 * GIB)
+        with patch("ai_execution_policy.host_available", return_value=None):
+            with self.assertRaises(ValueError):
+                require_metal_capacity(torch, GIB, resident_bytes=5 * GIB)
+
+    def test_metal_after_decode_only_retries_shortfall_for_bounded_time(self):
+        from ai_execution_policy import require_metal_capacity
+        with patch("time.sleep") as sleep, patch("ai_execution_policy.metal_available", side_effect=[1, 2, 3]):
+            self.assertEqual(require_metal_capacity(None, 3, after_decode=True), 3)
+            self.assertEqual(sleep.call_count, 2)
+        with patch("time.sleep") as sleep, patch("ai_execution_policy.metal_available", return_value=1):
+            with self.assertRaises(ValueError):
+                require_metal_capacity(None, 2, after_decode=True)
+            self.assertEqual(sleep.call_count, 50)
+
+    def test_ace_metal_staging_requires_reviewed_configs_and_original_bf16_headers(self):
+        from ai_execution_policy import ace_mps_requirement, _ACE_MPS_BF16_BYTES
+        from ai_rocm_startup import CONFIG_SHA256
+
+        mps = NS(is_macos_or_newer=lambda major, minor: (major, minor) == (14, 0))
+        torch = NS(backends=NS(mps=mps))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sha = hashlib.sha256(b"{}").hexdigest()
+            encoders = {"condition_encoder/config.json": sha, "text_encoder/config.json": sha}
+            for name in (*CONFIG_SHA256, *encoders):
+                (root / name).parent.mkdir(exist_ok=True)
+                (root / name).write_bytes(b"{}")
+
+            def write_header(name, size, dtype="BF16"):
+                header = json.dumps({"tensor": {"dtype": dtype, "shape": [size // 2]}}).encode()
+                (root / name / "model.safetensors").write_bytes(len(header).to_bytes(8, "little") + header)
+
+            for name, size in _ACE_MPS_BF16_BYTES.items():
+                write_header(name, size)
+            self.assertIsNone(ace_mps_requirement(torch, root, 10))
+            with patch.dict(CONFIG_SHA256, dict.fromkeys(CONFIG_SHA256, sha)), \
+                    patch("ai_execution_policy._ACE_ENCODER_CONFIG_SHA256", encoders):
+                self.assertEqual(ace_mps_requirement(torch, root, None), 5 * GIB)
+                self.assertEqual(ace_mps_requirement(torch, root, 30), 5 * GIB)
+                self.assertEqual(ace_mps_requirement(torch, root, 195), 5 * GIB + 3300 * 1024**2)
+                with patch.object(mps, "is_macos_or_newer", return_value=False):
+                    self.assertIsNone(ace_mps_requirement(torch, root, 10))
+                write_header("vae", _ACE_MPS_BF16_BYTES["vae"], "F32")
+                self.assertIsNone(ace_mps_requirement(torch, root, 10))
+                write_header("vae", 2)
+                self.assertIsNone(ace_mps_requirement(torch, root, 10))
+                (root / "vae/model.safetensors").unlink()
+                self.assertIsNone(ace_mps_requirement(torch, root, 10))
+
+    def test_ace_metal_guard_checks_live_unified_memory_and_placement_modes(self):
+        from ai_execution_policy import require_metal_capacity
+        torch = NS(mps=NS(recommended_max_memory=lambda: 6 * GIB))
+        with patch("ai_execution_policy.host_available", side_effect=[12 * GIB, 12 * GIB, 3 * GIB, None]):
+            require_metal_capacity(torch, 6 * GIB, model="ACE-Step")
+            for required in (6 * GIB + 1, 4 * GIB, 4 * GIB):
+                with self.assertRaisesRegex(ValueError, "ACE-Step"):
+                    require_metal_capacity(torch, required, model="ACE-Step")
+        modes = model_execution_capabilities("ace-step-v15-xl-turbo", "mps")["implementedPlacementModes"]
+        self.assertEqual(modes, ["resident", "group-offload"])
+
     def test_memory_service_changes_invalidate_hardware_qualification_receipts(self):
         from ai_execution_policy import WORKER_MODULES, worker_version
         with tempfile.TemporaryDirectory() as directory:
@@ -172,6 +244,10 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(release_idle_weights(120, 8*GIB))
         self.assertTrue(release_idle_weights(1, 2*GIB))
         self.assertTrue(release_idle_weights(1, None))
+        self.assertFalse(release_idle_weights(599, 8*GIB, 600))
+        self.assertTrue(release_idle_weights(600, 8*GIB, 600))
+        self.assertTrue(release_idle_weights(1, 2*GIB, 1800))
+        self.assertTrue(release_idle_weights(120, 8*GIB, 99999))
 
     def test_partial_plan_keeps_kv_and_two_transfer_blocks_out_of_residency(self):
         result = plan_residency(budget=16*GIB, block_bytes=[GIB]*10,

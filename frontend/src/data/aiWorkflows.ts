@@ -1,4 +1,5 @@
 export const ACE_STEP_MODEL_ID = "ace-step-v15-xl-turbo" as const;
+export const ACE_MUSIC_FLASH_MODEL_ID = "ace-music-v1-flash" as const;
 export const STABLE_AUDIO_3_MODEL_ID = "stable-audio-3-medium" as const;
 export const MINIMAX_MUSIC_3_MODEL_ID = "minimax-music-3" as const;
 export const isDiffusersImportModel = (id?: string) => id === STABLE_AUDIO_3_MODEL_ID || id === MINIMAX_MUSIC_3_MODEL_ID;
@@ -6,6 +7,7 @@ export const DEFAULT_AI_MUSIC_MODEL_ID = ACE_STEP_MODEL_ID;
 
 export type AiMusicModelId =
   | typeof ACE_STEP_MODEL_ID
+  | typeof ACE_MUSIC_FLASH_MODEL_ID
   | typeof STABLE_AUDIO_3_MODEL_ID
   | typeof MINIMAX_MUSIC_3_MODEL_ID;
 
@@ -40,7 +42,7 @@ export interface AIMusicModel {
   id: AiMusicModelId;
   label: string;
   shortLabel: string;
-  provider: "ace-step" | "stability-ai" | "minimax";
+  provider: "ace-step" | "ace-music" | "stability-ai" | "minimax";
   attribution?: string;
 }
 
@@ -88,6 +90,7 @@ export const AI_MUSIC_MODELS: AIMusicModel[] = [
     shortLabel: "ACE-Step",
     provider: "ace-step",
   },
+  { id: ACE_MUSIC_FLASH_MODEL_ID, label: "ACE Music V1 Flash", shortLabel: "Flash", provider: "ace-music" },
   {
     id: STABLE_AUDIO_3_MODEL_ID,
     label: "Stable Audio 3 Medium",
@@ -154,6 +157,30 @@ const ACE_LYRICS_PARAM: AIWorkflowParam = {
   placeholder: "[verse]\nLine one\nLine two\n[chorus]\n...",
   default: "",
 };
+
+// Flash uses the local ACE Music service. Its provider owns precision and sampling.
+// Only the vocal workflow has a lyrics field, including in the saved request.
+export const FLASH_METERS = ["2/4", "3/4", "4/4", "5/4", "6/4", "7/4"];
+const FLASH_LANGUAGES = [
+  "en", "zh", "ja", "ko", "es", "pt", "fr", "de", "ru", "it", "th", "vi", "id", "sv", "pl",
+  "ms", "uk", "ro", "tl", "hu", "tr", "da", "cs", "hi", "nl", "sr", "af", "bg", "no", "el",
+];
+const FLASH_PARAMS: AIWorkflowParam[] = [
+  { ...ACE_PROMPT_PARAM, label: "Song description", placeholder: "Warm piano and brushed drums, building to a bright brass chorus" },
+  { key: "duration", label: "Length", type: "number", section: "music", min: 1, max: 600, default: 30 },
+  { key: "bpm", label: "Tempo", type: "number", section: "music", min: 0, max: 240, default: 0 },
+  { key: "keyscale", label: "Key", type: "select", section: "music", options: ["auto", ...KEY_SCALE_OPTIONS], default: "auto" },
+  { key: "timesignature", label: "Meter", type: "select", section: "music", options: ["auto", ...FLASH_METERS], default: "auto" },
+  { key: "seed", label: "Seed", type: "number", section: "sampling", min: -1, max: 2147483647, default: -1 },
+  { key: "abc", label: "Compose a score first", type: "toggle", section: "advanced", default: false },
+  { key: "score", label: "ABC notation", type: "textarea", section: "advanced", default: "" },
+  { key: "scoreSemitones", label: "Transpose score", type: "number", section: "advanced", min: -12, max: 12, default: 0 },
+];
+const FLASH_VOCAL_PARAMS: AIWorkflowParam[] = [
+  ...FLASH_PARAMS,
+  ACE_LYRICS_PARAM,
+  { key: "language", label: "Vocal language", type: "select", section: "music", options: ["auto", ...FLASH_LANGUAGES], default: "auto" },
+];
 
 const ACE_BASE_PARAMS: AIWorkflowParam[] = [
   ACE_PROMPT_PARAM,
@@ -443,8 +470,8 @@ const AI_WORKFLOW_DEFINITIONS: AIWorkflowDefinition[] = [
     label: "Text to Music",
     description: "Generate a fresh music clip from a detailed style and arrangement prompt.",
     surface: "ai-track",
-    modelIds: [ACE_STEP_MODEL_ID],
-    params: ACE_BASE_PARAMS,
+    modelIds: [ACE_STEP_MODEL_ID, ACE_MUSIC_FLASH_MODEL_ID],
+    paramsByModel: { [ACE_STEP_MODEL_ID]: ACE_BASE_PARAMS, [ACE_MUSIC_FLASH_MODEL_ID]: FLASH_PARAMS },
     available: true,
   },
   {
@@ -452,8 +479,9 @@ const AI_WORKFLOW_DEFINITIONS: AIWorkflowDefinition[] = [
     label: "Lyrics + Style",
     description: "Generate a song guided by both prompt text and structured lyrics.",
     surface: "ai-track",
-    modelIds: [ACE_STEP_MODEL_ID, MINIMAX_MUSIC_3_MODEL_ID],
-    paramsByModel: { [ACE_STEP_MODEL_ID]: ACE_BASE_PARAMS, [MINIMAX_MUSIC_3_MODEL_ID]: MINIMAX_PARAMS },
+    modelIds: [ACE_STEP_MODEL_ID, MINIMAX_MUSIC_3_MODEL_ID, ACE_MUSIC_FLASH_MODEL_ID],
+    paramsByModel: { [ACE_STEP_MODEL_ID]: ACE_BASE_PARAMS, [MINIMAX_MUSIC_3_MODEL_ID]: MINIMAX_PARAMS,
+      [ACE_MUSIC_FLASH_MODEL_ID]: FLASH_VOCAL_PARAMS },
     available: true,
   },
   {
@@ -570,6 +598,9 @@ function resolveWorkflowForModel(
     ?? [];
   return {
     ...workflow,
+    ...(modelId === ACE_MUSIC_FLASH_MODEL_ID && workflow.id === "text-to-music"
+      ? { label: "Instrumental", description: "Create an instrumental from a description or a musical score." }
+      : {}),
     params,
   };
 }
@@ -731,7 +762,17 @@ export function normalizeWorkflowParams(
     }),
   );
 
-  return { ...normalized, modelVariant: source.modelVariant === "int8" ? "int8" : "original" };
+  const flash = modelId === ACE_MUSIC_FLASH_MODEL_ID;
+  if (flash) {
+    if (!FLASH_METERS.includes(normalized.timesignature)) normalized.timesignature = "auto";
+    if (String(normalized.score).trim()) normalized.abc = false;
+    else normalized.scoreSemitones = 0;
+  }
+  return { ...normalized, ...(flash ? {} : { modelVariant: source.modelVariant === "int8" ? "int8" : "original" }),
+    ...(source.useArrangementContext === true ? { useArrangementContext: true } : {}),
+    ...(source.arrangementTarget === "selection" || (typeof source.arrangementTarget === "string" && source.arrangementTarget.startsWith("region:") && source.arrangementTarget.length <= 256)
+      ? { arrangementTarget: source.arrangementTarget } : {}),
+  };
 }
 
 export function mergeWorkflowParams(

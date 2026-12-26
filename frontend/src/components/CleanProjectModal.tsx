@@ -1,231 +1,227 @@
-import { useState, useEffect } from "react";
-import { Trash2, AlertTriangle, RefreshCw } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { useShallow } from "zustand/shallow";
 import { nativeBridge } from "../services/NativeBridge";
 import { useDAWStore } from "../store/useDAWStore";
+import { commandManager } from "../store/commands";
+import {
+  getProjectEpoch,
+  getProjectEditRevision,
+} from "../utils/projectLifetime";
 import { Modal, Button } from "./ui";
 
-interface OrphanedFile {
-  path: string;
-  size: number;
-  selected: boolean;
-}
-
-interface CleanProjectModalProps {
+type FileRow = { path: string; size: number; selected: boolean };
+const identity = () =>
+  `${getProjectEpoch()}:${getProjectEditRevision()}:${commandManager.getRevision()}:${useDAWStore.getState().projectPath}`;
+const blocked = () => {
+  const s = useDAWStore.getState();
+  return (
+    !s.projectPath ||
+    s.isModified ||
+    s.isProjectLoading ||
+    s.transport.isPlaying ||
+    s.transport.isRecording ||
+    commandManager.isBusy() ||
+    commandManager.canUndo() ||
+    commandManager.canRedo()
+  );
+};
+export function CleanProjectModal({
+  isOpen,
+  onClose,
+}: {
   isOpen: boolean;
   onClose: () => void;
-}
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024)
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
-export function CleanProjectModal({ isOpen, onClose }: CleanProjectModalProps) {
-  const [orphanedFiles, setOrphanedFiles] = useState<OrphanedFile[]>([]);
-  const [totalSize, setTotalSize] = useState(0);
-  const [scanning, setScanning] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [deleteResult, setDeleteResult] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-
+}) {
+  const state = useDAWStore(
+    useShallow((s) => ({
+      projectPath: s.projectPath,
+      isModified: s.isModified,
+      canUndo: s.canUndo,
+      canRedo: s.canRedo,
+      busy: s.historyBusy,
+      loading: s.isProjectLoading,
+      playing: s.transport.isPlaying,
+      recording: s.transport.isRecording,
+    })),
+  );
+  const [files, setFiles] = useState<FileRow[]>([]),
+    [busy, setBusy] = useState(false),
+    [message, setMessage] = useState(""),
+    [confirm, setConfirm] = useState(false);
+  const scanIdentity = useRef("");
+  const request = useRef(0);
+  const unavailable =
+    !state.projectPath ||
+    state.isModified ||
+    state.canUndo ||
+    state.canRedo ||
+    state.busy ||
+    state.loading ||
+    state.playing ||
+    state.recording;
+  useEffect(
+    () => () => {
+      ++request.current;
+    },
+    [],
+  );
   const scan = async () => {
-    const state = useDAWStore.getState();
-    const projectPath = state.projectPath;
-    if (!projectPath) return;
-
-    const projectDir = projectPath.replace(/[/\\][^/\\]*$/, "");
-
-    // Collect all referenced file paths
-    const referencedFiles: string[] = [];
-    for (const track of state.tracks) {
-      for (const clip of track.clips) {
-        if (clip.filePath) referencedFiles.push(clip.filePath);
-      }
-    }
-    // Add project file itself
-    referencedFiles.push(projectPath);
-
-    setScanning(true);
-    setDeleteResult(null);
+    if (blocked()) return;
+    const token = ++request.current,
+      current = identity();
+    setBusy(true);
+    setConfirm(false);
+    setMessage("");
+    setFiles([]);
     try {
+      const s = useDAWStore.getState(),
+        references = await s.getProjectMediaReferences();
+      if (current !== identity() || blocked())
+        throw new Error(
+          "Project changed. Scan again after saving and reopening.",
+        );
       const result = await nativeBridge.cleanProjectDirectory(
-        projectDir,
-        referencedFiles,
+        s.projectPath!.replace(/[/\\][^/\\]*$/, ""),
+        references,
       );
-      setOrphanedFiles(
-        result.orphanedFiles.map((f) => ({ ...f, selected: true })),
+      if (token !== request.current) return;
+      if (current !== identity() || blocked())
+        throw new Error("Project changed. Scan again.");
+      scanIdentity.current = current;
+      setFiles(
+        result.orphanedFiles.map((file) => ({ ...file, selected: false })),
       );
-      setTotalSize(result.totalSize);
-    } catch (err) {
-      console.error("[CleanProject] Scan failed:", err);
+      setMessage(
+        result.orphanedFiles.length
+          ? "Review each file before selecting it."
+          : "No unreferenced audio or peak-cache files were found.",
+      );
+    } catch (error) {
+      if (token === request.current) setMessage(String(error));
     } finally {
-      setScanning(false);
+      if (token === request.current) setBusy(false);
     }
   };
-
-  useEffect(() => {
-    if (isOpen) {
-      scan();
-    }
-  }, [isOpen]);
-
-  const toggleFile = (index: number) => {
-    setOrphanedFiles((prev) =>
-      prev.map((f, i) =>
-        i === index ? { ...f, selected: !f.selected } : f,
-      ),
-    );
-  };
-
-  const toggleAll = (selected: boolean) => {
-    setOrphanedFiles((prev) => prev.map((f) => ({ ...f, selected })));
-  };
-
-  const selectedFiles = orphanedFiles.filter((f) => f.selected);
-  const selectedSize = selectedFiles.reduce((sum, f) => sum + f.size, 0);
-
-  const handleDelete = async () => {
-    if (!confirmDelete) {
-      setConfirmDelete(true);
+  const selected = files.filter((file) => file.selected);
+  const remove = async () => {
+    if (blocked() || scanIdentity.current !== identity()) {
+      setMessage("The project changed. Scan again.");
+      setConfirm(false);
       return;
     }
-
-    setDeleting(true);
+    if (!confirm) {
+      setConfirm(true);
+      return;
+    }
+    setBusy(true);
     try {
-      const paths = selectedFiles.map((f) => f.path);
-      const result = await nativeBridge.deleteFiles(paths);
-      setDeleteResult(
-        `Deleted ${result.deleted} files.${result.errors.length > 0 ? ` ${result.errors.length} errors.` : ""}`,
+      const s = useDAWStore.getState(),
+        references = await s.getProjectMediaReferences();
+      const fresh = await nativeBridge.cleanProjectDirectory(
+        s.projectPath!.replace(/[/\\][^/\\]*$/, ""),
+        references,
       );
-      // Re-scan
-      await scan();
-      setConfirmDelete(false);
-    } catch (err) {
-      setDeleteResult("Delete failed: " + String(err));
+      if (
+        blocked() ||
+        scanIdentity.current !== identity() ||
+        selected.some(
+          (file) =>
+            !fresh.orphanedFiles.some(
+              (candidate) =>
+                candidate.path === file.path && candidate.size === file.size,
+            ),
+        )
+      )
+        throw new Error(
+          "The project or files changed. Scan again before deleting.",
+        );
+      const result = await nativeBridge.deleteFiles(
+        selected.map((file) => file.path),
+      );
+      setFiles([]);
+      setMessage(
+        `Deleted ${result.deleted} files.${result.errors.length ? ` ${result.errors.length} errors: ${result.errors.join("; ")}` : ""}`,
+      );
+    } catch (error) {
+      setMessage(String(error));
     } finally {
-      setDeleting(false);
+      setConfirm(false);
+      setBusy(false);
     }
   };
-
-  const projectPath = useDAWStore.getState().projectPath;
-
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title="Clean Project Directory">
-      <div className="w-[500px] max-h-[500px] flex flex-col gap-3">
-        {/* Info */}
-        <div className="text-[10px] text-neutral-400">
-          Scan the project directory for files not referenced by any clip.
-          {!projectPath && (
-            <span className="text-yellow-500 ml-1">
-              (Save project first to enable scanning)
-            </span>
-          )}
-        </div>
-
-        {/* Scan button */}
-        <div className="flex items-center gap-2">
-          <Button
-            variant="default"
-            size="sm"
-            onClick={scan}
-            disabled={scanning || !projectPath}
-          >
-            <RefreshCw size={12} className={scanning ? "animate-spin" : ""} />
-            {scanning ? "Scanning..." : "Rescan"}
-          </Button>
-          {orphanedFiles.length > 0 && (
-            <span className="text-[9px] text-neutral-500">
-              Found {orphanedFiles.length} orphaned files ({formatSize(totalSize)})
-            </span>
-          )}
-        </div>
-
-        {/* File list */}
-        {orphanedFiles.length > 0 ? (
-          <>
-            <div className="flex items-center gap-2 text-[9px]">
-              <button
-                className="text-blue-400 hover:underline"
-                onClick={() => toggleAll(true)}
-              >
-                Select All
-              </button>
-              <span className="text-neutral-600">|</span>
-              <button
-                className="text-blue-400 hover:underline"
-                onClick={() => toggleAll(false)}
-              >
-                Select None
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto max-h-[300px] border border-neutral-700 rounded bg-neutral-800">
-              {orphanedFiles.map((file, i) => (
-                <label
-                  key={file.path}
-                  className="flex items-center gap-2 px-2 py-1 hover:bg-neutral-700 cursor-pointer text-[9px]"
-                >
-                  <input
-                    type="checkbox"
-                    checked={file.selected}
-                    onChange={() => toggleFile(i)}
-                    className="shrink-0"
-                  />
-                  <span className="flex-1 text-neutral-300 truncate" title={file.path}>
-                    {file.path.split(/[/\\]/).pop()}
-                  </span>
-                  <span className="shrink-0 text-neutral-500 font-mono">
-                    {formatSize(file.size)}
-                  </span>
-                </label>
-              ))}
-            </div>
-          </>
-        ) : !scanning ? (
-          <div className="text-[10px] text-green-400 text-center py-4">
-            No orphaned files found. Project directory is clean.
-          </div>
-        ) : null}
-
-        {/* Delete result */}
-        {deleteResult && (
-          <div className="text-[9px] text-yellow-400">{deleteResult}</div>
+    <Modal
+      isOpen={isOpen}
+      onClose={busy ? () => {} : onClose}
+      title="Clean Project Directory"
+      size="lg"
+      closeOnEscape={!busy}
+      closeOnOverlayClick={!busy}
+      showCloseButton={!busy}
+    >
+      <div className="flex min-w-0 flex-col gap-3 text-sm text-daw-text">
+        <p>
+          Find audio and peak-cache files outside this project's known media
+          references. Retained takes, comps, frozen sources, sampler files and
+          known NAM/IR assets are protected.
+        </p>
+        <p className="text-amber-300">
+          Deletion is permanent. Other projects, backups and opaque third-party
+          plugin state may still use these files. Review every selected path.
+        </p>
+        {unavailable && (
+          <p role="status">
+            Save and reopen the project to retire live Undo/Redo history, then
+            stop playback before cleanup.
+          </p>
         )}
-
-        {/* Actions */}
-        <div className="flex items-center justify-between pt-2 border-t border-neutral-700">
-          <div className="text-[9px] text-neutral-500">
-            {selectedFiles.length > 0
-              ? `${selectedFiles.length} selected (${formatSize(selectedSize)})`
-              : "No files selected"}
-          </div>
-          <div className="flex gap-2">
-            <Button variant="default" size="sm" onClick={onClose}>
-              Close
-            </Button>
-            {selectedFiles.length > 0 && (
-              <Button
-                variant="danger"
-                size="sm"
-                onClick={handleDelete}
-                disabled={deleting}
-              >
-                {confirmDelete ? (
-                  <>
-                    <AlertTriangle size={12} />
-                    Confirm Delete ({selectedFiles.length})
-                  </>
-                ) : (
-                  <>
-                    <Trash2 size={12} />
-                    Delete Selected
-                  </>
-                )}
-              </Button>
-            )}
-          </div>
+        <Button disabled={busy || unavailable} onClick={() => void scan()}>
+          {busy ? "Working…" : "Scan directory"}
+        </Button>
+        <div className="flex max-h-[40dvh] min-h-12 flex-col overflow-y-auto rounded border border-daw-border">
+          {files.map((file) => (
+            <label
+              key={file.path}
+              className="flex min-w-0 items-center gap-2 p-2 hover:bg-daw-dark"
+            >
+              <input
+                type="checkbox"
+                checked={file.selected}
+                disabled={busy || unavailable}
+                onChange={() => {
+                  setConfirm(false);
+                  setFiles((old) =>
+                    old.map((item) =>
+                      item.path === file.path
+                        ? { ...item, selected: !item.selected }
+                        : item,
+                    ),
+                  );
+                }}
+              />
+              <span className="min-w-0 flex-1 break-all">{file.path}</span>
+              <span className="shrink-0 text-xs">
+                {(file.size / 1048576).toFixed(2)} MB
+              </span>
+            </label>
+          ))}
+        </div>
+        <p role="status" className="break-words">
+          {message}
+        </p>
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button disabled={busy} onClick={onClose}>
+            Close
+          </Button>
+          <Button
+            variant="danger"
+            disabled={busy || unavailable || !selected.length}
+            onClick={() => void remove()}
+          >
+            {confirm
+              ? `Permanently delete ${selected.length} files`
+              : `Delete selected (${selected.length})`}
+          </Button>
         </div>
       </div>
     </Modal>

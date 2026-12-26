@@ -1,3 +1,4 @@
+import { createStateFieldSelector } from "../utils/stateFieldSelector";
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Music2, Volume2 } from "lucide-react";
 import { nativeBridge, type MetronomeSoundInfo } from "../services/NativeBridge";
@@ -15,6 +16,24 @@ interface MetronomeSettingsProps {
 }
 
 export function MetronomeSettings({ isOpen, onClose }: MetronomeSettingsProps) {
+  const [selectMetronomeSettingsControls] = useState(() => createStateFieldSelector<ReturnType<typeof useDAWStore.getState>>()({
+    timeSignature: (s) => s.timeSignature,
+    setTimeSignature: (s) => s.setTimeSignature,
+    metronomeAccentBeats: (s) => s.metronomeAccentBeats,
+    setMetronomeAccentBeats: (s) => s.setMetronomeAccentBeats,
+    practiceEnabled: (s) => s.metronomePracticeEnabled,
+    practiceError: (s) => s.metronomePracticeError,
+    isPlaying: (s) => s.transport.isPlaying,
+    isRecording: (s) => s.transport.isRecording,
+    metronomeVolume: (s) => s.metronomeVolume,
+    setMetronomeVolume: (s) => s.setMetronomeVolume,
+    metronomeTrackId: (s) => s.metronomeTrackId,
+    generateMetronomeTrack: (s) => s.generateMetronomeTrack,
+    removeMetronomeTrack: (s) => s.removeMetronomeTrack,
+    metronomeClickPath: (s) => s.metronomeClickPath,
+    metronomeAccentPath: (s) => s.metronomeAccentPath,
+  }));
+
   const {
     timeSignature,
     setTimeSignature,
@@ -31,23 +50,7 @@ export function MetronomeSettings({ isOpen, onClose }: MetronomeSettingsProps) {
     removeMetronomeTrack,
     metronomeClickPath,
     metronomeAccentPath,
-  } = useDAWStore(useShallow((s) => ({
-    timeSignature: s.timeSignature,
-    setTimeSignature: s.setTimeSignature,
-    metronomeAccentBeats: s.metronomeAccentBeats,
-    setMetronomeAccentBeats: s.setMetronomeAccentBeats,
-    practiceEnabled: s.metronomePracticeEnabled,
-    practiceError: s.metronomePracticeError,
-    isPlaying: s.transport.isPlaying,
-    isRecording: s.transport.isRecording,
-    metronomeVolume: s.metronomeVolume,
-    setMetronomeVolume: s.setMetronomeVolume,
-    metronomeTrackId: s.metronomeTrackId,
-    generateMetronomeTrack: s.generateMetronomeTrack,
-    removeMetronomeTrack: s.removeMetronomeTrack,
-    metronomeClickPath: s.metronomeClickPath,
-    metronomeAccentPath: s.metronomeAccentPath,
-  })));
+  } = useDAWStore(useShallow(selectMetronomeSettingsControls));
 
   const [soundPending, setSoundPending] = useState(false);
   const [soundError, setSoundError] = useState("");
@@ -109,7 +112,7 @@ export function MetronomeSettings({ isOpen, onClose }: MetronomeSettingsProps) {
   };
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title="Metronome Settings" size="md" className="max-w-full"
+    <Modal isOpen={isOpen} onClose={onClose} title="Metronome Settings" size="md"
       footer={<Button size="sm" onClick={onClose}>Done</Button>}>
       <div className="space-y-4 text-sm text-daw-text">
         <section aria-label="Playback and volume" className="space-y-4">

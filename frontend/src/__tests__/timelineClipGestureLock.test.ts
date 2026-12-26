@@ -98,7 +98,7 @@ describe("timeline pointer gesture lock authority", () => {
     expect(timelineSource).toContain("runTimelineClipGestureMutation(");
     // Preview groups add a second restriction; all six real clip drag controls
     // still retain the current clip-edit lock gate.
-    expect(timelineSource.match(/draggable=\{(?:!isCopyPreview && )?!clipEditLocked\}/g)).toHaveLength(6);
+    expect(timelineSource.match(/draggable=\{(?:!(?:isCopyPreview|passive) && )?!clipEditLocked\}/g)).toHaveLength(6);
     expect(timelineSource).not.toContain("draggable={!clip.locked}");
   });
 });

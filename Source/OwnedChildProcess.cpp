@@ -39,20 +39,27 @@ struct OwnedChildProcess::Impl
 };
 
 bool OwnedChildProcess::start(const juce::StringArray& arguments, int streamFlags,
-                              const juce::StringPairArray& environmentOverrides, std::intptr_t inputHandle)
+                              const juce::StringPairArray& environmentOverrides, std::intptr_t inputHandle,
+                              int outputBufferBytes, Priority priority)
 {
-    if (arguments.isEmpty() || isRunning()) return false;
+    if (arguments.isEmpty() || isRunning() || outputBufferBytes < 0 || outputBufferBytes > 4*1024*1024) return false;
     impl.reset(); // A stopped owned job can be explicitly restarted; never replace a live child.
     auto next = std::make_unique<Impl>();
     next->job = CreateJobObjectW(nullptr, nullptr);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits {};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (priority == Priority::belowNormal)
+    {
+        // The venv launcher can delegate inference to a second Python process.
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PRIORITY_CLASS;
+        limits.BasicLimitInformation.PriorityClass = BELOW_NORMAL_PRIORITY_CLASS;
+    }
     if (next->job == nullptr || !SetInformationJobObject(next->job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) return false;
     SECURITY_ATTRIBUTES security { sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE };
     HANDLE outputWrite = nullptr;
     if (streamFlags == 0)
         outputWrite = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &security, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    else if (!CreatePipe(&next->outputRead, &outputWrite, &security, 0)) return false;
+    else if (!CreatePipe(&next->outputRead, &outputWrite, &security, static_cast<DWORD>(outputBufferBytes))) return false;
     HANDLE input = INVALID_HANDLE_VALUE;
     if (inputHandle == -1)
         input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &security, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -216,9 +223,11 @@ struct OwnedChildProcess::Impl
     }
 };
 bool OwnedChildProcess::start(const juce::StringArray& arguments, int streamFlags,
-                              const juce::StringPairArray& environmentOverrides, std::intptr_t inputHandle)
+                              const juce::StringPairArray& environmentOverrides, std::intptr_t inputHandle,
+                              int outputBufferBytes, Priority priority)
 {
-    if (arguments.isEmpty() || isRunning()) return false;
+    juce::ignoreUnused(priority);
+    if (arguments.isEmpty() || isRunning() || outputBufferBytes < 0 || outputBufferBytes > 4*1024*1024) return false;
     impl.reset();
     SpawnResources resources;
     resources.nullDevice = ::open("/dev/null", O_RDWR | O_CLOEXEC);

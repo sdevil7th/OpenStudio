@@ -4,9 +4,26 @@ Planning never changes precision, model, duration or creative controls. Byte
 estimates are admission heuristics, not measured peaks or hardware qualification.
 """
 from dataclasses import dataclass
+import math
 from typing import Any
 
 GIB = 1024 ** 3
+STABLE_SOURCE_DEFAULT_EXTENSION_SECONDS = 8.0
+
+
+def request_duration(model, workflow, params):
+    """Budget the audio seen by the pipeline, including context before cropping."""
+    minimum, maximum = (10, 600) if model == "ace-step-v15-xl-turbo" else (5, 300 if model == "minimax-music-3" else 360)
+    duration = float(params.get("duration", 60))
+    source = params.get("source") or {}
+    if workflow in {"variation", "inpaint-selection", "continue-clip"} and source.get("clipDuration"):
+        duration = float(source["clipDuration"])
+        if workflow == "continue-clip":
+            extension = params.get("extension_duration", source.get("extensionDuration", STABLE_SOURCE_DEFAULT_EXTENSION_SECONDS))
+            duration += float(extension)
+    if not math.isfinite(duration):
+        raise ValueError("Duration must be finite.")
+    return min(maximum, max(minimum, duration))
 
 
 def minimax_load_backing(weights: int | None, largest: int, available_ram: int | None) -> str:

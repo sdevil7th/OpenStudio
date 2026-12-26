@@ -286,10 +286,12 @@ describe("Global Lock structural action contract", () => {
     await expect(useDAWStore.getState().toggleSelectedTracksFreeze()).resolves.toBe(true);
     useDAWStore.setState({ globalLocked: true });
     useDAWStore.getState().undo();
+    expect(await commandManager.whenIdle()).toBe(true);
     expect(useDAWStore.getState().tracks[0].frozen).toBe(false);
-    await vi.waitFor(() => expect(unfreeze).toHaveBeenCalled());
+    expect(unfreeze).toHaveBeenCalled();
     useDAWStore.getState().redo();
+    expect(await commandManager.whenIdle()).toBe(true);
     expect(useDAWStore.getState().tracks[0].frozen).toBe(true);
-    await vi.waitFor(() => expect(freeze).toHaveBeenCalledTimes(2));
+    expect(freeze).toHaveBeenCalledTimes(1);
   });
 });

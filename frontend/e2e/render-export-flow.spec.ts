@@ -1,5 +1,15 @@
 import { expect, test, type Page } from "@playwright/test";
 
+type RenderWindow = typeof window & {
+  __renderCalls: unknown[];
+  __renderImports: number;
+  __renderFixture: {
+    nativeBridge: typeof import("../src/services/NativeBridge").nativeBridge;
+    useDAWStore: typeof import("../src/store/useDAWStore").useDAWStore;
+    createDefaultTrack: typeof import("../src/store/useDAWStore").createDefaultTrack;
+  };
+};
+
 interface RecordedRenderCall {
   source: string;
   startTime: number;
@@ -12,14 +22,21 @@ interface RecordedRenderCall {
 
 async function installRenderRecorder(page: Page) {
   await page.evaluate(async () => {
-    const { nativeBridge } = await import("/src/services/NativeBridge.ts");
-    const pageGlobal = window as Window & { __renderCalls: unknown[] };
+    const bridgePath = "/src/services/NativeBridge.ts";
+    const storePath = "/src/store/useDAWStore.ts";
+    const [{ nativeBridge }, { createDefaultTrack, useDAWStore }] = await Promise.all([
+      import(bridgePath), import(storePath),
+    ]);
+    const pageGlobal = window as RenderWindow;
+    // Resolve imports before opening a dialog. Keep fixture updates synchronous
+    // so Chromium never has to retain a pending evaluation through a re-render.
+    pageGlobal.__renderFixture = { nativeBridge, createDefaultTrack, useDAWStore };
     pageGlobal.__renderCalls = [];
-    nativeBridge.renderProject = async (options) => {
+    pageGlobal.__renderFixture.nativeBridge.renderProject = async ({ signal: _signal, ...options }) => {
       pageGlobal.__renderCalls.push(structuredClone(options));
       return true;
     };
-    nativeBridge.renderProjectWithDither = async (options) => {
+    pageGlobal.__renderFixture.nativeBridge.renderProjectWithDither = async ({ signal: _signal, ...options }) => {
       pageGlobal.__renderCalls.push(structuredClone(options));
       return true;
     };
@@ -28,18 +45,26 @@ async function installRenderRecorder(page: Page) {
 
 async function readRenderCalls(page: Page): Promise<RecordedRenderCall[]> {
   return page.evaluate(() => (
-    window as Window & { __renderCalls: RecordedRenderCall[] }
+    window as typeof window & { __renderCalls: RecordedRenderCall[] }
   ).__renderCalls);
 }
 
 test.beforeEach(async ({ page }) => {
-  await page.goto("/");
+  test.setTimeout(120_000);
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  // Wait for the app to mount and complete the real first-run flow before
+  // publishing the fixture. Startup can replace an earlier store snapshot.
+  await page.getByLabel("Keyboard profile").selectOption("openstudio");
+  await page.getByLabel("Mouse & scroll profile").selectOption("openstudio");
+  const accept = page.getByRole("button", { name: "Use these profiles" });
+  await accept.click();
+  await expect(accept).toBeHidden();
   await installRenderRecorder(page);
 });
 
 test("selected-item MP3 export preserves selection and bitrate across the UI bridge", async ({ page }) => {
-  await page.evaluate(async () => {
-    const { createDefaultTrack, useDAWStore } = await import("/src/store/useDAWStore.ts");
+  await page.evaluate(() => {
+    const { createDefaultTrack, useDAWStore } = (window as RenderWindow).__renderFixture;
     const current = useDAWStore.getState();
     const track = createDefaultTrack("audio-track", "Audio");
     track.clips = [{
@@ -94,8 +119,8 @@ test("selected-item MP3 export preserves selection and bitrate across the UI bri
 });
 
 test("stem-by-region exports reserve unique paths and report the complete job count", async ({ page }) => {
-  await page.evaluate(async () => {
-    const { createDefaultTrack, useDAWStore } = await import("/src/store/useDAWStore.ts");
+  await page.evaluate(() => {
+    const { createDefaultTrack, useDAWStore } = (window as RenderWindow).__renderFixture;
     const current = useDAWStore.getState();
     useDAWStore.setState({
       tracks: [
@@ -145,8 +170,8 @@ test("stem-by-region exports reserve unique paths and report the complete job co
 });
 
 test("secondary output repeats the exact source and range with its own codec settings", async ({ page }) => {
-  await page.evaluate(async () => {
-    const { useDAWStore } = await import("/src/store/useDAWStore.ts");
+  await page.evaluate(() => {
+    const { useDAWStore } = (window as RenderWindow).__renderFixture;
     const current = useDAWStore.getState();
     useDAWStore.setState({
       projectName: "Dual Format",
@@ -193,8 +218,8 @@ test("secondary output repeats the exact source and range with its own codec set
 });
 
 test("region matrix preserves MP3 bitrate and distinct output planning", async ({ page }) => {
-  await page.evaluate(async () => {
-    const { createDefaultTrack, useDAWStore } = await import("/src/store/useDAWStore.ts");
+  await page.evaluate(() => {
+    const { createDefaultTrack, useDAWStore } = (window as RenderWindow).__renderFixture;
     useDAWStore.setState({
       tracks: [
         createDefaultTrack("matrix-a", "Guitar"),
@@ -212,9 +237,9 @@ test("region matrix preserves MP3 bitrate and distinct output planning", async (
 
   await expect(page.getByText("Region Render Matrix", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Select All" }).click();
-  await page.getByText("Directory:", { exact: true }).locator("..").getByRole("textbox").fill("C:\\Exports");
-  await page.getByText("Format:", { exact: true }).locator("..").locator("select").selectOption("mp3");
-  await page.getByText("Bitrate:", { exact: true }).locator("..").locator("select").selectOption("192");
+  await page.getByRole("textbox", { name: "Directory", exact: true }).fill("C:\\Exports");
+  await page.getByRole("combobox", { name: "Format", exact: true }).selectOption("mp3");
+  await page.getByRole("combobox", { name: "Bitrate", exact: true }).selectOption("192");
   await page.getByRole("button", { name: "Render 4 files" }).click();
   await expect.poll(() => readRenderCalls(page)).toHaveLength(4);
 
@@ -224,11 +249,10 @@ test("region matrix preserves MP3 bitrate and distinct output planning", async (
 });
 
 test("region matrix surfaces a native render rejection instead of showing completion", async ({ page }) => {
-  await page.evaluate(async () => {
-    const { nativeBridge } = await import("/src/services/NativeBridge.ts");
-    const { createDefaultTrack, useDAWStore } = await import("/src/store/useDAWStore.ts");
+  await page.evaluate(() => {
+    const { nativeBridge, createDefaultTrack, useDAWStore } = (window as RenderWindow).__renderFixture;
     nativeBridge.renderProject = async (options) => {
-      (window as Window & { __renderCalls: unknown[] }).__renderCalls.push(structuredClone(options));
+      (window as RenderWindow).__renderCalls.push(structuredClone(options));
       return false;
     };
     useDAWStore.setState({
@@ -246,7 +270,7 @@ test("region matrix surfaces a native render rejection instead of showing comple
   });
 
   await page.getByRole("button", { name: "Select All" }).click();
-  await page.getByText("Directory:", { exact: true }).locator("..").getByRole("textbox").fill("C:\\Exports");
+  await page.getByRole("textbox", { name: "Directory", exact: true }).fill("C:\\Exports");
   await page.getByRole("button", { name: "Render 1 file" }).click();
   const rejection = page.getByRole("dialog", { name: "OpenStudio", exact: true });
   await expect(rejection).toContainText("Audio engine rejected");
@@ -254,3 +278,65 @@ test("region matrix surfaces a native render rejection instead of showing comple
   await expect(rejection).toBeHidden();
   await expect(page.getByText("Region Render Matrix", { exact: true })).toBeVisible();
 });
+
+test("cancelling clip preparation starts no output and keeps the Render dialog open", async ({ page }) => {
+  await page.evaluate(() => {
+    const { useDAWStore } = (window as RenderWindow).__renderFixture;
+    const testWindow = window as Window & { finishRenderSync?: () => void };
+    useDAWStore.setState({
+      syncClipsWithBackend: () => new Promise<void>(resolve => { testWindow.finishRenderSync = resolve; }),
+      renderDialogOptions: {
+        ...useDAWStore.getState().renderDialogOptions,
+        source: "master", bounds: "custom", startTime: 0, endTime: 2,
+        directory: "C:\\Exports", fileName: "cancel-preparation", format: "wav",
+      },
+      showRenderModal: true,
+    });
+  });
+  await page.getByRole("button", { name: "Render 1 file" }).click();
+  await page.waitForFunction(() => !!(window as Window & { finishRenderSync?: () => void }).finishRenderSync);
+  await page.getByRole("button", { name: "Cancel render", exact: true }).click();
+  await expect(page.getByText("Cancelling render…", { exact: true })).toBeVisible();
+  await page.evaluate(() => (window as Window & { finishRenderSync?: () => void }).finishRenderSync?.());
+  await expect(page.getByText("Render cancelled.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Render 1 file" })).toBeEnabled();
+  expect(await readRenderCalls(page)).toHaveLength(0);
+});
+
+for (const publishWon of [false, true]) {
+  test(`cancel during secondary output ${publishWon ? "keeps the finishing file" : "keeps only the primary"}`, async ({ page }) => {
+    await page.evaluate((finished) => {
+      const { nativeBridge, useDAWStore } = (window as RenderWindow).__renderFixture;
+      const testWindow = window as RenderWindow;
+      testWindow.__renderImports = 0;
+      nativeBridge.importMediaFile = async () => {
+        testWindow.__renderImports++;
+        throw new Error("Cancelled exports must not import media");
+      };
+      nativeBridge.renderProject = async ({ signal, ...options }) => {
+        testWindow.__renderCalls.push(structuredClone(options));
+        if (options.format === "wav") return true;
+        return new Promise(resolve => signal!.addEventListener("abort", () => resolve(finished), { once: true }));
+      };
+      useDAWStore.setState({
+        secondaryOutputEnabled: true,
+        secondaryOutputFormat: "flac",
+        secondaryOutputBitDepth: 24,
+        addToProjectAfterRender: true,
+        syncClipsWithBackend: async () => undefined,
+        renderDialogOptions: {
+          ...useDAWStore.getState().renderDialogOptions,
+          source: "master", bounds: "custom", startTime: 0, endTime: 2,
+          directory: "C:\\Exports", fileName: "cancel-secondary", format: "wav", dither: false,
+        },
+        showRenderModal: true,
+      });
+    }, publishWon);
+    await page.getByRole("button", { name: "Render 2 files" }).click();
+    await expect.poll(() => readRenderCalls(page)).toHaveLength(2);
+    await page.getByRole("button", { name: "Cancel render", exact: true }).click();
+    await expect(page.getByText(publishWon ? "Render cancelled. 2 completed files kept." : "Render cancelled. 1 completed file kept.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Render 2 files" })).toBeEnabled();
+    expect(await page.evaluate(() => (window as RenderWindow).__renderImports)).toBe(0);
+  });
+}

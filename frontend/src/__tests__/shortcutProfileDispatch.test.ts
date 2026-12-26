@@ -115,7 +115,7 @@ describe("runtime shortcut profile dispatch", () => {
   it("makes Cakewalk Alt+M/S/R selected-track commands reachable from Timeline focus", () => {
     const toggleSelectedTracksMute = vi.fn(() => true);
     const toggleSelectedTracksSolo = vi.fn(() => true);
-    const toggleSelectedTracksArmed = vi.fn(() => true);
+    const toggleSelectedTracksArmed = vi.fn(async () => true);
     const track = { id: "track-1", armed: false, recordSafe: false } as Track;
     useDAWStore.setState({
       keyboardShortcutProfileId: "cakewalk_sonar",

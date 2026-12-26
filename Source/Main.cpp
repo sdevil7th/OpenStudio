@@ -1,4 +1,21 @@
+#if defined(__APPLE__)
+ // Include the HAL types for the NAM probe before JuceHeader imports
+ // juce::Point and juce::AudioBuffer into the global namespace.
+ #include <CoreAudio/CoreAudio.h>
+#endif
+#include "ProductionTools.h"
+#include "LocalSpeech.h"
+#include "VoiceCloning.h"
+#include "CollaborationPrototype.h"
+#include "ProjectMedia.h"
+#include "ProjectTabSessionRegression.h"
+#include "PlaybackTinyBlockRegression.h"
+#include "SessionExchange.h"
+#include "FXRack.h"
+juce::var runFXRackHostRegression(const juce::File&);
+#include "DrumPatternPreview.h"
 #include "RegressionMessagePump.h"
+#include "AudioWarp.h"
 #include "AudioDeviceProbe.h"
 #include "NAMLiveCallbackProbe.h"
 #include "RealtimeTrackExecutorRegression.h"
@@ -22,6 +39,7 @@
 #include "WindowsPackage.h"
 #include "CLAPPluginFormat.h"
 #include "MainComponent.h"
+#include "ProductionDataRoot.h"
 #include "NativeWindowTheme.h"
 #include "MixerWindowManager.h"
 #include "ASIOCapabilities.h"
@@ -54,6 +72,7 @@
 
 namespace
 {
+#include "DubbingSceneRegression.inc"
 bool commandLineHasFlag(const juce::String& commandLine, const juce::String& flag)
 {
     juce::StringArray tokens;
@@ -363,7 +382,11 @@ int runHeadlessPluginScanProbe(const juce::String& formatName,
         else
         {
             juce::OwnedArray<juce::PluginDescription> descriptions;
-            selectedFormat->findAllTypesForFile(descriptions, pluginIdentifier);
+            juce::String scanError;
+            if (auto* clap = dynamic_cast<CLAPPluginFormat*>(selectedFormat))
+                clap->findAllTypesWithDiagnostics(descriptions, pluginIdentifier, scanError);
+            else
+                selectedFormat->findAllTypesForFile(descriptions, pluginIdentifier);
             for (const auto* description : descriptions)
                 if (description != nullptr)
                     result->addChildElement(description->createXml().release());
@@ -371,7 +394,8 @@ int runHeadlessPluginScanProbe(const juce::String& formatName,
             result->setAttribute("status", descriptions.isEmpty() ? "no-types" : "ok");
             result->setAttribute("pluginCount", descriptions.size());
             if (descriptions.isEmpty())
-                result->setAttribute("error", "The module loaded no compatible plug-in types.");
+                result->setAttribute("error", scanError.isNotEmpty() ? scanError
+                    : juce::String("The module loaded no compatible plug-in types."));
             if (qualify)
                 for (const auto* description : descriptions)
                     if (description != nullptr)
@@ -1473,6 +1497,74 @@ public:
             }
             quit(); return;
         }
+        if (commandLineHasFlag(commandLine, "--audio-device-review-headless"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            const juce::File target(getCommandLineOptionValue(commandLine, "--report"));
+            const auto result = AudioEngine::runAudioDeviceReview(target.getParentDirectory().getChildFile(target.getFileNameWithoutExtension() + "-media"));
+            const bool written = target.getParentDirectory().createDirectory()
+                && target.replaceWithText(juce::JSON::toString(result, true));
+            setApplicationReturnValue(written && static_cast<bool>(result["overallPass"]) ? 0 : 1);
+            quit(); return;
+        }
+        if (commandLineHasFlag(commandLine, "--automation-review-headless"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            const juce::File target(getCommandLineOptionValue(commandLine, "--report"));
+            const auto result = AudioEngine::runAutomationReview(target.getParentDirectory().getChildFile(target.getFileNameWithoutExtension() + "-media"));
+            const bool written = target.getParentDirectory().createDirectory()
+                && target.replaceWithText(juce::JSON::toString(result, true));
+            setApplicationReturnValue(written && static_cast<bool>(result["overallPass"]) ? 0 : 1);
+            quit(); return;
+        }
+       #if JUCE_DEBUG
+        if (commandLineHasFlag(commandLine, "--midi-reconnect-probe"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            const auto input = getCommandLineOptionValue(commandLine, "--midi-reconnect-probe");
+            const auto path = getCommandLineOptionValue(commandLine, "--output-dir");
+            const bool ok = input.isNotEmpty() && juce::File::isAbsolutePath(path)
+                && AudioEngine::runMIDIReconnectProbe(input, juce::File(path));
+            setApplicationReturnValue(ok ? 0 : 1);
+            quit(); return;
+        }
+       #endif
+        if (commandLineHasFlag(commandLine, "--midi-clap-review-headless"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            auto result = runOpenStudioMIDICLAPReview();
+            const auto routing = AudioEngine::runMIDIRoutingReview();
+            if (auto* checks = result["checks"].getArray())
+                if (const auto* additional = routing["checks"].getArray()) checks->addArray(*additional);
+            result.getDynamicObject()->setProperty("overallPass", static_cast<bool>(result["overallPass"])
+                && static_cast<bool>(routing["overallPass"]));
+            const juce::File target(getCommandLineOptionValue(commandLine, "--report"));
+            const bool written = target.getParentDirectory().createDirectory()
+                && target.replaceWithText(juce::JSON::toString(result, true));
+            setApplicationReturnValue(written && static_cast<bool>(result["overallPass"]) ? 0 : 1);
+            quit(); return;
+        }
+        if (commandLineHasFlag(commandLine, "--streaming-review-headless"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            const auto result = PlaybackEngine::runStreamingReviewRegression();
+            const juce::File target(getCommandLineOptionValue(commandLine, "--report"));
+            const bool written = target.getParentDirectory().createDirectory()
+                && target.replaceWithText(juce::JSON::toString(result, true));
+            setApplicationReturnValue(written && static_cast<bool>(result["overallPass"]) ? 0 : 1);
+            quit(); return;
+        }
+        if (commandLineHasFlag(commandLine, "--low-latency-review-headless"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            const auto result = AudioEngine::runLowLatencyReview(commandLineHasFlag(commandLine, "--trace-deadline-jobs"),
+                commandLineHasFlag(commandLine, "--trace-cold-start"));
+            const juce::File target(getCommandLineOptionValue(commandLine, "--report"));
+            const bool written = target.getParentDirectory().createDirectory()
+                && target.replaceWithText(juce::JSON::toString(result, true));
+            setApplicationReturnValue(written && static_cast<bool>(result["overallPass"]) ? 0 : 1);
+            quit(); return;
+        }
         const auto realtimeTest = getCommandLineOptionValue(commandLine, "--realtime-track-self-test");
         if (realtimeTest.isNotEmpty())
         {
@@ -1507,6 +1599,13 @@ public:
             const auto guitar = getCommandLineOptionValue(commandLine, "--guitar-preset");
             const auto bass = getCommandLineOptionValue(commandLine, "--bass-preset");
             NAMLiveCallbackProbe::Options options;
+           #if JUCE_LINUX
+            options.linuxOutputType = getCommandLineOptionValue(commandLine, "--probe-linux-output-type");
+            options.jobTiming = commandLineHasFlag(commandLine, "--probe-job-timing");
+           #elif JUCE_MAC
+            options.requestDeviceBuffer = commandLineHasFlag(commandLine, "--probe-coreaudio-device-buffer");
+            options.jobTiming = commandLineHasFlag(commandLine, "--probe-job-timing");
+           #endif
             const auto tracks = getCommandLineOptionValue(commandLine, "--probe-tracks");
             const auto rate = getCommandLineOptionValue(commandLine, "--probe-rate");
             const auto oversampling = getCommandLineOptionValue(commandLine, "--probe-oversampling");
@@ -1516,6 +1615,8 @@ public:
             const auto spin = getCommandLineOptionValue(commandLine, "--probe-worker-spin-us");
             const auto grace = getCommandLineOptionValue(commandLine, "--probe-worker-grace-us");
             const auto buffers = getCommandLineOptionValue(commandLine, "--probe-buffers");
+            options.bandSession = commandLineHasFlag(commandLine, "--probe-band-session");
+            if (options.bandSession) options.trackCount = 4;
             if (tracks.isNotEmpty()) options.trackCount = tracks.getIntValue();
             if (rate.isNotEmpty()) options.sampleRate = rate.getDoubleValue();
             if (oversampling.isNotEmpty()) options.oversamplingFactor = oversampling.getIntValue();
@@ -1530,9 +1631,37 @@ public:
                 for (const auto& value : juce::StringArray::fromTokens(buffers, ",", ""))
                     options.buffers.push_back(value.getIntValue());
             }
-            options.recording = commandLineHasFlag(commandLine, "--probe-recording");
+            options.recording = options.bandSession || commandLineHasFlag(commandLine, "--probe-recording");
+            options.mixHeadroom = commandLineHasFlag(commandLine, "--probe-mix-headroom");
+            options.guitarHeadroom = commandLineHasFlag(commandLine, "--probe-guitar-headroom");
+            options.sessionLoad = commandLineHasFlag(commandLine, "--probe-session-load");
             options.threadCycles = commandLineHasFlag(commandLine, "--probe-thread-cycles");
+            options.monitorTrace = commandLineHasFlag(commandLine, "--probe-monitor-trace");
             options.bypassFX = commandLineHasFlag(commandLine, "--probe-bypass-fx");
+            options.disablePad = commandLineHasFlag(commandLine, "--probe-disable-pad");
+            options.disableReverb = commandLineHasFlag(commandLine, "--probe-disable-reverb");
+            options.loadPad = commandLineHasFlag(commandLine, "--probe-load-pad");
+            if (commandLineHasFlag(commandLine, "--probe-editor-load"))
+            {
+                options.createEditor = [this](AudioEngine& probeEngine, const juce::String& track)
+                {
+                    juce::DynamicObject::Ptr address = new juce::DynamicObject(), target = new juce::DynamicObject();
+                    address->setProperty("trackId", track);
+                    address->setProperty("chain", "track");
+                    address->setProperty("fxIndex", 0);
+                    target->setProperty("address", juce::var(address.get()));
+                    target->setProperty("title", "OpenStudio NAM Rack");
+                    target->setProperty("pluginId", "nam");
+                    const auto id = juce::JSON::toString(juce::var(target.get()), true);
+                    const auto geometry = getPluginEditorWindowGeometry(id);
+                    return std::make_unique<MixerWindowManager>(
+                        [this, &probeEngine, id] {
+                            return std::make_unique<MainComponent>(probeEngine, appUpdater, MainComponent::StartupMode::normal,
+                                MainComponent::WindowRole::pluginEditor, MainComponent::WindowCallbacks{}, juce::String(), id);
+                        }, MixerWindowManager::ClosedCallback{}, "NAM QA " + track, geometry.preferred,
+                        geometry.minimumWidth, geometry.minimumHeight);
+                };
+            }
            #if JUCE_WINDOWS
             ::SetPriorityClass(::GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
            #endif
@@ -1571,7 +1700,8 @@ public:
             const auto result = RuntimeSafetyRegression::run(juce::File(runtimeTestPath));
             setApplicationReturnValue(result);
             if (result == 0 && commandLineHasFlag(commandLine, "--simulate-recovery-crash"))
-                OpenStudioCrashDiagnostics::runSelfTest(juce::File(runtimeTestPath).getChildFile("crash-evidence"), true);
+                setApplicationReturnValue(OpenStudioCrashDiagnostics::runSelfTest(
+                    juce::File(runtimeTestPath).getChildFile("crash-evidence"), true));
             quit();
             return;
         }
@@ -1612,6 +1742,189 @@ public:
         }
 
         OpenStudioLaunchState::setPendingProjectPath(commandLine);
+        if (commandLineHasFlag(commandLine, "--project-playback-regression-headless"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            const auto reportPath = getCommandLineOptionValue(commandLine, "--report");
+            if (reportPath.isEmpty())
+            {
+                setApplicationReturnValue(1);
+                quit();
+                return;
+            }
+
+            const juce::File reportFile(reportPath);
+            const auto directory = reportFile.getSiblingFile(reportFile.getFileNameWithoutExtension() + "-fixtures");
+            juce::Array<juce::var> checks;
+            bool overallPass = true;
+            const auto addCheck = [&](const juce::String& id, bool pass, const juce::String& detail)
+            {
+                auto* row = new juce::DynamicObject();
+                row->setProperty("id", id);
+                row->setProperty("pass", pass);
+                if (detail.isNotEmpty())
+                    row->setProperty("detail", detail);
+                checks.add(juce::var(row));
+                overallPass = overallPass && pass;
+            };
+            const auto created = directory.createDirectory();
+            if (created.wasOk())
+            {
+                runProjectTabSessionRegression(directory, addCheck);
+                runPlaybackTinyBlockRegression(directory, [&](const char* id, bool pass) { addCheck(id, pass, {}); });
+            }
+            else
+            {
+                addCheck("project_playback_fixture_directory", false, created.getErrorMessage());
+            }
+
+            auto* result = new juce::DynamicObject();
+            result->setProperty("overallPass", overallPass);
+            result->setProperty("checks", checks);
+            const bool written = writeHeadlessResult(reportFile, juce::var(result));
+            setApplicationReturnValue(written && overallPass ? 0 : 1);
+            quit();
+            return;
+        }
+        if (commandLineHasFlag(commandLine, "--full-track-freeze-regression-headless"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            const auto reportPath = getCommandLineOptionValue(commandLine, "--report");
+            if (reportPath.isEmpty())
+            {
+                setApplicationReturnValue(1);
+                quit();
+                return;
+            }
+
+            const juce::File reportFile(reportPath);
+            const auto directory = reportFile.getSiblingFile(reportFile.getFileNameWithoutExtension() + "-fixtures");
+            const auto engine = std::make_unique<AudioEngine>(AudioEngine::DeviceStartup::offline);
+            const auto result = engine->runFullTrackFreezeRegression(directory);
+            const bool written = writeHeadlessResult(reportFile, result);
+            setApplicationReturnValue(written && static_cast<bool>(result["overallPass"]) ? 0 : 1);
+            quit();
+            return;
+        }
+        if (commandLineHasFlag(commandLine, "--project-media-regression-headless"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            const auto result = ProjectMedia::regression();
+            const auto report = getCommandLineOptionValue(commandLine, "--report");
+            const bool written = report.isNotEmpty() && writeHeadlessResult(juce::File(report), result);
+            setApplicationReturnValue(written && static_cast<bool>(result["overallPass"]) ? 0 : 1); quit(); return;
+        }
+        if (commandLineHasFlag(commandLine, "--collaboration-regression-headless"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            const auto report=getCommandLineOptionValue(commandLine,"--report");
+            if(report.isEmpty()){setApplicationReturnValue(1);quit();return;}
+            const auto result=CollaborationPrototype::regression(juce::File(report).getParentDirectory().getChildFile("collaboration-fixtures"));
+            const bool written=writeHeadlessResult(juce::File(report),result);
+            setApplicationReturnValue(written&&static_cast<bool>(result["overallPass"])?0:1);quit();return;
+        }
+        if (commandLineHasFlag(commandLine, "--voice-cloning-regression-headless"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            const auto report=getCommandLineOptionValue(commandLine,"--report");
+            if(report.isEmpty()){setApplicationReturnValue(1);quit();return;}
+            const auto result=VoiceCloning::regression(juce::File(report).getParentDirectory().getChildFile("cloning-fixtures"));
+            const bool written=writeHeadlessResult(juce::File(report),result);
+            setApplicationReturnValue(written&&static_cast<bool>(result["overallPass"])?0:1);quit();return;
+        }
+        if (commandLineHasFlag(commandLine, "--dubbing-scene-headless"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            const auto report=getCommandLineOptionValue(commandLine,"--report"), fixture=getCommandLineOptionValue(commandLine,"--fixture");
+            if(report.isEmpty()||fixture.isEmpty()){setApplicationReturnValue(1);quit();return;}
+            const auto result=runDubbingScene(juce::File(fixture),juce::File(report));
+            const bool written=writeHeadlessResult(juce::File(report),result);
+            setApplicationReturnValue(written&&static_cast<bool>(result["overallPass"])?0:1);quit();return;
+        }
+        if (commandLineHasFlag(commandLine, "--speech-regression-headless"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            const auto report=getCommandLineOptionValue(commandLine,"--report");
+            if(report.isEmpty()){setApplicationReturnValue(1);quit();return;}
+            juce::var result;std::thread speechWorker([&]{result=LocalSpeech::regression(juce::File(report).getParentDirectory().getChildFile("speech-fixtures"),commandLineHasFlag(commandLine,"--scene-scale"));});speechWorker.join();
+            const bool written=writeHeadlessResult(juce::File(report),result);
+            setApplicationReturnValue(written&&static_cast<bool>(result["overallPass"])?0:1);quit();return;
+        }
+        if (commandLineHasFlag(commandLine, "--production-regression-headless"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            const auto result = ProductionTools::regression();
+            const auto report = getCommandLineOptionValue(commandLine, "--report");
+            const bool written = report.isNotEmpty() && writeHeadlessResult(juce::File(report), result);
+            setApplicationReturnValue(written && static_cast<bool>(result["overallPass"]) ? 0 : 1); quit(); return;
+        }
+        if (commandLineHasFlag(commandLine, "--interchange-regression-headless"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            const auto result = SessionExchange::regression();
+            const auto report = getCommandLineOptionValue(commandLine, "--report");
+            const bool written = report.isNotEmpty() && writeHeadlessResult(juce::File(report), result);
+            setApplicationReturnValue(written && static_cast<bool>(result["overallPass"]) ? 0 : 1); quit(); return;
+        }
+        if (commandLineHasFlag(commandLine, "--fx-rack-regression-headless"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            auto result = OpenStudioFXRack::regression();
+            const auto host = runFXRackHostRegression(juce::File(getCommandLineOptionValue(commandLine, "--fixture")));
+            for (const auto& check : *host["checks"].getArray()) result["checks"].getArray()->add(check);
+            result.getDynamicObject()->setProperty("overallPass", static_cast<bool>(result["overallPass"]) && static_cast<bool>(host["overallPass"]));
+            const auto reportPath = getCommandLineOptionValue(commandLine, "--report");
+            const bool written = reportPath.isNotEmpty() && writeHeadlessResult(juce::File(reportPath), result);
+            setApplicationReturnValue(written && static_cast<bool>(result["overallPass"]) ? 0 : 1); quit(); return;
+        }
+        if (commandLineHasFlag(commandLine, "--clip-launcher-regression-headless"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            auto engine = std::make_unique<AudioEngine>(AudioEngine::DeviceStartup::offline);
+            const auto result = engine->runClipLauncherRegression();
+            const auto path = getCommandLineOptionValue(commandLine, "--report");
+            const bool written = path.isNotEmpty() && writeHeadlessResult(juce::File(path), result);
+            setApplicationReturnValue(written && static_cast<bool>(result["overallPass"]) ? 0 : 1);
+            quit(); return;
+        }
+        if (commandLineHasFlag(commandLine, "--composition-midi-regression-headless"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            auto engine = std::make_unique<AudioEngine>(AudioEngine::DeviceStartup::offline);
+            const auto result = engine->runCompositionMIDIRegression(juce::File(getCommandLineOptionValue(commandLine, "--fixture")));
+            const auto report = getCommandLineOptionValue(commandLine, "--report");
+            const bool written = report.isNotEmpty() && writeHeadlessResult(juce::File(report), result);
+            setApplicationReturnValue(written && static_cast<bool>(result["overallPass"]) ? 0 : 1);
+            engine.reset(); quit(); return;
+        }
+        if (commandLineHasFlag(commandLine, "--drum-pattern-regression-headless"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            const auto result = DrumPatternPreview::runRegression();
+            const auto reportPath = getCommandLineOptionValue(commandLine, "--report");
+            const bool written = reportPath.isNotEmpty() && writeHeadlessResult(juce::File(reportPath), result);
+            setApplicationReturnValue(written && static_cast<bool>(result["overallPass"]) ? 0 : 1);
+            quit(); return;
+        }
+        if (commandLineHasFlag(commandLine, "--audio-warp-regression-headless"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            const auto result = AudioWarp::runRegression();
+            const auto reportPath = getCommandLineOptionValue(commandLine, "--report");
+            const bool written = reportPath.isNotEmpty() && writeHeadlessResult(juce::File(reportPath), result);
+            setApplicationReturnValue(written && static_cast<bool>(result["overallPass"]) ? 0 : 1);
+            quit(); return;
+        }
+        if (commandLineHasFlag(commandLine, "--media-preview-regression-headless"))
+        {
+            ScopedHeadlessRegressionMessages headlessMessages(true);
+            const auto result = MediaPreviewPlayer::runRegression();
+            const auto reportPath = getCommandLineOptionValue(commandLine, "--report");
+            const bool written = reportPath.isNotEmpty() && writeHeadlessResult(juce::File(reportPath), result);
+            setApplicationReturnValue(written && static_cast<bool>(result["overallPass"]) ? 0 : 1);
+            quit();
+            return;
+        }
         if (commandLineHasFlag(commandLine, "--free-plugin-regression-headless"))
         {
             ScopedHeadlessRegressionMessages headlessMessages(true);
@@ -1645,6 +1958,17 @@ public:
         const auto pluginScanSearchPathsFile = getCommandLineOptionValue(commandLine, "--plugin-search-paths-file");
         const auto pluginScanRegressionHeadlessMode = commandLineHasFlag(commandLine, "--plugin-scan-regression-headless");
         const auto windowLifecycleHarnessMode = commandLineHasFlag(commandLine, "--window-lifecycle-harness");
+        // Desktop qualification uses the packaged frontend and normally leaves
+        // the user's audio device closed. Listening checks can open it explicitly.
+        const bool uiPerformanceReview = commandLineHasFlag(commandLine, "--ui-performance-review");
+        const bool uiReviewOffline = uiPerformanceReview && !commandLineHasFlag(commandLine, "--review-live-audio");
+        if (uiPerformanceReview)
+        {
+            setProcessEnvironmentVariable("OPENSTUDIO_FORCE_PACKAGED_UI", "1");
+            if (commandLineHasFlag(commandLine, "--isolated-production-review")
+                && juce::File::isAbsolutePath(startupSelfTestReportPath))
+                OpenStudioProductionData::reviewRoot = juce::File(startupSelfTestReportPath).getSiblingFile("production-data");
+        }
         const bool windowLifecycleOffline = windowLifecycleHarnessMode
             && commandLineHasFlag(commandLine, "--window-lifecycle-offline");
         ScopedHeadlessRegressionMessages headlessMessages(
@@ -1832,9 +2156,14 @@ public:
             quit();
             return;
         }
-        const bool focusedNAMOffline = namRackRegressionReportPath.isNotEmpty()
+        // Only a full NAM regression can opt in to profiling the real device.
+        // Focused fuzz and CPU fixtures always stay offline.
+        const bool offlineNAM = namRackRegressionReportPath.isNotEmpty()
             && (juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_NAM_FUZZ_ONLY", {}) == "1"
-                || juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_NAM_TWO_RACK_CPU_ONLY", {}) == "1");
+                || juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_NAM_TWO_RACK_CPU_ONLY", {}) == "1"
+                || juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_NAM_REALTIME_PROFILE_MS", {}).trim().getIntValue() <= 0);
+        const bool offlineDspRegression = offlineNAM || namRackDIRegressionInputPath.isNotEmpty()
+            || pitchRegressionHeadlessJobPath.isNotEmpty() || cleanGuitarRegressionReportPath.isNotEmpty();
         const auto runtimeRoot = AIRuntimeMaintenance::dataRoot();
         if (OpenStudioLaunchState::isOrdinaryLaunch(commandLine))
             AIRuntimeMaintenance::runStartupMaintenance(runtimeRoot, getApplicationVersion());
@@ -1846,8 +2175,25 @@ public:
             quit();
             return;
         }
-        audioEngine = std::make_unique<AudioEngine>(focusedNAMOffline || windowLifecycleOffline || renderExportRegressionHeadlessMode || projectQualificationPath.isNotEmpty() || recordingQualificationPath.isNotEmpty()
+        const bool offline = uiReviewOffline || offlineDspRegression || windowLifecycleOffline
+            || renderExportRegressionHeadlessMode || projectQualificationPath.isNotEmpty() || recordingQualificationPath.isNotEmpty();
+        audioEngine = std::make_unique<AudioEngine>(offline
             ? AudioEngine::DeviceStartup::offline : AudioEngine::DeviceStartup::openHardware);
+        if (offlineDspRegression)
+        {
+            const auto state = audioEngine->getRealtimeAudioTelemetry();
+            if (audioEngine->getDeviceManager().getCurrentAudioDevice() != nullptr
+                || static_cast<juce::int64>(state.getProperty("audioDeviceStartCount", -1)) != 0
+                || static_cast<juce::int64>(state.getProperty("lastCallbackCounter", -1)) != 0)
+            {
+                juce::Logger::writeToLog("Offline DSP regression refused to run after hardware audio startup.");
+                setApplicationReturnValue(2);
+                quit();
+                return;
+            }
+        }
+        if (uiReviewOffline && OpenStudioProductionData::reviewRoot != juce::File())
+            audioEngine->setProbeRecordingDirectory(OpenStudioProductionData::directory("Audio"));
         audioEngine->onFXSlotsRemoved = [this](const juce::String& trackId,
                                               const juce::String& chain, int firstIndex)
         {
@@ -1870,7 +2216,8 @@ public:
         {
             const auto secondsOption = getCommandLineOptionValue(commandLine, "--seconds");
             const auto result = runRecordingQualification(juce::File(recordingQualificationPath),
-                juce::File(headlessOutputDirectoryPath), secondsOption.isEmpty() ? 130.0 : secondsOption.getDoubleValue());
+                juce::File(headlessOutputDirectoryPath), secondsOption.isEmpty() ? 130.0 : secondsOption.getDoubleValue(),
+                getCommandLineOptionValue(commandLine, "--source-start-seconds").getDoubleValue());
             const bool written = startupSelfTestReportPath.isNotEmpty()
                 && writeHeadlessResult(juce::File(startupSelfTestReportPath), result);
             setApplicationReturnValue(written && result["objectiveGateStatus"].toString() == "pass" ? 0 : 2);
@@ -1955,6 +2302,14 @@ public:
             return;
         }
 
+       #if JUCE_MAC && JUCE_DEBUG
+        // Reproduce the live probe's --probe-workers 0 control in a real
+        // session without changing the normal pool or any saved settings.
+        if (!offline && juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_MAC_SERIAL_TRACKS", {}) == "1")
+            juce::Logger::writeToLog(audioEngine->setRealtimeTrackWorkerCount(0)
+                ? "CoreAudio review: serial track processing enabled."
+                : "CoreAudio review: unable to enable serial track processing.");
+       #endif
         mixerWindowManager = std::make_unique<MixerWindowManager>(
             [this]()
             {
@@ -1979,6 +2334,17 @@ public:
         if (auto* component = mainWindow->getMainComponent())
             audioEngine->setPluginWindowOwnerComponent(component);
 
+        // One event per device list change, shared by all visible tracks.
+        // The native manager restores requested ports even without a WebView.
+        if (!offline)
+            midiListChanges = std::make_unique<juce::MidiDeviceListConnection>(
+                juce::MidiDeviceListConnection::make([this] {
+                    auto* ports = new juce::DynamicObject();
+                    ports->setProperty("inputs", audioEngine->getMIDIInputDevices());
+                    ports->setProperty("outputs", audioEngine->getMIDIOutputDevices());
+                    MainComponent::broadcastEventToAll("midiDevicesChanged", juce::var(ports));
+                }));
+
         audioEngine->onPeaksReady = [] (const juce::String& filePath)
         {
             auto* data = new juce::DynamicObject();
@@ -1999,6 +2365,20 @@ public:
         });
 
         juce::Logger::writeToLog("MainWindow Created.");
+        if (uiPerformanceReview)
+        {
+            juce::Logger::writeToLog(uiReviewOffline
+                ? "UI performance review, packaged frontend with offline audio. Deadline qualification not run."
+                : "UI performance review, packaged frontend with live audio requested. Check device telemetry.");
+            // Short reviews keep their five-minute watchdog. Endurance reviews
+            // may explicitly extend it, still bounded to twelve hours plus
+            // cleanup time; normal application startup ignores this option.
+            const auto requestedTimeout = getCommandLineOptionValue(commandLine, "--ui-review-timeout-seconds");
+            const int timeoutSeconds = requestedTimeout.isEmpty() ? 300
+                : juce::jlimit(300, 12 * 60 * 60 + 300, requestedTimeout.getIntValue());
+            juce::Logger::writeToLog("UI review watchdog: " + juce::String(timeoutSeconds) + " seconds.");
+            juce::Timer::callAfterDelay(timeoutSeconds * 1000, []() { quit(); });
+        }
 
         const auto telemetryReport = getCommandLineOptionValue(commandLine, "--realtime-telemetry-report");
         const auto callbackTracePath = getCommandLineOptionValue(commandLine, "--realtime-callback-trace");
@@ -2026,11 +2406,13 @@ public:
 
     void shutdown() override
     {
+        midiListChanges.reset();
         qualificationReporter.reset();
         if (audioEngine != nullptr)
             OpenStudioCrashDiagnostics::beginFinalShutdown();
         juce::Logger::writeToLog("Application Check-out.");
         appUpdater.shutdown();
+        CollaborationPrototype::shutdown();
 
         if (audioEngine != nullptr)
             audioEngine->onFXSlotsRemoved = {};
@@ -2196,6 +2578,38 @@ private:
         callbacks.closePluginEditorWindow = [this](const juce::String& sessionId, const juce::String& reason)
         {
             return closePluginEditorWindow(sessionId, reason);
+        };
+        callbacks.getProjectPluginWindows = [this]() {
+            juce::Array<juce::var> result;
+            for (const auto& entry : pluginEditorWindowManagers) {
+                if (!entry.second || !entry.second->isOpen()) continue;
+                auto* value = new juce::DynamicObject(); value->setProperty("id", "builtin:" + entry.second->getWindowId());
+                value->setProperty("name", getPluginEditorTitleFromSession(entry.first)); value->setProperty("kind", "builtin");
+                result.add(juce::var(value));
+            }
+            return juce::var(result);
+        };
+        callbacks.retireProjectDocumentWindows = [this]() {
+            bool success = true;
+            const auto close = [&success](auto& manager) {
+                if (!manager) return;
+                const auto state = manager->getStateDescription();
+                if (state != "idle" && state != "retired" && state != "closing") success = manager->close() && success;
+            };
+            // Include hidden/prewarmed views: they still own old document snapshots.
+            close(mixerWindowManager);
+            pitchEditorCloseReason = "close";
+            close(pitchEditorWindowManager);
+            for (auto& entry : midiEditorWindowManagers) { midiEditorWindowCloseReasons[entry.first] = "project-switch"; close(entry.second); }
+            for (auto& entry : pluginEditorWindowManagers) close(entry.second);
+            return success;
+        };
+        callbacks.manageProjectPluginWindow = [this](const juce::String& id, bool close) {
+            if (!id.startsWith("builtin:")) return false;
+            for (const auto& entry : pluginEditorWindowManagers)
+                if (entry.second && entry.second->isOpen() && entry.second->getWindowId() == id.substring(8))
+                    return close ? entry.second->close() : entry.second->focus();
+            return false;
         };
         callbacks.getPluginEditorWindowState = [this](const juce::String& sessionId)
         {
@@ -3473,6 +3887,7 @@ private:
     std::unique_ptr<juce::FileLogger> startupLogger;
     AIRuntimeMaintenance::SessionLease workstationLease;
     std::unique_ptr<AudioEngine> audioEngine;
+    std::unique_ptr<juce::MidiDeviceListConnection> midiListChanges;
     std::unique_ptr<RealtimeQualificationReporter> qualificationReporter;
     AppUpdater appUpdater;
     std::unique_ptr<juce::DocumentWindow> storeQueryWindow;

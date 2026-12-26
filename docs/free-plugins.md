@@ -16,6 +16,18 @@ The October 22 Design 03 layouts are implemented in the working tree for the ded
 
 Prototypes and repeated review screenshots are development aids. Their simulated controls and example states are not production code or native qualification. Superseded previews and raw runs belong under ignored `output/`, not in the source tree. A feature inventory or a passing geometry check does not establish that an editor is complete, usable or visually approved.
 
+## Included starting sounds and sessions
+
+The development checkout now exposes twelve **Factory - Starter …** instrument
+presets through the existing complete-state library, plus **File / Help > Starter
+Library / Stock Sounds…**. Three original MIDI sessions and twelve sound sketches
+connect those voices to ordinary track FX, piano-roll editing and saved learning
+steps. This extends the existing Synth/Piano/Guitar/Drums; it introduces no new
+DSP engine, sample-pack dependency or default-state migration. Saturator was
+already included. [Content inventory, CC0 scope and recovery behavior](starter-content.md)
+describe the supported workflow; [qualification](testing.md#stock-suite-instruments-and-starter-content-november-12-2026)
+separates deterministic recall/output from deferred listening and hardware checks.
+
 ## Editor maintenance and qualification
 
 The editors prioritize a clear main task, readable controls at every supported

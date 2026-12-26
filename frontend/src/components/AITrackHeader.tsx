@@ -1,3 +1,4 @@
+import { aiModelReadiness } from "../utils/aiReadiness";
 import { AIGenerationProgressBar, formatGenerationStageProgress } from "./AIGenerationProgressBar";
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -5,7 +6,7 @@ import classNames from "classnames";
 import { Power, Sparkles, SlidersHorizontal } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import {
-  ACE_STEP_MODEL_ID,
+  ACE_MUSIC_FLASH_MODEL_ID,
   getAIWorkflow,
   getAiMusicModel,
   resolveAiMusicModelId,
@@ -19,6 +20,7 @@ import {
 import { ColorPicker } from "./ColorPicker";
 import { FXChainPanel } from "./FXChainPanel";
 import { AIWorkflowModal } from "./AIWorkflowModal";
+import { AceFlashAttribution } from "./AceFlashConnection";
 import { Button, Knob } from "./ui";
 import { automationToBackend } from "../store/automationParams";
 import { TrackNameEditor } from "./TrackNameEditor";
@@ -338,51 +340,25 @@ export const AITrackHeader = React.memo(function AITrackHeader({
   const isBusy =
     track.aiGenerationState === "loading"
     || track.aiGenerationState === "generating";
-  const selectedModelStatus = aiToolsStatus.musicModels?.[modelId];
-  const canStartMusicGeneration =
-    workflow.available !== false
-    && Boolean(
-      (track.aiWorkflowParams?.modelVariant === "int8"
-        ? (aiToolsStatus.hardware?.gpuBackend?.toLowerCase() === "cuda" && selectedModelStatus?.variants?.int8?.ready) ?? false
-        : selectedModelStatus?.ready)
-      ?? (
-        modelId === ACE_STEP_MODEL_ID
-          ? (
-              aiToolsStatus.features?.audioGeneration?.ready
-              ?? (
-                aiToolsStatus.musicGenerationReady
-                && aiToolsStatus.musicGenerationLayoutValid
-              )
-            )
-          : false
-      ),
-    );
-  const musicGenerationBlockedMessage = sanitizeAiSetupMessage(
-    (track.aiWorkflowParams?.modelVariant === "int8" ? "Set up the INT8 version on an NVIDIA GPU, or choose Original." : selectedModelStatus?.message)
-    || selectedModelStatus?.blockReason
-    || aiToolsStatus.features?.audioGeneration?.message
-    || aiToolsStatus.musicGenerationPerformanceStatusMessage
-    || aiToolsStatus.musicGenerationStatusMessage
-    || (!aiToolsStatus.musicGenerationLayoutValid
-      && aiToolsStatus.musicGenerationModelId
-      && aiToolsStatus.musicGenerationCheckpointRoot
-        ? `Pinned ACE-Step native asset layout is not ready in ${aiToolsStatus.musicGenerationCheckpointRoot}.`
-        : aiToolsStatus.error
-          || aiToolsStatus.message
-          || "Audio Generation is not ready yet."),
-  );
+  const flash = modelId === ACE_MUSIC_FLASH_MODEL_ID;
 
   const handleGenerate = async () => {
     if (isBusy) { await cancelAITrackJob(track.id); return; }
+    // Flash has an on-demand service check in the editor and on submission.
+    const readiness = flash ? null : aiModelReadiness(aiToolsStatus, modelId, track.aiWorkflowParams?.modelVariant === "int8" ? "int8" : "original");
+    const canStartMusicGeneration = readiness?.ready ?? flash;
     if (workflow.available === false || !canStartMusicGeneration) {
+      const musicGenerationBlockedMessage = sanitizeAiSetupMessage(readiness?.message || "This workflow is unavailable.");
       setAITrackGenerationState(track.id, "error", {
         error: workflow.availabilityNote || musicGenerationBlockedMessage,
         phase: "runtime_blocked", message: musicGenerationBlockedMessage,
       });
-      if (!canStartMusicGeneration) openAiToolsSetup("audioGeneration");
+      if (!canStartMusicGeneration) openAiToolsSetup("audioGeneration", modelId, track.aiWorkflowParams?.modelVariant === "int8" ? "int8" : "original");
       return;
     }
-    await startAITrackJob(track.id);
+    try { await startAITrackJob(track.id); }
+    catch (error) { const message = error instanceof Error ? error.message : String(error);
+      setAITrackGenerationState(track.id, "error", { error: message, phase: "arrangement_target", message }); }
   };
 
   const statusHeadline = getStatusHeadline(track);
@@ -453,10 +429,10 @@ export const AITrackHeader = React.memo(function AITrackHeader({
 
           <div className="flex-1 min-w-0 px-2 py-1">
             <div className="flex min-w-0 items-center gap-1.5">
-              <span className="inline-flex h-6 shrink-0 items-center gap-1 text-[10px] font-semibold text-daw-text-muted">
+              {flash ? <AceFlashAttribution compact /> : <span className="inline-flex h-6 shrink-0 items-center gap-1 text-[10px] font-semibold text-daw-text-muted">
                 <Sparkles size={11} />
                 AI
-              </span>
+              </span>}
 
               <TrackNameEditor
                 trackId={track.id}
@@ -607,7 +583,7 @@ export const AITrackHeader = React.memo(function AITrackHeader({
                 )}
                 title={isBusy || track.aiGenerationState === "error" ? `${statusHeadline} - ${statusMeta}` : statusMeta}
               >
-                {isBusy || track.aiGenerationState === "error" ? statusHeadline : "Ready"}
+                {isBusy || track.aiGenerationState === "error" ? statusHeadline : flash ? "Idle" : "Ready"}
               </span>
             </div>
 
@@ -642,7 +618,7 @@ export const AITrackHeader = React.memo(function AITrackHeader({
         />
       )}
 
-      <AIWorkflowModal
+      {showParams && <AIWorkflowModal
         track={track}
         aiToolsStatus={aiToolsStatus}
         isOpen={showParams}
@@ -655,7 +631,7 @@ export const AITrackHeader = React.memo(function AITrackHeader({
         onParamsChange={(params) => setAITrackParams(track.id, params)}
         onBeginParamsEdit={() => beginAITrackParamsEdit(track.id)}
         onCommitParamsEdit={() => commitAITrackParamsEdit(track.id)}
-      />
+      />}
     </>
   );
 });

@@ -1,18 +1,21 @@
 """Read-only request preflight: hardware, checkpoint headers and tokenizer only.
 
 No model weights, inference, downloads, or changes to installed qualifications.
-Estimates are advisory except for the existing locally qualified MiniMax policy.
+The worker rechecks admission before loading weights.
 """
 from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 from pathlib import Path
 import time
 
-from ai_execution_policy import GIB, checkpoint_storage_bytes
+from ai_execution_policy import (
+    GIB, ace_mps_requirement, checkpoint_storage_bytes, metal_available, stable_mps_requirement,
+    stable_mps_placement,
+)
+from ai_memory_manager import request_duration
 
 MODELS = {"minimax-music-3", "stable-audio-3-medium", "ace-step-v15-xl-turbo"}
 
@@ -26,19 +29,6 @@ def assess_memory(rows, *, strict=False):
     missing = any(row["availableBytes"] is None or row["requiredBytes"] is None for row in rows)
     short = any(row["shortfallBytes"] for row in rows)
     return "blocked" if strict and short else "warning" if short or missing else "ready"
-
-
-def request_duration(model, workflow, params):
-    minimum, maximum = (10, 600) if model == "ace-step-v15-xl-turbo" else (5, 300 if model == "minimax-music-3" else 360)
-    duration = float(params.get("duration", 60))
-    source = params.get("source") or {}
-    if workflow in {"variation", "inpaint-selection", "continue-clip"} and source.get("clipDuration"):
-        duration = float(source["clipDuration"])
-        if workflow == "continue-clip":
-            duration += float(source.get("extensionDuration", params.get("duration", 30)))
-    if not math.isfinite(duration):
-        raise ValueError("Duration must be finite.")
-    return min(maximum, max(minimum, duration))
 
 
 def resolve_root(root, model):
@@ -85,9 +75,17 @@ def preflight(model, root, request):
     duration = request_duration(model, workflow, params)
     gpu = selected.family in {"cuda", "rocm", "xpu"}
     bf16 = selected.family in {"cuda", "rocm"} and torch.cuda.is_bf16_supported()
+    metal_required = None
+    ace_metal = selected.family == "mps" and model == "ace-step-v15-xl-turbo"
+    if selected.family == "mps" and variant == "original":
+        if ace_metal:
+            metal_required = ace_mps_requirement(torch, root, duration)
+        elif model == "stable-audio-3-medium":
+            metal_required = stable_mps_requirement(torch, root, duration)
+        bf16 = metal_required is not None
     width = 2 if bf16 else 4
     weights = checkpoint_storage_bytes(root, width)
-    ram = host_available()
+    ram = metal_available(torch) if metal_required else host_available()
     free_gpu = device_budget(torch, selected.device) if gpu else None
     reserve = int((3 + max(0, duration - 30) / 60) * GIB)
     if startup_policy:
@@ -137,11 +135,31 @@ def preflight(model, root, request):
         report["placement"] = "resident"
         report["notes"].append("FP8 storage is an explicit local setting. This conservative estimate retains original weight bytes; processing details report actual allocation. Audition the result.")
     required_ram = weights + 3 * GIB if weights is not None else None
+    if metal_required:
+        required_ram = metal_required
+        if ace_metal:
+            placement = "group-offload"
+            report.update(placement=placement, estimateBasis="One active ACE-Step stage and a duration-dependent working reserve on Apple Metal.")
+            report["notes"].append("ACE-Step streams original BF16 transformer blocks as needed. Repeated reads can slow generation.")
+        else:
+            placement = stable_mps_placement(ram, required_ram)
+            report.update(placement=placement, estimateBasis="All original BF16 weights plus working memory on Apple Metal.")
+            report["notes"].append("This estimate assumes a cold start. A warm worker can reuse weights already on Metal.")
+    elif ace_metal:
+        report["notes"].append("Staged BF16 requires macOS 14 or later and the reviewed Original ACE-Step XL Turbo model. This configuration uses resident FP32.")
+    if variant == "original" and selected.family == "cuda" and bf16 and optimization == "standard":
+        from ai_model_variants import direct_audio_available, prepared_minimax_transformer
+        if (direct_audio_available(root, model) or
+                (minimax_memory and (ram or 0) >= 8 * GIB and minimax_memory["placement"] == "partial-resident-disk"
+                 and prepared_minimax_transformer(root) is not None)):
+            report["notes"].append("Loads weights directly from local model files without a temporary weight copy.")
+            if (ram or 0) >= 8 * GIB:
+                report["directOriginal"] = True
     if minimax_memory:
         required_ram = minimax_memory["requiredHostBytes"]
         report.update(loadingPlan=minimax_memory, promptTokens=tokens,
                       estimateBasis="Model size, song length, lyrics, and space needed while loading.")
-        if minimax_memory["loadingBacking"] == "disk":
+        if minimax_memory["loadingBacking"] == "disk" and not report.get("directOriginal"):
             report["notes"].append("Automatic memory management loads the model in stages and temporarily keeps inactive parts on disk. It keeps the selected precision; transfers can be slow.")
     qualification_error = ""
     strict = False
@@ -190,7 +208,12 @@ def preflight(model, root, request):
             required_gpu = max(ar, largest) + kv + 3 * GIB // 2
             required_ram = max(6 * GIB, (weights or 0) - ar + 3 * GIB)
             report.update(promptTokens=tokens)
-            report["notes"].append("INT8 keeps MiniMax's active stage on the GPU. Inactive weights use a temporary disk cache (about 15 GiB); first load takes longer.")
+            from ai_model_variants import can_map_minimax_int8
+            if bf16 and can_map_minimax_int8(root):
+                report["notes"].append("MiniMax reads saved INT8 weights directly. No temporary model copy is required.")
+                report["directInt8"] = True
+            else:
+                report["notes"].append("INT8 keeps MiniMax's active stage on the GPU. Inactive weights use a temporary disk cache (about 15 GiB); first load takes longer.")
         report["notes"].append("INT8 reduces weight memory. Speed and audio quality depend on the model and request.")
     report["memory"].append(memory_row("Unified system memory" if selected.unified_memory else "System RAM", ram, required_ram))
     if gpu:
@@ -203,11 +226,29 @@ def preflight(model, root, request):
         report["status"] = "blocked"
     if ram is not None and ram < 2 * GIB:
         report["status"] = "blocked"
-    if any(row["shortfallBytes"] for row in report["memory"]):
+    if selected.family == "mps" and (ram is None or required_ram is None):
+        report["status"] = "blocked"
+        report["notes"].append("Cannot determine unified memory or model size. Check the model and repair the audio runtime.")
+    elif ace_metal and ram < required_ram:
+        report["status"] = "blocked"
+        report["notes"].append(f"ACE-Step needs about {required_ram/GIB:.1f} GiB of available unified memory "
+                               f"for this request. Only {ram/GIB:.1f} GiB is available.")
+    elif selected.family == "mps" and model == "minimax-music-3" and ram < required_ram:
+        report["status"] = "blocked"
+        report["notes"].append(f"MiniMax Music 3 requires about {required_ram/GIB:.1f} GiB of available unified memory "
+                               "on this Mac. A shorter song cannot reduce the memory needed to load the model.")
+    elif any(row["shortfallBytes"] for row in report["memory"]):
         report["notes"].append("Close unused applications or shorten the request to reduce memory pressure.")
+    # A transfer-speed advisory does not indicate a memory shortfall. Keep
+    # the warning visible, but only allow preload after both budgets passed.
+    if report["status"] != "ready":
+        report.pop("directOriginal", None)
     if not strict and placement != "resident":
+        if report.get("directOriginal"):
+            report["preloadWithOffload"] = True
         report["status"] = "warning" if report["status"] == "ready" else report["status"]
-        report["notes"].append("CPU offloading is likely; transfers can make generation slower.")
+        if not ace_metal:
+            report["notes"].append("CPU offloading is likely; transfers can make generation slower.")
     if selected.family == "cpu":
         report["notes"].append("Generation will run on the CPU and may be slow.")
         if report["status"] == "ready":

@@ -349,6 +349,30 @@ void PluginWindowManager::setMainWindowComponent(juce::Component* component)
     mainWindowComponent = component;
 }
 
+juce::var PluginWindowManager::getOpenEditors() const
+{
+    juce::Array<juce::var> result;
+    for (const auto& entry : activeWindows)
+    {
+        if (!entry.second) continue;
+        auto* value = new juce::DynamicObject(); value->setProperty("id", "native:" + entry.second->editorId);
+        value->setProperty("name", entry.first->getName()); value->setProperty("kind", "native");
+        value->setProperty("target", entry.second->target.toVar()); result.add(juce::var(value));
+    }
+    return result;
+}
+
+bool PluginWindowManager::manageEditor(const juce::String& id, bool close)
+{
+    for (const auto& entry : activeWindows)
+    {
+        if (!entry.second || "native:" + entry.second->editorId != id) continue;
+        if (close) { closeEditorSync(entry.first); return true; }
+        entry.second->setVisible(true); entry.second->toFront(true); return true;
+    }
+    return false;
+}
+
 void PluginWindowManager::setShortcutForwardCallback(ShortcutForwardCallback callback)
 {
     shortcutForwardCallback = std::move(callback);

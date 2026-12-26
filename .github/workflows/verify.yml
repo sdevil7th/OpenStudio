@@ -9,7 +9,7 @@ on:
     inputs:
       version:
         description: Unpublished candidate version to qualify
-        default: "0.1.09"
+        default: "0.1.10"
         type: string
       snap_source_run:
         description: Diagnostic Snap only using candidate-linux-x64 from this explicit prior Verify run; no publication
@@ -28,7 +28,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/snap-qualification.yml
     with:
-      version: ${{ inputs.version || '0.1.09' }}
+      version: ${{ inputs.version || '0.1.10' }}
       artifact: candidate-linux-x64
       source-run: ${{ inputs.snap_source_run }}
 
@@ -41,14 +41,14 @@ jobs:
     needs: verify-linux
     uses: ./.github/workflows/snap-qualification.yml
     with:
-      version: ${{ inputs.version || '0.1.09' }}
+      version: ${{ inputs.version || '0.1.10' }}
       artifact: candidate-linux-x64
 
   support-packages:
     if: inputs.snap_source_run == ''
     uses: ./.github/workflows/support-qualification.yml
     with:
-      version: ${{ inputs.version || '0.1.09' }}
+      version: ${{ inputs.version || '0.1.10' }}
 
   verify-python-tools:
     if: inputs.snap_source_run == ''
@@ -74,10 +74,16 @@ jobs:
         run: >-
           python3 -m unittest
           tests.test_release_notes
+          tests.test_verify_candidate
+          tests.test_render_metadata_verification
+          tools.test_session_interchange
           tests.test_release_build_policy
           tests.test_support_identity
           tests.test_build_process_lifecycle
+          tests.test_macos_debug_signing
+          tests.test_macos_qa_dmg
           tests.test_juce_lv2_identifier_patch
+          tests.test_juce_vorbis_metadata_patch
           tests.test_juce_mac_browser_navigation_patch
           tests.test_linux_qualification
           tests.test_linux_native_packaging
@@ -318,7 +324,7 @@ jobs:
     if: inputs.snap_source_run == ''
     runs-on: windows-latest
     env:
-      VERSION: ${{ inputs.version || '0.1.09' }}
+      VERSION: ${{ inputs.version || '0.1.10' }}
       BUILD_DIR: build-verify-windows
       ASIO_SDK_DIR: thirdparty/asio
       ONNXRUNTIME_VERSION: 1.24.4
@@ -340,7 +346,7 @@ jobs:
 
       - name: Test Windows startup qualification and process cleanup fixtures
         shell: pwsh
-        run: python -B -m unittest tests.test_desktop_qualification tests.test_free_suite_ui_regression -v
+        run: python -B -m unittest tests.test_desktop_qualification tests.test_free_suite_ui_regression tests.test_build_process_lifecycle -v
 
       - name: Test Windows signing safeguards
         shell: pwsh
@@ -508,6 +514,19 @@ jobs:
           $report = Join-Path $env:RUNNER_TEMP "updater-regression"
           $process = Start-Process -FilePath $exe -ArgumentList @("--updater-self-test", "`"$report`"") -WindowStyle Hidden -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Signed updater regression failed." }
+
+      - name: Verify audio AAF round trip (Windows Release)
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $exe = Join-Path $env:GITHUB_WORKSPACE "$env:BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio.exe"
+          $report = Join-Path $env:RUNNER_TEMP "interchange.json"
+          $process = Start-Process -FilePath $exe -ArgumentList @("--interchange-regression-headless", "--report", "`"$report`"") -WindowStyle Hidden -Wait -PassThru
+          $result = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+          if ($process.ExitCode -ne 0 -or $result.overallPass -ne $true -or !$result.checks) {
+            Get-Content -LiteralPath $report
+            throw "Audio AAF regression failed."
+          }
 
       - name: Verify native FX processing order and automation (Windows Release)
         shell: pwsh
@@ -744,6 +763,10 @@ jobs:
             if ($uninstall.ExitCode -ne 0) { throw 'Candidate uninstall failed.' }
           }
 
+      - name: Upgrade the previous Windows release, repair and uninstall
+        shell: pwsh
+        run: python tools/test-desktop-upgrade.py --candidate dist/windows/OpenStudio-Setup-x64.exe --version "$env:VERSION"
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: candidate-windows-x64
@@ -764,7 +787,7 @@ jobs:
       matrix:
         os: [macos-15, macos-15-intel]
     env:
-      VERSION: ${{ inputs.version || '0.1.09' }}
+      VERSION: ${{ inputs.version || '0.1.10' }}
       BUILD_DIR: build-verify-macos
       CALLBACK_DIAGNOSTICS: ${{ matrix.os == 'macos-15-intel' && 'ON' || 'OFF' }}
     steps:
@@ -776,15 +799,14 @@ jobs:
 
       - name: Test POSIX desktop ownership and lifecycle identity
         shell: bash
-        run: python3 -B -m unittest tests.test_desktop_qualification -v
-
-      - name: Prepare system FFmpeg for audio conversion qualification
-        shell: bash
         run: |
-          if ! command -v ffmpeg >/dev/null 2>&1; then
-            brew install ffmpeg
-          fi
-          ffmpeg -version
+          xcrun swiftc -typecheck tools/run-macos-debug.swift
+          python3 -B -m unittest tests.test_desktop_qualification tests.test_macos_debug_signing tests.test_build_process_lifecycle -v
+
+      - name: Verify isolated FFmpeg and FFprobe for audio conversion
+        shell: bash
+        timeout-minutes: 10
+        run: bash tools/setup-macos-verify-ffmpeg.sh
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -852,6 +874,14 @@ jobs:
         run: |
           "$APP_BUNDLE/Contents/MacOS/OpenStudio" --updater-self-test "$RUNNER_TEMP/updater-regression"
           "$APP_BUNDLE/Contents/Helpers/OpenStudioUpdateInstaller" --self-test "$HOME/updater-installer-regression"
+
+      - name: Verify audio AAF round trip (macOS Release)
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          REPORT="$RUNNER_TEMP/interchange.json"
+          "$APP_BUNDLE/Contents/MacOS/OpenStudio" --interchange-regression-headless --report "$REPORT" || { cat "$REPORT"; exit 1; }
+          python3 -c 'import json, sys; r = json.load(open(sys.argv[1], encoding="utf-8-sig")); assert r["overallPass"] is True and r["checks"], r' "$REPORT"
 
       - name: Verify native FX processing order and automation (macOS Release)
         shell: bash
@@ -932,6 +962,10 @@ jobs:
         if: env.CALLBACK_DIAGNOSTICS == 'OFF'
         run: python3 tools/test-macos-candidate.py --dmg dist/macos/OpenStudio-macOS.dmg --version "$VERSION" --output "$RUNNER_TEMP/candidate-macos-installed"
 
+      - name: Exercise Mac bundle replacement and rollback from the previous release
+        if: env.CALLBACK_DIAGNOSTICS == 'OFF'
+        run: python3 tools/test-desktop-upgrade.py --candidate dist/macos/OpenStudio-macOS.dmg --version "$VERSION"
+
       - name: Check callback diagnostic build contract
         shell: pwsh
         run: ./tools/run-render-export-headless-regression.ps1 -AppPath "$env:APP_BUNDLE/Contents/MacOS/OpenStudio" -Configuration Release -SkipBuild -OutputRoot "$env:RUNNER_TEMP/candidate-render" -TimeoutSeconds 300
@@ -941,7 +975,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: render-export-${{ matrix.os }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/candidate-render/**/render_export_regression_result.json
+          path: |
+            ${{ runner.temp }}/candidate-render/**/render_export_regression_result.json
+            ${{ runner.temp }}/candidate-render/**/metadata-independent-verification.json
           if-no-files-found: warn
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -965,7 +1001,7 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 15
     env:
-      VERSION: ${{ inputs.version || '0.1.09' }}
+      VERSION: ${{ inputs.version || '0.1.10' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -986,7 +1022,7 @@ jobs:
     runs-on: ubuntu-22.04
     env:
       # AppImage verification exercises the real release-notes gate.
-      VERSION: ${{ inputs.version || '0.1.09' }}
+      VERSION: ${{ inputs.version || '0.1.10' }}
       BUILD_DIR: build-verify-linux
       ONNXRUNTIME_VERSION: 1.24.4
       ONNXRUNTIME_LINUX_X64_SHA256: 3a211fbea252c1e66290658f1b735b772056149f28321e71c308942cdb54b747
@@ -1109,6 +1145,14 @@ jobs:
           xvfb-run -a "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio" --updater-self-test "$RUNNER_TEMP/updater-regression"
           "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudioUpdateInstaller" --self-test "$HOME/updater-installer-regression"
 
+      - name: Verify audio AAF round trip (Linux Release)
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          REPORT="$RUNNER_TEMP/interchange.json"
+          xvfb-run -a "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio" --interchange-regression-headless --report "$REPORT" || { cat "$REPORT"; exit 1; }
+          python3 -c 'import json, sys; r = json.load(open(sys.argv[1], encoding="utf-8-sig")); assert r["overallPass"] is True and r["checks"], r' "$REPORT"
+
       - name: Verify native FX processing order and automation (Linux Release)
         shell: bash
         timeout-minutes: 3
@@ -1157,6 +1201,10 @@ jobs:
           sudo apt-get install -y ./dist/linux/OpenStudio-*-ubuntu-22.04-amd64.deb
           xvfb-run -a python3 tools/run-linux-qualification.py --app /usr/bin/OpenStudio --output output/linux-native --desktop --render --features --nam-fixtures "$BUILD_DIR/_deps/neural_amp_modeler_core-src/example_models"
           xvfb-run -a python3 tools/run-linux-qualification.py --app /usr/bin/OpenStudio --output output/linux-native-safe --desktop --safe-mode
+
+      - name: Upgrade the previous Ubuntu package after clean-install checks
+        shell: bash
+        run: xvfb-run -a python3 tools/test-desktop-upgrade.py --candidate ./dist/linux/OpenStudio-*-ubuntu-22.04-amd64.deb --version "$VERSION"
 
       - name: Package AppImage
         shell: bash

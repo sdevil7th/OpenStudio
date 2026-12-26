@@ -1,4 +1,5 @@
 #pragma once
+#include "LauncherMIDIMerger.h"
 #include "ProcessorSafety.h"
 
 #include <JuceHeader.h>
@@ -83,6 +84,8 @@ public:
         auto begin() const noexcept { return clips.begin(); }
         auto end() const noexcept { return clips.end(); }
     };
+    static void appendScheduledMIDIChaseToBuffer(juce::MidiBuffer& destination,
+        const ScheduledMIDISnapshot* clips, double blockTimeSeconds, double sampleRate);
 
     struct RealtimeSendInfo
     {
@@ -168,9 +171,22 @@ public:
     
     // Custom methods - Metering
     float getRMSLevel() const { return currentRMS; }
+    float getDisplayMeterLevel() const noexcept
+    {
+        const auto input = dryInputPeak.load(std::memory_order_relaxed);
+        return input >= 0.0f ? input : getRMSLevel();
+    }
     void resetRMS() { currentRMS.store (0.0f, std::memory_order_relaxed); meterPeakAccum = 0.0f; meterSampleCount = 0; }
-    bool isClipLatched() const { return clipLatched.load(std::memory_order_relaxed); }
-    void resetClipLatch() { clipLatched.store(false, std::memory_order_relaxed); }
+    bool isClipLatched() const
+    {
+        return (dryInputPeak.load(std::memory_order_relaxed) >= 0.0f ? dryClipLatched : clipLatched)
+            .load(std::memory_order_relaxed);
+    }
+    void resetClipLatch()
+    {
+        clipLatched.store(false, std::memory_order_relaxed);
+        dryClipLatched.store(false, std::memory_order_relaxed);
+    }
     void registerMIDIInputActivity(const juce::MidiMessage& message) noexcept;
     float getMIDIInputActivityLevel() const noexcept;
     
@@ -178,7 +194,10 @@ public:
     void setRecordArmed(bool armed)
     {
         if (! isRecordSafe.load(std::memory_order_acquire))
+        {
             isRecordArmed.store(armed, std::memory_order_release);
+            if (!armed) setMonitorAutoOff(false);
+        }
     }
     bool getRecordArmed() const
     {
@@ -189,7 +208,10 @@ public:
     {
         isRecordSafe.store(safe, std::memory_order_release);
         if (safe)
+        {
             isRecordArmed.store(false, std::memory_order_release);
+            setMonitorAutoOff(false);
+        }
     }
     bool getRecordSafe() const
     {
@@ -198,6 +220,8 @@ public:
     
     void setInputMonitoring(bool enabled) { isInputMonitoringEnabled.store(enabled, std::memory_order_release); }
     bool getInputMonitoring() const { return isInputMonitoringEnabled.load(std::memory_order_acquire); }
+    void setMonitorAutoOff(bool off) { monitorAutoOff.store(off, std::memory_order_release); }
+    bool getMonitorAutoOff() const { return monitorAutoOff.load(std::memory_order_acquire); }
     
     void setInputChannels(int startChannel, int numChannels);
     int getInputStartChannel() const { return inputStartChannel.load(std::memory_order_acquire); }
@@ -387,7 +411,11 @@ public:
     bool enqueueMidiMessage(const juce::MidiMessage& message, int sampleOffset = 0);
     void setScheduledMIDIClips(std::vector<ScheduledMIDIClip> clips);
     void buildMidiBuffer(juce::MidiBuffer& destination, double blockTimeSeconds,
-                         int numSamples, double sampleRate, bool playing);
+                         int numSamples, double sampleRate, bool playing, bool suppressNotes = false,
+                         bool includeLiveInput = true, const juce::MidiBuffer* launcherMIDI = nullptr, juce::uint64 launcherEpoch = 0);
+    void prepareLauncherMIDI();
+    bool consumeLauncherMIDIOverflow() { return launcherMIDIOverflow.exchange(false); }
+    bool hasPendingMIDICleanup() const { return allNotesOffRequested.load(std::memory_order_acquire) || launcherMIDIHasOwnership.load(std::memory_order_acquire); }
     bool needsProcessing(double blockTimeSeconds, int numSamples, double sampleRate, bool playing) const;
     void queueAllNotesOff(bool requestChase = true);
     void requestMIDIChase() { scheduledMIDIChaseRequested.store(true, std::memory_order_release); }
@@ -414,6 +442,9 @@ public:
     bool getTrackFXBypassed(int index) const;
 
     // Plugin Delay Compensation (PDC)
+    bool processFreezeCaptureBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&);
+    void setFreezePlayback(bool enabled) noexcept { freezePlayback.store(enabled, std::memory_order_release); }
+    bool isFreezePlayback() const noexcept { return freezePlayback.load(std::memory_order_acquire); }
     int getChainLatency() const;
     void setPDCDelay(int delaySamples);
     int getPDCDelay() const { return pdcDelaySamples; }
@@ -513,7 +544,7 @@ public:
     const AutomationList& getMIDIPitchBendAutomation() const { return midiPitchBendAutomation; }
     const AutomationList& getMIDIChannelPressureAutomation() const { return midiChannelPressureAutomation; }
     bool hasPluginAutomation() const;
-    void drainPluginParameterEdits(const juce::String& trackId, juce::Array<juce::var>& events, bool finishing = false);
+    bool drainPluginParameterEdits(const juce::String& trackId, juce::Array<juce::var>& events, bool finishing = false);
     void discardPluginParameterEdits(juce::AudioProcessor* processor);
     void setPluginAutomationClock(std::shared_ptr<PluginAutomationClock> clock) { pluginAutomationClock = std::move(clock); }
     bool hasMIDIAutomation() const;
@@ -535,6 +566,7 @@ public:
     // the same generation under its graph-reader lease. Dependencies, track
     // lifetime, block context and exclusive processing remain the host's job.
     uint64 getParallelNAMGraphGeneration() const noexcept;
+    int getParallelNAMChainLength() const noexcept { return parallelNAMChainLength.load(std::memory_order_relaxed); }
     // Rejection leaves audio/MIDI and DSP state untouched. A successful call
     // processes only the validated native-NAM graph, even if a new graph is
     // published during the block. Never retry a still-running job elsewhere.
@@ -544,6 +576,7 @@ public:
     static juce::var runPreparedPDCRegression();
     void setDiagnosticsTrackId(const juce::String& id) { diagnosticsTrackId = id; }
     int getProcessorFault(bool input, int index) const;
+    bool hasLatchedProcessorFault() const; // Offline/control-side qualification, includes instrument.
 
     // ARA Plugin Hosting (Phase 9)
     // Initialize ARA hosting for an FX plugin at the given index
@@ -633,8 +666,10 @@ private:
     float processTrackOutput(juce::AudioBuffer<float>&, bool capturePreFader,
                              double blockTimeSeconds, double processingSampleRate, PanLaw blockPanLaw);
     void resetEmptyGraphTailState() noexcept;
+    bool tryProcessTrackBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&, bool freezeCapture);
     void processBlockInternal(juce::AudioBuffer<float>&, juce::MidiBuffer&,
-                              const RealtimeGraphSnapshot* workerGraph = nullptr);
+                              const RealtimeGraphSnapshot* workerGraph = nullptr,
+                              bool freezeCapture = false);
     void timerCallback() override;
     void refreshRealtimeFXTailBudgetOnControlThread();
     void resetExpiredRealtimeFXTailOnControlThread();
@@ -690,6 +725,59 @@ private:
     static constexpr int METER_UPDATE_SAMPLES = 4096; // ~11Hz at 44.1kHz / 32-sample blocks
     int  meterSampleCount { 0 };
     float meterPeakAccum  { 0.0f };
+    // Armed audio with no software return still needs a level check. Only the
+    // device callback owns this accumulator. -1 selects the normal output meter.
+    std::atomic<float> dryInputPeak { -1.0f };
+    std::atomic<bool> dryClipLatched { false };
+    int dryMeterChannel = -1, dryMeterChannels = 0, dryMeterFrames = 0;
+    float dryMeterPeak = 0.0f;
+    void resetDryInputMeter() noexcept
+    {
+        dryMeterChannel = -1;
+        dryMeterFrames = 0;
+        dryMeterPeak = 0.0f;
+        dryClipLatched.store(false, std::memory_order_relaxed);
+        dryInputPeak.store(-1.0f, std::memory_order_relaxed);
+    }
+    void updateDryInputMeter(const float* const* input, int available, int first, int count, int frames) noexcept
+    {
+        // An unavailable dry route must never fall back to the playing clip.
+        bool valid = first >= 0 && count > 0 && input != nullptr && first <= available - count;
+        for (int i = 0; valid && i < count; ++i)
+            valid = input[first + i] != nullptr;
+        if (!valid)
+        {
+            if (dryMeterChannel != -2)
+            {
+                dryMeterChannel = -2;
+                dryClipLatched.store(false, std::memory_order_relaxed);
+                dryInputPeak.store(0.0f, std::memory_order_relaxed);
+            }
+            return;
+        }
+        if (first != dryMeterChannel || count != dryMeterChannels)
+        {
+            dryMeterChannel = first;
+            dryMeterChannels = count;
+            dryMeterPeak = 0.0f;
+            dryMeterFrames = 0;
+            dryClipLatched.store(false, std::memory_order_relaxed);
+            dryInputPeak.store(0.0f, std::memory_order_relaxed);
+        }
+        for (int i = 0; i < count; ++i)
+        {
+            const auto range = juce::FloatVectorOperations::findMinAndMax(input[first + i], frames);
+            dryMeterPeak = juce::jmax(dryMeterPeak, std::abs(range.getStart()), std::abs(range.getEnd()));
+        }
+        dryMeterFrames += frames;
+        if (dryMeterFrames >= METER_UPDATE_SAMPLES)
+        {
+            dryInputPeak.store(dryMeterPeak, std::memory_order_relaxed);
+            if (dryMeterPeak >= 1.0f) dryClipLatched.store(true, std::memory_order_relaxed);
+            dryMeterFrames = 0;
+            dryMeterPeak = 0.0f;
+        }
+    }
     std::atomic<bool> clipLatched { false };
     // Raw MIDI input activity is deliberately separate from the audio meter.
     // It is written by the MIDI input callback and sampled by the UI meter timer.
@@ -700,11 +788,13 @@ private:
     std::atomic<bool> isRecordArmed { false };
     std::atomic<bool> isRecordSafe { false };  // Phase 3.3 — prevents arming
     std::atomic<bool> isInputMonitoringEnabled { false };
+    std::atomic<bool> monitorAutoOff { false };
     std::atomic<int> inputStartChannel { 0 };    // Hardware input start (0-based)
     std::atomic<int> inputChannelCount { 2 };     // Stereo by default
     
     // Mute/Solo state (atomic: set from message thread, read from audio thread)
     std::atomic<bool> isMuted { false };
+    std::atomic<bool> freezePlayback { false };
     std::atomic<bool> isSoloed { false };
     std::atomic<bool> soloSafe { false };
     
@@ -933,6 +1023,7 @@ private:
     struct PendingMIDIEvent
     {
         juce::MidiMessage message;
+        uint64_t epoch = 0;
         int sampleOffset = 0;
     };
 
@@ -944,6 +1035,9 @@ private:
     juce::CriticalSection midiProducerLock;
     std::atomic<int> midiQueueWriteIndex { 0 };
     std::atomic<int> midiQueueOverflowCount { 0 };
+    std::atomic<bool> midiInputRecoveryRequested { false };
+    // A reset invalidates older producer events without touching producer-owned slots.
+    std::atomic<uint64_t> midiInputEpoch { 1 };
     std::atomic<int> lastBuiltMidiEventCount { 0 };
     std::atomic<int> maxBuiltMidiEventCount { 0 };
     std::atomic<bool> scheduledMIDIChaseRequested { true };
@@ -975,6 +1069,7 @@ private:
     // Discovery needs only a generation, never ownership of the graph. The
     // worker entrypoint still validates the exact graph under its reader epoch.
     std::atomic<uint64> parallelNAMGraphCandidateGeneration { 0 };
+    std::atomic<int> parallelNAMChainLength { 0 }; // Scheduling hint, never an ownership/eligibility check.
     std::atomic<bool> hasEmptyRealtimeGraphForAudio { false };
     juce::uint64 tinyEmptyGraphProcessedBlocks = 0; // Callback-owned; read only by device-free tests.
     mutable std::atomic<std::uint32_t>
@@ -1001,6 +1096,11 @@ private:
     int realtimeFXTailLastPublishedBudgetSamples = 0;
     bool realtimeFXPreviousBlockHadInput = false;
     std::array<std::array<juce::uint32, 128>, 16> activeMIDINotes {};
+    LauncherMIDIMerger::Pedals observedOrdinaryPedals {};
+    std::unique_ptr<LauncherMIDIMerger> launcherMIDIMerger;
+    std::atomic<LauncherMIDIMerger*> launcherMIDIMergerForAudio { nullptr };
+    std::atomic<bool> launcherMIDIHasOwnership { false }, launcherMIDIOverflow { false };
+    double launcherBlockSeconds = 0, launcherBlockRate = 48000;
     std::array<std::array<bool, 128>, 16> fallbackInstrumentNoteActive {};
     std::array<std::array<bool, 128>, 16> fallbackInstrumentNoteReleasing {};
     std::array<std::array<float, 128>, 16> fallbackInstrumentPhase {};
@@ -1053,11 +1153,6 @@ private:
                                   const juce::MidiBuffer& midiMessages,
                                   int numSamples,
                                   double sampleRate);
-    void appendScheduledMIDIChaseToBuffer(
-        juce::MidiBuffer& destination,
-        const ScheduledMIDISnapshot* clips,
-        double blockTimeSeconds,
-        double sampleRate) const;
     void appendScheduledMIDIToBuffer(
         juce::MidiBuffer& destination,
         const ScheduledMIDISnapshot* clips,

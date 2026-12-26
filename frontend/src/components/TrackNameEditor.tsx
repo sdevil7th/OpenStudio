@@ -23,9 +23,7 @@ export function TrackNameEditor({
   className,
   inputClassName,
 }: TrackNameEditorProps) {
-  const { renameTracks } = useDAWStore(
-    useShallow((state) => ({ renameTracks: state.renameTracks })),
-  );
+  const renameTracks = useDAWStore(useShallow((state) => state.renameTracks));
   const [draft, setDraft] = useState(name);
   const draftRef = useRef(name);
   const latestNameRef = useRef(name);

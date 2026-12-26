@@ -1,0 +1,17 @@
+/* Presentation policy is deliberately limited to shell and plain UI controls. */
+html[data-os-controls="comfortable"] [data-comfortable-controls] :is(button, select) {
+  min-height: 2rem;
+  min-width: 2rem;
+}
+html[data-os-motion="reduce"] :is([data-ui-motion], .panel-transition, .panel-slide-down, .panel-fade, .recording-dot) {
+  animation: none;
+  transition-duration: 0s;
+  scroll-behavior: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-os-motion="full"]) :is([data-ui-motion], .panel-transition, .panel-slide-down, .panel-fade, .recording-dot) {
+    animation: none;
+    transition-duration: 0s;
+    scroll-behavior: auto;
+  }
+}

@@ -153,22 +153,26 @@ def separate_streaming(separator, input_path, output_dir, requested_stems, telem
                 positions = window_positions(frames, window_size, step)
                 total = math.ceil(max(frames, window_size) / step)
                 autocast = torch.autocast(engine.torch_device.type) if separator.use_autocast else nullcontext()
+                prediction = None
                 with torch.no_grad(), autocast:
                     for index, start in enumerate(positions):
                         if start > base:
                             flush(start - base)
                             base = start
-                        source.seek(start)
-                        part = source.read(window_size, dtype="float32", always_2d=True)
-                        if part.shape[1] == 1:
-                            part = np.repeat(part, 2, axis=1)
-                        part = part * gain
-                        if len(part) < window_size:
-                            part = np.pad(part, [(0, window_size-len(part)), (0, 0)])
-                        if peak == 0:
+                            prediction = None
+                        # Keep each repeated overlap-add, but don't infer the
+                        # exact same clamped tail more than once in eval mode.
+                        if peak == 0 and prediction is None:
                             prediction = np.zeros_like(result)
-                        else:
-                            tensor = torch.tensor(np.ascontiguousarray(part.T), dtype=torch.float32).to(engine.torch_device)
+                        elif peak != 0 and (prediction is None or getattr(engine.model_run, "training", True)):
+                            source.seek(start)
+                            part = source.read(window_size, dtype="float32", always_2d=True)
+                            if part.shape[1] == 1:
+                                part = np.repeat(part, 2, axis=1)
+                            part = part * gain
+                            if len(part) < window_size:
+                                part = np.pad(part, [(0, window_size-len(part)), (0, 0)])
+                            tensor = torch.from_numpy(np.ascontiguousarray(part.T)).to(engine.torch_device)
                             with measure("modelForward"):
                                 prediction = engine.model_run(tensor.unsqueeze(0))[0].detach().float().cpu().numpy()
                         length = min(window_size, prediction.shape[-1])

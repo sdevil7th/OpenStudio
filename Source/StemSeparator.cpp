@@ -4,6 +4,8 @@
 #include "AIStemWorkspace.h"
 #include "AIHardwareProbe.h"
 #include "AIRuntimeMaintenance.h"
+#include "MacDiffusersRuntime.h"
+#include <filesystem>
 
 #if JUCE_MAC || JUCE_LINUX
  #include <sys/stat.h>
@@ -98,6 +100,55 @@ bool isOriginalStableAudioSnapshot(const juce::File& root)
              "t5gemma-b-b-ul2/config.json", "t5gemma-b-b-ul2/model.safetensors", "t5gemma-b-b-ul2/tokenizer.model" })
         if (! root.getChildFile(name).existsAsFile()) return false;
     return ! root.getChildFile("model_index.json").existsAsFile();
+}
+
+// A Hub snapshot can link individual files to its blob cache. Materialize
+// those files, but never walk a linked folder or copy the staging tree into
+// itself through an alias of the user's model directory.
+bool copyModelSnapshot(const juce::File& source, const juce::File& staging,
+                       const std::atomic<bool>& cancelled, juce::String& error)
+{
+    namespace fs = std::filesystem;
+    error = "Could not copy Diffusers audio files into the managed OpenStudio model folder.";
+    std::error_code ec;
+    const auto root = fs::canonical(fs::u8path(source.getFullPathName().toRawUTF8()), ec);
+    if (ec) return false;
+    const auto output = fs::u8path(staging.getFullPathName().toRawUTF8());
+    auto parent = fs::canonical(output.parent_path(), ec);
+    if (ec) return false;
+    for (;;)
+    {
+        if (fs::equivalent(root, parent, ec))
+        {
+            error = "Choose a model snapshot outside the folder containing OpenStudio's managed models.";
+            return false;
+        }
+        if (ec) return false;
+        if (parent == parent.root_path()) break;
+        parent = parent.parent_path();
+    }
+    if (!fs::create_directory(output, ec)) return false;
+    fs::recursive_directory_iterator it(root, ec), end;
+    for (; !ec && it != end; it.increment(ec))
+    {
+        if (cancelled.load()) return false;
+        const auto& path = it->path();
+        const auto destination = output / path.lexically_relative(root);
+        if (it->is_directory(ec))
+        {
+            if (it->is_symlink(ec) || ec || fs::canonical(path, ec) != path || ec)
+            {
+                error = "Model snapshots cannot contain linked folders. Choose a snapshot with ordinary component folders.";
+                return false;
+            }
+            if (!fs::create_directory(destination, ec)) return false;
+        }
+        else if (ec || !it->is_regular_file(ec) || !fs::copy_file(path, destination, ec))
+            return false;
+    }
+    if (ec) return false;
+    error.clear();
+    return true;
 }
 
 struct InstallWorkerLifetime
@@ -242,6 +293,10 @@ bool isLikelyRocmLinuxMachine()
 #endif
 }
 
+#if JUCE_MAC
+ #include "MacDiffusersSetup.inc"
+#endif
+
 StemSeparator::StemSeparator() = default;
 StemSeparator::StemSeparator(AIRuntimeMaintenance::SessionLease&& lease, bool rebuild)
     : maintenanceLease(std::move(lease)), rebuildRequested(rebuild)
@@ -297,7 +352,11 @@ juce::File StemSeparator::getStableAudioModelRoot(const juce::String& modelId) c
 
 juce::File StemSeparator::findStableAudioPython() const
 {
-    return findPythonInRuntimeRoot(getStableAudioRuntimeRoot());
+   #if JUCE_MAC
+    return MacDiffusersRuntime::status(getStableAudioRuntimeRoot()).python;
+   #else
+    return findPythonInRuntimeRoot(AIManagedRuntime::activeAudioRoot(getStableAudioRuntimeRoot()));
+   #endif
 }
 
 juce::File StemSeparator::getAiToolsInstallLogFile() const
@@ -352,10 +411,11 @@ juce::String StemSeparator::getAiRuntimeArchitectureKey() const
 #endif
 }
 
-juce::File StemSeparator::findSystemPython() const
+juce::File StemSeparator::findSystemPython(bool forAudioSetup) const
 {
+    juce::ignoreUnused(forAudioSetup);
 #if JUCE_WINDOWS
-    const auto isSupportedPythonVersion = [] (juce::String versionText)
+    const auto isSupportedPythonVersion = [forAudioSetup] (juce::String versionText)
     {
         versionText = versionText.trim();
         if (versionText.startsWithIgnoreCase("Python "))
@@ -367,7 +427,7 @@ juce::File StemSeparator::findSystemPython() const
 
         const auto major = parts[0].getIntValue();
         const auto minor = parts[1].retainCharacters("0123456789").getIntValue();
-        return major == 3 && minor >= 10 && minor <= 12;
+        return major == 3 && minor >= (forAudioSetup ? 11 : 10) && minor <= 12;
     };
 
     const auto isSupportedPythonExecutable = [&] (const juce::File& candidate)
@@ -376,8 +436,11 @@ juce::File StemSeparator::findSystemPython() const
             return false;
 
         juce::ChildProcess versionProbe;
-        if (! versionProbe.start(juce::StringArray { candidate.getFullPathName(), "--version" })
-            || ! versionProbe.waitForProcessToFinish(5000))
+        const auto probe = forAudioSetup
+            ? juce::StringArray { candidate.getFullPathName(), "-I", "-c",
+                                  "import sys; print(sys.version.split()[0] if sys.maxsize > 2**32 else '')" }
+            : juce::StringArray { candidate.getFullPathName(), "--version" };
+        if (! versionProbe.start(probe) || ! versionProbe.waitForProcessToFinish(5000))
             return false;
 
         return isSupportedPythonVersion(versionProbe.readAllProcessOutput());
@@ -401,6 +464,12 @@ juce::File StemSeparator::findSystemPython() const
         return {};
     };
 
+    if (forAudioSetup)
+    {
+        const auto existing = findPythonInRuntimeRoot(getStableAudioRuntimeRoot());
+        if (isSupportedPythonExecutable(existing)) return existing;
+    }
+
     for (const auto& selector : { juce::String("3.12"), juce::String("3.11"), juce::String("3.10") })
         if (auto launcherPython = resolvePyLauncherPython(selector); launcherPython.existsAsFile())
             return launcherPython;
@@ -420,6 +489,11 @@ juce::File StemSeparator::findSystemPython() const
                     return systemPython;
             }
         }
+    }
+    if (forAudioSetup)
+    {
+        const auto managed = findPython();
+        if (isSupportedPythonExecutable(managed)) return managed;
     }
 #elif JUCE_MAC
     juce::ChildProcess which;
@@ -771,11 +845,18 @@ bool StemSeparator::isExternalPythonFallbackEnabled() const
 
 bool StemSeparator::hasStableAudioRuntime() const
 {
+   #if JUCE_MAC
+    return findStableAudioPython() != juce::File();
+   #else
+    #if JUCE_WINDOWS
+    if (AIManagedRuntime::audioReleaseReady(getStableAudioRuntimeRoot())) return true;
+    #endif
     const auto python = findStableAudioPython();
     return python.existsAsFile()
         && getStableAudioRuntimeRoot()
             .getChildFile(".openstudio-diffusers-audio-ready-v1")
             .existsAsFile();
+   #endif
 }
 
 juce::StringArray StemSeparator::featuresForRuntimeCandidate(const InstallOptions& options, const AiToolsStatus& status)
@@ -829,6 +910,7 @@ StemSeparator::InstallOptions StemSeparator::parseInstallOptions (const juce::St
 
     if (parsed.hasProperty("stableAudioLicenseAccepted"))
         options.stableAudioLicenseAccepted = static_cast<bool>(parsed["stableAudioLicenseAccepted"]);
+    options.runtimeOnly = parsed["runtimeOnly"].isBool() && static_cast<bool>(parsed["runtimeOnly"]);
 
     if (options.selectedFeatures.isEmpty() && options.requestedFeature.isNotEmpty())
         options.selectedFeatures.add(options.requestedFeature);
@@ -1021,6 +1103,8 @@ juce::var StemSeparator::buildFeatureStatusVar (const AiToolsStatus& status, con
 StemSeparator::AiToolsStatus StemSeparator::buildAiToolsStatus (const juce::File& systemPython,
                                                                 const juce::File& script,
                                                                 const juce::File& installerScript,
+                                                                const RuntimeCapabilities& capabilities,
+                                                                const HardwareStatus& hardware,
                                                                 bool runtimeInstalled,
                                                                 bool modelInstalled) const
 {
@@ -1033,6 +1117,35 @@ StemSeparator::AiToolsStatus StemSeparator::buildAiToolsStatus (const juce::File
     status.installerAvailable = installerScript.existsAsFile();
     status.runtimeInstalled = runtimeInstalled;
     status.modelInstalled = modelInstalled;
+    // Derive the summary, activity and feature flags from the same probe as the model cards.
+    status.supportedBackends = capabilities.supportedBackends;
+    status.selectedBackend = capabilities.selectedBackend;
+    status.runtimeVersion = capabilities.runtimeVersion;
+    status.modelVersion = capabilities.modelVersion;
+    status.restartRequired = capabilities.restartRequired;
+    status.aceStepVersion = capabilities.aceStepVersion;
+    status.musicGenerationReady = capabilities.musicGenerationReady;
+    status.musicGenerationLayoutValid = capabilities.musicGenerationLayoutValid;
+    status.musicGenerationModelId = capabilities.musicGenerationModelId;
+    status.musicGenerationModelRepoId = capabilities.musicGenerationModelRepoId;
+    status.musicGenerationSharedRepoId = capabilities.musicGenerationSharedRepoId;
+    status.musicGenerationCheckpointRoot = capabilities.musicGenerationCheckpointRoot;
+    status.musicGenerationStatusMessage = capabilities.musicGenerationStatusMessage;
+    status.musicGenerationFailureCode = capabilities.musicGenerationFailureCode;
+    status.musicGenerationPerformanceReady = capabilities.musicGenerationPerformanceReady;
+    status.musicGenerationPerformanceStatusMessage = capabilities.musicGenerationPerformanceStatusMessage;
+    status.musicGenerationRuntimeProfiles = capabilities.musicGenerationRuntimeProfiles;
+    status.musicGenerationAvailableProfiles = capabilities.musicGenerationAvailableProfiles;
+    status.musicGenerationUnavailableProfiles = capabilities.musicGenerationUnavailableProfiles;
+    status.musicGenerationDefaultProfile = capabilities.musicGenerationDefaultProfile;
+    status.musicGenerationWarmSessionCapable = capabilities.musicGenerationWarmSessionCapable;
+    const auto musicGenerationFullyReady = status.musicGenerationReady
+        && status.musicGenerationLayoutValid && hasNativeMusicProfile(status);
+    status.installedFeatures.clear();
+    if (status.scriptAvailable && status.runtimeInstalled && status.modelInstalled)
+        status.installedFeatures.add(kFeatureStemSeparation);
+    if (musicGenerationFullyReady)
+        status.installedFeatures.add(kFeatureAudioGeneration);
     status.buildRuntimeMode = devFallbackEnabled ? kBuildRuntimeModeUnbundledDev : kBuildRuntimeModeDownloadedRuntime;
     status.requiresExternalPython = devFallbackEnabled;
     status.installSource = devFallbackEnabled ? juce::String(kInstallSourceExternalPython)
@@ -1041,7 +1154,6 @@ StemSeparator::AiToolsStatus StemSeparator::buildAiToolsStatus (const juce::File
     status.detailLogPath = getAiToolsInstallLogFile().getFullPathName();
     if (status.selectedFeatures.isEmpty())
         status.selectedFeatures = defaultInstallFeatures();
-    const auto hardware = probeHardwareStatus();
     status.hardware = hardwareStatusToVar(hardware);
 
     if (status.installInProgress)
@@ -1056,9 +1168,6 @@ StemSeparator::AiToolsStatus StemSeparator::buildAiToolsStatus (const juce::File
     {
         status.state = "ready";
         status.progress = 1.0f;
-        const auto musicGenerationFullyReady = status.musicGenerationReady
-            && status.musicGenerationLayoutValid
-            && hasNativeMusicProfile(status);
         status.stepLabel = musicGenerationFullyReady ? "AI tools are ready." : "Stem separation is ready.";
         status.stepIndex = 0;
         status.stepCount = 0;
@@ -1094,10 +1203,6 @@ StemSeparator::AiToolsStatus StemSeparator::buildAiToolsStatus (const juce::File
             status.statusWarningCode = "music_generation_acceleration_warning";
             status.activityLines.add(status.statusWarning);
         }
-        if (status.installedFeatures.isEmpty())
-            status.installedFeatures.add(kFeatureStemSeparation);
-        if (musicGenerationFullyReady)
-            addFeatureIfMissing(status.installedFeatures, kFeatureAudioGeneration);
         status.features = buildFeatureStatusVar(status, hardware);
         return status;
     }
@@ -1363,6 +1468,10 @@ void StemSeparator::scheduleStatusRefresh()
 
     backgroundTasks.addJob ([this, revision]
     {
+       #if JUCE_MAC
+        if (!maintenanceLease.isMaintenance() && !installWorkerActive.load())
+            probeMacDiffusersRuntime(false);
+       #endif
         const auto previousStatus = getCachedAiToolsStatusSnapshot();
         auto installedPython = findPython();
         auto systemPython = findSystemPython();
@@ -1377,38 +1486,34 @@ void StemSeparator::scheduleStatusRefresh()
         const auto modelInstalled = runtimeCapabilities.runtimeReady
             && runtimeCapabilities.modelInstalled && hasRequiredModel(modelsDir);
         const auto runtimeInstalled = runtimeCapabilities.baseRuntimeReady || installedPython.existsAsFile();
-        auto refreshedStatus = buildAiToolsStatus (systemPython, script, installerScript, runtimeInstalled, modelInstalled);
+        const auto refreshedHardware = probeHardwareStatus();
+        auto refreshedStatus = buildAiToolsStatus (systemPython, script, installerScript,
+                                                   runtimeCapabilities, refreshedHardware, runtimeInstalled, modelInstalled);
+        // Query storage on the refresh worker only. Polling the cached status is
+        // frequent, and an unavailable mount can make a volume lookup slow.
+        const auto destination = [](const juce::File& folder)
+        {
+            auto existing = folder;
+            while (!existing.exists() && existing.getParentDirectory() != existing)
+                existing = existing.getParentDirectory();
+            auto info = std::make_unique<juce::DynamicObject>();
+            info->setProperty("path", folder.getFullPathName());
+            if (existing.isDirectory())
+            {
+                const auto bytes = existing.getBytesFreeOnVolume();
+                if (bytes >= 0) info->setProperty("freeBytes", bytes);
+            }
+            return juce::var(info.release());
+        };
+        auto storage = std::make_unique<juce::DynamicObject>();
+        storage->setProperty("checkedAt", juce::Time::currentTimeMillis());
+        storage->setProperty("models", destination(modelsDir));
+        storage->setProperty("ace", destination(getMusicGenerationCheckpointRoot()));
+        storage->setProperty("runtime", destination(getUserRuntimeRoot()));
+        storage->setProperty("diffusers", destination(getStableAudioRuntimeRoot()));
+        refreshedStatus.storage = juce::var(storage.release());
         refreshedStatus.requestedModelId = previousStatus.requestedModelId;
         refreshedStatus.requestedModelVariant = previousStatus.requestedModelVariant;
-        refreshedStatus.supportedBackends = runtimeCapabilities.supportedBackends;
-        refreshedStatus.selectedBackend = runtimeCapabilities.selectedBackend;
-        refreshedStatus.runtimeVersion = runtimeCapabilities.runtimeVersion;
-        refreshedStatus.modelVersion = runtimeCapabilities.modelVersion;
-        refreshedStatus.restartRequired = runtimeCapabilities.restartRequired;
-        refreshedStatus.aceStepVersion = runtimeCapabilities.aceStepVersion;
-        refreshedStatus.musicGenerationReady = runtimeCapabilities.musicGenerationReady;
-        refreshedStatus.musicGenerationLayoutValid = runtimeCapabilities.musicGenerationLayoutValid;
-        refreshedStatus.musicGenerationModelId = runtimeCapabilities.musicGenerationModelId;
-        refreshedStatus.musicGenerationModelRepoId = runtimeCapabilities.musicGenerationModelRepoId;
-        refreshedStatus.musicGenerationSharedRepoId = runtimeCapabilities.musicGenerationSharedRepoId;
-        refreshedStatus.musicGenerationCheckpointRoot = runtimeCapabilities.musicGenerationCheckpointRoot;
-        refreshedStatus.musicGenerationPerformanceReady = runtimeCapabilities.musicGenerationPerformanceReady;
-        refreshedStatus.musicGenerationPerformanceStatusMessage = runtimeCapabilities.musicGenerationPerformanceStatusMessage;
-        refreshedStatus.musicGenerationRuntimeProfiles = runtimeCapabilities.musicGenerationRuntimeProfiles;
-        refreshedStatus.musicGenerationAvailableProfiles = runtimeCapabilities.musicGenerationAvailableProfiles;
-        refreshedStatus.musicGenerationUnavailableProfiles = runtimeCapabilities.musicGenerationUnavailableProfiles;
-        refreshedStatus.musicGenerationDefaultProfile = runtimeCapabilities.musicGenerationDefaultProfile;
-        refreshedStatus.musicGenerationWarmSessionCapable = runtimeCapabilities.musicGenerationWarmSessionCapable;
-        refreshedStatus.installedFeatures.clear();
-        if (refreshedStatus.scriptAvailable && refreshedStatus.runtimeInstalled && refreshedStatus.modelInstalled)
-            refreshedStatus.installedFeatures.add(kFeatureStemSeparation);
-        if (refreshedStatus.musicGenerationReady
-            && refreshedStatus.musicGenerationLayoutValid
-            && hasNativeMusicProfile(refreshedStatus))
-            refreshedStatus.installedFeatures.add(kFeatureAudioGeneration);
-        const auto refreshedHardware = probeHardwareStatus();
-        refreshedStatus.hardware = hardwareStatusToVar(refreshedHardware);
-        refreshedStatus.features = buildFeatureStatusVar(refreshedStatus, refreshedHardware);
         const auto musicGenerationFullyReady = refreshedStatus.musicGenerationReady
                                             && refreshedStatus.musicGenerationLayoutValid
                                             && hasNativeMusicProfile(refreshedStatus);
@@ -1519,7 +1624,7 @@ bool StemSeparator::applyDiffusersSetupProgress (const juce::String& line, AiToo
     status.progress = status.bytesTotal > 0
         ? juce::jlimit(0.0f, 1.0f, static_cast<float>(status.bytesDownloaded) / static_cast<float>(status.bytesTotal)) : 0.0f;
     status.downloadHint = status.bytesTotal > 0
-        ? "After the download, OpenStudio will prepare and check the model before marking it ready."
+        ? "Keep OpenStudio open while setup downloads and verifies the required files."
         : juce::String();
     return true;
 }
@@ -1913,6 +2018,8 @@ juce::var StemSeparator::aiToolsStatusToVar(const AiToolsStatus& status) const
     aceModel->setProperty("label", "ACE-Step 1.5 XL Turbo");
     aceModel->setProperty("installed", status.musicGenerationReady && status.musicGenerationLayoutValid);
     aceModel->setProperty("ready", aceReady);
+    aceModel->setProperty("modelReady", status.musicGenerationReady && status.musicGenerationLayoutValid);
+    aceModel->setProperty("runtimeReady", hasNativeMusicProfile(status));
     aceModel->setProperty("compatible", true);
     aceModel->setProperty("blocked", ! aceReady);
     aceModel->setProperty("blockReason", aceReady ? juce::String() : status.musicGenerationStatusMessage);
@@ -1923,7 +2030,23 @@ juce::var StemSeparator::aiToolsStatusToVar(const AiToolsStatus& status) const
     const auto stableRoot = getStableAudioModelRoot();
     const auto stableMissing = getMissingStableAudioFiles(stableRoot);
     const auto stableModelReady = stableMissing.isEmpty();
+   #if JUCE_MAC
+    const auto audioRuntime = MacDiffusersRuntime::status(getStableAudioRuntimeRoot());
+    const bool stableRuntimeReady = audioRuntime.state == "ready";
+    const auto addRuntimeDetails = [&] (juce::DynamicObject& model)
+    {
+        model.setProperty("compatible", audioRuntime.state != "unsupported");
+        model.setProperty("runtimeState", audioRuntime.state);
+        model.setProperty("runtimeMessage", audioRuntime.message);
+        if (!stableRuntimeReady && (audioRuntime.state == "unsupported" || (bool) model.getProperty("modelReady")))
+        {
+            model.setProperty("blockReason", audioRuntime.message);
+            model.setProperty("message", audioRuntime.message);
+        }
+    };
+   #else
     const auto stableRuntimeReady = hasStableAudioRuntime();
+   #endif
     const auto stableReady = stableModelReady && stableRuntimeReady;
     auto stableModel = std::make_unique<juce::DynamicObject>();
     stableModel->setProperty("id", kStableAudioModelId);
@@ -1952,12 +2075,19 @@ juce::var StemSeparator::aiToolsStatusToVar(const AiToolsStatus& status) const
     optimizations->setProperty("compile", juce::var(compilation));
     stableModel->setProperty("optimizations", juce::var(optimizations));
     stableModel->setProperty("modelReady", stableModelReady);
+   #if JUCE_WINDOWS
+    const auto canUpgradeAudio = stableRuntimeReady && !AIManagedRuntime::audioReleaseReady(getStableAudioRuntimeRoot());
+    stableModel->setProperty("runtimeUpdateAvailable", stableModelReady && canUpgradeAudio);
+   #endif
     stableModel->setProperty("attribution", kStableAudioAttribution);
     stableModel->setProperty("licenseAccepted", stableModelReady);
     juce::Array<juce::var> stableMissingArray;
     for (const auto& missing : stableMissing)
         stableMissingArray.add(missing);
     stableModel->setProperty("missingFiles", stableMissingArray);
+   #if JUCE_MAC
+    addRuntimeDetails(*stableModel);
+   #endif
     musicModels->setProperty(kStableAudioModelId, juce::var(stableModel.release()));
     const auto miniRoot = getStableAudioModelRoot(kMiniMaxAudioModelId);
     const bool miniModelReady = getMissingStableAudioFiles(miniRoot, kMiniMaxAudioModelId).isEmpty();
@@ -1968,11 +2098,17 @@ juce::var StemSeparator::aiToolsStatusToVar(const AiToolsStatus& status) const
     miniModel->setProperty("installed", miniModelReady && stableRuntimeReady);
     miniModel->setProperty("modelReady", miniModelReady);
     miniModel->setProperty("runtimeReady", stableRuntimeReady);
+   #if JUCE_WINDOWS
+    miniModel->setProperty("runtimeUpdateAvailable", miniModelReady && canUpgradeAudio);
+   #endif
     miniModel->setProperty("compatible", true);
     miniModel->setProperty("modelPath", miniRoot.getFullPathName());
     miniModel->setProperty("runtimePath", getStableAudioRuntimeRoot().getFullPathName());
     miniModel->setProperty("blocked", ! (miniModelReady && stableRuntimeReady));
     miniModel->setProperty("blockReason", miniModelReady && stableRuntimeReady ? "" : "Import a MiniMax Music 3 Diffusers snapshot and prepare AI Tools.");
+   #if JUCE_MAC
+    addRuntimeDetails(*miniModel);
+   #endif
     musicModels->setProperty(kMiniMaxAudioModelId, juce::var(miniModel.release()));
     const bool int8RuntimeReady = stableRuntimeReady
         && getStableAudioRuntimeRoot().getChildFile(".openstudio-int8-ready-v1").existsAsFile();
@@ -1987,12 +2123,14 @@ juce::var StemSeparator::aiToolsStatusToVar(const AiToolsStatus& status) const
         auto* variant = new juce::DynamicObject();
         variant->setProperty("installed", installed);
         variant->setProperty("ready", installed && int8RuntimeReady);
+        variant->setProperty("runtimeReady", int8RuntimeReady);
         variant->setProperty("modelPath", root.getFullPathName());
         auto* variants = new juce::DynamicObject();
         variants->setProperty("int8", juce::var(variant));
         model->setProperty("variants", juce::var(variants));
     }
     obj->setProperty("musicModels", juce::var(musicModels.release()));
+    if (status.storage.isObject()) obj->setProperty("storage", status.storage);
     return juce::var(obj.release());
 }
 
@@ -2007,7 +2145,16 @@ juce::var StemSeparator::getAiToolsStatus()
         }
     }
 
-    return aiToolsStatusToVar(getCachedAiToolsStatusSnapshot());
+    auto result = aiToolsStatusToVar(getCachedAiToolsStatusSnapshot());
+   #if JUCE_MAC
+    // Another instance may have replaced the selection since our last
+    // refresh. Queue one check for the new identity instead of polling it
+    // forever as "checking". scheduleStatusRefresh coalesces concurrent reads.
+    if (!maintenanceLease.isMaintenance()
+        && result["musicModels"][kStableAudioModelId]["runtimeState"].toString() == "checking")
+        scheduleStatusRefresh();
+   #endif
+    return result;
 }
 
 juce::var StemSeparator::evaluateRuntimeMaintenance(const RuntimeCapabilities& capabilities, const HardwareStatus& hardware) const
@@ -2179,6 +2326,31 @@ juce::var StemSeparator::installAiTools (bool userConfirmedDownload)
 juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
 {
     auto installOptions = parseInstallOptions(optionsJson, false);
+   #if JUCE_MAC || JUCE_WINDOWS
+    const bool originalAudio = installOptions.modelVariant == "original"
+        && (installOptions.modelId == kStableAudioModelId || installOptions.modelId == kMiniMaxAudioModelId);
+   #else
+    const bool originalAudio = false;
+   #endif
+    if (installOptions.runtimeOnly)
+    {
+       #if JUCE_MAC || JUCE_WINDOWS
+        const bool valid = originalAudio && installOptions.userConfirmedDownload
+            && installOptions.prepareOptimization.isEmpty() && installOptions.stableAudioModelPath.isEmpty()
+            && !installOptions.automaticRepair && !installOptions.repairRuntime
+            && installOptions.selectedFeatures.size() == 1 && installOptions.selectedFeatures.contains(kFeatureAudioGeneration)
+            && installOptions.requestedFeature == kFeatureAudioGeneration && installOptions.huggingFaceToken.isEmpty();
+       #else
+        const bool valid = false;
+       #endif
+        if (!valid)
+        {
+            auto rejected = std::make_unique<juce::DynamicObject>();
+            rejected->setProperty("started", false);
+            rejected->setProperty("error", "Confirm audio runtime repair for one supported installed model.");
+            return juce::var(rejected.release());
+        }
+    }
     const bool compilerRequested = installOptions.prepareOptimization == "compile";
     const bool existingStemSetup = installOptions.userConfirmedDownload && !maintenanceLease.isMaintenance()
         && installOptions.selectedFeatures.size() == 1 && installOptions.selectedFeatures.contains(kFeatureStemSeparation)
@@ -2197,7 +2369,7 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
         busy->setProperty("error", "The previous AI setup is still finishing or cancelling. Please wait for it to stop.");
         return juce::var(busy.release());
     }
-    if (! aiToolsInstallWorkInProgress.load())
+    if (! aiToolsInstallWorkInProgress.load() && !originalAudio)
         scheduleStatusRefresh();
 
     {
@@ -2294,6 +2466,29 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
             return juce::var(result.release());
         }
 
+        bool runtimeOnly = false;
+       #if JUCE_MAC || JUCE_WINDOWS
+       #if JUCE_WINDOWS
+        if (installOptions.runtimeOnly)
+       #else
+        if (originalAudio && installOptions.userConfirmedDownload && installOptions.stableAudioModelPath.isEmpty())
+       #endif
+        {
+            const auto existing = getStableAudioModelRoot(importedModelId);
+            runtimeOnly = getMissingStableAudioFiles(existing, importedModelId).isEmpty();
+            if (installOptions.runtimeOnly && !runtimeOnly)
+            {
+                result->setProperty("started", false);
+                result->setProperty("error", "Model files are incomplete. Select the model and retry setup.");
+                return juce::var(result.release());
+            }
+            if (runtimeOnly)
+            {
+                installOptions.stableAudioModelPath = existing.getFullPathName();
+                installOptions.huggingFaceToken.clear();
+            }
+        }
+       #endif
         const bool downloadRequested = installOptions.stableAudioModelPath.isEmpty();
         if (downloadRequested && ! installOptions.userConfirmedDownload)
         {
@@ -2302,7 +2497,7 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
             return juce::var(result.release());
         }
 
-        if (! compilerRequested && ! installOptions.stableAudioLicenseAccepted)
+        if (! compilerRequested && ! runtimeOnly && ! installOptions.stableAudioLicenseAccepted)
         {
             appendAiToolsLogLine(makeAiLogEvent("host",
                                                 "stable_audio_import",
@@ -2326,7 +2521,7 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
             result->setProperty("error", "Choose the model snapshot itself, not a parent of OpenStudio's managed model directory.");
             return juce::var(result.release());
         }
-        const bool needsConversion = ! int8Requested && ! downloadRequested && importedModelId == kStableAudioModelId && isOriginalStableAudioSnapshot(sourceRoot);
+        const bool needsConversion = !runtimeOnly && !int8Requested && !downloadRequested && importedModelId == kStableAudioModelId && isOriginalStableAudioSnapshot(sourceRoot);
         const auto missingFiles = downloadRequested ? juce::StringArray() : getMissingStableAudioFiles(sourceRoot, importedModelId);
         if (! int8Requested && ! downloadRequested && ! needsConversion && ! missingFiles.isEmpty())
         {
@@ -2372,6 +2567,7 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
             status.progress = 0.05f;
             status.installInProgress = true;
             status.message = compilerRequested ? "Preparing optional compilation runtime..."
+                : runtimeOnly ? "Repairing audio generation runtime..."
                 : downloadRequested ? "Preparing Hugging Face model download..." : "Importing Diffusers audio model snapshot...";
             status.elapsedMs = 0;
             status.bytesDownloaded = 0;
@@ -2383,7 +2579,8 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
             status.errorCode.clear();
             status.terminalReason.clear();
             status.activityLines.clear();
-            status.activityLines.add(downloadRequested ? "Downloading the selected model into OpenStudio managed storage."
+            status.activityLines.add(runtimeOnly ? "Keeping existing model files and projects."
+                : downloadRequested ? "Downloading the selected model into OpenStudio managed storage."
                 : "Local Diffusers audio source: " + sourceRoot.getFullPathName());
             status.detailLogPath = getAiToolsInstallLogFile().getFullPathName();
             status.installSessionId = stableSessionId;
@@ -2408,7 +2605,7 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
 
         installWorkerActive.store(true);
         backgroundTasks.addJob([this, sourcePath = sourceRoot.getFullPathName(), stableSessionId, importedModelId, needsConversion, downloadRequested, int8Requested,
-                                accessToken = installOptions.huggingFaceToken, compilerRequested]()
+                                accessToken = installOptions.huggingFaceToken, compilerRequested, runtimeOnly]()
         {
             const InstallWorkerLifetime workerLifetime { installWorkerActive };
             const juce::File source = sourcePath.isEmpty() ? juce::File() : juce::File(sourcePath);
@@ -2416,13 +2613,19 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
             const auto importRoot = ! int8Requested && ! downloadRequested && source == destination && ! needsConversion ? destination
                 : destination.getSiblingFile(destination.getFileName() + ".import-" + stableSessionId);
             const auto runtimeRoot = getStableAudioRuntimeRoot();
-            const auto readyMarker = runtimeRoot.getChildFile(".openstudio-diffusers-audio-ready-v1");
+            auto childInput = maintenanceLease.workerInput();
+            juce::String failureCode = "stable_audio_import_failed";
             juce::String error;
             bool success = true;
             auto runCommand = [&] (const juce::StringArray& command,
                                    const juce::String& label,
-                                   int timeoutMs, bool downloadCommand = false) -> bool
+                                   int timeoutMs, bool downloadCommand = false, bool requireVerification = false) -> bool
             {
+                if (aiToolsCancelRequested.load() || shuttingDown.load())
+                {
+                    error = "Diffusers audio setup was cancelled.";
+                    return false;
+                }
                 const auto commandStartedAt = juce::Time::getMillisecondCounterHiRes();
                 auto lastUiUpdateMs = commandStartedAt;
                 juce::String commandOutput;
@@ -2433,7 +2636,6 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                         return;
 
                     const auto safeOutput = accessToken.isEmpty() ? outputChunk : outputChunk.replace(accessToken, "[redacted]");
-                    commandOutput = (commandOutput + safeOutput).getLastCharacters(16384);
                     juce::StringArray lines;
                     pendingOutput += safeOutput.replace("\r", "\n");
                     const auto lastNewline = pendingOutput.lastIndexOfChar('\n');
@@ -2449,7 +2651,9 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                         for (const auto& rawLine : lines)
                         {
                             const auto trimmed = rawLine.trim();
-                            if (! applyDiffusersSetupProgress(trimmed, status) && trimmed.isNotEmpty())
+                            if (applyDiffusersSetupProgress(trimmed, status) || trimmed.isEmpty()) continue;
+                            commandOutput = (commandOutput + trimmed + "\n").getLastCharacters(16384);
+                            if (trimmed != "OPENSTUDIO_DIFFUSERS_AUDIO_OK_V1")
                                 status.activityLines.add(trimmed.substring(0, 900));
                             while (status.activityLines.size() > 12)
                                 status.activityLines.remove(0);
@@ -2506,9 +2710,15 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                 }
 
                 auto environment = OpenStudioAI::runtimeEnvironment();
+               #if JUCE_MAC || JUCE_WINDOWS
+                environment.set("PYTHONNOUSERSITE", "1");
+                environment.set("PYTHONDONTWRITEBYTECODE", "1");
+                environment.set("PYTHONPATH", "");
+                environment.set("PYTHONHOME", "");
+               #endif
                 if (downloadCommand && accessToken.isNotEmpty()) environment.set("HF_TOKEN", accessToken);
                 environment.set("PYTHONUNBUFFERED", "1");
-                if (! process->start(command, 3, environment, maintenanceLease.workerInput()))
+                if (! process->start(command, 3, environment, childInput))
                 {
                     clearStableCommandProcess();
                     error = label + " could not be started.";
@@ -2607,11 +2817,12 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                                                         }));
                     return false;
                 }
+                if (pendingOutput.isNotEmpty()) addOutputToStatus("\n");
                 const auto output = commandOutput.trim();
                 const auto exitCode = process->getExitCode();
                 clearStableCommandProcess();
 
-                if (exitCode != 0)
+                if (exitCode != 0 || (requireVerification && !juce::StringArray::fromLines(output).contains("OPENSTUDIO_DIFFUSERS_AUDIO_OK_V1")))
                 {
                     error = label + " failed.";
                     if (output.isNotEmpty())
@@ -2648,12 +2859,25 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                 return true;
             };
 
+           #if JUCE_MAC
+            MacDiffusersRuntime::SetupLock setupLock;
+            success = setupLock.acquire(runtimeRoot, error, failureCode);
+            if (success)
+            {
+                childInput = setupLock.fd;
+                probeMacDiffusersRuntime(true);
+                const auto helper = findInstallerScript().getSiblingFile("diffusers_audio_runtime.py");
+                success = MacDiffusersRuntime::prepare(runtimeRoot, helper, downloadRequested, importedModelId,
+                    importRoot, runCommand, aiToolsCancelRequested, error, failureCode);
+                if (success) failureCode = "stable_audio_import_failed";
+            }
+           #endif
             if (aiToolsCancelRequested.load())
             {
                 success = false;
                 error = "Diffusers audio setup was cancelled.";
             }
-            else if (! int8Requested && ! downloadRequested && source != destination && ! needsConversion)
+            else if (success && ! int8Requested && ! downloadRequested && source != destination && ! needsConversion)
             {
                 if (! destination.getParentDirectory().createDirectory())
                 {
@@ -2671,9 +2895,7 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                                                             payload.setProperty("sourcePath", source.getFullPathName());
                                                             payload.setProperty("destinationPath", destination.getFullPathName());
                                                         }));
-                    success = source.copyDirectoryTo(importRoot);
-                    if (! success)
-                        error = "Could not copy Diffusers audio files into the managed OpenStudio model folder.";
+                    success = copyModelSnapshot(source, importRoot, aiToolsCancelRequested, error);
                     appendAiToolsLogLine(makeAiLogEvent("host",
                                                         "stable_audio_import",
                                                         success ? "stable_audio_copy_succeeded" : "stable_audio_copy_failed",
@@ -2710,25 +2932,52 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                                                     }));
             }
 
-            if (success && ! readyMarker.existsAsFile())
+           #if !JUCE_MAC
+            const auto helperScript = findInstallerScript().getSiblingFile("prepare_diffusers_audio.py");
+           #if JUCE_WINDOWS
+            const auto installRoot = AIManagedRuntime::audioReleaseRoot(runtimeRoot);
+            const auto readyMarker = AIManagedRuntime::audioReleaseMarker(runtimeRoot);
+            const bool needsSetup = !compilerRequested && !AIManagedRuntime::audioReleaseReady(runtimeRoot);
+            const juce::String backend = isLikelyNvidiaWindowsMachine() ? "cu128" : "cpu";
+            const juce::String downloader = "huggingface_hub==2.8.0";
+           #else
+            const auto installRoot = runtimeRoot;
+            const auto readyMarker = runtimeRoot.getChildFile(".openstudio-diffusers-audio-ready-v1");
+            const bool needsSetup = !readyMarker.existsAsFile();
+            const juce::String downloader = "huggingface_hub==1.30.0";
+           #endif
+            if (success && needsSetup)
             {
-                if (! runtimeRoot.createDirectory())
+                if (! installRoot.createDirectory() || (readyMarker.existsAsFile() && !readyMarker.deleteFile()))
                 {
                     success = false;
                     error = "Could not create the Diffusers audio runtime directory.";
                 }
 
-                auto runtimePython = findStableAudioPython();
+               #if JUCE_WINDOWS
+                // Refresh a partially created venv on retry, including pyvenv.cfg and pip.
+                juce::File runtimePython;
+               #else
+                auto runtimePython = findPythonInRuntimeRoot(installRoot);
+               #endif
                 if (success && ! runtimePython.existsAsFile())
                 {
+                   #if JUCE_WINDOWS
+                    const auto bootstrapPython = findSystemPython(true);
+                   #else
                     auto bootstrapPython = findSystemPython();
                     if (! bootstrapPython.existsAsFile())
                         bootstrapPython = findPython();
+                   #endif
 
                     if (! bootstrapPython.existsAsFile())
                     {
                         success = false;
+                       #if JUCE_WINDOWS
+                        error = "Audio generation setup needs 64-bit Python 3.11 or 3.12. No compatible interpreter was found.";
+                       #else
                         error = "Diffusers audio runtime setup needs Python, but no suitable Python executable was found.";
+                       #endif
                     }
                     else
                     {
@@ -2736,9 +2985,9 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                         command.add(bootstrapPython.getFullPathName());
                         command.add("-m");
                         command.add("venv");
-                        command.add(runtimeRoot.getFullPathName());
+                        command.add(installRoot.getFullPathName());
                         success = runCommand(command, "Creating separate Diffusers audio runtime...", 10 * 60 * 1000);
-                        runtimePython = findStableAudioPython();
+                        runtimePython = findPythonInRuntimeRoot(installRoot);
                         if (success && ! runtimePython.existsAsFile())
                         {
                             success = false;
@@ -2762,10 +3011,9 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                 if (success && downloadRequested && ! int8Requested)
                 {
                     success = runCommand({ runtimePython.getFullPathName(), "-m", "pip", "install",
-                        "huggingface_hub==1.30.0" }, "Installing Hugging Face downloader...", 15 * 60 * 1000);
-                    const auto helper = findInstallerScript().getSiblingFile("prepare_diffusers_audio.py");
+                        downloader }, "Installing Hugging Face downloader...", 15 * 60 * 1000);
                     if (success)
-                        success = runCommand({ runtimePython.getFullPathName(), helper.getFullPathName(),
+                        success = runCommand({ runtimePython.getFullPathName(), helperScript.getFullPathName(),
                             "--download-model", importedModelId, "--check-access", "--destination", importRoot.getFullPathName(),
                             "--cache", runtimeRoot.getChildFile("setup-cache").getFullPathName() },
                             "Checking Hugging Face model access...", 5 * 60 * 1000, true);
@@ -2779,19 +3027,23 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                     command.add("pip");
                     command.add("install");
                     command.add("--upgrade");
-                    command.add("--force-reinstall");
                    #if JUCE_WINDOWS
                     command.add("--index-url");
-                    command.add(isLikelyNvidiaWindowsMachine() ? "https://download.pytorch.org/whl/cu128"
-                                                              : "https://download.pytorch.org/whl/cpu");
+                    command.add("https://download.pytorch.org/whl/" + backend);
                    #elif JUCE_LINUX
+                    command.add("--force-reinstall");
                     command.add("--index-url");
                     command.add(isLikelyNvidiaLinuxMachine() ? "https://download.pytorch.org/whl/cu128"
                         : isLikelyRocmLinuxMachine() ? "https://download.pytorch.org/whl/rocm7.1"
                                                    : "https://download.pytorch.org/whl/cpu");
                    #endif
+                   #if JUCE_WINDOWS
+                    command.add("torch==2.10.0+" + backend);
+                    command.add("torchaudio==2.10.0+" + backend);
+                   #else
                     command.add("torch==2.10.0");
                     command.add("torchaudio==2.10.0");
+                   #endif
                     success = runCommand(command, "Installing Diffusers audio PyTorch runtime for this machine...", 60 * 60 * 1000);
                     if (! success)
                         error = "Could not install the Diffusers audio PyTorch runtime. " + error;
@@ -2805,13 +3057,25 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                     command.add("pip");
                     command.add("install");
                     command.add("--upgrade");
+                   #if JUCE_WINDOWS
+                    command.add("--only-binary=:all:");
+                    command.add("https://files.pythonhosted.org/packages/6f/11/c07b85f2de44a3b554531e8f6d227082faf4cbd2715b0d35fbe64ae202be/diffusers-0.43.0-py3-none-any.whl#sha256=8afb8ff1b09d693854de0412d8bdc94fc9e6e6e4efefb2386c616f64a4dc9ac6");
+                    command.add("transformers==5.27.1");
+                    command.add(downloader);
+                    command.add("sentencepiece==0.2.3");
+                    command.add("protobuf==7.36.2");
+                    command.add("soundfile==0.14.0");
+                    if (runtimeRoot.getChildFile(".openstudio-int8-ready-v1").existsAsFile())
+                        command.add("bitsandbytes==0.50.2");
+                   #else
                     command.add("https://github.com/huggingface/diffusers/archive/7643c4826609c47755e3da0e5b768e8070468f49.zip");
                     command.add("transformers==5.16.1");
-                    command.add("accelerate==1.14.0");
-                    command.add("safetensors==0.8.0");
                     command.add("sentencepiece");
                     command.add("protobuf");
                     command.add("soundfile");
+                   #endif
+                    command.add("accelerate==1.14.0");
+                    command.add("safetensors==0.8.0");
                     success = runCommand(command, "Installing Diffusers audio runtime dependencies...", 60 * 60 * 1000);
                 }
 
@@ -2827,6 +3091,15 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                                                         }));
                 }
 
+               #if JUCE_WINDOWS
+                if (success)
+                    success = runCommand({ runtimePython.getFullPathName(), "-m", "pip", "check" },
+                        "Checking Diffusers audio dependencies...", 5 * 60 * 1000);
+                if (success)
+                    success = runCommand({ runtimePython.getFullPathName(), helperScript.getFullPathName(),
+                        "--verify-windows-runtime", backend }, "Validating Diffusers audio runtime imports...",
+                        5 * 60 * 1000, false, true);
+               #else
                 if (success)
                 {
                     juce::StringArray command;
@@ -2835,6 +3108,7 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                     command.add("import torch, soundfile; from diffusers import StableAudio3Pipeline, StableAudio3InpaintPipeline, StableAudio3AudioToAudioPipeline, MiniMaxMusic3ModularPipeline; print('Diffusers audio pipeline imports passed'); print('torch=' + torch.__version__)");
                     success = runCommand(command, "Validating Diffusers audio runtime imports...", 5 * 60 * 1000);
                 }
+               #endif
 
                 if (success && ! readyMarker.replaceWithText("ready\n", false, false, "\n"))
                 {
@@ -2842,6 +3116,7 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                     error = "Could not write Diffusers audio runtime readiness marker.";
                 }
             }
+           #endif
 
             if (success && compilerRequested && !aiToolsCancelRequested.load())
             {
@@ -2898,12 +3173,30 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                 }
             }
 
+           #if JUCE_WINDOWS
+            if (success && !int8Requested && !downloadRequested && !compilerRequested
+                && importedModelId == "minimax-music-3" && !aiToolsCancelRequested.load()
+                && !importRoot.getChildFile(".openstudio-bf16-v1").exists())
+            {
+                const auto helper = findInstallerScript().getSiblingFile("prepare_diffusers_audio.py");
+                success = helper.existsAsFile() && runCommand({ findStableAudioPython().getFullPathName(),
+                    helper.getFullPathName(), "--prepare-minimax-original", importRoot.getFullPathName() },
+                    "Checking MiniMax Original weights for direct loading...", 30 * 60 * 1000);
+                if (!success && error.isEmpty()) error = "Could not run MiniMax Original preparation.";
+            }
+           #endif
+
             // Publish only a complete import. A failed/cancelled setup leaves
             // the previous model in place; retained folders are recoverable.
             if (success && aiToolsCancelRequested.load())
             {
                 success = false;
                 error = "Diffusers audio setup was cancelled.";
+            }
+            if (success && runtimeOnly && !getMissingStableAudioFiles(destination, importedModelId).isEmpty())
+            {
+                success = false;
+                error = "Audio runtime verified, but model files are incomplete. Retry model setup.";
             }
             if (success && importRoot != destination)
             {
@@ -2940,12 +3233,13 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                 status.installInProgress = false;
                 status.message = success
                     ? compilerRequested ? "Optional compilation is ready. Select compiled execution in AI Tools Setup."
+                                        : runtimeOnly ? "Audio generation runtime verified. Existing model files were kept."
                                         : "Diffusers audio model is ready."
                     : error;
                 status.stepLabel = status.message;
                 status.lastPhase = "stable_audio_import";
                 status.error = success ? juce::String() : error;
-                status.errorCode = success || cancelled ? juce::String() : "stable_audio_import_failed";
+                status.errorCode = success || cancelled ? juce::String() : failureCode;
                 status.terminalReason = status.errorCode;
                 status.activityLines.clear();
                 status.activityLines.add(status.message);
@@ -4900,6 +5194,20 @@ void StemSeparator::cancelAiToolsInstall()
 
 juce::var StemSeparator::resetAiTools()
 {
+   #if JUCE_MAC
+    // Reset removes shared model folders. Exclude other app instances that
+    // are currently validating those files or staging a model replacement.
+    MacDiffusersRuntime::SetupLock setupLock;
+    juce::String lockError, lockCode;
+    if (!setupLock.acquire(getStableAudioRuntimeRoot(), lockError, lockCode))
+    {
+        auto blocked = std::make_unique<juce::DynamicObject>();
+        blocked->setProperty("success", false);
+        blocked->setProperty("error", lockError);
+        blocked->setProperty("errorCode", lockCode);
+        return juce::var(blocked.release());
+    }
+   #endif
     cancelAiToolsInstall();
     cancel();
 

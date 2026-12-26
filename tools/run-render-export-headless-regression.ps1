@@ -85,4 +85,14 @@ foreach ($check in $result.checks) {
 if ($process.ExitCode -ne 0 -or $result.objectiveGateStatus -ne "pass") {
     exit 2
 }
+$metadataManifest = Join-Path $runDirectory 'metadata-manifest.json'
+if (-not (Test-Path -LiteralPath $metadataManifest)) {
+    throw "Current render/export regression must produce its metadata manifest: $metadataManifest"
+}
+$ffmpeg = Join-Path (Split-Path -Parent $resolvedAppPath) 'ffmpeg.exe'
+if (-not (Test-Path -LiteralPath $ffmpeg)) {
+    $ffmpeg = (Get-Command ffmpeg -ErrorAction Stop).Source
+}
+& python (Join-Path $PSScriptRoot 'verify-render-metadata.py') $metadataManifest --ffmpeg $ffmpeg --require-native-fixtures
+if ($LASTEXITCODE -ne 0) { throw 'Independent container metadata/decoded-audio verification failed.' }
 exit 0

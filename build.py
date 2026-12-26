@@ -1,4 +1,6 @@
 from pathlib import Path
+from http.client import HTTPException
+import filecmp
 import tempfile
 import os
 import subprocess
@@ -6,6 +8,7 @@ import sys
 import platform
 import argparse
 import signal
+import secrets
 import atexit
 import time
 import urllib.request
@@ -44,7 +47,7 @@ def mask_command_for_log(command):
     return command
 
 def kill_process_tree(pid):
-    """Retain the Windows orphan-instance cleanup contract."""
+    """Stop a Windows child started by this builder and its descendants."""
     if platform.system() == "Windows":
         # /T = kill child processes, /F = force
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)],
@@ -96,22 +99,6 @@ def stop_owned_process(process, timeout_seconds=5):
             pass
     process.wait()
 
-def kill_orphaned_openstudio():
-    """Windows retains its historical orphan-instance check."""
-    if platform.system() == "Windows":
-        result = subprocess.run(
-            ["tasklist", "/FI", "IMAGENAME eq OpenStudio.exe", "/FO", "CSV", "/NH"],
-            capture_output=True, text=True
-        )
-        for line in result.stdout.strip().splitlines():
-            if "OpenStudio.exe" in line:
-                parts = line.split(",")
-                if len(parts) >= 2:
-                    pid = parts[1].strip('"')
-                    print(f"  Killing orphaned OpenStudio.exe (PID {pid}) and its child processes...")
-                    kill_process_tree(int(pid))
-                    time.sleep(0.5)
-
 def cleanup():
     """Kill background processes on exit (including child process trees)"""
     global vite_process, cpp_process
@@ -127,12 +114,12 @@ def cleanup():
 # Register cleanup handler
 atexit.register(cleanup)
 
-def run_command(command, cwd=None, shell=None):
+def run_command(command, cwd=None, shell=None, env=None):
     if shell is None:
         shell = isinstance(command, str)
     print(f"Running: {mask_command_for_log(command)}")
     try:
-        subprocess.check_call(command, cwd=cwd, shell=shell)
+        subprocess.check_call(command, cwd=cwd, shell=shell, env=env)
     except (OSError, subprocess.CalledProcessError) as error:
         print(f"Error running command: {mask_command_for_log(command)}")
         print(error)
@@ -141,25 +128,50 @@ def run_command(command, cwd=None, shell=None):
 def get_npm_executable():
     return "npm.cmd" if platform.system() == "Windows" else "npm"
 
-def wait_for_http_server(url, timeout_seconds=30, poll_interval=0.5):
-    """Wait until an HTTP server responds successfully."""
-    deadline = time.time() + timeout_seconds
-    last_error = None
+def check_vite_frontend(opener, url, session):
+    """Verify this launcher's Vite index and transformed entry on loopback."""
+    def read(relative, content_type):
+        target = url + relative
+        with opener.open(target, timeout=2) as response:
+            if (response.status != 200 or response.geturl() != target
+                    or response.headers.get("X-OpenStudio-Dev-Session") != session
+                    or content_type not in response.headers.get_content_type()):
+                raise ValueError(f"Unexpected Vite response for {relative}")
+            return response.read(64 * 1024)
 
-    while time.time() < deadline:
-        global vite_process
+    index = read("/", "text/html")
+    required = (b"<title>OpenStudio</title>", b'id="root"', b'"/@vite/client"')
+    if not all(marker in index for marker in required) or not any(
+        entry in index for entry in (b'src="./src/main.tsx"', b'src="/src/main.tsx"')
+    ):
+        raise ValueError("The development server did not return the live OpenStudio index")
+    if not read("/src/main.tsx", "javascript").strip():
+        raise ValueError("The development server returned an empty application entry")
+
+
+def wait_for_vite_frontend(url, session, timeout_seconds=45, poll_interval=0.5):
+    started = time.monotonic()
+    deadline = started + timeout_seconds
+    next_update = started + 5
+    last_error = None
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    while time.monotonic() < deadline:
         if vite_process and vite_process.poll() is not None:
             print("Vite dev server exited before becoming ready.")
             return False
 
         try:
-            with urllib.request.urlopen(url, timeout=1) as response:
-                status = getattr(response, "status", 200)
-                if 200 <= status < 500:
-                    print(f"Vite dev server is ready at {url}")
-                    return True
-        except (urllib.error.URLError, OSError) as exc:
+            check_vite_frontend(opener, url, session)
+            print(f"Verified the OpenStudio Vite index and application entry at {url}", flush=True)
+            return True
+        except (urllib.error.URLError, OSError, ValueError, HTTPException) as exc:
             last_error = exc
+            now = time.monotonic()
+            if now >= next_update:
+                print(f"Waiting for the OpenStudio interface ({now - started:.0f}s). "
+                      "The local build will be used if Vite stays unavailable.", flush=True)
+                next_update = now + 10
             time.sleep(poll_interval)
 
     print(f"Timed out waiting for Vite dev server at {url}")
@@ -197,12 +209,18 @@ def get_cpp_exe_path(config="Debug"):
 def build_backend(mode="debug", app_version=None):
     print("--- Building Backend ---")
     if platform.system() == "Windows":
-        run_command([
+        ffmpeg_setup = [
             "powershell.exe",
             "-NoProfile",
             "-ExecutionPolicy", "Bypass",
             "-File", os.path.join(os.getcwd(), "tools", "setup-ffmpeg.ps1"),
-        ], shell=False)
+        ]
+        if mode == "debug":
+            ffmpeg_setup.append("-Development")
+        # Python does not perform PowerShell 7's normal edition switch. Let
+        # Windows PowerShell discover its own compatible built-in modules.
+        setup_env = {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
+        run_command(ffmpeg_setup, shell=False, env=setup_env)
     build_dir = os.path.join(os.getcwd(), "build")
     if not os.path.exists(build_dir):
         os.makedirs(build_dir)
@@ -233,34 +251,52 @@ def build_backend(mode="debug", app_version=None):
     # Build
     run_command(["cmake", "--build", build_dir, "--config", config_type], shell=False)
 
+def verify_packaged_frontend(exe_path):
+    """Allow offline fallback only for the frontend just built by this launch."""
+    runtime = Path(exe_path).parent
+    if platform.system() == "Darwin":
+        runtime = runtime.parent / "Resources"
+    source = Path("frontend") / "dist"
+    packaged = runtime / "webui"
+    try:
+        if not (source / "index.html").stat().st_size or not any((source / "assets").glob("*.js")):
+            raise ValueError("missing frontend entry or scripts")
+        for asset in source.rglob("*"):
+            if asset.is_file():
+                relative = asset.relative_to(source)
+                if not filecmp.cmp(asset, packaged / relative, shallow=False):
+                    raise ValueError(f"outdated packaged asset {relative}")
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"Cannot launch the packaged interface: {error}. Rebuild the Debug app.") from error
+
+
 def start_vite_server():
-    """Start Vite dev server in background"""
+    """Return the verified server, or None to launch the current packaged UI."""
     global vite_process
     frontend_dir = os.path.join(os.getcwd(), "frontend")
     print("\n--- Starting Vite Dev Server ---")
-    vite_process = start_owned_process(
-        [
-            get_npm_executable(),
-            "run",
-            "dev",
-            "--",
-            "--host",
-            VITE_DEV_HOST,
-            "--port",
-            str(VITE_DEV_PORT),
-            "--strictPort",
-        ],
-        cwd=frontend_dir,
-        shell=False
-    )
+    session = secrets.token_hex(16)
+    command = [
+        get_npm_executable(), "run", "dev", "--", "--host", VITE_DEV_HOST,
+        "--port", str(VITE_DEV_PORT), "--strictPort",
+    ]
+    try:
+        vite_process = start_owned_process(
+            command, cwd=frontend_dir, shell=False,
+            env={**os.environ, "OPENSTUDIO_VITE_DEV_SESSION": session},
+        )
+    except OSError as error:
+        print(f"Unable to start Vite: {error}")
+        return None
     print(f"Waiting for Vite to start on {VITE_DEV_URL}...")
-    if not wait_for_http_server(VITE_DEV_URL):
-        cleanup()
-        print("Unable to confirm the Vite dev server is reachable, so the native app was not launched.")
-        sys.exit(1)
-    return vite_process
+    if wait_for_vite_frontend(VITE_DEV_URL, session):
+        return vite_process
+    stop_owned_process(vite_process)
+    vite_process = None
+    return None
 
-def run_cpp_app():
+
+def run_cpp_app(*, packaged=False):
     """Run the C++ executable"""
     global cpp_process
     exe_path = get_cpp_exe_path("Debug")
@@ -269,12 +305,31 @@ def run_cpp_app():
         print("Run 'python build.py dev' first to build the app.")
         sys.exit(1)
 
-    print(f"\n--- Launching {exe_path} ---")
-    cpp_process = start_owned_process([exe_path])
+    env = os.environ.copy()
+    if packaged:
+        verify_packaged_frontend(exe_path)
+        env.pop("OPENSTUDIO_LAUNCHER_VERIFIED_VITE", None)
+        env["OPENSTUDIO_FORCE_PACKAGED_UI"] = "1"
+        print("Vite unavailable. Opening the verified local interface without hot reload.", flush=True)
+    else:
+        env["OPENSTUDIO_LAUNCHER_VERIFIED_VITE"] = "1"
+    command = [exe_path]
+    mac = platform.system() == "Darwin"
+    if mac:
+        # A bare Mach-O child can inherit the terminal's privacy identity.
+        # LaunchServices must start the signed bundle and own its lifetime.
+        bundle = Path(exe_path).parents[2].resolve()
+        helper = Path(__file__).resolve().parent / "tools" / "run-macos-debug.swift"
+        cache = env.get("SWIFT_MODULE_CACHE_PATH") or str(Path("build").resolve() / "swift-module-cache")
+        command = ["/usr/bin/xcrun", "swift", "-module-cache-path", cache, str(helper), str(bundle)]
+    print(f"\n--- Launching {exe_path} ---", flush=True)
+    cpp_process = start_owned_process(command, env=env)
     
     # Wait for C++ app to finish
     try:
-        cpp_process.wait()
+        result = cpp_process.wait()
+        if mac and result:
+            raise SystemExit(result)
     except KeyboardInterrupt:
         print("\nShutting down...")
 
@@ -294,12 +349,8 @@ def main():
             print("\n" + "="*50)
             print("SINGLE COMMAND DEV MODE")
             print("="*50)
-            # Kill any orphaned OpenStudio processes (and their WebView2 children)
-            # from previous runs that weren't cleaned up properly
-            print("Checking for orphaned processes...")
-            kill_orphaned_openstudio()
-            start_vite_server()
-            run_cpp_app()
+            server = start_vite_server()
+            run_cpp_app(packaged=server is None)
         else:
             print("\nBuild Complete. To run:")
             print("1. Manual: cd frontend && npm run dev (then run exe)")

@@ -1,12 +1,12 @@
 """Qualify universal support and its Finder launcher in a mounted, disposable DMG."""
 import argparse
-import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
-import time
+
+from macos_qa_dmg import mounted_qa_dmg, test_finder_support
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,22 +21,23 @@ def main():
         stage = work / 'stage'; stage.mkdir()
         helper = stage / 'OpenStudio.app/Contents/Helpers/OpenStudioSupport.app'
         shutil.copytree(args.bundle / 'OpenStudioSupport.app', helper, symlinks=True)
-        shortcut = stage / 'OpenStudio Support.app'
+        # Test the isolated layout macOS can present for a quarantined app.
+        shortcut = stage / 'isolated' / 'OpenStudio Support.app'
         shutil.copytree(args.bundle / shortcut.name, shortcut, symlinks=True)
-        subprocess.run(['lipo', str(helper / 'Contents/MacOS/OpenStudioSupport'), '-verify_arch', 'arm64', 'x86_64'], check=True)
-        subprocess.run(['codesign', '--verify', '--deep', '--strict', str(helper)], check=True)
+        for arch in ('arm64', 'x86_64'):
+            for app in (helper, shortcut):
+                subprocess.run(['lipo', str(app / 'Contents/MacOS/OpenStudioSupport'), '-verify_arch', arch], check=True)
+        for app in (helper, shortcut):
+            subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], check=True)
+            subprocess.run([sys.executable, str(ROOT / 'tools/validate-support-tool.py'),
+                            '--bundle', str(app), '--version', args.version], check=True)
         image = work / 'support-qualification.dmg'
         subprocess.run(['hdiutil', 'create', '-srcfolder', str(stage), '-format', 'UDZO', str(image)], check=True)
-        mount = work / 'mounted'
-        subprocess.run(['hdiutil', 'attach', str(image), '-nobrowse', '-readonly', '-mountpoint', str(mount)], check=True)
-        try:
+        with mounted_qa_dmg(image) as mount:
             subprocess.run([sys.executable, str(ROOT / 'tools/test-packaged-support.py'), '--bundle',
                             str(mount / 'OpenStudio.app/Contents/Helpers/OpenStudioSupport.app')], check=True)
             report = work / 'finder-launch.json'
-            subprocess.run(['open', '-n', '-W', str(mount / 'OpenStudio Support.app'), '--args', '--self-test', str(report)], timeout=90, check=True)
-            assert json.loads(report.read_text())['status'] == 'pass'
-        finally:
-            subprocess.run(['hdiutil', 'detach', str(mount)], check=True)
+            test_finder_support(mount / 'isolated/OpenStudio Support.app', report)
     print('PASS universal support, mounted DMG, Finder launcher, native diagnostics; main DAW not launched.')
 
 

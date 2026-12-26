@@ -1,8 +1,10 @@
 import { appDialogs } from "../services/appDialogs";
-import { MapPin, Square, Trash2, Edit2 } from "lucide-react";
+import { useState } from "react";
+import { MapPin, Square, Trash2, Edit2, X } from "lucide-react";
 import { useDAWStore } from "../store/useDAWStore";
 import { useShallow } from "zustand/shallow";
 import { Button } from "./ui";
+import { TempoMapPanel } from "./TempoMapPanel";
 
 function formatTime(seconds: number): string {
   const m = Math.floor(seconds / 60);
@@ -14,9 +16,10 @@ function formatTime(seconds: number): string {
  * RegionMarkerManager - Lists all markers and regions for navigation and editing
  */
 export function RegionMarkerManager() {
+  const [showTempo, setShowTempo] = useState(false);
   const {
     markers, regions, seekTo, removeMarker, removeRegion,
-    updateMarker, updateRegion, setTimeSelection,
+    updateMarker, updateRegion, setTimeSelection, projectId, tabId, close,
   } = useDAWStore(useShallow((s) => ({
     markers: s.markers,
     regions: s.regions,
@@ -26,6 +29,9 @@ export function RegionMarkerManager() {
     updateMarker: s.updateMarker,
     updateRegion: s.updateRegion,
     setTimeSelection: s.setTimeSelection,
+    projectId: s.projectPersistentId,
+    tabId: s.activeTabId,
+    close: s.toggleRegionMarkerManager,
   })));
 
   const sortedMarkers = [...markers].sort((a, b) => a.time - b.time);
@@ -42,7 +48,13 @@ export function RegionMarkerManager() {
   };
 
   return (
-    <div className="flex flex-col h-full bg-daw-panel text-daw-text text-sm">
+    <section aria-label="Markers, regions and tempo" className="flex h-full flex-col bg-daw-panel text-sm text-daw-text">
+      <div className="flex shrink-0 items-center gap-1 border-b border-daw-border p-1.5" role="group" aria-label="Project marker views">
+        <h2 className="min-w-0 flex-1 truncate pl-1 text-xs font-semibold">Markers &amp; Regions</h2>
+        <Button size="xs" variant="ghost" aria-haspopup="dialog" onClick={() => setShowTempo(true)}>Tempo Map</Button>
+        <Button size="icon-sm" variant="ghost" onClick={close} aria-label="Close marker manager"><X size={14} /></Button>
+      </div>
+      {showTempo && <TempoMapPanel key={`${tabId}:${projectId}`} onClose={() => setShowTempo(false)} />}
       {/* Markers Section */}
       <div className="px-3 py-2 border-b border-daw-border">
         <h3 className="text-xs font-semibold uppercase text-daw-text-muted flex items-center gap-1">
@@ -145,6 +157,6 @@ export function RegionMarkerManager() {
           ))
         )}
       </div>
-    </div>
+    </section>
   );
 }

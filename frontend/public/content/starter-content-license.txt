@@ -1,0 +1,19 @@
+OpenStudio original starter content
+SPDX-License-Identifier: CC0-1.0
+
+OpenStudio dedicates the original MIDI phrases and the authored factory starting
+sound parameter choices in the Starter Library to the public domain under CC0
+1.0 Universal. You may use, change and redistribute this content, including in
+commercial music, without attribution.
+
+License and legal code: https://creativecommons.org/publicdomain/zero/1.0/
+https://creativecommons.org/publicdomain/zero/1.0/legalcode
+
+Scope: the original phrase/arrangement data in frontend/src/data/starterContent.ts
+and the twelve Factory - Starter parameter tables in
+Source/BuiltInInstrumentFactoryPresets.h. No third-party samples, recordings,
+model weights or musical works are included in this content.
+
+The instrument implementations, application code and dependencies retain their
+own software licenses. This dedication does not relicense that software, user
+presets, user recordings or separately obtained libraries.

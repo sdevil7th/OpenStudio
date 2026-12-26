@@ -206,6 +206,12 @@ for (const entry of cases) {
   test(`${entry.id} dispatches its documented key policy, wheel, and pointer event`, async ({ page }) => {
     await page.goto("/shortcut-e2e.html");
     await expect(page.getByRole("heading", { name: "Shortcut and wheel test harness" })).toBeVisible();
+    // The static page can render even when a module fails to load.
+    await expect.poll(() => page.evaluate(() => (
+      typeof window.dispatchHarnessKey === "function"
+      && typeof window.dispatchHarnessWheel === "function"
+      && typeof window.dispatchHarnessPointer === "function"
+    )), { message: "Shortcut harness must initialize all three input handlers" }).toBe(true);
     await page.getByLabel("Active shortcut binding").selectOption("");
     await page.getByLabel("Keyboard platform").selectOption(entry.platform);
     await page.getByLabel("Wheel platform").selectOption(entry.platform);

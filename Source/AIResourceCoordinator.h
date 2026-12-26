@@ -6,7 +6,7 @@
 class AIResourceCoordinator
 {
 public:
-    enum class Owner { none, generation, separation, installation, maintenance };
+    enum class Owner { none, generation, separation, installation, maintenance, assistant, speech };
     using Token = juce::uint64;
 
     Token begin(Owner owner)
@@ -48,7 +48,8 @@ public:
         const juce::ScopedLock guard(lock);
         auto result = std::make_unique<juce::DynamicObject>();
         const auto name = active == Owner::generation ? "generation" : active == Owner::separation ? "separation"
-            : active == Owner::installation ? "installation" : active == Owner::maintenance ? "releasing-idle-memory" : "idle";
+            : active == Owner::installation ? "installation" : active == Owner::maintenance ? "releasing-idle-memory"
+            : active == Owner::assistant ? "assistant" : active == Owner::speech ? "speech" : "idle";
         result->setProperty("owner", name);
         result->setProperty("jobToken", static_cast<juce::int64>(token));
         result->setProperty("generationWorkerWarm", warmGeneration);

@@ -66,6 +66,8 @@ remains available. JSFX scripts must publish edit intent with `slider_automate()
 - AutoJoin remembers the actual native stop position for latched controls and
   schedules up to 128 held values when playback restarts earlier. Touch, changed
   curves/targets, protection changes and project replacement invalidate joins.
+  Stop also records a prepared join reached by native audio when no frontend
+  animation frame observed it, retaining one Undo for the pass.
   A loop must contain the join point. Remembered joins and live Preview values
   are temporary; the enabled preference and coalescing policy are saved.
 - Write to start/end fills controls already writing within the current pass.
@@ -74,6 +76,8 @@ remains available. JSFX scripts must publish edit intent with `slider_automate()
 
 Native capture queues are bounded. Supported VST3/CLAP SDK sample offsets and
 isolated event packets are retained; ordinary GUI gestures use estimated timing.
+Scalar, block and SDK curve evaluation share a floating-point boundary rule;
+ordinary fallback FX still receive parameter values once per processing block.
 Callbacks publish realtime-safe data; frontend events are built off the audio
 thread. Stop halts native audio/recording immediately and drains final main or
 detached editor writes, with a bounded warning path.
@@ -114,6 +118,13 @@ exit. Hosted state/setup/reset run on the message thread; audio rendering remain
 on its worker. Neither correct clocks nor restored parameters prove identical
 vendor audio across cold and repeated exports.
 
+The November 13 [export review](export-delivery-review.md) adds control-thread
+handling of plugin timing notices: track compensation/tail budgets and
+master/monitor bypass storage refresh after notifications. CLAP reports tails
+and updates latency through activation/restart; offline transactions defer
+timing publication until live restoration. This does not clear the retained
+AmpliTube cold/repeated-export discrepancy below.
+
 ## UI ownership
 
 Portal dialogs must stop pointer propagation at their roots without cancelling
@@ -122,6 +133,9 @@ own DOM. This prevents FX dragging from sorting the underlying track; cancelled
 drags clear their pending source. Envelope Manager rejects stale parameter fetches
 and refreshes on topology changes. Its bounded list separates visibility, Read
 and protection controls and keeps advanced writing tools collapsible.
+Local dialog Close addresses the top modal owner even when an embedded
+automation editor retains its own command context; blocked nested dialogs still
+prevent closure and custom Close bindings remain effective.
 
 Shared editor control utilities live in `PluginEditorControls.ts`; processor
 artwork remains in its own stylesheet. Typed CSS variables carry runtime geometry.
@@ -136,11 +150,15 @@ first two bars contain a quiet lead-in and cannot prove an audible effect.
 
 | Open qualification | Current evidence and next step |
 | --- | --- |
-| Native played-guitar Punch/AutoJoin | **fail / needs diagnosis**: the latest October 6 job timed out three times after `change_preview`. An earlier 49-check gain run passed, but static exports and frontend tests do not clear the later failure. Collect native/UI responsiveness and Preview queue evidence before another writing run; the repeated approach was stopped under AGENTS.md. |
+| Native played-guitar Punch/AutoJoin | **Pass on the tested ordinary-buffer release build.** Existing guitar audio played through Audient ASIO at 48 kHz/256 samples. The first Preview edit returned, Punch held −12 dB and AutoJoin resumed over the saved boundary. The cause of the October 6 timeout at 44.1 kHz/8 samples remains undetermined. [Measured checkpoints](automation-review.md#ordinary-buffer-preview-investigation-plan) |
 | AmpliTube cold/repeated export | Repeat parity remains **unresolved**; the latest wet comparison differed by about 0.595 dB at 5.5–6.5 s. Direct SDK/state-order/overlay and preroll diagnostics did not establish parity. Waveform comparisons are **diagnostic_only**, not vendor-fault evidence. Continue with the user's working preset in a copied project; no sleep, sacrificial render or relaxed threshold is a fix. |
 | Long-session project recovery | Serialized chunk reads fix a definite overlap race. The original intermittent copied-project restore failure remains **unconfirmed** after subsequent passing runs. |
 | Physical vendor controls | Loaded Kontakt/Komplete content, every vendor assignment, CLAP GUI capture, isolated-editor foreground shortcut focus and sustained loop/recording AutoJoin remain **not_asserted**. |
 | Platform/device/release | Installed Windows Release, clean install/update/rollback, device sleep/wake, mixed DPI, macOS/Linux and signing/reputation acceptance require the release checklist. Debug readiness is not installed-release qualification. |
+
+**November 18 targeted diagnostic.** The SDK probe selected slot 0 while the copied project's AmpliTube instance was in slot 3. It now matches the loaded plug-in identity to its saved state and reports the preset digest. Twelve direct SDK passes used preset SHA-256 beginning `1fc386de`. Parameter fingerprints covering 2,097 controls held within each run. Cold/repeated PCM still differed in some windows. The retained project renders differ by 0.595322 dB over the early window with equivalent route reports. This leaves host timing versus vendor initialization unresolved. The next comparison needs this preset in a reference host or a vendor-supported ready-state observation. No production DSP change followed from the diagnostic.
+
+The retained played-guitar Preview trace reaches frontend revision 1 at 44.1 kHz/8 samples. It ends before a native dispatch/return checkpoint. Ninety device-free automation assertions passed. The later ordinary-buffer real-device run above supplies native receive, dispatch, completion and browser response checkpoints. The original low-buffer failure remains historical.
 
 Historical raw reports and private audio remain under ignored `output/review/`.
 The superseded audit/checkpoint text is preserved locally under

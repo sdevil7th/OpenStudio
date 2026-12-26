@@ -10,6 +10,107 @@ from ai_model_variants import COMPONENTS, MARKER, requested_variant, validate_va
 
 
 class ModelVariantTests(unittest.TestCase):
+    def test_prepared_transformer_preserves_runtime_values_without_modifying_source(self):
+        import torch
+        import ai_model_variants as variants
+        from safetensors.torch import save_file
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            target = root / "prepared"
+            (root / "config.json").write_text("{}")
+            weights = {"a": torch.randn(48, 4), "b": torch.randn(8)}
+            shard = "model.safetensors"
+            save_file(weights, root / shard)
+            before = (root / shard).read_bytes()
+            index = variants._DIT_INDEX
+            (root / index).write_text(json.dumps({"weight_map": dict.fromkeys(weights, shard)}))
+            with patch.object(variants, "_reviewed_transformer", return_value=True):
+                variants._prepare_transformer(root, target)
+            self.assertEqual((root / shard).read_bytes(), before)
+            store = variants.MappedCheckpoint()
+            try:
+                state = variants._mapped_shards(target, index, store)
+                for key, value in weights.items():
+                    self.assertTrue(torch.equal(value.bfloat16(), state[key]))
+                    self.assertIn(state[key].data_ptr(), store.locations)
+                self.assertEqual(json.loads((target / index).read_text())["metadata"]["total_size"],
+                                 sum(t.numel()*2 for t in weights.values()))
+                del state
+                (target / index).write_text(json.dumps({"weight_map": {"unrelated": shard}}))
+                with self.assertRaisesRegex(ValueError, "tensor names"):
+                    variants._mapped_shards(target, index, store)
+            finally:
+                store.close()
+            self.assertFalse(store.locations)
+
+    def test_direct_original_preserves_decoder_frequencies_and_reads_exact_parameter_bytes(self):
+        import ai_model_variants as variants
+        import torch
+        from types import SimpleNamespace
+        from safetensors.torch import save_file
+
+        class Decoder(torch.nn.Module):
+            @staticmethod
+            def load_config(*args, **kwargs):
+                return {}
+
+            @classmethod
+            def from_config(cls, config):
+                decoder = cls()
+                decoder.weight = torch.nn.Parameter(torch.empty(2))
+                decoder.register_buffer("inv_freq", torch.tensor([0.00123]), persistent=False)
+                return decoder
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / "vae"
+            folder.mkdir()
+            weight = torch.tensor([0.5, -0.75], dtype=torch.bfloat16)
+            save_file({"weight": weight}, folder / "model.safetensors")
+            with patch.dict(sys.modules, {"diffusers": SimpleNamespace(Decoder=Decoder)}), \
+                    patch.object(variants, "_DIRECT_AUDIO", {"test": {"vae": ("Decoder", "", None)}}), \
+                    patch.object(variants, "direct_audio_available", return_value=True):
+                modules, store = variants.direct_audio_components(root, "test")
+            try:
+                decoder = modules["vae"]
+                self.assertEqual(decoder.inv_freq.dtype, torch.float32)
+                self.assertTrue(torch.equal(decoder.inv_freq, torch.tensor([0.00123])))
+                staged = torch.empty_like(weight)
+                store.read_into(decoder.weight, staged)
+                self.assertTrue(torch.equal(staged, weight))
+                self.assertEqual(store.bytes, 0)
+                with self.assertRaises(ValueError):
+                    store.read_into(decoder.weight, staged.float())
+            finally:
+                store.close()
+            del modules, decoder
+
+    def test_original_cache_is_optional_excluded_from_estimates_and_stale_after_source_change(self):
+        import ai_model_variants as variants
+        from ai_execution_policy import model_storage_identity, checkpoint_storage_bytes
+        from safetensors.torch import save_file
+        import torch
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "transformer"
+            source.mkdir()
+            (source / "config.json").write_text("{}")
+            save_file({"a": torch.randn(10)}, source / "one.safetensors")
+            (source / variants._DIT_INDEX).write_text(json.dumps({"weight_map": {"a": "one.safetensors"}}))
+            identity = model_storage_identity(root)
+            with patch.object(variants, "_reviewed_transformer", return_value=True), \
+                    patch("shutil.disk_usage") as usage:
+                usage.return_value.free = 1
+                self.assertFalse(variants.prepare_minimax_original(root))
+                usage.return_value.free = 10 * 1024**3
+                self.assertTrue(variants.prepare_minimax_original(root))
+                self.assertFalse(variants.prepare_minimax_original(root))
+            self.assertIsNotNone(variants.prepared_minimax_transformer(root))
+            self.assertEqual(identity, model_storage_identity(root))
+            self.assertEqual(checkpoint_storage_bytes(root, 2), 20)
+            (source / "config.json").write_text('{"changed":true}')
+            self.assertIsNone(variants.prepared_minimax_transformer(root))
+
     def test_unknown_selection_never_falls_back(self):
         self.assertEqual(requested_variant({}), "original")
         self.assertEqual(requested_variant({"modelVariant": "int8"}), "int8")

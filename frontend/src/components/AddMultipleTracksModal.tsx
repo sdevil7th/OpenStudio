@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button, Input, Modal, Select } from "./ui";
-import { type InsertableTrackType } from "../utils/trackCreation";
+import { DEFAULT_TRACK_PREFIX, MAX_TRACKS_PER_INSERT, type InsertableTrackType } from "../utils/trackCreation";
 
 interface AddMultipleTracksModalProps {
   isOpen: boolean;
@@ -10,7 +10,7 @@ interface AddMultipleTracksModalProps {
     count: number;
     trackType: InsertableTrackType;
     namingPrefix: string;
-  }) => void | Promise<void>;
+  }) => Promise<boolean>;
 }
 
 const TRACK_TYPE_OPTIONS = [
@@ -20,13 +20,6 @@ const TRACK_TYPE_OPTIONS = [
   { value: "ai", label: "AI Track" },
 ] as const;
 
-const DEFAULT_PREFIX: Record<InsertableTrackType, string> = {
-  audio: "Audio",
-  midi: "MIDI",
-  instrument: "Instrument",
-  ai: "AI",
-};
-
 export function AddMultipleTracksModal({
   isOpen,
   initialType = "audio",
@@ -35,35 +28,37 @@ export function AddMultipleTracksModal({
 }: AddMultipleTracksModalProps) {
   const [count, setCount] = useState("4");
   const [trackType, setTrackType] = useState<InsertableTrackType>(initialType);
-  const [namingPrefix, setNamingPrefix] = useState(DEFAULT_PREFIX[initialType]);
+  const [customPrefix, setCustomPrefix] = useState<string | null>(null);
+  const namingPrefix = customPrefix ?? DEFAULT_TRACK_PREFIX[trackType];
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
     setCount("4");
     setTrackType(initialType);
-    setNamingPrefix(DEFAULT_PREFIX[initialType]);
+    setCustomPrefix(null);
     setIsSubmitting(false);
   }, [initialType, isOpen]);
 
   const handleTypeChange = (value: string | number) => {
     const nextType = value as InsertableTrackType;
     setTrackType(nextType);
-    setNamingPrefix((current) =>
-      current.trim().length > 0 ? current : DEFAULT_PREFIX[nextType],
-    );
+    if (!customPrefix?.trim()) setCustomPrefix(null);
   };
 
+  const parsedCount = Number(count);
+  const validCount = Number.isInteger(parsedCount) && parsedCount >= 1 && parsedCount <= MAX_TRACKS_PER_INSERT;
+
   const handleSubmit = async () => {
-    const parsedCount = Math.max(1, Math.min(128, parseInt(count, 10) || 1));
+    if (!validCount || isSubmitting) return;
     setIsSubmitting(true);
     try {
-      await onSubmit({
+      const added = await onSubmit({
         count: parsedCount,
         trackType,
-        namingPrefix: namingPrefix.trim() || DEFAULT_PREFIX[trackType],
+        namingPrefix: namingPrefix.trim() || DEFAULT_TRACK_PREFIX[trackType],
       });
-      onClose();
+      if (added) onClose();
     } finally {
       setIsSubmitting(false);
     }
@@ -74,56 +69,47 @@ export function AddMultipleTracksModal({
       isOpen={isOpen}
       onClose={onClose}
       title="Add Multiple Tracks"
+      closeOnOverlayClick={!isSubmitting}
+      closeOnEscape={!isSubmitting}
+      showCloseButton={!isSubmitting}
       size="sm"
       footer={
         <>
           <Button variant="secondary" onClick={onClose} disabled={isSubmitting}>
             Cancel
           </Button>
-          <Button variant="primary" onClick={handleSubmit} disabled={isSubmitting}>
-            Add Tracks
+          <Button variant="primary" onClick={handleSubmit} disabled={isSubmitting || !validCount}>
+            {isSubmitting ? "Adding…" : "Add Tracks"}
           </Button>
         </>
       }
     >
       <div className="space-y-4">
-        <div>
-          <label className="block text-xs uppercase tracking-wide text-daw-text-muted mb-1">
-            Number of Tracks
-          </label>
-          <Input
-            type="number"
-            min={1}
-            max={128}
-            value={count}
-            onChange={(event) => setCount(event.target.value)}
-          />
-        </div>
-        <div>
-          <label className="block text-xs uppercase tracking-wide text-daw-text-muted mb-1">
-            Track Type
-          </label>
-          <Select
-            value={trackType}
-            onChange={handleTypeChange}
-            options={TRACK_TYPE_OPTIONS.map((option) => ({
-              value: option.value,
-              label: option.label,
-            }))}
-            fullWidth
-          />
-        </div>
-        <div>
-          <label className="block text-xs uppercase tracking-wide text-daw-text-muted mb-1">
-            Naming Prefix
-          </label>
-          <Input
-            type="text"
-            value={namingPrefix}
-            onChange={(event) => setNamingPrefix(event.target.value)}
-            placeholder={DEFAULT_PREFIX[trackType]}
-          />
-        </div>
+        <Input
+          label="Number of Tracks"
+          type="number"
+          min={1}
+          max={MAX_TRACKS_PER_INSERT}
+          fullWidth
+          error={validCount ? undefined : `Enter a whole number from 1 to ${MAX_TRACKS_PER_INSERT}.`}
+          value={count}
+          onChange={(event) => setCount(event.target.value)}
+        />
+        <Select
+          label="Track Type"
+          value={trackType}
+          onChange={handleTypeChange}
+          options={TRACK_TYPE_OPTIONS.map((option) => ({ ...option }))}
+          fullWidth
+        />
+        <Input
+          label="Naming Prefix"
+          type="text"
+          fullWidth
+          value={namingPrefix}
+          onChange={(event) => setCustomPrefix(event.target.value)}
+          placeholder={DEFAULT_TRACK_PREFIX[trackType]}
+        />
       </div>
     </Modal>
   );

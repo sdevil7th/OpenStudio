@@ -5,6 +5,7 @@ import { commandManager } from "../store/commands";
 import { createDefaultTrack, type AudioClip, useDAWStore } from "../store/useDAWStore";
 import actionRegistrySource from "../store/actionRegistry.ts?raw";
 import timelineSource from "../components/Timeline.tsx?raw";
+import { advanceProjectEpoch } from "../utils/projectLifetime";
 
 const initialState = useDAWStore.getState();
 
@@ -125,11 +126,12 @@ describe("audio clip to MIDI conversion", () => {
     const generatedTrackId = result?.trackId ?? "";
 
     useDAWStore.getState().undo();
+    await commandManager.whenIdle();
     expect(useDAWStore.getState().tracks.map((track) => track.id)).toEqual(["source-track"]);
     expect(nativeBridge.removeTrack).toHaveBeenCalledWith(generatedTrackId);
 
     useDAWStore.getState().redo();
-    await flushPromises();
+    await commandManager.whenIdle();
     expect(useDAWStore.getState().tracks.map((track) => track.id)).toEqual(["source-track", generatedTrackId]);
     expect(nativeBridge.addTrack).toHaveBeenCalledWith(generatedTrackId, "midi");
   });
@@ -161,6 +163,41 @@ describe("audio clip to MIDI conversion", () => {
     expect(result).toBeNull();
     expect(useDAWStore.getState().tracks).toHaveLength(1);
     expect(useDAWStore.getState().toastMessage).toBe("Polyphonic model not loaded.");
+  });
+  it("rolls back frontend and native allocation when MIDI scheduling is rejected", async () => {
+    vi.mocked(nativeBridge.extractMidiFromAudio).mockResolvedValue(analysis([{startTime:0,endTime:1,midiPitch:60,velocity:.8}]));
+    vi.mocked(nativeBridge.setTrackMIDIClips).mockResolvedValue(false);
+    const track=createDefaultTrack("source-track","Source");track.clips=[sourceClip()];useDAWStore.setState({tracks:[track],isModified:false});
+    expect(await useDAWStore.getState().convertAudioClipToMIDI("source-track","audio-clip")).toBeNull();
+    expect(useDAWStore.getState().tracks).toEqual([track]);expect(useDAWStore.getState().isModified).toBe(false);expect(nativeBridge.removeTrack).toHaveBeenCalledOnce();expect(commandManager.canUndo()).toBe(false);
+  });
+  it("keeps the undo entry and visible track when native removal fails", async () => {
+    vi.mocked(nativeBridge.extractMidiFromAudio).mockResolvedValue(analysis([{startTime:0,endTime:1,midiPitch:60,velocity:.8}]));
+    const track=createDefaultTrack("source-track","Source");track.clips=[sourceClip()];useDAWStore.setState({tracks:[track]});
+    expect(await useDAWStore.getState().convertAudioClipToMIDI("source-track","audio-clip")).not.toBeNull();
+    vi.mocked(nativeBridge.removeTrack).mockResolvedValue(false);useDAWStore.getState().undo();expect(await commandManager.whenIdle()).toBe(false);
+    expect(useDAWStore.getState().tracks).toHaveLength(2);expect(commandManager.getUndoStack()).toHaveLength(1);expect(commandManager.canRedo()).toBe(false);
+  });
+  it("retains Redo and removes a partially restored track when native re-creation fails", async () => {
+    vi.mocked(nativeBridge.extractMidiFromAudio).mockResolvedValue(analysis([{startTime:0,endTime:1,midiPitch:60,velocity:.8}]));
+    const track=createDefaultTrack("source-track","Source");track.clips=[sourceClip()];useDAWStore.setState({tracks:[track]});
+    await useDAWStore.getState().convertAudioClipToMIDI("source-track","audio-clip");useDAWStore.getState().undo();await commandManager.whenIdle();
+    vi.mocked(nativeBridge.setTrackType).mockResolvedValue(false);useDAWStore.getState().redo();expect(await commandManager.whenIdle()).toBe(false);
+    expect(useDAWStore.getState().tracks).toEqual([track]);expect(commandManager.getRedoStack()).toHaveLength(1);
+  });
+  it("blocks Save if a rejected native creation also cannot be cleaned up", async () => {
+    vi.mocked(nativeBridge.extractMidiFromAudio).mockResolvedValue(analysis([{startTime:0,endTime:1,midiPitch:60,velocity:.8}]));
+    const track=createDefaultTrack("source-track","Source");track.clips=[sourceClip()];useDAWStore.setState({tracks:[track]});
+    vi.mocked(nativeBridge.setTrackType).mockResolvedValue(false);vi.mocked(nativeBridge.removeTrack).mockResolvedValue(false);
+    expect(await useDAWStore.getState().convertAudioClipToMIDI("source-track","audio-clip")).toBeNull();expect(useDAWStore.getState().projectRestoreError).toContain("cleanup failed");
+    const save=vi.spyOn(nativeBridge,"saveProjectToFile").mockResolvedValue(true);
+    expect(await useDAWStore.getState().saveProject()).toBe(false);expect(save).not.toHaveBeenCalled();
+  });
+  it("discards detection results after a document replacement with the same source IDs", async () => {
+    let resolve!:(value:ReturnType<typeof analysis>)=>void;vi.mocked(nativeBridge.extractMidiFromAudio).mockReturnValue(new Promise(done=>{resolve=done;}));
+    const track=createDefaultTrack("source-track","Source");track.clips=[sourceClip()];useDAWStore.setState({tracks:[track]});
+    const pending=useDAWStore.getState().convertAudioClipToMIDI("source-track","audio-clip");advanceProjectEpoch();useDAWStore.setState({tracks:[structuredClone(track)]});
+    resolve(analysis([{startTime:0,endTime:1,midiPitch:60,velocity:.8}]));expect(await pending).toBeNull();expect(nativeBridge.addTrack).not.toHaveBeenCalled();
   });
 
   it("keeps context menu and action registry wired to the store conversion action", () => {

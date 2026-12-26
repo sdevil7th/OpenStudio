@@ -1,4 +1,4 @@
-"""Explicit, offline INT8 variants. Setup downloads originals and converts once.
+"""Offline Original checkpoint mapping and explicit saved INT8 variants.
 
 Only the large language model (MiniMax) or diffusion transformer (ACE/SA3)
 is quantized. Audio codecs and conditioning retain their original precision.
@@ -20,6 +20,333 @@ COMPONENTS = {
 }
 MARKER = "openstudio-variant.json"
 BITSANDBYTES_VERSION = "0.50.2"
+
+
+def can_map_minimax_int8(root):
+    """Only the reviewed, untied local Qwen3 / BNB serialization."""
+    import hashlib
+    config = Path(root) / "language_model/config.json"
+    return (config.is_file() and config.stat().st_size < 65536 and
+            hashlib.sha256(config.read_bytes()).hexdigest() ==
+            "3445f253ac645b32c01c62578dd11ca0c4d0fa8f021897711b2ddedaf7283bc0")
+
+
+class MappedCheckpoint:
+    """Keep file identities stable and release the pages touched by each upload."""
+    def __init__(self):
+        self.files = []
+        self.locations = {}
+        self.offsets = {}
+        self.bytes = 0  # No per-worker archive.
+
+    def open(self, path):
+        file = path.open("rb", buffering=0)
+        self.files.append(file)
+        return file
+
+    def bind(self, module):
+        """Track original locations even while hooks swap parameter storage."""
+        for parameter in module.parameters():
+            location = self.locations.get(parameter.data_ptr())
+            if location is None or parameter.nbytes != location[2] or not parameter.is_contiguous():
+                raise ValueError("Expected an exact view of the stored parameter.")
+            self.offsets[id(parameter)] = location
+
+    def read_into(self, parameter, destination):
+        import torch
+        source, offset, size = self.offsets[id(parameter)]
+        if (destination.device.type != "cpu" or not destination.is_contiguous()
+                or destination.dtype != parameter.dtype or destination.nbytes != size):
+            raise ValueError("Invalid mapped checkpoint staging buffer.")
+        view = memoryview(destination.detach().view(-1).view(torch.uint8).numpy())
+        source.seek(offset)
+        while view:
+            count = source.readinto(view)
+            if not count:
+                raise OSError("Checkpoint truncated during transfer.")
+            view = view[count:]
+
+    def move_module(self, module, device):
+        import mmap
+        import torch
+        if torch.device(device).type != "cuda":
+            raise ValueError("Mapped uploads require a CUDA destination.")
+        # The permanent CPU views are cold references. Read through a second,
+        # short-lived mapping so Windows can immediately reclaim touched pages
+        # instead of retaining the whole 14 GB in this worker's working set.
+        for child in module.modules():
+            for param in child.parameters(recurse=False):
+                location = self.locations.get(param.data_ptr())
+                if location is None:
+                    continue
+                file, offset, size = location
+                if param.nbytes != size or not param.is_contiguous():
+                    raise ValueError("Mapped parameter layout changed")
+                base = offset - offset % mmap.ALLOCATIONGRANULARITY
+                with mmap.mmap(file.fileno(), size + offset - base, access=mmap.ACCESS_READ, offset=base) as window:
+                    # Synchronous DMA must finish before closing this view.
+                    param.data = torch.frombuffer(window, dtype=param.dtype, count=param.numel(),
+                                                  offset=offset-base).view(param.shape).to(device)
+                if getattr(param, "CB", None) is not None:
+                    param.CB = param.data
+                state = getattr(child, "state", None)
+                if getattr(state, "CB", None) is not None:
+                    state.CB = param.data
+        if self.offsets:
+            # For Original, also move ordinary buffers and the small audio
+            # modules which are not mapped. INT8 has its own BNB move helper.
+            module.to(device)
+
+    def close(self):
+        self.offsets.clear()
+        self.locations.clear()
+        for file in self.files:
+            file.close()
+        self.files.clear()
+
+
+def _mapped_shards(folder, index, store):
+    import math
+    import mmap
+    import warnings
+    import torch
+    from safetensors import safe_open
+    paths = {p.name: p for p in folder.glob("*.safetensors") if p.is_file() and not p.is_symlink()}
+    if index is None:
+        if len(paths) != 1:
+            raise ValueError("Expected a single safetensors checkpoint.")
+        shards = None
+    else:
+        index_file = folder / index
+        if index_file.stat().st_size > 1024**2:
+            raise ValueError("Oversized checkpoint shard index")
+        shards = json.loads(index_file.read_text(encoding="utf-8"))["weight_map"]
+        if not shards or set(shards.values()) != paths.keys():
+            raise ValueError("Checkpoint files disagree with the shard index")
+    state = {}
+    for name, path in paths.items():
+        # Validate the entire layout with safetensors. On Windows a private
+        # mapping charges the whole snapshot to the pagefile. Use an OS
+        # read-only view instead. Only the stage owner may relocate these
+        # tensors: CPU weights never run an operator or receive in-place writes.
+        source = store.open(path)
+        with safe_open(path, framework="pt", device="cpu", backend="pread") as handle:
+            if shards is not None and set(handle.keys()) != {k for k, v in shards.items() if v == name}:
+                raise ValueError("Saved tensor names disagree with the shard index")
+            offset = 8 + int.from_bytes(source.read(8), "little")
+            mapping = mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ)
+            for key in handle.offset_keys():
+                spec = handle.get_slice(key)
+                dtype = {"I8": torch.int8, "U8": torch.uint8, "F32": torch.float32,
+                         "BF16": torch.bfloat16}.get(spec.get_dtype())
+                shape = spec.get_shape()
+                count = math.prod(shape)
+                if not count or dtype is None:
+                    raise ValueError("Unsupported saved tensor")
+                # frombuffer retains its mapping for the lifetime of all views.
+                # Torch warns about read-only storage even for pure transfers.
+                with warnings.catch_warnings():
+                    warnings.filterwarnings("ignore", message="The given buffer is not writable.*")
+                    value = torch.frombuffer(mapping, dtype=dtype, count=count, offset=offset).view(shape)
+                # Operator metadata may be updated by the quantizer.
+                if key.endswith((".SCB", ".weight_format")):
+                    state[key] = value.clone()
+                else:
+                    state[key] = value
+                    store.locations[value.data_ptr()] = (source, offset, value.nbytes)
+                offset += value.nbytes
+            if offset != len(mapping):
+                raise ValueError("Invalid tensor payload length")
+    return state
+
+
+def mapped_minimax_language_model(root, store):
+    import torch
+    import bitsandbytes as bnb
+    from transformers import Qwen3Config, Qwen3ForCausalLM
+    folder = root / "language_model"
+    config = Qwen3Config.from_pretrained(str(folder), local_files_only=True)
+    state = _mapped_shards(folder, "model.safetensors.index.json", store)
+    pointers = {tensor.data_ptr() for tensor in state.values()}
+    # Let Transformers restore the saved quantization scales and operators.
+    # The stage owner performs the only host-to-device transfer.
+    model, info = Qwen3ForCausalLM.from_pretrained(None, config=config, state_dict=state,
+        local_files_only=True, dtype=torch.bfloat16, device_map={"": "cpu"}, output_loading_info=True)
+    if (info.get("missing_keys") or info.get("mismatched_keys") or info.get("error_msgs")
+            or sum(isinstance(m, bnb.nn.Linear8bitLt) for m in model.modules()) != 253
+            or any(p.device.type != "cpu" or p.data_ptr() not in pointers for p in model.parameters())):
+        raise ValueError("Saved MiniMax INT8 weights could not be mapped without conversion.")
+    return model.eval()
+
+
+_DIT_INDEX = "diffusion_pytorch_model.safetensors.index.json"
+_DIT_CONFIG = "f60856be934127a8b8223510aff2e38a9efd8bbdbc230c3d3339b96e2cb12f00"
+
+# These snapshots already store the inference precision. Loading an unrelated
+# model via a bare state dict could skip Diffusers key remapping or casting.
+_DIRECT_AUDIO = {
+    "ace-step-v15-xl-turbo": {
+        "transformer": ("AceStepTransformer1DModel", "6b6753b2833681bb0ad3363be71cafaa2b0a751146bbeb4e8ae485a407fa5775", _DIT_INDEX),
+    },
+    "stable-audio-3-medium": {
+        "transformer": ("StableAudio3DiTModel", "f1d2612c78c9fe557bf7fe84a3de4ebd5efd1eab8e5cb966051f14aa2da48d06", None),
+        "vae": ("AutoencoderSAME", "7bcde3c162cac6ead6b760a29d615debf1ced43eb130860507905eddfde57154", None),
+    },
+}
+
+
+def direct_audio_available(root, model_id):
+    import hashlib
+    from ai_execution_policy import checkpoint_storage_bytes
+    if sys.platform != "win32" or model_id not in _DIRECT_AUDIO:
+        return False
+    try:
+        # Older installed workers can use the regular Diffusers loader until
+        # their safetensors runtime supports read-only, ordered tensor access.
+        import inspect
+        from safetensors import safe_open
+        if not hasattr(safe_open, "offset_keys") or "backend" not in inspect.signature(safe_open).parameters:
+            return False
+        for name, (_, digest, index) in _DIRECT_AUDIO[model_id].items():
+            folder = Path(root) / name
+            config = folder / "config.json"
+            files = list(folder.glob("*.safetensors"))
+            if (not files or (not index and len(files) != 1)
+                    or any(path.is_symlink() or not path.is_file() for path in files)
+                    or not config.is_file() or config.stat().st_size > 65536
+                    or hashlib.sha256(config.read_bytes()).hexdigest() != digest
+                    or (index and not (folder / index).is_file())
+                    or not checkpoint_storage_bytes(folder, 2, required_float_dtype="BF16")):
+                return False
+        return True
+    except (ImportError, OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def direct_audio_components(root, model_id):
+    import torch
+    import diffusers
+    from accelerate import init_empty_weights
+    if not direct_audio_available(root, model_id):
+        return {}, None
+    store = MappedCheckpoint()
+    components = {}
+    try:
+        for name, (class_name, _, index) in _DIRECT_AUDIO[model_id].items():
+            folder = Path(root) / name
+            cls = getattr(diffusers, class_name)
+            config = cls.load_config(str(folder), local_files_only=True)
+            with init_empty_weights(include_buffers=False):
+                module = cls.from_config(config)
+            state = _mapped_shards(folder, index, store)
+            if any(t.dtype != torch.bfloat16 for t in state.values()):
+                raise ValueError("Expected BF16 audio weights.")
+            module.load_state_dict(state, strict=True, assign=True)
+            # Preserve non-persistent FP32 buffers such as SAME rotary
+            # frequencies. The checkpoint already carries BF16 parameters.
+            module.requires_grad_(False).eval()
+            store.bind(module)
+            components[name] = module
+        return components, store
+    except BaseException:
+        store.close()
+        raise
+
+
+def _reviewed_transformer(folder):
+    import hashlib
+    config = folder / "config.json"
+    return (config.is_file() and config.stat().st_size < 65536
+            and hashlib.sha256(config.read_bytes()).hexdigest() == _DIT_CONFIG
+            and (folder / _DIT_INDEX).is_file())
+
+
+def _prepare_transformer(source, target):
+    """Write the CPU loader's BF16 conversion once, only in fresh installer staging."""
+    import torch
+    from safetensors import safe_open
+    from safetensors.torch import save_file
+    if not _reviewed_transformer(source):
+        raise ValueError("Unsupported MiniMax audio transformer for BF16 preparation")
+    index = json.loads((source / _DIT_INDEX).read_text(encoding="utf-8"))
+    weights = index["weight_map"]
+    paths = {p.name: p for p in source.glob("*.safetensors") if p.is_file() and not p.is_symlink()}
+    if not paths or set(weights.values()) != paths.keys():
+        raise ValueError("Incomplete MiniMax audio transformer")
+    target.mkdir()
+    shutil.copy2(source / "config.json", target / "config.json")
+    total = 0
+    for name, path in paths.items():
+        with safe_open(path, framework="pt", device="cpu", backend="pread") as handle:
+            if set(handle.keys()) != {k for k, v in weights.items() if v == name}:
+                raise ValueError("Invalid MiniMax audio transformer index")
+            tensors = {}
+            for key in handle.offset_keys():
+                tensor = handle.get_tensor(key)
+                if tensor.dtype not in (torch.float32, torch.bfloat16):
+                    raise ValueError("Unexpected MiniMax audio transformer precision")
+                tensors[key] = tensor.to(torch.bfloat16)
+                total += tensors[key].nbytes
+            save_file(tensors, target / name, metadata=handle.metadata())
+            del tensors
+    index["metadata"] = {**index.get("metadata", {}), "total_size": total}
+    (target / _DIT_INDEX).write_text(json.dumps(index, indent=2), encoding="utf-8")
+
+
+_ORIGINAL_CACHE = ".openstudio-bf16-v1"
+
+
+def prepared_minimax_transformer(root):
+    """Reject stale conversions, including files changed since installation."""
+    from ai_execution_policy import model_storage_identity
+    cache = root / _ORIGINAL_CACHE
+    try:
+        record = json.loads((cache / "identity.json").read_text(encoding="utf-8"))
+        if record == {"source": model_storage_identity(root / "transformer"),
+                      "prepared": model_storage_identity(cache / "transformer")}:
+            return cache / "transformer"
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def prepare_minimax_original(root):
+    """Build an optional BF16 sidecar in managed staging without changing Original."""
+    import tempfile
+    from ai_execution_policy import model_storage_identity
+    source = root / "transformer"
+    cache = root / _ORIGINAL_CACHE
+    if cache.exists() or not _reviewed_transformer(source) or shutil.disk_usage(root).free < 8 * 1024**3:
+        return False
+    identity = model_storage_identity(source)
+    with tempfile.TemporaryDirectory(dir=root, prefix=".prepare-") as scratch:
+        staging = Path(scratch) / "ready"
+        staging.mkdir()
+        _prepare_transformer(source, staging / "transformer")
+        if model_storage_identity(source) != identity:
+            raise ValueError("Original transformer changed during preparation.")
+        record = {"source": identity, "prepared": model_storage_identity(staging / "transformer")}
+        (staging / "identity.json").write_text(json.dumps(record), encoding="utf-8")
+        staging.rename(cache)
+    return True
+
+
+def mapped_minimax_transformer(folder, store):
+    import torch
+    from accelerate import init_empty_weights
+    from diffusers import MiniMaxMusic3Transformer1DModel
+    from safetensors import safe_open
+    if not _reviewed_transformer(folder):
+        return None
+    for path in folder.glob("*.safetensors"):
+        with safe_open(path, framework="pt", device="cpu", backend="pread") as handle:
+            if any(handle.get_slice(key).get_dtype() != "BF16" for key in handle.keys()):
+                return None
+    with init_empty_weights(include_buffers=False):
+        model = MiniMaxMusic3Transformer1DModel.from_config(
+            MiniMaxMusic3Transformer1DModel.load_config(str(folder), local_files_only=True))
+    model.load_state_dict(_mapped_shards(folder, _DIT_INDEX, store), strict=True, assign=True)
+    return model.requires_grad_(False).eval()
 
 
 def requested_variant(params):
@@ -98,7 +425,12 @@ def prepare_int8(source: Path, destination: Path, model: str):
     if (source / MARKER).is_file():
         validate_variant(source, model)
         report_progress("Importing saved INT8 version")
-        shutil.copytree(source, destination)
+        if model == "minimax-music-3" and torch.cuda.is_bf16_supported() and can_map_minimax_int8(source) and _reviewed_transformer(source / "transformer"):
+            shutil.copytree(source, destination, ignore=lambda path, names:
+                            {"transformer"} if Path(path) == source else set())
+            _prepare_transformer(source / "transformer", destination / "transformer")
+        else:
+            shutil.copytree(source, destination)
         validate_variant(destination, model)
         return
     validate_snapshot(source, model)
@@ -137,7 +469,11 @@ def prepare_int8(source: Path, destination: Path, model: str):
         target = destination / item.name
         # Copy, not symlink: the installed variant survives removal of a source
         # download cache or an imported folder on removable storage.
-        if item.is_dir():
+        if (model == "minimax-music-3" and item.name == "transformer" and dtype == torch.bfloat16
+                and can_map_minimax_int8(destination) and _reviewed_transformer(item)):
+            report_progress("Preparing MiniMax audio transformer for direct loading")
+            _prepare_transformer(item, target)
+        elif item.is_dir():
             shutil.copytree(item, target)
         elif item.is_file():
             shutil.copy2(item, target)

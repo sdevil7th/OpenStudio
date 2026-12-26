@@ -1168,10 +1168,10 @@
   right: clamp(16px, 2vw, 32px);
   bottom: clamp(62px, 6vh, 78px);
   z-index: 70;
-  width: clamp(320px, 31vw, 520px);
+  width: clamp(424px, 31vw, 520px);
   max-width: calc(100% - 32px);
   height: auto;
-  max-height: min(42vh, 410px);
+  max-height: min(52vh, 410px);
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -1295,10 +1295,25 @@
   padding: 0;
 }
 
+.nam-rack-context-inspector .nam-rack-mixer-controls > small {
+  flex: 0 0 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  color: #c2c9d0;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.nam-rack-context-inspector .nam-rack-control:focus-within,
+.nam-rack-context-inspector .nam-rack-mixer-header > button:focus-visible {
+  outline: 2px solid var(--nam-focus-color, #efb75b);
+  outline-offset: 2px;
+}
+
 .nam-product.nam-neural-product[data-view="rack"] .nam-rack-context-inspector .nam-rack-control {
-  min-width: 118px;
+  min-width: 116px;
   min-height: 72px;
-  flex: 1 1 118px;
+  flex: 1 1 116px;
   margin: 0;
   border: 1px solid rgba(255, 255, 255, 0.075);
   border-radius: 5px;
@@ -1343,7 +1358,6 @@
     bottom: 56px;
     width: auto;
     max-width: none;
-    max-height: 40vh;
   }
 
   .nam-product.nam-neural-product[data-view="rack"] .nam-rack-context-inspector .nam-rack-mixer-heading > small {

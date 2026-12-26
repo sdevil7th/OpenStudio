@@ -81,7 +81,7 @@ macOS/Linux replacement described below still need a new application release.
 | Delivery | Render queue, region render matrix, DDP export, batch converter, session archive, project compare, and clean-project tools |
 | Workflow | Command palette, searchable/printable shortcut reference, 19 built-in DAW keyboard profiles, independently selectable mouse/scroll profiles, scoped rebinding, custom keyboard-profile import/export, help overlay, getting started guide, screensets, themes, toolbar editor |
 | Extensibility | Lua scripting API, script editor, JSFX script effects, project automation helpers |
-| Sync / media | Timecode display/settings, big clock, media explorer browse/import, media-pool plumbing (partial), missing media resolver, video window plumbing |
+| Sync / media | Timecode display/settings, big clock, media explorer browse/import, media-pool plumbing (partial), missing media resolver, [linked video import](docs/video-dubbing-plan.md) with paired video/audio headers, linked timeline edits, crop and transport-driven preview (development; FFprobe required); bounded DAW-mix MP4/Matroska delivery, compatible picture copy and stems/SRT implemented; physical/platform qualification pending |
 
 Some advanced features are still evolving. See [Implemented But Partial / Caveated](docs/implemented_features.md#implemented-but-partial--caveated) for the honest edges.
 
@@ -174,7 +174,7 @@ Cubase is a mature commercial composition DAW. OpenStudio is the open local-firs
 
 | Capability | Cubase | OpenStudio |
 |---|---|---|
-| Pricing / model | Commercial DAW; current Pro/Elements trials run 60 days | Open-source app with local project files and no paid track-count tier; current real-time engine cap is 64 tracks |
+| Pricing / model | Commercial DAW; current Pro/Elements trials run 60 days | Open-source app with local project files and no paid track-count tier; routing storage grows with the session. Practical capacity depends on hardware, routing and plugins; a 128-track ordering regression is not an audio-performance guarantee |
 | Full DAW timeline | ✅ Mature arrange, MIDI, scoring, MixConsole, VariAudio | ✅ Multitrack timeline, MIDI, mixer, routing, pitch editor, render tools |
 | Recording / editing / mixing | ✅ Decades of polished DAW workflows | ✅ Native JUCE engine, clip editing, takes, razor/ripple edits, sends, buses, mixer snapshots |
 | Pitch / stems / audio-to-MIDI | VariAudio 3 is in Artist/Pro; AI stem separation is Pro-only; Audio-to-MIDI chords are in Elements/Artist/Pro | Graphical pitch editor, real-time pitch corrector, stem separation integration, and Basic Pitch audio-to-MIDI in ONNX-enabled Windows/Linux builds |
@@ -226,12 +226,20 @@ Comparison style reference: [OmniVoice Studio README](https://github.com/debpala
 
 ## AI Music And Assisted Audio
 
-OpenStudio keeps AI as part of the DAW workflow rather than a replacement for it.
+ACE-Step 1.5 XL Turbo remains the default. The development checkout adds
+[ACE Music](https://acemusic.ai) V1 Flash for instrumental and vocal songs.
+In **AI Tools Setup**, choose a storage folder, review the terms and select
+**Install and start**. OpenStudio can reuse a compatible installation or
+connect to an ACE Music app you already run locally. Once installed, Flash
+starts on demand when you choose **Generate**. The base download excludes
+Flash weights. See the [setup walkthrough](docs/USER_MANUAL.md#182-ai-tracks)
+and [model terms and verification](docs/ace-music-flash.md).
 
 | Workflow | What it does |
 |---|---|
 | Text to Music | Generates a fresh music clip through ACE-Step from prompt, lyrics, BPM, key/scale, language, duration, seed, and diffusion controls |
-| Lyrics + Style | Uses ACE-Step or MiniMax Music 3 with lyrics and a style/arrangement prompt |
+| Instrumental (development) | Uses ACE Music V1 Flash with a description and optional ABC score |
+| Lyrics + Style | Uses ACE-Step, MiniMax Music 3 or Flash with lyrics and a style/arrangement prompt |
 | Song Sections | Uses MiniMax Music 3 with separate verse, chorus, bridge, vocal-direction, and arrangement fields |
 | Text to Audio | Uses Stable Audio 3 Medium for prompt-based audio generation |
 | Create Variation | Builds a source-conditioned variation while preserving the selected clip's identity |
@@ -251,7 +259,7 @@ Generation reports actual sampling stages and uses memory-aware placement and
 offloading where supported. The hardware check in the current checkout is
 advisory, not a guarantee that a request will fit or finish quickly. MiniMax's
 maximum length is a limit; a song can end earlier. Clip variation, inpaint, and
-continuation use ACE-Step or Stable Audio, not MiniMax. See the
+continuation use ACE-Step or Stable Audio. See the
 [AI manual](docs/USER_MANUAL.md#18-ai-music-and-assisted-audio) for setup,
 model-specific controls, cancellation, and recovery.
 
@@ -387,15 +395,14 @@ Local NAM captures and IR files remain usable offline.
 
 ## macOS First Launch Note
 
-The v1 macOS package is unsigned. Verify the published SHA-256 checksum, try to open the app once, then use **System Settings > Privacy & Security > Open Anyway** and confirm **Open**. This is Apple's per-app override and preserves the diagnostic distinction between Gatekeeper and an OpenStudio startup failure.
-
-Only when diagnosing a verified artifact that still cannot be approved through the macOS UI, compare behavior after removing quarantine:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/OpenStudio.app
-```
-
-Removing quarantine is not the preferred installation path because it recursively removes download provenance from the bundle.
+Check the DMG against the official release checksum. Drag **OpenStudio** and
+**OpenStudio Support** into the same Applications folder and eject the DMG.
+Open the installed app. On a build without Apple notarization, macOS may be
+unable to verify the developer. If you trust the verified download, choose
+**Done**, then **System Settings > Privacy & Security > Open Anyway** for
+OpenStudio and confirm **Open**. The optional Support app may need separate
+approval. Stop if the checksum differs or macOS reports malware or damage.
+See [Apple's first-launch guidance](https://support.apple.com/en-us/102445).
 
 ## Application Updates
 
@@ -406,7 +413,7 @@ after restart. Windows opens its installer; eligible user-owned macOS bundles an
 Linux AppImages offer **Install update & restart**, with save checks and a retained
 previous version. Protected or package-manager installations require manual updates.
 
-Unsigned macOS updates still go through Gatekeeper and may require approval.
+Mac updates without notarization may require approval again.
 Real packaged upgrades and Store delivery remain release-qualification work;
 these source changes do not retrofit published v0.1.01 binaries. Debug builds
 must be rebuilt instead of using the updater. See [in-app updates](docs/USER_MANUAL.md#in-app-updates)

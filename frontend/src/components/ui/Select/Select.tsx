@@ -1,3 +1,4 @@
+import { fieldDescription } from "../../../utils/fieldAccessibility";
 import classNames from 'classnames';
 import { forwardRef, useId } from 'react';
 import { ChevronDown } from 'lucide-react';
@@ -69,14 +70,16 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
       className,
       placeholder,
       title,
+      ...rest
     },
     ref
   ) => {
-    const controlId = useId();
+    const generatedId = useId();
+    const controlId = rest.id ?? generatedId;
     const selectClasses = classNames(
       selectSizeStyles[size],
       selectVariantStyles[variant],
-      'w-full appearance-none rounded cursor-pointer transition-colors',
+      'min-w-0 max-w-full w-full appearance-none rounded cursor-pointer transition-colors',
       fullWidth && 'w-full',
       error && 'border-red-500 focus:border-red-500',
       disabled && 'opacity-50 cursor-not-allowed',
@@ -93,8 +96,8 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
     };
 
     const WrapperComponent = label ? 'div' : 'span';
-    const wrapperClasses = classNames(label ? 'block' : 'inline-block', fullWidth && 'w-full');
-    const controlClasses = classNames('relative inline-flex min-w-0', fullWidth && 'w-full');
+    const wrapperClasses = classNames(label ? 'block' : 'inline-block', 'min-w-0 max-w-full', fullWidth && 'w-full');
+    const controlClasses = classNames('relative inline-flex min-w-0 max-w-full', fullWidth && 'w-full');
 
     return (
       <WrapperComponent className={wrapperClasses}>
@@ -106,6 +109,9 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
 
         <span className={controlClasses}>
           <select
+            {...rest}
+            aria-invalid={error ? true : rest["aria-invalid"]}
+            aria-describedby={fieldDescription(rest["aria-describedby"],`${controlId}-message`,!!error)}
             id={controlId}
             ref={ref}
             value={value !== undefined ? String(value) : ''}
@@ -138,7 +144,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
         </span>
 
         {error && (
-          <span className="block text-xs text-red-500 mt-1">{error}</span>
+          <span id={`${controlId}-message`} role="alert" className="block text-xs text-red-500 mt-1">{error}</span>
         )}
       </WrapperComponent>
     );

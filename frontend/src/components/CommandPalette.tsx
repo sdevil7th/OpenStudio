@@ -1,225 +1,102 @@
 import { useState, useEffect, useRef, useMemo } from "react";
-import { createPortal } from "react-dom";
-import {
-  getDisplayEffectiveShortcut,
-  getRegisteredActions,
-  ActionDef,
-} from "../store/actionRegistry";
+import { createPortal, flushSync } from "react-dom";
+import { executeAvailableRegisteredAction, getActionAvailability, getDisplayEffectiveShortcut, getRegisteredActions, type ActionDef } from "../store/actionRegistry";
 import { useDAWStore } from "../store/useDAWStore";
+import { usePitchEditorStore } from "../store/pitchEditorStore";
 import { useShallow } from "zustand/react/shallow";
 import { guardModalContextMenu, modalPointerBoundaryProps } from "../utils/modalEventGuards";
-import {
-  routeModalShortcutEvent,
-  useModalShortcutScope,
-} from "../utils/modalShortcutScope";
-import { activateShortcutContext } from "../utils/shortcutContext";
+import { routeModalShortcutEvent, useModalShortcutScope } from "../utils/modalShortcutScope";
+import { activateShortcutContext, getActiveShortcutContext } from "../utils/shortcutContext";
+import { commandSearchGroups } from "../utils/commandSearch";
 
-interface CommandPaletteProps {
-  isOpen: boolean;
-  onClose: () => void;
-}
+interface CommandPaletteProps { isOpen: boolean; onClose: () => void; }
 
 export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-
-  const actions = useMemo(() => getRegisteredActions(), []);
-  const {
-    recentActionIds,
-    keyboardShortcutProfileId,
-    customShortcuts,
-  } = useDAWStore(useShallow((state) => ({
-    recentActionIds: state.recentActions,
-    keyboardShortcutProfileId: state.keyboardShortcutProfileId,
-    customShortcuts: state.customShortcuts,
-  })));
-
-  useModalShortcutScope(isOpen, onClose);
-
-  const filtered = useMemo(() => {
-    if (!query.trim()) {
-      // Show recent actions first, then all actions
-      if (recentActionIds.length > 0) {
-        const recentActions = recentActionIds
-          .map((id) => actions.find((a) => a.id === id))
-          .filter(Boolean) as ActionDef[];
-        const rest = actions.filter((a) => !recentActionIds.includes(a.id));
-        return [...recentActions, ...rest];
-      }
-      return actions;
-    }
-    const lower = query.toLowerCase();
-    return actions.filter(
-      (a) =>
-        a.name.toLowerCase().includes(lower) ||
-        a.category.toLowerCase().includes(lower) ||
-        getDisplayEffectiveShortcut(a.id)?.toLowerCase().includes(lower)
-    );
-  }, [query, actions, recentActionIds, keyboardShortcutProfileId, customShortcuts]);
-
-  // Reset selection when filter changes
-  useEffect(() => {
-    setSelectedIndex(0);
-  }, [query]);
-
-  // Focus input when opened
-  useEffect(() => {
-    if (isOpen) {
-      setQuery("");
-      setSelectedIndex(0);
-      setTimeout(() => inputRef.current?.focus(), 50);
-    }
-  }, [isOpen]);
-
-  // Scroll selected item into view
-  useEffect(() => {
-    if (listRef.current) {
-      const selected = listRef.current.children[selectedIndex] as HTMLElement;
-      if (selected) {
-        selected.scrollIntoView({ block: "nearest" });
-      }
-    }
-  }, [selectedIndex]);
-
-  const executeAction = (action: ActionDef) => {
-    onClose();
-    // Track as recent action
-    useDAWStore.getState().trackRecentAction(action.id);
-    // Small delay to let modal close before executing
-    setTimeout(() => action.execute(), 50);
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    const modalRoute = routeModalShortcutEvent(e.nativeEvent);
-    if (modalRoute.result !== "unmatched" || modalRoute.suppressedHeadlessEscape) {
-      if (modalRoute.result !== "unmatched") e.preventDefault();
-      e.stopPropagation();
-      return;
-    }
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      setSelectedIndex((prev) => Math.min(prev + 1, filtered.length - 1));
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      setSelectedIndex((prev) => Math.max(prev - 1, 0));
-    } else if (e.key === "Enter" && filtered[selectedIndex]) {
-      e.preventDefault();
-      executeAction(filtered[selectedIndex]);
-    }
-  };
-
-  if (!isOpen) return null;
-
-  // Group by category for display
-  const grouped: Map<string, ActionDef[]> = new Map();
-  const showRecent = !query.trim() && recentActionIds.length > 0;
-  for (let i = 0; i < filtered.length; i++) {
-    const action = filtered[i];
-    // First N items are recent actions when no query
-    const category = showRecent && i < recentActionIds.length ? "Recent" : action.category;
-    const existing = grouped.get(category) || [];
-    existing.push(action);
-    grouped.set(category, existing);
+  const wasOpen = useRef(false);
+  const origin = useRef(getActiveShortcutContext());
+  const opener = useRef<HTMLElement | null>(null);
+  if (isOpen && !wasOpen.current) {
+    origin.current = getActiveShortcutContext();
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   }
-
-  // Build flat list for indexing
-  let flatIndex = 0;
-
-  return createPortal(
-    <div
-      className="fixed inset-0 z-[10000] flex items-start justify-center pt-[15vh]"
-      data-modal-root="true"
-      {...modalPointerBoundaryProps}
-      onClick={onClose}
-      onContextMenu={guardModalContextMenu}
-      onPointerDownCapture={() => activateShortcutContext({ kind: "modal" })}
-      onFocusCapture={() => activateShortcutContext({ kind: "modal" })}
-    >
-      {/* Backdrop */}
-      <div className="absolute inset-0 bg-black/50" />
-
-      {/* Palette */}
-      <div
-        className="relative w-[520px] max-h-[60vh] bg-neutral-900 border border-neutral-600 rounded-lg shadow-2xl flex flex-col overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-        onContextMenu={guardModalContextMenu}
-      >
-        {/* Search input */}
-        <div className="p-3 border-b border-neutral-700">
-          <input
-            ref={inputRef}
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder="Type a command..."
-            className="w-full bg-neutral-800 border border-neutral-600 rounded px-3 py-2 text-sm text-white placeholder-neutral-500 outline-none focus:border-blue-500"
-          />
-        </div>
-
-        {/* Results */}
-        <div ref={listRef} className="overflow-y-auto flex-1">
-          {filtered.length === 0 ? (
-            <div className="px-4 py-6 text-sm text-neutral-500 text-center">
-              No matching commands
-            </div>
-          ) : (
-            Array.from(grouped.entries()).map(([category, categoryActions]) => (
-              <div key={category}>
-                <div className="px-3 py-1 text-[10px] uppercase tracking-wider text-neutral-500 bg-neutral-850 sticky top-0">
-                  {category}
-                </div>
-                {categoryActions.map((action) => {
-                  const thisIndex = flatIndex++;
-                  const isSelected = thisIndex === selectedIndex;
-                  const effectiveShortcut = getDisplayEffectiveShortcut(action.id);
-                  return (
-                    <div
-                      key={action.id}
-                      className={`px-3 py-1.5 flex items-center justify-between cursor-pointer text-sm ${
-                        isSelected
-                          ? "bg-blue-600 text-white"
-                          : "text-neutral-300 hover:bg-neutral-800"
-                      }`}
-                      onClick={() => executeAction(action)}
-                      onMouseEnter={() => setSelectedIndex(thisIndex)}
-                    >
-                      <span>{action.name}</span>
-                      {effectiveShortcut && (
-                        <span
-                          className={`text-xs ${
-                            isSelected ? "text-blue-200" : "text-neutral-500"
-                          }`}
-                        >
-                          {effectiveShortcut}
-                        </span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            ))
-          )}
-        </div>
-
-        {/* Footer */}
-        <div className="px-3 py-1.5 border-t border-neutral-700 text-[10px] text-neutral-500 flex gap-4">
-          <span>
-            <kbd className="bg-neutral-800 px-1 rounded">↑↓</kbd> navigate
-          </span>
-          <span>
-            <kbd className="bg-neutral-800 px-1 rounded">Enter</kbd> execute
-          </span>
-          <span>
-            <kbd className="bg-neutral-800 px-1 rounded">
-              {getDisplayEffectiveShortcut("modal.close") || "Unassigned"}
-            </kbd> close
-          </span>
-        </div>
+  wasOpen.current = isOpen;
+  const { recentActionIds, keyboardShortcutProfileId, customShortcuts, customActions } = useDAWStore(useShallow(state => ({
+    recentActionIds: state.recentActions, keyboardShortcutProfileId: state.keyboardShortcutProfileId, customShortcuts: state.customShortcuts, customActions: state.customActions,
+  })));
+  // Selection and edits affect availability; meters and playhead ticks do not.
+  useDAWStore(useShallow(s => [s.tracks, s.selectedClipIds, s.selectedClipId, s.selectedTrackIds, s.selectedTrackId,
+    s.selectedNoteIds, s.clipboard, s.timeSelection, s.razorEdits, s.globalLocked, s.lockSettings,
+    s.canUndo, s.canRedo, s.historyBusy, s.isProjectLoading, s.transport.isPlaying, s.transport.isRecording]));
+  usePitchEditorStore(useShallow(s => [s.undoStack, s.redoStack]));
+  const actions = useMemo(() => getRegisteredActions(), [customActions]);
+  useModalShortcutScope(isOpen, onClose);
+  const groups = useMemo(() => commandSearchGroups(actions, query, recentActionIds, getDisplayEffectiveShortcut),
+    [actions, query, recentActionIds, keyboardShortcutProfileId, customShortcuts]);
+  const rows = groups.flatMap(group => group.actions);
+  const selected = rows[Math.min(selectedIndex, Math.max(0, rows.length - 1))];
+  useEffect(() => { setSelectedIndex(0); }, [query]);
+  useEffect(() => {
+    if (!isOpen) return;
+    setQuery(""); setSelectedIndex(0); inputRef.current?.focus();
+    return () => { if (opener.current?.isConnected) opener.current.focus({ preventScroll: true }); };
+  }, [isOpen]);
+  useEffect(() => {
+    if (selected) document.getElementById(`command-${selected.id}`)?.scrollIntoView({ block: "nearest" });
+  }, [selected?.id, isOpen]);
+  const executeAction = (action: ActionDef) => {
+    if (!getActionAvailability(action, origin.current).enabled) return;
+    // Retire this modal before a command opens another editor or dialog.
+    flushSync(onClose);
+    if (executeAvailableRegisteredAction(action.id, origin.current) === "handled") useDAWStore.getState().trackRecentAction(action.id);
+  };
+  const handleKeyDown = (event: React.KeyboardEvent) => {
+    const route = routeModalShortcutEvent(event.nativeEvent);
+    if (route.result !== "unmatched" || route.suppressedHeadlessEscape) {
+      if (route.result !== "unmatched") event.preventDefault();
+      event.stopPropagation(); return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      setSelectedIndex(index => Math.max(0, Math.min(index + (event.key === "ArrowDown" ? 1 : -1), rows.length - 1)));
+    } else if (event.key === "Enter" && selected) { event.preventDefault(); executeAction(selected); }
+  };
+  if (!isOpen) return null;
+  let index = 0;
+  return createPortal(<div className="fixed inset-0 z-[10000] flex items-start justify-center px-2 pt-[min(15vh,80px)]"
+    data-modal-root="true" {...modalPointerBoundaryProps} onClick={onClose} onContextMenu={guardModalContextMenu}
+    onPointerDownCapture={() => activateShortcutContext({ kind: "modal" })} onFocusCapture={() => activateShortcutContext({ kind: "modal" })}>
+    <div className="absolute inset-0 bg-black/50" />
+    <div role="dialog" aria-modal="true" aria-label="Command palette" className="relative flex max-h-[75dvh] w-full max-w-[620px] flex-col overflow-hidden rounded-lg border border-daw-border bg-daw-panel shadow-2xl"
+      onClick={event => event.stopPropagation()}>
+      <div className="border-b border-daw-border p-3">
+        <input ref={inputRef} role="combobox" aria-label="Search commands" aria-expanded="true" aria-controls="command-results" aria-autocomplete="list"
+          aria-activedescendant={selected ? `command-${selected.id}` : undefined} type="search" value={query} onChange={event => setQuery(event.target.value)} onKeyDown={handleKeyDown}
+          placeholder="Search commands, descriptions or shortcuts…" className="w-full rounded border border-daw-border bg-daw-dark px-3 py-2 text-sm text-daw-text outline-none focus-visible:border-daw-accent focus-visible:ring-1 focus-visible:ring-daw-accent" />
       </div>
-    </div>,
-    document.body
-  );
+      <div ref={listRef} role="listbox" id="command-results" aria-label="Commands" className="min-h-0 flex-1 overflow-y-auto">
+        {!rows.length && <div className="px-4 py-6 text-center text-sm text-daw-text-muted">No matching commands</div>}
+        {groups.map(group => <div key={group.category} role="presentation">
+          <div role="presentation" className="sticky top-0 bg-daw-dark px-3 py-1 text-[10px] uppercase tracking-wider text-daw-text-muted">{group.category}</div>
+          {group.actions.map(action => {
+            const rowIndex = index++, active = action.id === selected?.id;
+            const availability = getActionAvailability(action, origin.current), shortcut = getDisplayEffectiveShortcut(action.id);
+            return <button type="button" role="option" aria-selected={active} aria-disabled={!availability.enabled} tabIndex={-1}
+              key={action.id} id={`command-${action.id}`} data-command-id={action.id} title={availability.reason || action.description}
+              className={`flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm focus-visible:outline focus-visible:outline-daw-accent ${active ? "bg-daw-selection" : "hover:bg-daw-dark"} ${availability.enabled ? "text-daw-text" : "text-daw-text-muted"}`}
+              onMouseEnter={() => setSelectedIndex(rowIndex)} onClick={() => executeAction(action)}>
+              <span className="min-w-0"><span className="block">{action.name}</span><span className="mt-0.5 block text-xs text-daw-text-muted">{availability.reason || action.description}</span></span>
+              {shortcut && <span className="shrink-0 text-xs text-daw-text-muted">{shortcut}</span>}
+            </button>;
+          })}
+        </div>)}
+      </div>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-daw-border px-3 py-2 text-[10px] text-daw-text-muted">
+        <span>↑↓ navigate</span><span>Enter execute</span><span>{getDisplayEffectiveShortcut("modal.close") || "Unassigned"} close</span><span role="status">{rows.length} commands</span>
+      </div>
+    </div>
+  </div>, document.body);
 }

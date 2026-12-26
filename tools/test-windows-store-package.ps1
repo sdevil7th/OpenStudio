@@ -31,6 +31,10 @@ if (!$SourceDir) {
     Set-Content -LiteralPath (Join-Path $SourceDir 'OpenStudio.version') -Value '0.1.01'
 }
 Expect-Rejection 'stale binary version' @{ Version = '65535.65535.65535.0'; SourceDir = $SourceDir } 'does not match compiled app version'
+if($SourceDir -eq (Join-Path $testRoot 'source')){
+    Set-Content -LiteralPath (Join-Path $SourceDir 'OpenStudio.version') -Value '0.1.10'
+    Expect-Rejection 'missing picture inspection tool' @{Version='0.1.10.0';SourceDir=$SourceDir} 'Missing package input: ffprobe.exe'
+}
 Write-Output "$count Store package rejection tests passed."
 
 . (Join-Path $PSScriptRoot 'windows-store-runtime.ps1')
@@ -50,7 +54,11 @@ function New-RuntimeFixture([string]$Name, [string]$Missing = '') {
 }
 
 $clean = New-RuntimeFixture 'clean-checkout'
+$cache=Join-Path $clean.SourceDir 'scripts/nested/__pycache__'
+New-Item -ItemType Directory -Path $cache|Out-Null
+Set-Content -LiteralPath (Join-Path $cache 'worker.cpython-313.pyc') -Value 'locally compiled worker'
 Copy-StoreRuntimeDirectories @clean
+if(Test-Path -LiteralPath (Join-Path $clean.StageDir 'scripts/nested/__pycache__')){throw 'Local Python cache leaked into the Store package.'}
 foreach ($directory in $required) {
     $relative = "$directory/nested/payload.txt"
     $expected = (Get-FileHash -LiteralPath (Join-Path $clean.SourceDir $relative)).Hash

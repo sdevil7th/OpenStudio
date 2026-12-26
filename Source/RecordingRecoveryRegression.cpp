@@ -134,6 +134,350 @@ int runInterruptedRecordingFixture(const juce::File& root)
 
 void runRecordingRecoveryRegression(const juce::File& directory, const std::function<void(const char*, bool)>& check)
 {
+    {
+        auto status = std::make_shared<RecordingWriteStatus>();
+        std::atomic<int> attempts { 0 };
+        RecordingRecoveryWriter recovery([&](RecordingWriteStatus&, bool) {
+            return attempts.fetch_add(1) > 0; // First write fails; shutdown retries.
+        });
+        bool valid = recovery.add(status);
+        status->publishRecovery(true);
+        status->finished.store(true, std::memory_order_release);
+        for (int attempt = 0; attempt < 400 && status->recoveryAttempted.load(std::memory_order_acquire) == 0; ++attempt)
+            juce::Thread::sleep(5);
+        valid = valid && status->recoveryAttempted.load() == 1 && status->recoveryCompleted.load() == 0;
+        const bool drained = recovery.finish();
+        check("recording_failed_checkpoint_retries_at_shutdown_without_false_completion",
+            valid && drained && attempts.load() == 2 && status->recoveryCompleted.load() == 1);
+    }
+    {
+        const auto root = directory.getChildFile("failed-final-journal");
+        const auto journals = root.getChildFile("journals");
+        juce::File checkpoint;
+        const auto backup = root.getChildFile("checkpoint-backup.json");
+        bool valid = false;
+        {
+            AudioRecorder recorder(journals);
+            valid = recorder.startRecording("failed-journal", root.getChildFile("take.wav"), 48000, 1);
+            if (valid)
+            {
+                checkpoint = recorder.activeRecordings.at("failed-journal").writeStatus->journalFile;
+                // A directory at the target deterministically rejects atomic
+                // checkpoint replacement on every supported platform. Restore
+                // the last durable file only after the recorder has shut down.
+                valid = checkpoint.moveFileTo(backup) && checkpoint.createDirectory().wasOk();
+                juce::AudioBuffer<float> input(1, 32);
+                juce::FloatVectorOperations::fill(input.getWritePointer(0), 0.125f, 32);
+                recorder.writeBlock("failed-journal", input, 32);
+            }
+        }
+        if (checkpoint != juce::File())
+        {
+            valid = !checkpoint.getParentDirectory().getParentDirectory().getChildFile("clean").exists() && valid;
+            const bool removed = checkpoint.deleteFile(); // Only this fixture's empty directory.
+            valid = removed && backup.moveFileTo(checkpoint) && valid;
+        }
+        const auto available = RecoveryJournal::discover(journals);
+        check("recording_failed_final_checkpoint_remains_discoverable_after_shutdown",
+            valid && available.isArray() && available.size() == 1
+                && available[0]["trackId"].toString() == "failed-journal");
+    }
+    {
+        const auto root = directory.getChildFile("first-input-recovery-origin");
+        AudioRecorder recorder(root.getChildFile("journals"));
+        bool valid = recorder.startRecording("origin", root.getChildFile("take.wav"), 48000, 1);
+        if (valid)
+        {
+            auto status = recorder.activeRecordings.at("origin").writeStatus;
+            juce::AudioBuffer<float> input(1, 16); input.clear();
+            recorder.writeBlock("origin", input, 16, 17.25);
+            const auto requested = status->recoveryRequested.load(std::memory_order_acquire);
+            for (int attempt = 0; attempt < 400 && status->recoveryCompleted.load(std::memory_order_acquire) < requested; ++attempt)
+                juce::Thread::sleep(5);
+            const auto saved = juce::JSON::parse(status->journalFile.loadFileAsString());
+            valid = requested > 0 && status->recoveryCompleted.load(std::memory_order_acquire) >= requested
+                && saved["status"].toString() == "recording" && static_cast<double>(saved["startTime"]) == 17.25;
+        }
+        check("recording_first_input_origin_is_journaled_before_periodic_flush", valid);
+    }
+    {
+        const auto root = directory.getChildFile("journal-stall-does-not-stall-pcm");
+        root.createDirectory();
+        RecoveryJournal journal(root.getChildFile("journals"));
+        auto status = std::make_shared<RecordingWriteStatus>();
+        status->file = root.getChildFile("take.wav");
+        auto metadata = juce::JSON::parse("{\"sampleRate\":48000,\"channels\":1,\"status\":\"recording\",\"writeFault\":0}");
+        metadata.getDynamicObject()->setProperty("path", status->file.getFullPathName());
+        const auto id = journal.create("recording", metadata);
+        status->journalFile = journal.entryFile(id);
+        status->journalMetadata = juce::JSON::parse(status->journalFile.loadFileAsString());
+        juce::WaitableEvent entered, release;
+        std::atomic<int> publications { 0 };
+        RecordingRecoveryWriter recovery([&](RecordingWriteStatus& state, bool finalized) {
+            if (publications.fetch_add(1) == 0) { entered.signal(); release.wait(-1); }
+            return state.persistRecovery(finalized);
+        });
+        bool valid = !id.isEmpty() && recovery.add(status);
+        juce::TimeSliceThread disk("Journal-stall PCM fixture");
+        valid = disk.startThread() && valid;
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<CheckedRecordingStream>(
+            std::make_unique<juce::FileOutputStream>(status->file), status);
+        auto* checked = stream.get();
+        juce::WavAudioFormat format;
+        auto wav = format.createWriterFor(stream, juce::AudioFormatWriterOptions()
+            .withSampleRate(48000).withNumChannels(1).withBitsPerSample(16));
+        if (valid && wav)
+        {
+            auto writer = std::make_unique<RecordingDiskWriter>(
+                std::make_unique<CheckedRecordingWriter>(std::move(wav), status, checked), disk, 8192, 128);
+            juce::AudioBuffer<float> block(1, 128);
+            juce::FloatVectorOperations::fill(block.getWritePointer(0), 0.125f, 128);
+            valid = writer->write(block.getArrayOfReadPointers(), 128) && entered.wait(2000);
+            for (int index = 0; index < 32; ++index)
+                valid = writer->write(block.getArrayOfReadPointers(), 128) && valid;
+            status->journalStartTime.store(7.75);
+            status->publishRecovery();
+            // Closing PCM must finish while journal publication is deliberately
+            // held. If the consumer regresses to synchronous publication this
+            // bounded observer releases the fixture and records failure.
+            std::atomic<bool> closed { false };
+            std::thread closer([&] { writer.reset(); closed.store(true, std::memory_order_release); });
+            for (int attempt = 0; attempt < 400 && !closed.load(std::memory_order_acquire); ++attempt)
+                juce::Thread::sleep(5);
+            valid = closed.load(std::memory_order_acquire) && valid;
+            release.signal();
+            closer.join();
+            valid = status->writtenSamples.load() == 4224 && status->finished.load()
+                && status->fault.load() == RecordingWriteStatus::none && valid;
+        }
+        else valid = false;
+        release.signal();
+        disk.stopThread(-1);
+        recovery.finish();
+        const auto saved = juce::JSON::parse(status->journalFile.loadFileAsString());
+        std::unique_ptr<juce::AudioFormatReader> reader(format.createReaderFor(status->file.createInputStream().release(), true));
+        juce::AudioBuffer<float> recorded(1, 4224);
+        bool exact = reader && reader->lengthInSamples == 4224 && reader->read(&recorded, 0, 4224, 0, true, false);
+        for (int frame = 0; frame < 4224 && exact; ++frame) exact = recorded.getSample(0, frame) == 0.125f;
+        check("recording_stalled_journal_does_not_block_pcm_or_close", valid && exact);
+        check("recording_async_journal_coalesces_and_drains_latest_final_state",
+            saved["status"].toString() == "finalized" && static_cast<int>(saved["writtenSamples"]) == 4224
+            && static_cast<double>(saved["startTime"]) == 7.75
+            && status->recoveryRequested.load() == status->recoveryCompleted.load()
+            && publications.load() < static_cast<int>(status->recoveryRequested.load()));
+    }
+    {
+        const auto root = directory.getChildFile("buffer-admission");
+        AudioRecorder recorder(root.getChildFile("journals"));
+        const auto bytes = RecordingBufferPolicy::bytes(96000, 2);
+        recorder.bufferPolicy = RecordingBufferPolicy(bytes);
+        const auto a = root.getChildFile("a.wav"), b = root.getChildFile("b.wav");
+        const auto rejected = recorder.prepareRecordingBatch({ { "a", a, 96000, 2, 0 }, { "b", b, 96000, 2, 0 } });
+        check("recording_buffer_budget_rejects_whole_batch_before_file_creation", rejected == 0
+            && !a.exists() && !b.exists() && recorder.bufferPolicy.usedBytes() == 0);
+        const bool started = recorder.startRecording("a", a, 96000, 2);
+        auto pending = recorder.detachRecordings();
+        const bool retained = recorder.bufferPolicy.usedBytes() == bytes
+            && recorder.prepareRecordingBatch({ { "b", b, 96000, 2, 0 } }) == 0 && !b.exists();
+        AudioRecorder::finalizeRecordings(std::move(pending));
+        const bool released = recorder.bufferPolicy.usedBytes() == 0;
+        const auto prepared = recorder.prepareRecordingBatch({ { "b", b, 96000, 2, 0 } });
+        const bool preparedCounts = recorder.bufferPolicy.usedBytes() == bytes;
+        recorder.discardPreparedBatch(prepared);
+        check("recording_buffer_budget_retains_draining_writers_and_releases_cancelled_preparation",
+            started && retained && released && prepared != 0 && preparedCounts && recorder.bufferPolicy.usedBytes() == 0);
+    }
+    {
+        const auto root = directory.getChildFile("storage-pause-resume");
+        AudioRecorder recorder(root.getChildFile("journals"));
+        recorder.writerThread.stopThread(-1);
+        constexpr int frames = 960000; // Ten seconds with the physical PCM consumer stopped.
+        const auto file = root.getChildFile("take.wav");
+        bool valid = recorder.startRecording("pressure", file, 96000, 2);
+        juce::AudioBuffer<float> block(2, 16);
+        for (int sample = 0; sample < frames && valid; sample += 16)
+        {
+            for (int i = 0; i < 16; ++i)
+            { block.setSample(0, i, static_cast<float>((sample + i) % 1024) / 4096.0f); block.setSample(1, i, -block.getSample(0, i)); }
+            recorder.writeBlock("pressure", block, 16, 2.0 + sample / 96000.0);
+        }
+        valid &= recorder.getWriterBufferOverflowCount() == 0 && recorder.takeWriteFailures().size() == 0;
+        recorder.writerThread.startThread(juce::Thread::Priority::normal);
+        const auto completed = recorder.stopAllRecordings(96000);
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(file.createInputStream().release(), true));
+        juce::AudioBuffer<float> captured(2, frames);
+        valid &= completed.size() == 1 && reader && reader->lengthInSamples == frames
+            && reader->read(&captured, 0, frames, 0, true, true) && std::abs(completed[0].startTime - 2.0) < 1.0e-9;
+        for (int sample = 0; sample < frames && valid; ++sample)
+            valid &= captured.getSample(0, sample) == static_cast<float>(sample % 1024) / 4096.0f
+                && captured.getSample(1, sample) == -captured.getSample(0, sample);
+        check("recording_storage_stall_finalizes_complete_stereo_pcm_with_source_origin", valid);
+    }
+    {
+        const auto root = directory.getChildFile("capture-clock-lock-gap");
+        const auto journals = root.getChildFile("journals");
+        bool valid = false;
+        {
+            AudioRecorder recorder(journals);
+            const auto file = root.getChildFile("prefix.wav");
+            valid = recorder.startRecording("gap", file, 96000, 1)
+                && recorder.startRecording("unaffected", root.getChildFile("unaffected.wav"), 96000, 1);
+            if (valid)
+            {
+                auto status = recorder.activeRecordings.at("gap").writeStatus;
+                juce::AudioBuffer<float> block(1, 16); juce::FloatVectorOperations::fill(block.getWritePointer(0), 0.125f, 16);
+                recorder.writeBlock("gap", block, 16, 0.0, 0);
+                {
+                    const juce::ScopedLock held(recorder.writerLock);
+                    std::thread missed([&] { recorder.writeBlock("gap", block, 16, 16.0 / 96000, 16); });
+                    missed.join();
+                }
+                block.applyGain(-1.0f);
+                recorder.writeBlock("gap", block, 16, 32.0 / 96000, 32);
+                recorder.writeBlock("gap", block, 16, 48.0 / 96000, 48);
+                recorder.writeBlock("unaffected", block, 16, 0.0, 0);
+                const auto warnings = recorder.takeWriteFailures();
+                valid &= recorder.getWriteLockMissCount() == 1 && warnings.size() == 1
+                    && static_cast<int>(warnings[0]["reason"]) == RecordingWriteStatus::inputGap
+                    && status->fault.load() == RecordingWriteStatus::none && status->inputGapSamples.load() == 16
+                    && status->droppedSamples.load() == 32;
+                const auto takes = recorder.stopAllRecordings(96000);
+                recorder.recoveryWriter.finish();
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(file.createInputStream().release(), true));
+                juce::AudioBuffer<float> captured(1, 16);
+                valid &= takes.size() == 2 && reader && reader->lengthInSamples == 16
+                    && reader->read(&captured, 0, 16, 0, true, false);
+                for (int sample = 0; sample < 16 && valid; ++sample) valid &= captured.getSample(0, sample) == 0.125f;
+                const auto saved = juce::JSON::parse(status->journalFile.loadFileAsString());
+                valid &= static_cast<int>(saved["writeFault"]) == RecordingWriteStatus::inputGap
+                    && static_cast<int>(saved["inputGapSamples"]) == 16 && static_cast<int>(saved["writtenSamples"]) == 16;
+                {
+                    auto trailing = file.createOutputStream(); trailing->setPosition(file.getSize()); trailing->writeInt(0); trailing->flush();
+                }
+                valid &= static_cast<int>(RecordingRecovery::inspect(saved)["recoverableFrames"]) == 16
+                    && recorder.takeWriteFailures().size() == 0;
+            }
+        }
+        check("recording_lock_gap_never_splices_later_pcm_and_remains_recoverable",
+            valid && RecoveryJournal::discover(journals).size() == 1);
+    }
+    for (bool rewind : { false, true })
+    {
+        const auto root = directory.getChildFile(rewind ? "capture-clock-rewind" : "capture-clock-zero-latency-clamp");
+        AudioRecorder recorder(root.getChildFile("journals"));
+        bool valid = recorder.startRecording("clock", root.getChildFile("take.wav"), 48000, 1);
+        juce::AudioBuffer<float> block(1, 16); block.clear();
+        for (int i = 0; i < 4; ++i) recorder.writeBlock("clock", block, 16, 0.0, i * 16);
+        if (rewind) recorder.writeBlock("clock", block, 16, 0.0, 0);
+        const auto takes = recorder.stopAllRecordings(48000);
+        const auto warnings = recorder.takeWriteFailures();
+        valid &= takes.size() == 1 && std::abs(takes[0].duration * 48000 - 64) < 0.5;
+        check(rewind ? "recording_unsegmented_rewind_preserves_prefix" : "recording_input_clock_ignores_clamped_latency_display_time",
+            valid && (rewind ? warnings.size() == 1 && static_cast<int>(warnings[0]["reason"]) == RecordingWriteStatus::inputGap
+                            : warnings.size() == 0));
+    }
+    {
+        const auto root = directory.getChildFile("capture-generation");
+        AudioRecorder recorder(root.getChildFile("journals"));
+        const auto oldFile = root.getChildFile("old.wav"), newFile = root.getChildFile("new.wav");
+        auto first = recorder.prepareRecordingBatch({ { "track", oldFile, 48000, 1, 0 } });
+        bool published = false;
+        auto empty = recorder.publishPreparedBatch(first, published, 0, true, 2);
+        bool valid = published && !empty;
+        juce::AudioBuffer<float> block(1, 16); juce::FloatVectorOperations::fill(block.getWritePointer(0), 0.125f, 16);
+        recorder.writeBlock("track", block, 16, 0, 0, 2);
+        auto second = recorder.prepareRecordingBatch({ { "track", newFile, 48000, 1, 0 } });
+        auto previous = recorder.publishPreparedBatch(second, published, 0, true, 4);
+        valid &= published;
+        recorder.writeBlock("track", block, 16, 16.0 / 48000, 16, 2); // Old callback arriving after publication.
+        recorder.writeBlock("track", block, 16, 16.0 / 48000, 16, 3); // Callback starting during the cursor/owner handoff.
+        block.applyGain(-1.0f);
+        recorder.writeBlock("track", block, 16, 0, 0, 4);
+        recorder.writeBlock("track", block, 16, 16.0 / 48000, 16, 4);
+        const auto oldTakes = AudioRecorder::finalizeRecordings(std::move(previous));
+        const auto newTakes = recorder.stopAllRecordings(48000);
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(newFile.createInputStream().release(), true));
+        juce::AudioBuffer<float> captured(1, 32);
+        valid &= oldTakes.size() == 1 && newTakes.size() == 1 && std::abs(oldTakes[0].duration * 48000 - 16) < 0.5
+            && reader && reader->lengthInSamples == 32 && reader->read(&captured, 0, 32, 0, true, false)
+            && recorder.takeWriteFailures().size() == 0;
+        for (int sample = 0; sample < 32 && valid; ++sample) valid &= captured.getSample(0, sample) == -0.125f;
+        check("recording_take_generation_rejects_stale_and_mid_publication_callbacks", valid);
+    }
+    for (const bool pollBeforeStop : { false, true })
+    {
+        const auto root = directory.getChildFile(pollBeforeStop ? "overflow-live-warning" : "overflow-stop-warning");
+        root.createDirectory();
+        const auto journals = root.getChildFile("journals");
+        const auto file = root.getChildFile("prefix.wav");
+        bool valid = true;
+        {
+            AudioRecorder recorder(journals);
+            // A stopped consumer makes the overflow deterministic; no sleeps,
+            // disk slowdown or physical interface is needed to force it.
+            recorder.writerThread.stopThread(-1);
+            valid = recorder.startRecording("overflow", file, 96000, 1)
+                && recorder.startRecording("healthy", root.getChildFile("healthy.wav"), 96000, 1);
+            if (valid)
+            {
+                const auto status = recorder.activeRecordings.at("overflow").writeStatus;
+                const int capacity = recorder.activeRecordings.at("overflow").threadedWriter->capacitySamples();
+                const int acceptedFrames = capacity / 16 * 16;
+                juce::AudioBuffer<float> block(1, 16);
+                for (int sample = 0; sample < 16; ++sample) block.setSample(0, sample, 0.125f);
+                for (int sample = 0; sample < acceptedFrames; sample += 16)
+                    recorder.writeBlock("overflow", block, 16, sample / 96000.0);
+                recorder.writeBlock("overflow", block, 16, static_cast<double>(acceptedFrames) / 96000.0);
+                recorder.writeBlock("overflow", block, 16, (acceptedFrames + 16.0) / 96000.0);
+                recorder.writeBlock("healthy", block, 16, 0.0);
+                valid = status->failureReason() == RecordingWriteStatus::inputOverflow
+                    && status->fault.load() == RecordingWriteStatus::none
+                    && status->droppedSamples.load() == 32
+                    && recorder.getWriterBufferOverflowCount() == 1;
+                const auto oneWarning = [&] {
+                    const auto warnings = recorder.takeWriteFailures();
+                    return warnings.size() == 1 && warnings[0]["trackId"].toString() == "overflow"
+                        && static_cast<int>(warnings[0]["reason"]) == RecordingWriteStatus::inputOverflow;
+                };
+                if (pollBeforeStop) valid = oneWarning() && valid;
+                const auto completed = recorder.stopAllRecordings(96000);
+                recorder.recoveryWriter.finish(); // Explicit durable-journal boundary for inspection below.
+                valid = completed.size() == 2 && status->finished.load() && valid;
+                if (!pollBeforeStop) valid = oneWarning() && valid;
+                valid = recorder.takeWriteFailures().size() == 0 && valid;
+                juce::WavAudioFormat format;
+                std::unique_ptr<juce::AudioFormatReader> reader(format.createReaderFor(file.createInputStream().release(), true));
+                juce::AudioBuffer<float> captured(1, acceptedFrames);
+                valid = reader != nullptr && reader->lengthInSamples == acceptedFrames
+                    && reader->read(&captured, 0, acceptedFrames, 0, true, false) && valid;
+                for (int sample = 0; sample < acceptedFrames && valid; ++sample)
+                    valid = captured.getSample(0, sample) == 0.125f;
+                const auto saved = juce::JSON::parse(status->journalFile.loadFileAsString());
+                valid = static_cast<int>(saved["writeFault"]) == RecordingWriteStatus::inputOverflow
+                    && static_cast<int>(saved["writtenSamples"]) == acceptedFrames
+                    && static_cast<int>(saved["droppedSamples"]) == 32 && valid;
+                {
+                    auto trailing = file.createOutputStream();
+                    trailing->setPosition(file.getSize()); trailing->writeInt(0); trailing->flush();
+                }
+                valid = static_cast<int>(RecordingRecovery::inspect(saved)["recoverableFrames"]) == acceptedFrames && valid;
+                // Previously saved overflow journals had writeFault=0. Their
+                // recorded dropped count must survive a clean-exit marker too.
+                if (!pollBeforeStop) {
+                    auto legacy = saved.clone();
+                    legacy.getDynamicObject()->setProperty("writeFault", 0);
+                    valid = RecoveryJournal::write(status->journalFile, legacy) && valid;
+                }
+            }
+        }
+        // A clean application exit must not hide a take with lost input.
+        valid = RecoveryJournal::discover(journals).size() == 1 && valid;
+        check(pollBeforeStop ? "recording_overflow_live_warning_drains_prefix_once"
+                            : "recording_overflow_stop_warning_drains_prefix_once", valid);
+    }
     // No device or user preferences: native recorder, synthetic audio and an
     // isolated journal. The bounded total fits each writer FIFO even if disk
     // scheduling pauses, so a preview-induced lost frame cannot be hidden.
@@ -453,4 +797,56 @@ void runRecordingRecoveryRegression(const juce::File& directory, const std::func
     }
     check("live_ai_save_acknowledgement_survives_restart", !RecoveryJournal::readInactive(liveId, journals).isObject()
         && RecoveryJournal::readInactive(unsavedId, journals).isObject());
+    {
+        RecoveryJournal reader(journals);
+        juce::String historyId;
+        const auto historyEntries = [&reader] (const juce::String& projectId) { return reader.aiHistory(projectId)["entries"]; };
+        {
+            RecoveryJournal writer(journals);
+            auto request = juce::JSON::parse(R"({"projectId":"history-project","status":"completed","modelId":"fixture-model","workflowId":"text-to-music","trackId":"track","params":{"seed":42},"outputFile":"fixture.wav","provenance":{"scriptVersion":"fixture-v1"}})");
+            historyId = writer.create("ai", request);
+            check("ai_history_excludes_another_live_owner", historyEntries("history-project").size() == 0);
+        }
+        check("ai_history_recovers_closed_session_with_provenance", historyEntries("history-project").size() == 1
+            && historyEntries("history-project")[0]["provenance"]["scriptVersion"].toString() == "fixture-v1");
+        check("ai_history_scopes_project_and_rejects_empty_identity", historyEntries("other-project").size() == 0 && historyEntries(juce::String()).size() == 0);
+        const auto savedHistory = juce::String(R"({"projectPersistentId":"history-project","tracks":[],"aiGenerationHistory":[{"projectId":"history-project","id":")")
+            + historyId + R"(","artifact":{"filePath":"fixture.wav"}}]})";
+        check("unpublished_collection_staging_keeps_ai_recovery_reminder", ProjectFileStore::saveJsonDocument(root.getChildFile("history-staging.osproj"), savedHistory).wasOk()
+            && RecoveryJournal::readInactive(historyId, journals).isObject());
+        check("saving_candidate_without_timeline_clip_retires_reminder", ProjectFileStore::save(project, savedHistory, false, 3, journals).wasOk()
+            && !RecoveryJournal::readInactive(historyId, journals).isObject());
+        check("ai_history_survives_reminder_acknowledgement", historyEntries("history-project").size() == 1);
+        const auto ownId = reader.create("ai", juce::JSON::parse(R"({"projectId":"history-project","status":"cancelled"})"));
+        check("ai_history_includes_own_current_and_cancelled_attempts", ownId.isNotEmpty() && historyEntries("history-project").size() == 2);
+        check("ai_history_does_not_modify_or_restart_journals", juce::JSON::parse(reader.entryFile(ownId).loadFileAsString())["status"].toString() == "cancelled");
+    }
+    juce::String stemId;
+    {
+        RecoveryJournal writer(journals);
+        auto request = juce::JSON::parse(R"({"projectId":"stem-project","requestId":"stem-request","status":"running","params":{"record":{"source":{"offset":2.25,"duration":4.5,"identity":"source-window"}}}})");
+        stemId = writer.create("stem", request);
+        const auto completed = juce::JSON::parse(R"({"status":"completed","stemFiles":[{"name":"Vocals","filePath":"retained-vocals.wav"},{"name":"Drums","filePath":"retained-drums.wav"}]})");
+        check("stem_journal_creation_and_owned_terminal_publication", stemId.isNotEmpty() && RecoveryJournal::updateOwnedAI(stemId, completed, journals));
+        writer.update(stemId, juce::JSON::parse(R"({"status":"running","stemFiles":[]})"));
+        const auto retained = juce::JSON::parse(writer.entryFile(stemId).loadFileAsString());
+        check("stem_terminal_files_survive_late_frontend_status", retained["status"].toString() == "completed" && retained["stemFiles"].size() == 2);
+        check("stem_journal_excludes_live_owner", !RecoveryJournal::readInactive(stemId, journals).isObject());
+        writer.markClean();
+    }
+    const auto recoveredStem = RecoveryJournal::readInactive(stemId, journals);
+    check("stem_results_survive_clean_shutdown_with_source_interval", recoveredStem["stemFiles"].size() == 2
+        && recoveredStem["requestId"].toString() == "stem-request" && static_cast<double>(recoveredStem["params"]["record"]["source"]["offset"]) == 2.25);
+    check("stem_closed_owner_rejects_terminal_rewrite", !RecoveryJournal::updateOwnedAI(stemId, juce::JSON::parse(R"({"status":"cancelled"})"), journals));
+    {
+        RecoveryJournal reader(journals);
+        check("stem_history_is_scoped_and_separate_from_generation", reader.aiHistory("stem-project", "stem")["entries"].size() == 1
+            && reader.aiHistory("other-project", "stem")["entries"].size() == 0 && reader.aiHistory("stem-project")["entries"].size() == 0);
+    }
+    const auto savedStems = juce::String(R"({"projectPersistentId":"stem-project","tracks":[],"stemSeparations":[{"projectId":"stem-project","id":")")
+        + stemId + R"(","status":"ready","files":[{"name":"Vocals","filePath":"retained-vocals.wav"}]}]})";
+    check("stem_snapshot_does_not_acknowledge_unsaved_result", ProjectFileStore::save(project, savedStems, true, 3, journals).wasOk()
+        && RecoveryJournal::readInactive(stemId, journals).isObject());
+    check("stem_explicit_save_acknowledges_retained_results", ProjectFileStore::save(project, savedStems, false, 3, journals).wasOk()
+        && !RecoveryJournal::readInactive(stemId, journals).isObject());
 }

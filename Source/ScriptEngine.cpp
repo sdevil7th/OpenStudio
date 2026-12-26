@@ -243,7 +243,7 @@ static int l_stop(lua_State* L)
     if (engine)
     {
         engine->setTransportPlaying(false);
-        engine->setTransportRecording(false);
+        engine->setTransportRecordingAsync(false, {});
     }
     return 0;
 }
@@ -253,8 +253,8 @@ static int l_record(lua_State* L)
     auto* engine = getEngine(L);
     if (engine)
     {
-        engine->setTransportRecording(true);
-        engine->setTransportPlaying(true);
+        if (engine->isTransportPlaying()) engine->setTransportRecordingAsync(true, {});
+        else engine->startPreparedRecordingAsync({});
     }
     return 0;
 }
@@ -924,7 +924,28 @@ static int l_gfx_drawstr(lua_State* L)
 
     const char* text = luaL_checkstring(L, 1);
     int flags = static_cast<int>(luaL_optinteger(L, 2, 0));
-    se->getGfxWindow()->drawString(text, flags);
+    auto& window = *se->getGfxWindow();
+    lua_getglobal(L, "gfx");
+    if (lua_istable(L, -1))
+    {
+        // gfx and openstudio.gfx share the same script-owned cursor.
+        const auto coordinate = [L](const char* key, int fallback)
+        {
+            lua_getfield(L, -1, key);
+            const auto value = lua_isnumber(L, -1) ? lua_tonumber(L, -1) : static_cast<double>(fallback);
+            lua_pop(L, 1);
+            return std::isfinite(value) ? static_cast<int>(juce::jlimit(-1000000.0, 1000000.0, value)) : fallback;
+        };
+        window.drawX = coordinate("x", window.drawX);
+        window.drawY = coordinate("y", window.drawY);
+    }
+    window.drawString(juce::String::fromUTF8(text), flags);
+    if (lua_istable(L, -1))
+    {
+        lua_pushinteger(L, window.drawX);
+        lua_setfield(L, -2, "x");
+    }
+    lua_pop(L, 1);
     return 0;
 }
 
@@ -1060,8 +1081,6 @@ bool ScriptEngine::runDeferredCallback()
             lua_pushnumber(L, gfxWindow->mouseWheel);  lua_setfield(L, -2, "mouse_wheel");
             lua_pushinteger(L, gfxWindow->getGfxWidth());  lua_setfield(L, -2, "w");
             lua_pushinteger(L, gfxWindow->getGfxHeight()); lua_setfield(L, -2, "h");
-            lua_pushinteger(L, gfxWindow->drawX);     lua_setfield(L, -2, "x");
-            lua_pushinteger(L, gfxWindow->drawY);     lua_setfield(L, -2, "y");
         }
         lua_pop(L, 1);
         gfxWindow->mouseWheel = 0; // Consume

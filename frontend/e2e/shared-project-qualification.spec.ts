@@ -7,7 +7,8 @@ import type { commandManager } from "../src/store/commands";
 import type { WaveformPeak } from "../src/services/NativeBridge";
 
 const originalPath = process.env.OPENSTUDIO_QUALIFICATION_PROJECT;
-const artifactRoot = path.resolve("../output/playwright/shared-project-qualification");
+const artifactRoot = path.resolve(process.env.OPENSTUDIO_QUALIFICATION_OUTPUT || "../output/playwright/shared-project-qualification");
+const normalizedPath = path.resolve(process.env.OPENSTUDIO_QUALIFICATION_OUTPUT || "../output/shared-project-qualification", "frontend-normalized.json");
 const sha256 = (data: Buffer) => crypto.createHash("sha256").update(data).digest("hex").toUpperCase();
 interface PeakFile {
   source: string; sampleRate: number; channels: number; samples: number;
@@ -168,7 +169,6 @@ test("actual project source-backed waveform and MIDI geometry, trim and undo", a
   try {
     await page.exposeFunction("__readSharedSourcePeaks", (request: PeakRequest) => peaks.query(request));
     await page.exposeFunction("__writeNormalizedSharedProject", (value: Record<string, unknown>) => {
-      const normalizedPath = path.resolve("../output/shared-project-qualification/frontend-normalized.json");
       fs.mkdirSync(path.dirname(normalizedPath), { recursive: true });
       fs.writeFileSync(normalizedPath, JSON.stringify(value, null, 2));
       report.normalizedFrontendStatePath = normalizedPath;
@@ -257,7 +257,6 @@ test("actual project source-backed waveform and MIDI geometry, trim and undo", a
       store.subscribe((state, previous) => { if (state.tracks !== previous.tracks) render(); }); render();
       return normalized;
     }, { saved: project, copyPath, sourceProjectSha256: beforeHash.toLowerCase() });
-    const normalizedPath = path.resolve("../output/shared-project-qualification/frontend-normalized.json");
     fs.mkdirSync(path.dirname(normalizedPath), { recursive: true });
     fs.writeFileSync(normalizedPath, JSON.stringify(normalized, null, 2));
     report.normalizedFrontendStatePath = normalizedPath;
@@ -269,12 +268,20 @@ test("actual project source-backed waveform and MIDI geometry, trim and undo", a
       const state = store.getState();
       const stage = window.Konva.stages.find(candidate => candidate.container().closest("#shared-project-timeline") && candidate.height() > 100)!;
       const x = clip.startTime * state.pixelsPerSecond - state.scrollX, width = clip.duration * state.pixelsPerSecond;
-      const lines = stage.find("Line").filter((node): node is InstanceType<typeof window.Konva.Line> => node instanceof window.Konva.Line).filter(line => {
-        if (line.opacity() !== 0.6 || !line.closed() || line.strokeWidth() !== 1) return false;
-        const rect = line.getParent()?.findOne("Rect");
-        return rect && Math.abs(rect.x() - x) < 0.001 && Math.abs(rect.width() - width) < 0.001
-          && rect.y() >= trackIndex * 100 && rect.y() < (trackIndex + 1) * 100;
-      }).map(line => ({ points: line.points(), box: line.getParent()!.findOne("Rect")!.getAttrs() }));
+      // The production waveform is a translated Shape. Record its actual
+      // drawing commands instead of asking Konva for retired Line nodes.
+      const lines = stage.find(".clip-waveform").filter(shape => {
+        const group = shape.getParent();
+        return group && Math.abs(group.x() - x) < 0.001 && Math.abs(shape.width() - width) < 0.001
+          && group.y() >= trackIndex * 100 && group.y() < (trackIndex + 1) * 100;
+      }).map(shape => {
+        const group = shape.getParent()!;
+        const points: number[] = [];
+        const vertex = (px: number, py: number) => points.push(px + group.x(), py + group.y());
+        const draw = shape as unknown as { sceneFunc: () => (context: unknown, shape: unknown) => void };
+        draw.sceneFunc()({ beginPath() {}, moveTo: vertex, lineTo: vertex, closePath() {}, fillStrokeShape() {} }, shape);
+        return { points, box: { x: group.x(), y: group.y(), width: shape.width(), height: shape.height() } };
+      });
       return { zoom: state.pixelsPerSecond, scroll: state.scrollX, stageWidth: stage.width(), lines };
     }, { trackIndex, clip });
 
@@ -368,12 +375,21 @@ test("actual project source-backed waveform and MIDI geometry, trim and undo", a
                 const expected = visible.map(bar => ({ x: x + bar.start * state.pixelsPerSecond,
                   y: background.y() + 5 + (max - bar.note) / range * (previewHeight - 4),
                   width: Math.max(width < 60 ? 1 : 2, (bar.end - bar.start) * state.pixelsPerSecond) }));
-                const notes = group.getChildren().filter(child => child.getClassName() === "Rect" && child.height() <= 4.01
-                  && [0.4, 0.45, 0.8, 0.9].includes(child.opacity()));
+                const notes: { x: number; y: number; width: number }[] = [];
+                const thumbnail = group.findOne(".timeline-midi-thumbnail");
+                if (thumbnail) {
+                  const draw = thumbnail as unknown as { sceneFunc: () => (context: unknown) => void };
+                  draw.sceneFunc()({
+                    setAttr() {},
+                    fillRect(px: number, py: number, w: number) {
+                      notes.push({ x: thumbnail.x() + px, y: thumbnail.y() + py, width: w });
+                    },
+                  });
+                }
                 if (visible.length && notes.length === 0) throw new Error(`No actual MIDI notes drawn: ${clip.id}`);
                 if (notes.length > Math.max(64, Math.floor(Math.min(stage.width(), width) / 4))) throw new Error("MIDI node budget exceeded");
                 for (const note of notes) {
-                  const nearest = Math.min(...expected.map(bar => Math.max(Math.abs(bar.x - note.x()), Math.abs(bar.y - note.y()), Math.abs(bar.width - note.width()))));
+                  const nearest = Math.min(...expected.map(bar => Math.max(Math.abs(bar.x - note.x), Math.abs(bar.y - note.y), Math.abs(bar.width - note.width))));
                   maxError = Math.max(maxError, nearest);
                 }
                 rectangles += notes.length; clipsChecked++;

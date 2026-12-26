@@ -43,8 +43,12 @@ WaveInfo inspectWave(const juce::var& entry)
             // Only successfully finalized files have an authoritative data
             // size. Also handle existing journals marked finalized even though
             // the writer reported a failed header write/flush/seek.
+            const auto writeFault = static_cast<int>(entry.getProperty("writeFault", 0));
+            // Input overflow stops capture but still drains/finalizes the
+            // accepted prefix. Only an actual storage fault invalidates its header.
             const bool finalized = entry.getProperty("status", "").toString() == "finalized"
-                && static_cast<int>(entry.getProperty("writeFault", 0)) == RecordingWriteStatus::none;
+                && (writeFault == RecordingWriteStatus::none || writeFault == RecordingWriteStatus::inputOverflow
+                    || writeFault == RecordingWriteStatus::inputGap);
             const auto declared = length == 0xffffffffLL ? declaredDataBytes : length;
             info.bytes = finalized ? juce::jmin(available, declared) : available;
             const auto alignment = info.channels * 2;

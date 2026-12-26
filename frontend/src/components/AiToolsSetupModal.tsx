@@ -1,6 +1,10 @@
+import {openSpeech} from "../services/openSpeech";
 import { AIModelVariantSelector, type AIModelVariant } from "./AIModelVariantSelector";
 import { AIExecutionOptions } from "./AIExecutionOptions";
-import { useEffect, useMemo, useState } from "react";
+import { AIReadinessPanel } from "./AIReadinessPanel";
+import { AIStorageEstimate } from "./AIStorageEstimate";
+import { aiFailureGuidance, aiModelReadiness, audioRuntimeSetup, canUpdateAudioRuntime } from "../utils/aiReadiness";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -16,10 +20,11 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useShallow } from "zustand/shallow";
-import { ACE_STEP_MODEL_ID, STABLE_AUDIO_3_MODEL_ID, MINIMAX_MUSIC_3_MODEL_ID, isDiffusersImportModel, type AiMusicModelId } from "../data/aiWorkflows";
+import { ACE_MUSIC_FLASH_MODEL_ID, ACE_STEP_MODEL_ID, STABLE_AUDIO_3_MODEL_ID, MINIMAX_MUSIC_3_MODEL_ID, isDiffusersImportModel, type AiMusicModelId } from "../data/aiWorkflows";
+import { AceFlashPanel, useFlashManager } from "./AceFlashConnection";
 import { nativeBridge, type AiFeatureId, type AiFeatureStatus, type AiToolsStatus } from "../services/NativeBridge";
 import { useDAWStore } from "../store/useDAWStore";
-import { Button, Checkbox, Modal, ModalContent, ModalFooter, ModalHeader } from "./ui";
+import { Button, Checkbox, Modal, ModalContent, ModalFooter } from "./ui";
 import "./AiToolsSetupModal.css";
 
 const IS_WINDOWS = navigator.platform.startsWith("Win") || navigator.userAgent.includes("Windows");
@@ -31,7 +36,7 @@ const AI_FEATURES: AiFeatureId[] = ["stemSeparation", "audioGeneration"];
 
 type SetupCatalogItemId = AiFeatureId | AiMusicModelId;
 type SetupCatalogKind = "feature" | "model";
-type SetupCatalogState = "ready" | "installing" | "failed" | "blocked" | "available";
+type SetupCatalogState = "ready" | "installing" | "checking" | "failed" | "blocked" | "available";
 
 interface SetupCatalogItem {
   id: SetupCatalogItemId;
@@ -44,10 +49,12 @@ interface SetupCatalogItem {
   failed: boolean;
   compatible: boolean;
   disabledReason: string;
-  primaryAction: string;
+  primaryAction?: string;
+  statusText?: string;
   state: SetupCatalogState;
   featureId?: AiFeatureId;
   modelId?: AiMusicModelId;
+  runtime?: ReturnType<typeof audioRuntimeSetup>;
 }
 
 const FEATURE_COPY: Record<AiFeatureId, { label: string; requirements: string; description: string; use: string }> = {
@@ -190,13 +197,36 @@ function getActiveInstallModelId(status: AiToolsStatus): SetupCatalogItemId | nu
 
 function buildCatalogState(item: Omit<SetupCatalogItem, "state">): SetupCatalogState {
   if (item.installing) return "installing";
+  if (item.runtime?.checking) return "checking";
+  if (item.runtime?.unsupported) return "blocked";
   if (item.ready) return "ready";
-  if (item.failed) return "failed";
+  if (item.failed || item.runtime?.repair || item.runtime?.retry) return "failed";
   if (!item.compatible) return "blocked";
   return "available";
 }
 
-function buildSetupCatalog(status: AiToolsStatus): SetupCatalogItem[] {
+function flashCatalogStatus({ status, report, pending, error }: ReturnType<typeof useFlashManager>): [SetupCatalogState, string] {
+  if (error) return ["failed", "Needs attention"];
+  if (!status || pending || status.state === "checking") return ["checking", "Checking"];
+  if (status.state === "installing") {
+    const suffix = status.progress === undefined ? "" : ` ${Math.round(status.progress * 100)}%`;
+    return ["installing", "Installing" + suffix];
+  }
+  if (status.state === "starting" || report?.loading) return ["checking", "Starting"];
+  if (status.state === "stopping") return ["checking", "Stopping"];
+  if (status.busy) return ["blocked", "Busy"];
+  if (report?.status === "ready") return ["ready", status.owned ? "Ready" : "External · Ready"];
+  if (report?.status === "blocked" || status.state === "error") return ["failed", "Needs attention"];
+  if (status.state === "ready" && status.owned)
+    return report ? ["failed", "Check connection"] : ["ready", "Ready"];
+  if (status.installed) return ["available", "Installed"];
+  if (status.state === "available") return ["available", "Verify files"];
+  if (status.state === "incomplete") return ["failed", "Incomplete"];
+  if (status.state === "unsupported") return ["available", "External service"];
+  return ["available", "Set up"];
+}
+
+function buildSetupCatalog(status: AiToolsStatus, flash: ReturnType<typeof useFlashManager>): SetupCatalogItem[] {
   const featureStatuses = AI_FEATURES.reduce((accumulator, featureId) => {
     accumulator[featureId] = getFeatureStatus(status, featureId);
     return accumulator;
@@ -224,7 +254,7 @@ function buildSetupCatalog(status: AiToolsStatus): SetupCatalogItem[] {
     featureId: "stemSeparation",
   };
 
-  const aceReady = Boolean(aceStatus?.ready ?? audio.ready ?? isAudioGenerationReady(status));
+  const aceReady = aiModelReadiness(status, ACE_STEP_MODEL_ID).installed;
   const aceItem: Omit<SetupCatalogItem, "state"> = {
     id: ACE_STEP_MODEL_ID,
     kind: "model",
@@ -241,7 +271,7 @@ function buildSetupCatalog(status: AiToolsStatus): SetupCatalogItem[] {
     modelId: ACE_STEP_MODEL_ID,
   };
 
-  const stableReady = Boolean(stableStatus?.ready);
+  const stableReady = aiModelReadiness(status, STABLE_AUDIO_3_MODEL_ID).installed;
   const stableCompatible = Boolean(stableReady || (stableStatus?.compatible ?? audioCompatible));
   const stableItem: Omit<SetupCatalogItem, "state"> = {
     id: STABLE_AUDIO_3_MODEL_ID,
@@ -264,18 +294,36 @@ function buildSetupCatalog(status: AiToolsStatus): SetupCatalogItem[] {
     ...stableItem, id: MINIMAX_MUSIC_3_MODEL_ID, modelId: MINIMAX_MUSIC_3_MODEL_ID,
     label: "MiniMax Music 3", shortLabel: "MiniMax",
     description: "Lyrics and structured songs through Modular Diffusers. No source-audio editing.",
-    ready: Boolean(miniStatus?.ready), compatible: miniStatus?.compatible ?? true,
+    ready: aiModelReadiness(status, MINIMAX_MUSIC_3_MODEL_ID).installed, compatible: miniStatus?.compatible ?? true,
     disabledReason: miniStatus?.blockReason ?? "",
     installing: status.installInProgress && activeInstallId === MINIMAX_MUSIC_3_MODEL_ID,
     failed: failed && activeInstallId === MINIMAX_MUSIC_3_MODEL_ID,
   };
-  return [stemItem, aceItem, stableItem, miniItem].map((item) => ({ ...item, state: buildCatalogState(item) }));
+  const [flashState, statusText] = flashCatalogStatus(flash);
+  const flashItem: Omit<SetupCatalogItem, "state"> = {
+    id: ACE_MUSIC_FLASH_MODEL_ID, modelId: ACE_MUSIC_FLASH_MODEL_ID, kind: "model",
+    label: "ACE Music V1 Flash", shortLabel: "Flash",
+    description: "Set up Flash for instrumentals and vocal songs, or connect to a local ACE Music app.",
+    ready: flashState === "ready", installing: flashState === "installing", failed: flashState === "failed",
+    compatible: true, disabledReason: "", statusText,
+  };
+  return [stemItem, aceItem, flashItem, stableItem, miniItem].map((item) => {
+    if (item.id === ACE_MUSIC_FLASH_MODEL_ID) return { ...item, state: flashState };
+    const runtime = audioRuntimeSetup(status, item.modelId);
+    if (runtime) {
+      item.runtime = runtime;
+      item.compatible = !runtime.unsupported;
+      if (runtime.unsupported && runtime.message) item.disabledReason = runtime.message;
+    }
+    return { ...item, state: buildCatalogState(item) };
+  });
 }
 
 function statusDotClass(state: SetupCatalogState) {
   switch (state) {
     case "ready":
       return "bg-green-400 shadow-[0_0_12px_rgba(74,222,128,0.85)]";
+    case "checking":
     case "installing":
       return "animate-pulse bg-daw-accent shadow-[0_0_12px_rgba(0,120,212,0.7)]";
     case "failed":
@@ -288,13 +336,16 @@ function statusDotClass(state: SetupCatalogState) {
 }
 
 function statusLabel(item: SetupCatalogItem) {
+  if (item.statusText) return item.statusText;
   switch (item.state) {
     case "ready":
       return "Ready";
+    case "checking":
+      return "Checking";
     case "installing":
       return "Installing";
     case "failed":
-      return "Needs attention";
+      return item.runtime?.repair ? "Repair needed" : "Needs attention";
     case "blocked":
       return "Unsupported";
     default:
@@ -325,27 +376,31 @@ export default function AiToolsSetupModal() {
     showAiToolsSetup,
     aiToolsSetupRequestedFeature,
     aiToolsSetupRequestedModelId,
+    aiToolsSetupRequestedModelVariant,
     closeAiToolsSetup,
     installAiTools,
     refreshAiToolsStatus,
     resetAiTools,
     cancelAiToolsInstall,
     aiToolsStatus,
+    aiToolsStatusLoading,
   } = useDAWStore(
     useShallow((s) => ({
       showAiToolsSetup: s.showAiToolsSetup,
       aiToolsSetupRequestedFeature: s.aiToolsSetupRequestedFeature,
       aiToolsSetupRequestedModelId: s.aiToolsSetupRequestedModelId,
+      aiToolsSetupRequestedModelVariant: s.aiToolsSetupRequestedModelVariant,
       closeAiToolsSetup: s.closeAiToolsSetup,
       installAiTools: s.installAiTools,
       refreshAiToolsStatus: s.refreshAiToolsStatus,
       resetAiTools: s.resetAiTools,
       cancelAiToolsInstall: s.cancelAiToolsInstall,
       aiToolsStatus: s.aiToolsStatus,
+      aiToolsStatusLoading: s.aiToolsStatusLoading,
     })),
   );
 
-  const [selectedItemId, setSelectedItemId] = useState<SetupCatalogItemId>("stemSeparation");
+  const [selectedItemId, setSelectedItemId] = useState<SetupCatalogItemId>(aiToolsSetupRequestedModelId ?? "stemSeparation");
   const [selectedFeatures, setSelectedFeatures] = useState<AiFeatureId[]>([]);
   const [stableAudioLicenseAccepted, setStableAudioLicenseAccepted] = useState(false);
   const [stableAudioSetupError, setStableAudioSetupError] = useState("");
@@ -356,30 +411,48 @@ export default function AiToolsSetupModal() {
   const [memoryReleasePending, setMemoryReleasePending] = useState(false);
   const [memoryReleaseMessage, setMemoryReleaseMessage] = useState("");
   const [repairMessage, setRepairMessage] = useState("");
+  const [cancelPending, setCancelPending] = useState(false);
+
+  useEffect(() => { if (showAiToolsSetup) void refreshAiToolsStatus(true); }, [showAiToolsSetup, refreshAiToolsStatus]);
 
   useEffect(() => {
     setModelVariant(aiToolsStatus.installInProgress && aiToolsStatus.requestedModelId === selectedItemId
-      && aiToolsStatus.requestedModelVariant === "int8" ? "int8" : "original");
+      && aiToolsStatus.requestedModelVariant === "int8" ? "int8"
+      : selectedItemId === aiToolsSetupRequestedModelId ? aiToolsSetupRequestedModelVariant : "original");
     setStableAudioLicenseAccepted(false);
     setHuggingFaceToken("");
     setStableAudioSelectedFolder("");
     setStableAudioSetupError("");
     setRepairMessage("");
-  }, [selectedItemId, showAiToolsSetup]);
+  }, [selectedItemId, showAiToolsSetup, aiToolsSetupRequestedModelId, aiToolsSetupRequestedModelVariant]);
 
-  const catalog = useMemo(() => buildSetupCatalog(aiToolsStatus), [aiToolsStatus]);
+  const flash = selectedItemId === ACE_MUSIC_FLASH_MODEL_ID;
+  const flashManager = useFlashManager(flash);
+  const catalog = useMemo(() => buildSetupCatalog(aiToolsStatus, flashManager), [aiToolsStatus, flashManager]);
   const baseSelectedItem = catalog.find((item) => item.id === selectedItemId) ?? catalog[0];
-  const int8 = modelVariant === "int8" && !!baseSelectedItem.modelId;
-  const int8Ready = !!(baseSelectedItem.modelId && aiToolsStatus.musicModels?.[baseSelectedItem.modelId]?.variants?.int8?.ready);
+  const int8 = !flash && modelVariant === "int8" && !!baseSelectedItem.modelId;
+  const int8Ready = !!(baseSelectedItem.modelId && aiModelReadiness(aiToolsStatus, baseSelectedItem.modelId, "int8").installed);
+  const int8Failed = (aiToolsStatus.state === "error" || aiToolsStatus.state === "cancelled") && getActiveInstallModelId(aiToolsStatus) === baseSelectedItem.modelId && aiToolsStatus.requestedModelVariant === "int8";
   const selectedItem = int8 ? {
-    ...baseSelectedItem, ready: int8Ready, state: int8Ready ? "ready" as const : "available" as const,
+    ...baseSelectedItem, runtime: undefined, ready: int8Ready, state: int8Ready ? "ready" as const : baseSelectedItem.installing ? "installing" as const : int8Failed ? "failed" as const : "available" as const,
+    failed: int8Failed,
     compatible: aiToolsStatus.hardware?.gpuBackend?.toLowerCase() === "cuda",
     disabledReason: "The INT8 version currently requires an NVIDIA CUDA GPU.",
     primaryAction: "Download and Prepare INT8",
-  } : baseSelectedItem;
+  } : { ...baseSelectedItem, failed: baseSelectedItem.failed && aiToolsStatus.requestedModelVariant !== "int8" };
+  const runtime = selectedItem.runtime;
+  const runtimeOnly = runtime?.repair === true;
+  const updateAvailable = canUpdateAudioRuntime(aiToolsStatus, selectedItem.modelId, modelVariant);
+  const runtimePane = useRef<HTMLElement>(null);
+  const showRuntime = !!runtime;
+  const licenseRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    // Returning from a long form must leave the diagnosis visible.
+    if (showAiToolsSetup && (showRuntime || flash)) runtimePane.current?.scrollIntoView({ block: "start" });
+  }, [showAiToolsSetup, showRuntime, flash, selectedItem.id, selectedItem.installing, selectedItem.failed]);
   const installLogPath = aiToolsStatus.detailLogPath;
   const displayActivityLines = (aiToolsStatus.activityLines ?? []).map(sanitizeSetupMessage);
-  const activeInstallItem = catalog.find((item) => item.installing);
+  const activeInstallItem = catalog.find((item) => item.installing && item.id !== ACE_MUSIC_FLASH_MODEL_ID);
   const hasByteProgress = (aiToolsStatus.bytesTotal ?? 0) > 0;
   const bytesRemaining = Math.max(0, (aiToolsStatus.bytesTotal ?? 0) - (aiToolsStatus.bytesDownloaded ?? 0));
   const progressPercent = Math.round(
@@ -399,6 +472,12 @@ export default function AiToolsSetupModal() {
     (aiToolsStatus.terminalReason === "runtime_locked_rebuild_failed" ||
       aiToolsStatus.terminalReason === "runtime_rebuild_remove_failed");
   const isReconcilingInstallResult = aiToolsStatus.statusWarningCode === "reconciling_install_state";
+  const setupBlocked = !selectedItem.compatible || runtime?.blocked || isReconcilingInstallResult || stableAudioSetupBusy || aiToolsStatus.installInProgress;
+  const actionLabel = runtime?.checking ? "Checking audio runtime…"
+    : runtime?.unsupported ? "Unsupported on this Mac"
+    : runtimeOnly ? "Repair audio generation runtime"
+    : runtime && (runtime.retry || selectedItem.failed) ? "Retry setup"
+    : selectedItem.failed ? "Retry selected setup" : selectedItem.primaryAction;
 
   useEffect(() => {
     if (!showAiToolsSetup) return;
@@ -436,8 +515,10 @@ export default function AiToolsSetupModal() {
   };
 
   const runStableAudioSetup = async (folder?: string) => {
+    if (setupBlocked) return;
+    const repair = (runtimeOnly || updateAvailable) && !folder;
     setStableAudioSetupError("");
-    if (!stableAudioLicenseAccepted) {
+    if (!repair && !stableAudioLicenseAccepted) {
       setStableAudioSetupError("Accept the selected model license notices before setup.");
       return;
     }
@@ -450,15 +531,18 @@ export default function AiToolsSetupModal() {
         selectedFeatures: ["audioGeneration"],
         requestedFeature: "audioGeneration",
         modelId: selectedItem.modelId ?? STABLE_AUDIO_3_MODEL_ID,
-        modelVariant,
-        stableAudioModelPath: folder,
-        huggingFaceToken: folder ? undefined : huggingFaceToken.trim() || undefined,
-        stableAudioLicenseAccepted,
+        ...(repair ? { runtimeOnly: true, modelVariant: "original" } : {
+          modelVariant,
+          stableAudioModelPath: folder,
+          huggingFaceToken: folder ? undefined : huggingFaceToken.trim() || undefined,
+          stableAudioLicenseAccepted,
+        }),
       });
 
       if (result?.error) {
         setStableAudioSetupError(sanitizeSetupMessage(result.error));
       } else if (result?.started) {
+        setHuggingFaceToken("");
         setStableAudioSetupError("");
         await refreshAiToolsStatus(true);
       } else if (result?.message) {
@@ -485,7 +569,7 @@ export default function AiToolsSetupModal() {
 
   const handleInstallSelected = async () => {
     if (int8 || isDiffusersImportModel(selectedItem.id)) {
-      await runStableAudioSetup();
+      await runStableAudioSetup(runtimeOnly ? undefined : stableAudioSelectedFolder || undefined);
       return;
     }
 
@@ -524,6 +608,7 @@ export default function AiToolsSetupModal() {
       setMemoryReleaseMessage(result.success
         ? result.released ? "Idle AI memory released. The model will reload when needed." : "No idle AI worker was using memory."
         : result.error ?? "AI memory could not be released.");
+      await refreshAiToolsStatus();
     } catch (error) {
       setMemoryReleaseMessage(error instanceof Error ? error.message : String(error));
     } finally {
@@ -542,6 +627,16 @@ export default function AiToolsSetupModal() {
           </div>
         </div>
       </div>
+      {updateAvailable && <div className="rounded border border-daw-border p-4">
+        <p className="text-sm leading-6 text-daw-text-secondary">
+          Stable Audio and MiniMax share an optional runtime update. The download takes several GB.
+          Your model files stay in place. The same seed may produce different audio.
+        </p>
+        <Button className="mt-2" size="sm" disabled={setupBlocked} onClick={() => void runStableAudioSetup()}>
+          Update audio generation runtime
+        </Button>
+        {stableAudioSetupError && <p role="alert" className="mt-2 break-words text-sm text-red-300">{stableAudioSetupError}</p>}
+      </div>}
       <div className="rounded border border-neutral-800 bg-neutral-950/60 p-4">
         <p className="text-xs font-semibold uppercase tracking-[0.16em] text-daw-text-muted">Where to use it</p>
         <p className="mt-2 text-sm leading-6 text-daw-text">{getPrimaryUsage(selectedItem)}</p>
@@ -568,7 +663,7 @@ export default function AiToolsSetupModal() {
   );
 
   const renderInstallProgress = () => (
-    <section aria-label="Setup progress" className="shrink-0 border-b border-daw-border bg-daw-accent/5 px-5 py-4">
+    <section aria-label="Setup progress" className="max-h-[35dvh] shrink-0 overflow-y-auto border-b border-daw-border bg-daw-accent/5 px-5 py-4">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="flex min-w-0 items-center gap-2 text-sm font-semibold text-daw-text">
           <LoaderCircle size={16} aria-hidden="true" className="shrink-0 animate-spin text-daw-accent motion-reduce:animate-none" />
@@ -602,15 +697,15 @@ export default function AiToolsSetupModal() {
         <p className="mt-2 text-xs text-daw-text-muted">Includes {formatBytes(aiToolsStatus.bytesCached)} reused from cache.</p>
       ) : null}
       <p className="mt-2 text-xs leading-5 text-daw-text-muted">
-        {!aiToolsStatus.setupProgressVersion && !hasByteProgress
+        {!activeInstallItem?.runtime && !aiToolsStatus.setupProgressVersion && !hasByteProgress
           ? "Restart OpenStudio to enable detailed setup progress. Closing the app interrupts setup; completed cached files can be reused on retry."
           : aiToolsStatus.statusWarning || (aiToolsStatus.downloadHint ? sanitizeSetupMessage(aiToolsStatus.downloadHint) : "Setup is working. You can close this panel and return using the AI button.")}
       </p>
     </section>
   );
 
-  const renderStableAudioPane = () => (
-    <div className="space-y-4">
+  const renderModelDownload = () => (
+    <>
       <div className="rounded border border-neutral-800 bg-neutral-950/60 p-4">
         <p className="text-xs font-semibold uppercase tracking-[0.16em] text-daw-text-muted">Download from Hugging Face</p>
         <p className="mt-2 text-sm leading-6 text-daw-text-secondary">
@@ -643,8 +738,13 @@ export default function AiToolsSetupModal() {
         </Button>
       </div>
 
+    </>
+  );
+
+  const renderModelConsentAndImport = () => (
+    <>
       <label className="flex items-start gap-3 rounded border border-neutral-800 bg-neutral-950/60 p-3">
-        <Checkbox checked={stableAudioLicenseAccepted} onChange={() => setStableAudioLicenseAccepted((value) => !value)} />
+        <Checkbox ref={licenseRef} checked={stableAudioLicenseAccepted} onChange={(event) => setStableAudioLicenseAccepted(event.target.checked)} />
         <span className="text-xs leading-5 text-daw-text-secondary">
           {selectedItem.id === STABLE_AUDIO_3_MODEL_ID
             ? "I have read and accepted the Stability AI and Gemma model licenses."
@@ -654,9 +754,11 @@ export default function AiToolsSetupModal() {
       </label>
 
       <div className="rounded border border-neutral-800 bg-neutral-950/60 p-4">
-        <p className="text-sm text-daw-text-secondary">Already downloaded this model? You can import a local folder instead.</p>
+        <p className="text-sm text-daw-text-secondary">{runtimeOnly
+          ? "To replace this model with a local copy, accept its license and choose the model folder."
+          : "Already downloaded this model? You can import a local folder instead."}</p>
         <Button className="mt-2" variant="secondary" size="sm" onClick={() => void handleLocalModelImport()}
-          disabled={aiToolsStatus.installInProgress || stableAudioSetupBusy || !stableAudioLicenseAccepted} icon={<FolderOpen size={14} />}>
+          disabled={setupBlocked || !stableAudioLicenseAccepted} icon={<FolderOpen size={14} />}>
           Import Local Model
         </Button>
       </div>
@@ -667,8 +769,39 @@ export default function AiToolsSetupModal() {
         </div>
       ) : null}
 
-      {stableAudioSetupError ? (
-        <div className="rounded border border-red-700/40 bg-red-950/30 px-4 py-3 text-sm text-red-200">
+    </>
+  );
+
+  const renderStableAudioPane = () => (
+    <div className="space-y-4">
+      {runtimeOnly ? (
+        <>
+          <div className="rounded border border-daw-accent/50 bg-daw-accent/5 p-4">
+            <p className="text-sm font-semibold text-daw-text">Keep the installed model</p>
+            <p className="mt-1 text-sm leading-6 text-daw-text-secondary">
+              OpenStudio will download and verify only the shared runtime for Stable Audio and MiniMax.
+              Your model files and projects stay in place. No Hugging Face token is needed.
+            </p>
+          </div>
+          <details className="rounded border border-daw-border p-3">
+            <summary className="cursor-pointer text-sm font-medium">Import a different local model copy</summary>
+            <div className="mt-3 space-y-3">{renderModelConsentAndImport()}</div>
+          </details>
+        </>
+      ) : (
+        <>
+          {runtime && !runtime.healthy && (
+            <p className="text-sm leading-6 text-daw-text-secondary">
+              OpenStudio will prepare the shared audio runtime and reuse completed downloads.
+              Existing model files and projects stay in place.
+            </p>
+          )}
+          {renderModelDownload()}
+          {renderModelConsentAndImport()}
+        </>
+      )}
+      {stableAudioSetupError && (!selectedItem.failed || message !== stableAudioSetupError) ? (
+        <div role="alert" className="break-words rounded border border-red-700/40 bg-red-950/30 px-4 py-3 text-sm text-red-200">
           {stableAudioSetupError}
         </div>
       ) : null}
@@ -676,6 +809,7 @@ export default function AiToolsSetupModal() {
   );
 
   const renderInstallPane = () => {
+    if (runtime?.blocked) return null;
     if (!selectedItem.compatible) return renderBlockedPane();
     if (int8 || isDiffusersImportModel(selectedItem.id)) return renderStableAudioPane();
 
@@ -749,18 +883,33 @@ export default function AiToolsSetupModal() {
     );
   };
 
+  const setupFailure = (aiToolsStatus.state === "error" || aiToolsStatus.state === "cancelled") && selectedItem.failed
+    && !runtime?.blocked && (
+      <div role="alert" className="rounded border border-red-700 bg-red-950 p-4 text-red-100">
+        <div className="flex items-start gap-3">
+          <AlertTriangle className="mt-0.5 shrink-0 text-red-300" size={20} />
+          <div className="min-w-0 break-words">
+            <p className="text-sm font-semibold text-red-200">{aiToolsStatus.state === "cancelled" ? "Setup cancelled" : "Setup needs attention"}</p>
+            <p className="mt-1 text-sm leading-6 text-red-100/80">{message}</p>
+            <p className="mt-2 text-xs leading-5 text-red-100">{aiFailureGuidance(message, aiToolsStatus.errorCode)}</p>
+            {!runtime && <p className="mt-2 text-xs leading-5 text-red-100">Retry rechecks completed cached files. It does not resume a generation checkpoint.</p>}
+          </div>
+        </div>
+      </div>
+    );
+
   return (
-    <Modal isOpen={showAiToolsSetup} onClose={closeAiToolsSetup} size="xl">
-      <ModalHeader title="AI Tools Setup" onClose={closeAiToolsSetup} />
+    <Modal isOpen={showAiToolsSetup} onClose={closeAiToolsSetup} size="xl" title="AI Tools Setup" fullHeight={showRuntime || flash}>
       {repairMessage && <p role="status" aria-label="AI runtime repair" className="mx-4 mb-3 text-sm text-daw-text">{repairMessage}</p>}
       {aiToolsStatus.installInProgress ? renderInstallProgress() : null}
-      <ModalContent className="p-0">
+      <ModalContent className={runtime ? "!p-0" : "p-0"}>
         <div className="grid min-h-[620px] grid-cols-1 md:grid-cols-[280px_minmax(0,1fr)]">
           <aside className="border-b border-neutral-800 bg-neutral-950/70 p-3 md:border-b-0 md:border-r">
             <div className="mb-3 px-2">
               <p className="text-xs font-semibold uppercase tracking-[0.18em] text-daw-text-muted">Available tools</p>
             </div>
             <div className="space-y-2">
+              <Button className="w-full" onClick={()=>{closeAiToolsSetup();openSpeech({mode:"narrate"});}}>Speech &amp; Voices · Open</Button>
               {catalog.map((item) => {
                 const selected = item.id === selectedItem.id;
                 const disabled = !item.compatible && !item.ready;
@@ -769,6 +918,7 @@ export default function AiToolsSetupModal() {
                   <button
                     key={item.id}
                     type="button"
+                    aria-pressed={selected}
                     title={disabled ? item.disabledReason : statusLabel(item)}
                     onClick={() => setSelectedItemId(item.id)}
                     className={[
@@ -785,9 +935,9 @@ export default function AiToolsSetupModal() {
                         <span className="truncate text-sm font-semibold text-daw-text">{item.label}</span>
                         <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${statusDotClass(item.state)}`} />
                       </span>
-                      <span className="mt-1 block text-xs leading-5 text-daw-text-secondary">{item.description}</span>
-                      {item.modelId ? <span className="mt-1 block text-xs leading-5 text-daw-text-muted">
-                        Original: {item.ready ? "installed" : "not installed"} | INT8: {aiToolsStatus.musicModels?.[item.modelId]?.variants?.int8?.ready ? "installed" : "not installed"}
+                      {!runtime && <span className="mt-1 block text-xs leading-5 text-daw-text-secondary">{item.description}</span>}
+                      {item.modelId && item.id !== ACE_MUSIC_FLASH_MODEL_ID ? <span className="mt-1 block text-xs leading-5 text-daw-text-muted">
+                        Original: {item.ready || item.runtime?.modelReady ? "installed" : "not installed"}{!item.runtime && <> | INT8: {aiToolsStatus.musicModels?.[item.modelId]?.variants?.int8?.ready ? "installed" : "not installed"}</>}
                       </span> : null}
                       <span className="mt-2 inline-flex rounded-full border border-neutral-700 bg-neutral-900/80 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-daw-text-muted">
                         {statusLabel(item)}
@@ -799,27 +949,33 @@ export default function AiToolsSetupModal() {
             </div>
           </aside>
 
-          <main className="min-w-0 space-y-4 p-5">
+          <main ref={runtimePane} className="min-w-0 space-y-4 p-5">
             <div className="flex flex-col gap-3 border-b border-neutral-800 pb-4 sm:flex-row sm:items-start sm:justify-between">
               <div>
                 <h3 className="text-xl font-semibold text-daw-text">{selectedItem.label}</h3>
                 <p className="mt-1 max-w-2xl text-sm leading-6 text-daw-text-secondary">{selectedItem.description}</p>
               </div>
-              <span className="inline-flex w-fit items-center gap-2 rounded-full border border-neutral-700 bg-neutral-900 px-3 py-1 text-xs font-semibold uppercase tracking-[0.12em] text-daw-text">
+              {!flash && <span className="inline-flex w-fit shrink-0 items-center gap-2 rounded-full border border-neutral-700 bg-neutral-900 px-3 py-1 text-xs font-semibold uppercase tracking-[0.12em] text-daw-text">
                 <span className={`h-2.5 w-2.5 rounded-full ${statusDotClass(selectedItem.state)}`} />
                 {statusLabel(selectedItem)}
-              </span>
+              </span>}
             </div>
 
-            {selectedItem.modelId ? <AIModelVariantSelector modelId={selectedItem.modelId} value={modelVariant}
+            {flash ? <AceFlashPanel manager={flashManager} setupBusy={aiToolsStatus.installInProgress} /> : <>
+            {runtime && setupFailure}
+            {selectedItem.modelId && !runtime ? <AIModelVariantSelector modelId={selectedItem.modelId} value={modelVariant}
               status={aiToolsStatus} onChange={setModelVariant} disabled={aiToolsStatus.installInProgress} setup /> : null}
-            {selectedItem.modelId ? <AIExecutionOptions modelId={selectedItem.modelId} variant={modelVariant}
+            {selectedItem.modelId && !(runtime && selectedItem.installing) ? <AIReadinessPanel modelId={selectedItem.modelId} variant={modelVariant} status={aiToolsStatus} /> : null}
+            {selectedItem.modelId && !runtime ? <AIExecutionOptions modelId={selectedItem.modelId} variant={modelVariant}
                 status={aiToolsStatus} disabled={aiToolsStatus.installInProgress} onPrepareCompiler={() => void handlePrepareCompiler()} /> : null}
 
+            {IS_WINDOWS && !runtime && <AIStorageEstimate modelId={selectedItem.modelId} variant={modelVariant} status={aiToolsStatus} />}
             {aiToolsStatus.installInProgress
               ? <div className="space-y-3 rounded border border-daw-border bg-daw-dark/50 p-4">
                   <p className="text-sm leading-6 text-daw-text-secondary">
-                    {selectedItem.installing
+                    {selectedItem.installing && runtime
+                      ? "Keep OpenStudio open. Setup checks each component before marking it ready."
+                      : selectedItem.installing
                       ? "Setup will download, prepare, and check the model before marking it ready. Keep OpenStudio open while it finishes."
                       : "Another setup is running. Its progress stays visible above while you browse the available tools."}
                   </p>
@@ -831,20 +987,20 @@ export default function AiToolsSetupModal() {
                 ? renderReadyPane()
                 : renderInstallPane()}
 
-            {(aiToolsStatus.state === "error" || aiToolsStatus.state === "cancelled") && selectedItem.failed ? (
-              <div className="rounded border border-red-700/40 bg-red-950/30 p-4">
-                <div className="flex items-start gap-3">
-                  <AlertTriangle className="mt-0.5 text-red-300" size={20} />
-                  <div>
-                    <p className="text-sm font-semibold text-red-200">Setup needs attention</p>
-                    <p className="mt-1 text-sm leading-6 text-red-100/80">{message}</p>
-                  </div>
-                </div>
-              </div>
-            ) : null}
+            {!runtime && setupFailure}
 
+            {!aiToolsStatus.installInProgress && <details className="rounded border border-daw-border p-3">
+              <summary className="cursor-pointer text-sm font-medium">Maintenance and diagnostics</summary>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Button size="sm" onClick={() => void handleReleaseMemory()} disabled={memoryReleasePending}>{memoryReleasePending ? "Releasing memory..." : "Release idle AI memory"}</Button>
+                {selectedItem.featureId === "stemSeparation" && <Button size="sm" onClick={() => void handleRepairStems()} title="Schedule repair for the next launch. Your downloaded models are kept.">Repair Stem Separation</Button>}
+                <Button size="sm" onClick={() => setDetailsOpen(value => !value)} aria-expanded={detailsOpen}>{detailsOpen ? "Hide details" : "Show details"}</Button>
+                <Button size="sm" variant="ghost" onClick={() => void handleReset()} icon={<RotateCcw size={14} />}>Reset AI Tools</Button>
+              </div>
+            </details>}
             {renderDetails()}
             {memoryReleaseMessage && <p role="status" className="break-words text-sm text-daw-text-secondary">{memoryReleaseMessage}</p>}
+            </>}
           </main>
         </div>
       </ModalContent>
@@ -853,32 +1009,23 @@ export default function AiToolsSetupModal() {
           <Button variant="ghost" onClick={closeAiToolsSetup}>
             Close
           </Button>
-          {installLogPath ? (
+          {!selectedItem.modelId && <Button size="sm" disabled={aiToolsStatusLoading} onClick={() => void refreshAiToolsStatus(true)}>{aiToolsStatusLoading ? "Checking local AI…" : "Recheck local AI"}</Button>}
+          {installLogPath && !flash ? (
             <Button variant="ghost" onClick={() => void handleOpenInstallLog()} icon={<Info size={14} />}>
               Open Install Log
             </Button>
           ) : null}
-          {!aiToolsStatus.installInProgress ? (
-            <Button variant="ghost" onClick={() => void handleReleaseMemory()} disabled={memoryReleasePending}>
-              {memoryReleasePending ? "Releasing memory..." : "Release idle AI memory"}
-            </Button>
-          ) : null}
-          {!aiToolsStatus.installInProgress && selectedItem.featureId === "stemSeparation" ? (
-              <Button variant="ghost" onClick={() => void handleRepairStems()} title="Schedule repair for the next launch. Your downloaded models are kept.">
-                Repair Stem Separation
-              </Button>
-          ) : null}
-          {!aiToolsStatus.installInProgress ? (
-            <Button variant="ghost" onClick={() => void handleReset()} icon={<RotateCcw size={14} />}>
-              Reset AI Tools
-            </Button>
-          ) : null}
         </div>
-        {aiToolsStatus.installInProgress ? (
-          <Button variant="danger" onClick={() => void cancelAiToolsInstall()}>
-            Cancel Setup
+        {runtime && !runtimeOnly && !runtime.blocked && !selectedItem.ready && !stableAudioLicenseAccepted && !aiToolsStatus.installInProgress && (
+          <Button size="sm" variant="ghost" onClick={() => licenseRef.current?.focus()}>
+            Review model license
           </Button>
-        ) : selectedItem.ready ? (
+        )}
+        {aiToolsStatus.installInProgress ? (
+          <Button variant="danger" disabled={cancelPending} onClick={() => { setCancelPending(true); void cancelAiToolsInstall().finally(() => setCancelPending(false)); }}>
+            {cancelPending ? "Cancelling setup…" : "Cancel Setup"}
+          </Button>
+        ) : flash ? null : selectedItem.ready ? (
           <Button variant="primary" onClick={closeAiToolsSetup} icon={<CheckCircle2 size={15} />}>
             Continue
           </Button>
@@ -886,10 +1033,10 @@ export default function AiToolsSetupModal() {
           <Button
             variant="primary"
             onClick={() => void handleInstallSelected()}
-            disabled={!selectedItem.compatible || isReconcilingInstallResult || stableAudioSetupBusy || ((int8 || isDiffusersImportModel(selectedItem.id)) && !stableAudioLicenseAccepted)}
-            icon={<Download size={15} />}
+            disabled={setupBlocked || (!runtimeOnly && (int8 || isDiffusersImportModel(selectedItem.id)) && !stableAudioLicenseAccepted)}
+            icon={runtimeOnly ? <RotateCcw size={15} /> : runtime?.blocked ? undefined : <Download size={15} />}
           >
-            {selectedItem.primaryAction}
+            {actionLabel}
           </Button>
         )}
       </ModalFooter>

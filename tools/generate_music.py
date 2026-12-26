@@ -10,8 +10,10 @@ The native app talks to this script in two modes:
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
+import math
 import os
 import shutil
 import socket
@@ -40,6 +42,7 @@ from ai_runtime_probe import (
 DEFAULT_UI_MODEL_ID = DEFAULT_MUSIC_GEN_MODEL
 DEFAULT_DIFFUSERS_MODEL_ID = DEFAULT_MUSIC_GEN_MODEL_REPO
 DEFAULT_SAMPLE_RATE = 48_000
+ACE_VAE_HOP = 1920
 DEFAULT_DURATION_SECONDS = 30.0
 DEFAULT_STEPS = 8
 DEFAULT_SHIFT = 3.0
@@ -676,6 +679,32 @@ def pad_audio_tensor(audio_tensor: Any, *, target_duration: float, sample_rate: 
     return torch.cat([audio_tensor, padding], dim=-1)
 
 
+def ace_metal_extent(frames: int) -> int:
+    """Keep a final partial Oobleck hop and avoid fractional overlap trims."""
+    return ((frames + ACE_VAE_HOP - 1) // ACE_VAE_HOP) * ACE_VAE_HOP
+
+
+def ace_metal_noise_duration(duration: float, rate: float) -> float:
+    # The pin converts an integral context length to seconds and then takes
+    # ceil(seconds * rate) again. 411 / 25 * 25 is just greater than 411.
+    count = round(duration * rate)
+    if math.ceil(duration * rate) > count and duration == count / rate:
+        return math.nextafter(duration, 0.0)
+    return duration
+
+
+@contextmanager
+def ace_metal_source_rng(torch, generator):
+    # The pinned VAE samples the source/reference posterior without forwarding
+    # the pipeline generator. Keep it reproducible across retries and warm cues.
+    previous = torch.mps.get_rng_state()
+    try:
+        torch.mps.manual_seed(generator.initial_seed())
+        yield
+    finally:
+        torch.mps.set_rng_state(previous)
+
+
 def output_to_soundfile_array(audio: Any) -> np.ndarray:
     if hasattr(audio, "detach"):
         audio = audio.detach().cpu().float().numpy()
@@ -948,6 +977,8 @@ class DiffusersAcePipelineManager:
         self._compiled = False
         self._compilation_details = None
         self.snapshot_root = None
+        self._staged_metal = False
+        self._audio_checkpoint = None
 
     def load(self, reporter: ProgressReporter | None = None):
         if self.pipe is not None:
@@ -986,6 +1017,14 @@ class DiffusersAcePipelineManager:
             if local_snapshot is None:
                 raise ValueError("ACE-Step model files are missing or incomplete. Run Audio Generation setup.")
             self.snapshot_root = Path(local_snapshot)
+            if (self.backend == "mps" and self.enable_group_offload and self.placement == "auto"
+                    and self.quantization == "none"):
+                from ai_execution_policy import ace_mps_requirement, require_metal_capacity
+                required = ace_mps_requirement(torch, self.snapshot_root, None)
+                self._staged_metal = required is not None
+                if self._staged_metal:
+                    require_metal_capacity(torch, required, model="ACE-Step")
+                    dtype = torch.bfloat16
             if self.rocm_fast_startup:
                 if saved_int8:
                     raise ValueError("Faster AMD startup requires Original model files")
@@ -993,12 +1032,33 @@ class DiffusersAcePipelineManager:
                 self.startup_details = configure_rocm_startup(torch, self.device, self.snapshot_root)
             if dtype == torch.float32:
                 from ai_execution_policy import check_host_capacity
-                check_host_capacity(local_snapshot, float_bytes=4)
-            pipe = AceStepPipeline.from_pretrained(
+                check_host_capacity(local_snapshot, float_bytes=4, require_measurement=self.backend == "mps")
+            pipeline_type = AceStepPipeline
+            if self._staged_metal:
+                # Diffusers 0.39 infers the device from an arbitrary first
+                # component, which can still be on CPU before its first call.
+                class StagedAcePipeline(AceStepPipeline):
+                    @property
+                    def _execution_device(self):
+                        return torch.device("mps")
+
+                    def prepare_latents(self, batch_size, audio_duration, *args, **kwargs):
+                        seconds = ace_metal_noise_duration(audio_duration, self.latents_per_second)
+                        return super().prepare_latents(batch_size, seconds, *args, **kwargs)
+
+                pipeline_type = StagedAcePipeline
+            direct = {}
+            if (self.backend == "cuda" and dtype == torch.bfloat16 and self.quantization == "none"
+                    and not self.compilation and not self.conservative):
+                from ai_model_variants import direct_audio_components
+                direct, self._audio_checkpoint = direct_audio_components(local_snapshot, DEFAULT_UI_MODEL_ID)
+            pipe = pipeline_type.from_pretrained(
                 str(local_snapshot),
+                **direct,
                 torch_dtype=dtype,
                 cache_dir=str(self.cache_root),
                 local_files_only=True,
+                **({"low_cpu_mem_usage": True} if self._staged_metal else {}),
                 **({} if saved_int8 else quantization_kwargs(self.quantization, modular=False)),
             )
 
@@ -1008,6 +1068,14 @@ class DiffusersAcePipelineManager:
                 pipe.enable_vae_tiling()
             elif hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_tiling"):
                 pipe.vae.enable_tiling()
+            if self._staged_metal and str(torch.__version__).startswith("2.5."):
+                # The managed Torch 2.5 MPS Conv1d rejects time axes above
+                # 65536. Keep the original 1920-sample stride, with context
+                # on both sides discarded by the native Oobleck tiler.
+                pipe.vae.tile_latent_min_length = 32
+                pipe.vae.tile_latent_overlap = 11
+                pipe.vae.tile_sample_min_length = 32 * ACE_VAE_HOP
+                pipe.vae.tile_sample_overlap = 11 * ACE_VAE_HOP
 
             self.pipe = pipe
             from ai_attention_policy import configure_attention
@@ -1023,6 +1091,42 @@ class DiffusersAcePipelineManager:
         from ai_execution_policy import device_budget
         components = list(self.pipe.components.values())
         weights = module_weight_bytes(components)
+        if self._staged_metal:
+            from ai_execution_policy import (ace_mps_requirement, require_metal_capacity,
+                                             model_execution_capabilities)
+            from ai_group_offload import AceMetalPlacement
+            torch.mps.synchronize()
+            torch.mps.empty_cache()
+            required = ace_mps_requirement(torch, self.snapshot_root, duration)
+            if required is None or len(self.pipe.transformer.layers) != 32:
+                raise ValueError("ACE-Step checkpoint changed during loading. Check model files.")
+            available = require_metal_capacity(torch, required, model="ACE-Step",
+                                               after_decode=self._group_owner is not None)
+            # Re-evaluate on each request. Retain at most eight extra layers
+            # on 16 GiB systems, leaving room for the DAW and decoder.
+            spare = max(0, available - required - GIB)
+            layer_bytes = max(module_weight_bytes([layer]) for layer in self.pipe.transformer.layers)
+            count = min(8 if spare < 8 * GIB else 32, spare // layer_bytes)
+            if duration >= 120 and spare < 4 * GIB:
+                count = 0
+            if self.conservative:
+                count = 0
+            if self._group_owner:
+                self._group_owner.close()
+            self._group_owner = AceMetalPlacement(self.pipe, self.snapshot_root, count)
+            self._placement = "group-offload"
+            self.execution_details = {
+                "physicalDevice": self.physical_device, "executionDevice": self.device,
+                "device": self.backend, "offload": self._placement, "weightsBytes": weights,
+                "precision": str(self.pipe.transformer.dtype), "attention": self.attention_details,
+                "quantization": "none", "modelVariant": "original", "residentLayers": count,
+                "offloadBacking": "original-checkpoint", "requiredUnifiedBytes": required,
+                "capabilities": model_execution_capabilities(DEFAULT_UI_MODEL_ID, self.backend)}
+            reporter.update("generating", 0, phase="preparing_audio", phaseProgress=-1,
+                            message="Preparing ACE-Step audio.",
+                            statusNote=f"Apple Metal · BF16 · {count} of 32 layers retained",
+                            generationDetails={"execution": self.execution_details})
+            return
         largest = max((module_weight_bytes([component]) for component in components), default=0)
         device = getattr(self, "device", "cuda")
         accelerated = device.split(":")[0] in {"cuda", "xpu"}
@@ -1070,6 +1174,8 @@ class DiffusersAcePipelineManager:
             self.pipe.remove_all_hooks()
             self.pipe.to("cpu")
             if mode == "resident":
+                if getattr(self, "_audio_checkpoint", None) is not None:
+                    self._audio_checkpoint.move_module(self.pipe.transformer, device)
                 self.pipe.to(device)
             elif mode == "model-offload":
                 self.pipe.enable_model_cpu_offload(device=device)
@@ -1080,7 +1186,8 @@ class DiffusersAcePipelineManager:
                     from ai_group_offload import GroupPlacement
                     from ai_execution_policy import model_storage_identity
                     self._group_owner = GroupPlacement({"transformer": self.pipe.transformer}, device,
-                        disk=True, identity=model_storage_identity(self.snapshot_root), disk_backend="mapped")
+                        disk=True, identity=model_storage_identity(self.snapshot_root), disk_backend="mapped",
+                        checkpoint=getattr(self, "_audio_checkpoint", None))
                 else:
                     self.pipe.transformer.enable_group_offload(
                         onload_device=torch.device(device), offload_device=torch.device("cpu"),
@@ -1098,7 +1205,9 @@ class DiffusersAcePipelineManager:
             "streaming": stream, "lowCpuMemory": low_cpu_memory,
             "prefetchStagingBytes": staging if stream else 0,
             "memoryPlanReason": "Disk backing bounds host copies for automatic placement" if automatic_disk else "Observed device and host memory budget",
-            "offloadBacking": "disk" if self._group_owner else "host-memory",
+            "directComponents": ["transformer"] if getattr(self, "_audio_checkpoint", None) else [],
+            "offloadBacking": ("original-checkpoint" if getattr(self, "_audio_checkpoint", None)
+                               else "disk" if self._group_owner else "host-memory"),
             "attention": self.attention_details, "quantization": self.quantization,
             "modelVariant": "int8" if self.quantization == "int8" else "original"}
         from ai_execution_policy import model_execution_capabilities
@@ -1126,6 +1235,9 @@ class DiffusersAcePipelineManager:
         if self._group_owner is not None:
             self._group_owner.close()
             self._group_owner = None
+        if self._audio_checkpoint is not None:
+            self._audio_checkpoint.close()
+            self._audio_checkpoint = None
         self.pipe = None
         self._placement = None
         self._compiled = False
@@ -1200,6 +1312,17 @@ class DiffusersAcePipelineManager:
                         "and onset-aligned, but source-pattern preservation is diagnostic_only."
                     )
 
+        output_frames = None
+        if self._staged_metal:
+            output_frames = round(spec.duration * sample_rate)
+            if spec.workflow == "continue-clip":
+                output_frames = (round(source_request.source_duration * sample_rate)
+                                 + round(spec.continuation_tail_duration * sample_rate))
+            if src_audio is not None:
+                # Preserve the unpadded reference and edit times. Only the
+                # encoder input is aligned to a complete latent frame.
+                src_audio = pad_audio_tensor(src_audio, target_duration=ace_metal_extent(output_frames) / sample_rate,
+                                             sample_rate=sample_rate)
         generator = self._generator(spec.seed)
         kwargs = build_diffusers_kwargs(
             spec,
@@ -1242,10 +1365,11 @@ class DiffusersAcePipelineManager:
                 def phase_update(phase, message, fraction):
                     reporter.update("generating", max(0, fraction), phase=phase,
                                     message=message, phaseProgress=fraction)
-                from contextlib import nullcontext
                 with (self._group_owner.lease() if self._group_owner else nullcontext()), observe_generation(pipe, "ace-step", spec.duration, spec.steps, phase_update) as (_, timings):
                     from ai_compilation import compilation_proof
-                    with torch.inference_mode(), compilation_proof(self._compilation_details):
+                    source_rng = (ace_metal_source_rng(torch, kwargs["generator"])
+                                  if self._staged_metal and reference_audio is not None else nullcontext())
+                    with torch.inference_mode(), compilation_proof(self._compilation_details), source_rng:
                         result = pipe(**kwargs)
                 break
             except torch.OutOfMemoryError as exc:
@@ -1262,12 +1386,15 @@ class DiffusersAcePipelineManager:
                 kwargs["generator"].set_state(initial_rng)
         self.execution_details.update(memory_snapshot(self.device))
         self.execution_details["phaseSeconds"] = timings
-
-
+        rendered = result.audios
+        if output_frames is not None:
+            if rendered.shape[-1] < output_frames:
+                raise GenerationFailure("ACE-Step returned incomplete audio. No clip was published.", progress=0.97)
+            rendered = rendered[..., :output_frames]
         reporter.update("generating", 0.94, phase="saving", phaseProgress=-1, message="Saving generated WAV.", generationDetails={"execution": self.execution_details})
         if spec.workflow == "continue-clip":
             full_output_path = output_path.parent / f"{trace_safe_request_id(reporter.request_id)}_full.wav"
-            write_wav(result.audios, full_output_path, sample_rate)
+            write_wav(rendered, full_output_path, sample_rate)
             crop_continuation_tail(
                 generated_path=full_output_path,
                 output_path=output_path,
@@ -1275,7 +1402,7 @@ class DiffusersAcePipelineManager:
                 extension_duration=spec.continuation_tail_duration,
             )
         elif spec.workflow == "variation" and source_request is not None:
-            generated = output_to_soundfile_array(result.audios)
+            generated = output_to_soundfile_array(rendered)
             processed = postprocess_variation_audio(
                 generated,
                 source_request.path,
@@ -1284,7 +1411,7 @@ class DiffusersAcePipelineManager:
             )
             sf.write(str(output_path), processed, sample_rate)
         else:
-            write_wav(result.audios, output_path, sample_rate)
+            write_wav(rendered, output_path, sample_rate)
         return output_path
 
     def _generator(self, seed: int | None):
@@ -1358,6 +1485,35 @@ class WorkerSession:
             **options,
         )
         self._busy = False
+        self.retention_seconds = 120
+
+    def preload(self, request_id, params_json):
+        """Open the Original snapshot. Device placement waits for the actual song."""
+        try:
+            from ai_execution_policy import host_available
+            from ai_model_variants import direct_audio_available
+            params = json.loads(params_json)
+            if (self.optimization != "standard" or params.get("modelVariant") != "original"
+                    or self.manager.model_id != self.diffusers_model_id or self.manager.conservative
+                    or (host_available() or 0) < 8 * 1024**3):
+                raise ValueError("Preload unavailable for this session.")
+            root = Path(self.diffusers_model_id)
+            if not root.is_dir():
+                root = resolve_music_gen_snapshot(self.cache_root, self.diffusers_model_id)
+            if root is None or not direct_audio_available(root, self.ui_model_id):
+                raise ValueError("Preload requires a compatible ACE-Step checkpoint.")
+            import torch
+            if (not torch.cuda.is_available() or not torch.cuda.is_bf16_supported()
+                    or getattr(torch.version, "hip", None)):
+                raise ValueError("Preload requires NVIDIA BF16.")
+            if self.manager.pipe is None:
+                self.manager.load()
+            self.retention_seconds = params.get("modelRetentionSeconds", 120)
+            emit_payload({"event": "preloaded", "requestId": request_id})
+        except Exception as exc:
+            if self.manager.pipe is None:
+                self.manager.unload()
+            emit_payload({"event": "preload_skipped", "requestId": request_id, "reason": type(exc).__name__})
 
     def generate(
         self,
@@ -1411,6 +1567,7 @@ class WorkerSession:
 
             from ai_model_variants import requested_variant, variant_root, validate_variant
             variant = requested_variant(raw_params)
+            self.retention_seconds = raw_params.pop("modelRetentionSeconds", 120) if variant == "original" else 120
             from ai_compilation import validate_optimization
             validate_optimization(self.optimization, self.ui_model_id, variant)
             if raw_params.get("generationOptimization", self.optimization) != self.optimization:
@@ -1556,6 +1713,7 @@ def run_worker_server(
     server.listen(1)
     server.settimeout(1.0)
     last_request_finished = time.monotonic()
+    preload = None
     port = server.getsockname()[1]
 
     emit(
@@ -1586,8 +1744,14 @@ def run_worker_server(
                 connection, _address = server.accept()
             except socket.timeout:
                 from ai_execution_policy import release_idle_weights, host_available
+                if preload is not None:
+                    if preload.is_alive():
+                        continue
+                    preload.join()
+                    preload = None
+                    last_request_finished = time.monotonic()
                 if session.manager.pipe is not None and release_idle_weights(
-                        time.monotonic() - last_request_finished, host_available()):
+                        time.monotonic() - last_request_finished, host_available(), session.retention_seconds):
                     session.manager.unload()
                     session.manager.conservative = False
                 continue
@@ -1613,6 +1777,8 @@ def run_worker_server(
                 request_protocol_version = normalize_int(request.get("protocolVersion"), WORKER_PROTOCOL_VERSION)
                 request_script_version = normalize_text(request.get("scriptVersion"))
                 if command == "shutdown":
+                    if preload is not None:
+                        preload.join()
                     session.manager.unload()
                     send_framed_json(
                         connection,
@@ -1662,7 +1828,7 @@ def run_worker_server(
                     )
                     continue
 
-                if command != "generate":
+                if command not in {"generate", "preload"}:
                     send_framed_json(
                         connection,
                         {
@@ -1681,7 +1847,8 @@ def run_worker_server(
                 raw_params_json = request.get("params")
                 output = normalize_text(request.get("output"))
                 request_model_id = normalize_text(request.get("modelId"), ui_model_id)
-                if not isinstance(raw_params_json, str) or not output:
+                if (not isinstance(raw_params_json, str) or (command == "generate" and not output)
+                        or (command == "preload" and request_model_id != ui_model_id)):
                     send_framed_json(
                         connection,
                         {
@@ -1707,6 +1874,19 @@ def run_worker_server(
                         "framedPayloadLength": int(request.get("_framedPayloadLength", 0)),
                     },
                 )
+                if command == "preload":
+                    if preload is None or not preload.is_alive():
+                        preload = threading.Thread(target=session.preload, args=(request_id, raw_params_json), daemon=True)
+                        preload.start()
+                    else:
+                        emit_payload({"event": "preload_skipped", "requestId": request_id, "reason": "busy"})
+                    continue
+                if preload is not None:
+                    while preload.is_alive():
+                        emit("loading", 0.0, phase="loading_model", requestId=request_id,
+                             message="Finishing ACE-Step preload.")
+                        preload.join(timeout=2)
+                    preload = None
                 session.generate(
                     workflow=workflow,
                     raw_params_json=raw_params_json,

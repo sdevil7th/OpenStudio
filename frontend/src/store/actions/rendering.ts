@@ -8,6 +8,7 @@ import {
   type DAWActions,
   type MIDIClip,
 } from "../useDAWStore";
+import { copyCompData } from "../../utils/takeComp";
 import type { StoreApi } from "zustand";
 import { usePitchEditorStore, cancelPitchEditorGesture } from "../pitchEditorStore";
 type SetFn = StoreApi<DAWState & DAWActions>["setState"];
@@ -25,6 +26,8 @@ import type { Command } from "../commands";
 import { logBridgeError } from "../../utils/bridgeErrorHandler";
 import { getProjectEpoch } from "../../utils/projectLifetime";
 import { prepareForManualRender } from "../../utils/renderPreparation";
+import { beginRenderBatch } from "../../utils/renderBatch";
+import { recordingInProgress } from "../../utils/recordingStop";
 import { serializeMIDIClipsForBackend } from "../../utils/midiClipSerialization";
 import { midiExportOptions } from "../../utils/midiExportOptions";
 import {
@@ -291,6 +294,17 @@ async function applyTrackStereoWidth(
   return true;
 }
 
+async function withTrackRender<T>(get: GetFn, fallback: T, render: (assertCurrent: () => void) => Promise<T>) {
+  let batch: ReturnType<typeof beginRenderBatch>;
+  try { batch = beginRenderBatch(get); }
+  catch (error) {
+    get().showToast(error instanceof Error ? error.message : String(error), "info");
+    return fallback;
+  }
+  try { return await render(batch.assertCurrent); }
+  finally { batch.release(); }
+}
+
 export const renderingActions = (set: SetFn, get: GetFn) => ({
 
     // 9A: Reverse Clip
@@ -366,92 +380,15 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
 
     // 9B: Dynamic Split
     openDynamicSplit: (clipId?: string) => {
-      const id = clipId || get().selectedClipId;
-      if (id) {
-        set({ showDynamicSplit: true, dynamicSplitClipId: id });
-      }
+      const state = get();
+      const id = clipId || state.selectedClipId;
+      if (!id) return;
+      const entry = findTakeClipEntry(state, id);
+      if (!entry || entry.track.frozen || isClipEditLocked(state, entry.clip)) return;
+      set({ showDynamicSplit: true, dynamicSplitClipId: id });
     },
     closeDynamicSplit: () =>
       set({ showDynamicSplit: false, dynamicSplitClipId: null }),
-
-    executeDynamicSplit: (clipId: string, transientTimes: number[]) => {
-      const state = get();
-      let targetTrackId: string | null = null;
-      let targetClip: AudioClip | null = null;
-
-      for (const track of state.tracks) {
-        const clip = track.clips.find((c) => c.id === clipId);
-        if (clip) {
-          targetClip = { ...clip };
-          targetTrackId = track.id;
-          break;
-        }
-      }
-
-      if (!targetClip || !targetTrackId) return;
-
-      // Convert transient times (relative to file start) to absolute timeline times
-      const absoluteTimes = transientTimes
-        .map((t) => targetClip!.startTime + t - targetClip!.offset)
-        .filter((t) => t > targetClip!.startTime && t < targetClip!.startTime + targetClip!.duration)
-        .sort((a, b) => a - b);
-
-      if (absoluteTimes.length === 0) return;
-
-      // Create split clips from the original clip at each transient point
-      const newClips: AudioClip[] = [];
-      let currentStart = targetClip.startTime;
-      let currentOffset = targetClip.offset;
-
-      for (const splitTime of absoluteTimes) {
-        const duration = splitTime - currentStart;
-        if (duration > 0.001) {
-          newClips.push({
-            ...targetClip,
-            id: crypto.randomUUID(),
-            startTime: currentStart,
-            duration,
-            offset: currentOffset,
-            fadeIn: currentStart === targetClip.startTime ? targetClip.fadeIn : 0,
-            fadeOut: 0,
-          });
-        }
-        currentOffset += splitTime - currentStart;
-        currentStart = splitTime;
-      }
-
-      // Final segment
-      const finalDuration = (targetClip.startTime + targetClip.duration) - currentStart;
-      if (finalDuration > 0.001) {
-        newClips.push({
-          ...targetClip,
-          id: crypto.randomUUID(),
-          startTime: currentStart,
-          duration: finalDuration,
-          offset: currentOffset,
-          fadeIn: 0,
-          fadeOut: targetClip.fadeOut,
-        });
-      }
-
-      // Replace the original clip with the split clips
-      const trackId = targetTrackId;
-      set((s) => ({
-        tracks: s.tracks.map((t) =>
-          t.id === trackId
-            ? {
-                ...t,
-                clips: [
-                  ...t.clips.filter((c) => c.id !== clipId),
-                  ...newClips,
-                ],
-              }
-            : t
-        ),
-        showDynamicSplit: false,
-        dynamicSplitClipId: null,
-      }));
-    },
 
     // 9C: Custom Metronome Sounds
     setMetronomeClickSound: async (filePath: string) => {
@@ -681,7 +618,7 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
         description: "Adjust track send level",
         timestamp: Date.now(),
         execute: () => {
-          void applyTrackSendLevel(
+          return applyTrackSendLevel(
             set,
             get,
             sourceTrackId,
@@ -692,7 +629,7 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
           );
         },
         undo: () => {
-          void applyTrackSendLevel(
+          return applyTrackSendLevel(
             set,
             get,
             sourceTrackId,
@@ -762,7 +699,7 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
         description: "Adjust track send pan",
         timestamp: Date.now(),
         execute: () => {
-          void applyTrackSendPan(
+          return applyTrackSendPan(
             set,
             get,
             sourceTrackId,
@@ -773,7 +710,7 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
           );
         },
         undo: () => {
-          void applyTrackSendPan(
+          return applyTrackSendPan(
             set,
             get,
             sourceTrackId,
@@ -835,10 +772,10 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
         description: invert ? "Invert track phase" : "Restore track phase",
         timestamp: Date.now(),
         execute: () => {
-          void applyPhaseInvert(invert).catch(logBridgeError("redo track phase invert"));
+          return applyPhaseInvert(invert);
         },
         undo: () => {
-          void applyPhaseInvert(oldValue).catch(logBridgeError("undo track phase invert"));
+          return applyPhaseInvert(oldValue);
         },
       });
       set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
@@ -875,7 +812,7 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
         description: "Adjust track stereo width",
         timestamp: Date.now(),
         execute: () => {
-          void applyTrackStereoWidth(
+          return applyTrackStereoWidth(
             set,
             get,
             trackId,
@@ -884,7 +821,7 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
           );
         },
         undo: () => {
-          void applyTrackStereoWidth(
+          return applyTrackStereoWidth(
             set,
             get,
             trackId,
@@ -957,10 +894,10 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
       if (validMemberIds.length < 2) return;
       const group = {
         id: crypto.randomUUID(),
-        name,
+        name: name.trim().slice(0, 80) || "Track group",
         leadTrackId: validMemberIds.includes(leadTrackId) ? leadTrackId : validMemberIds[0],
         memberTrackIds: validMemberIds,
-        linkedParams: Array.from(new Set(linkedParams)),
+        linkedParams: Array.from(new Set(linkedParams)).filter(param => ["volume","pan","mute","solo","armed","fxBypass"].includes(param)),
       };
       const targetIds = new Set(validMemberIds);
       const before = get().trackGroups.map((candidate) => ({
@@ -1039,16 +976,27 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
         memberTrackIds: updates.memberTrackIds ? [...updates.memberTrackIds] : before.memberTrackIds,
         linkedParams: updates.linkedParams ? [...updates.linkedParams] : before.linkedParams,
       };
-      const applyGroup = (group: DAWState["trackGroups"][number]) => set((state) => ({
-        trackGroups: state.trackGroups.map((candidate) => candidate.id === groupId ? group : candidate),
-        isModified: true,
-      }));
+      after.id = groupId;
+      after.name = after.name.trim().slice(0,80) || before.name;
+      after.memberTrackIds = [...new Set(after.memberTrackIds)].filter(id=>get().tracks.some(track=>track.id===id));
+      if(after.memberTrackIds.length<2)return;
+      if(!after.memberTrackIds.includes(after.leadTrackId))after.leadTrackId=after.memberTrackIds[0];
+      after.linkedParams=[...new Set(after.linkedParams)].filter(param=>["volume","pan","mute","solo","armed","fxBypass"].includes(param));
+      const oldGroups=get().trackGroups;
+      const newGroups=oldGroups.flatMap(group=>{
+        if(group.id===groupId)return [after];
+        const members=group.memberTrackIds.filter(id=>!after.memberTrackIds.includes(id));
+        if(members.length<2)return [];
+        return [{...group,memberTrackIds:members,leadTrackId:members.includes(group.leadTrackId)?group.leadTrackId:members[0]}];
+      });
+      if(JSON.stringify(oldGroups)===JSON.stringify(newGroups))return;
+      const applyGroups=(trackGroups: DAWState["trackGroups"])=>set({trackGroups,isModified:true});
       commandManager.execute({
         type: "UPDATE_TRACK_GROUP",
         description: `Update track group "${before.name}"`,
         timestamp: Date.now(),
-        execute: () => applyGroup(after),
-        undo: () => applyGroup(before),
+        execute: () => applyGroups(newGroups),
+        undo: () => applyGroups(oldGroups),
       });
       set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
     },
@@ -1112,7 +1060,7 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
     },
     deselectAllRegions: () => set({ selectedRegionIds: [] }),
     setRenderMetadata: (metadata) =>
-      set((s) => ({ renderMetadata: { ...s.renderMetadata, ...metadata } })),
+      set((s) => ({ renderMetadata: { ...s.renderMetadata, ...metadata }, isModified: true })),
     setRenderDialogOptions: (options) =>
       set((s) => ({ renderDialogOptions: { ...s.renderDialogOptions, ...options } })),
     resetRenderDialogOptions: () =>
@@ -1160,7 +1108,7 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
       get().showToast(success ? "Project MIDI exported" : "Failed to export project MIDI", success ? "success" : "error");
       return success;
     },
-    consolidateTrack: async (trackId) => {
+    consolidateTrack: (trackId) => withTrackRender(get, null, async assertCurrent => {
       const state = get();
       const track = state.tracks.find((t) => t.id === trackId);
       if (!track
@@ -1188,7 +1136,7 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
       const fileName = `${track.name.replace(/[^a-zA-Z0-9_-]/g, "_")}_consolidated.wav`;
       const filePath = await nativeBridge.showRenderSaveDialog(fileName, "wav");
       if (!filePath || !remainsEditable()) return null;
-      await prepareForManualRender(get().syncClipsWithBackend, "consolidate-track");
+      await prepareForManualRender(get().syncClipsWithBackend, "consolidate-track", assertCurrent);
       if (!remainsEditable()) return null;
       const success = await nativeBridge.renderProject({
         source: `stem:${trackId}`,
@@ -1205,6 +1153,7 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
         includeMetronome: false,
       });
       if (success && remainsEditable()) {
+        assertCurrent();
         const consolidatedClip = {
           id: crypto.randomUUID(),
           filePath,
@@ -1245,9 +1194,9 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
         return filePath;
       }
       return null;
-    },
+    }),
 
-    renderClipInPlace: async (clipId) => {
+    renderClipInPlace: (clipId) => withTrackRender(get, undefined, async assertCurrent => {
       const state = get();
       // Find the clip and its track
       let sourceClip: AudioClip | MIDIClip | null = null;
@@ -1286,7 +1235,7 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
       const safeName = sourceClipName.replace(/[^a-zA-Z0-9_-]/g, "_");
       const filePath = await nativeBridge.showRenderSaveDialog(`${safeName}_rendered.wav`, "wav");
       if (!filePath || !remainsEditable()) return;
-      await prepareForManualRender(get().syncClipsWithBackend, "render-clip-in-place");
+      await prepareForManualRender(get().syncClipsWithBackend, "render-clip-in-place", assertCurrent);
       if (!remainsEditable()) return;
 
       const success = await nativeBridge.renderProject({
@@ -1308,8 +1257,10 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
       });
       if (!success || !remainsEditable()) return;
 
+      assertCurrent();
       const mediaInfo = await nativeBridge.importMediaFile(filePath);
       if (!remainsEditable()) return;
+      assertCurrent();
       const renderedDuration = endTime - startTime;
       const sourceLength = mediaInfo?.duration || renderedDuration;
       const newTrackId = crypto.randomUUID();
@@ -1404,9 +1355,9 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
         },
       });
       set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
-    },
+    }),
 
-    renderTrackInPlace: async (trackId) => {
+    renderTrackInPlace: (trackId) => withTrackRender(get, undefined, async assertCurrent => {
       const state = get();
       const track = state.tracks.find((t) => t.id === trackId);
       if (!track || state.globalLocked || state.lockSettings?.items || track.frozen) return;
@@ -1428,7 +1379,7 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
       const safeName = track.name.replace(/[^a-zA-Z0-9_-]/g, "_");
       const filePath = await nativeBridge.showRenderSaveDialog(`${safeName}_rendered.wav`, "wav");
       if (!filePath || !remainsEditable()) return;
-      await prepareForManualRender(get().syncClipsWithBackend, "render-track-in-place");
+      await prepareForManualRender(get().syncClipsWithBackend, "render-track-in-place", assertCurrent);
       if (!remainsEditable()) return;
 
       const success = await nativeBridge.renderProject({
@@ -1447,8 +1398,10 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
       });
       if (!success || !remainsEditable()) return;
 
+      assertCurrent();
       const mediaInfo = await nativeBridge.importMediaFile(filePath);
       if (!remainsEditable()) return;
+      assertCurrent();
       const renderedDuration = latest - earliest;
       const sourceLength = mediaInfo?.duration || renderedDuration;
       const newTrackId = crypto.randomUUID();
@@ -1524,7 +1477,7 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
         },
       });
       set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
-    },
+    }),
 
     // ===== Phase 13: Advanced Editing =====
     setClipFadeInShape: (clipId, shape) => {
@@ -1581,34 +1534,26 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
       set({ showCrossfadeEditor: false, crossfadeEditorClipIds: null }),
 
     addClipTake: (clipId, take) => {
-      set((s) => ({
-        tracks: s.tracks.map((t) => ({
-          ...t,
-          clips: t.clips.map((c) => {
-            if (c.id !== clipId) return c;
-            const takes = c.takes ? [...c.takes, take] : [take];
-            return { ...c, takes, activeTakeIndex: takes.length - 1 };
-          }),
-        })),
-      }));
+      const entry = findTakeClipEntry(get(), clipId);
+      if (!entry || isTakeItemEditLocked(get(), entry) || recordingInProgress(get()) || !isValidTakeTree(take)) return;
+      const before = copyCompData(entry.clip), after = { ...copyCompData(entry.clip), takes: [...(entry.clip.takes ?? []).map(copyCompData), copyCompData(take)] };
+      const apply = (clip: AudioClip) => { set(state => ({ tracks: state.tracks.map(track => ({ ...track,
+        clips: track.clips.map(candidate => candidate.id === clipId ? copyCompData(clip) : candidate) })), isModified: true }));
+        void get().syncClipsWithBackend().catch(logBridgeError("add take")); };
+      commandManager.execute({ type: "ADD_CLIP_TAKE", description: "Add clip take", timestamp: Date.now(), execute: () => apply(after), undo: () => apply(before) });
+      set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
     },
     setActiveClipTake: (clipId, takeIndex) => {
-      set((s) => ({
-        tracks: s.tracks.map((t) => ({
-          ...t,
-          clips: t.clips.map((c) => {
-            if (c.id !== clipId || !c.takes) return c;
-            if (takeIndex < 0 || takeIndex >= c.takes.length) return c;
-            const activeTake = c.takes[takeIndex];
-            // Swap: current clip becomes a take, selected take becomes active
-            const currentAsClip: AudioClip = { ...c, takes: undefined, activeTakeIndex: undefined };
-            const newTakes = c.takes.map((tk, i) => (i === takeIndex ? currentAsClip : tk));
-            return { ...activeTake, id: c.id, takes: newTakes, activeTakeIndex: takeIndex, startTime: c.startTime };
-          }),
-        })),
-      }));
-      // Re-sync backend since the active clip's audio changed
-      if (get().transport.isPlaying) get().syncClipsWithBackend();
+      const entry = findTakeClipEntry(get(), clipId), take = entry?.clip.takes?.[takeIndex];
+      if (!entry || !take || !Number.isInteger(takeIndex) || isTakeItemEditLocked(get(), entry) || recordingInProgress(get())) return;
+      const before = copyCompData(entry.clip), current: AudioClip = { ...before, takes: undefined, activeTakeIndex: undefined };
+      const after: AudioClip = { ...copyCompData(take), id: before.id, startTime: before.startTime,
+        takes: before.takes!.map((item, index) => index === takeIndex ? current : item), activeTakeIndex: takeIndex };
+      const apply = (clip: AudioClip) => { set(state => ({ tracks: state.tracks.map(track => ({ ...track,
+        clips: track.clips.map(candidate => candidate.id === clipId ? copyCompData(clip) : candidate) })), isModified: true }));
+        void get().syncClipsWithBackend().catch(logBridgeError("switch take")); };
+      commandManager.execute({ type: "SWITCH_CLIP_TAKE", description: "Switch clip take", timestamp: Date.now(), execute: () => apply(after), undo: () => apply(before) });
+      set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
     },
     explodeTakes: async (clipId) => {
       const state = get();
@@ -2049,16 +1994,17 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
     // Phase 15: Platform & Extensibility
     // toggleVideoWindow → store/actions/uiState.ts
     openVideoFile: async (filePath) => {
-      try {
-        const info = await nativeBridge.openVideoFile(filePath);
-        set({ videoFilePath: filePath, videoInfo: info, showVideoWindow: true });
-      } catch (err) {
-        console.error("[Store] Failed to open video:", err);
-      }
+      const epoch = getProjectEpoch(), before = get().productionDocument;
+      const { runProductionTask } = await import("../../services/productionJobs");
+      const { editProductionDocument } = await import("../../services/productionWorkflows");
+      const { parseProductionDocument } = await import("../../utils/productionDocument");
+      const info = await runProductionTask("videoProbe", { filePath });
+      if (epoch !== getProjectEpoch() || before !== get().productionDocument) throw new Error("The project changed while video was inspected.");
+      editProductionDocument(parseProductionDocument({ ...before, video: { ...info, filePath, offset: 0 } }), "Link video reference");
+      set({ showVideoWindow: true });
     },
     closeVideoFile: () => {
-      nativeBridge.closeVideoFile();
-      set({ videoFilePath: "", videoInfo: null });
+      void import("../../services/productionWorkflows").then(({ editProductionDocument }) => editProductionDocument({ ...get().productionDocument, video: null }, "Remove video reference"));
     },
     // toggleScriptEditor → store/actions/uiState.ts
     openPitchEditor: (trackId, clipId, fxIndex) => {
@@ -2084,7 +2030,7 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
     setLowerZoneHeight: (h) => {
       const viewportHeight = typeof window !== "undefined" ? window.innerHeight : 900;
       const maxHeight = Math.max(180, Math.round(viewportHeight * 0.85));
-      set({ lowerZoneHeight: Math.max(180, Math.min(maxHeight, h)) });
+      set({ lowerZoneHeight: Math.max(96, Math.min(maxHeight, h)) });
     },
     executeScript: async (code) => {
       try {
@@ -2111,35 +2057,6 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
       }));
     },
     clearScriptConsole: () => set({ scriptConsoleOutput: [] }),
-    addProjectTab: (name) => {
-      const id = crypto.randomUUID();
-      set((s) => ({
-        projectTabs: [
-          ...s.projectTabs.map((t) => ({ ...t, isActive: false })),
-          { id, name: name || `Project ${s.projectTabs.length + 1}`, isActive: true },
-        ],
-        activeTabId: id,
-      }));
-    },
-    closeProjectTab: (tabId) => {
-      set((s) => {
-        const remaining = s.projectTabs.filter((t) => t.id !== tabId);
-        if (remaining.length === 0) return s; // Can't close last tab
-        const needsNewActive = s.activeTabId === tabId;
-        return {
-          projectTabs: needsNewActive
-            ? remaining.map((t, i) => ({ ...t, isActive: i === remaining.length - 1 }))
-            : remaining,
-          activeTabId: needsNewActive ? remaining[remaining.length - 1].id : s.activeTabId,
-        };
-      });
-    },
-    switchProjectTab: (tabId) => {
-      set((s) => ({
-        projectTabs: s.projectTabs.map((t) => ({ ...t, isActive: t.id === tabId })),
-        activeTabId: tabId,
-      }));
-    },
     addCustomToolbar: (name) => {
       set((s) => ({
         customToolbars: [...s.customToolbars, { id: crypto.randomUUID(), name, visible: true, buttons: [] }],

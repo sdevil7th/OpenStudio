@@ -1,9 +1,9 @@
-import { Dialog, DialogPanel, DialogTitle, Transition, TransitionChild } from '@headlessui/react';
-import { X } from 'lucide-react';
+import { Dialog, DialogPanel, Transition, TransitionChild } from '@headlessui/react';
+import { ModalHeader } from './ModalHeader';
 import { Fragment } from 'react';
 import classNames from 'classnames';
 import { ModalProps, modalSizeStyles } from './Modal.types';
-import { Button } from '../Button';
+import { ModalFooter } from './ModalFooter';
 import {
   guardModalContextMenu,
   guardModalPointerEvent,
@@ -14,6 +14,7 @@ import {
   useModalShortcutScope,
 } from '../../../utils/modalShortcutScope';
 import { activateShortcutContext } from '../../../utils/shortcutContext';
+import { handleDialogTab } from '../../../utils/dialogTabNavigation';
 
 /**
  * Modal Component
@@ -65,6 +66,7 @@ import { activateShortcutContext } from '../../../utils/shortcutContext';
 export function Modal({
   isOpen,
   onClose,
+  onKeyDown,
   size = 'md',
   fullHeight = false,
   title,
@@ -105,6 +107,8 @@ export function Modal({
             // suppresses Headless UI, while this prevents a nested Dialog's key
             // from continuing through React to an outer modal owner.
             event.stopPropagation();
+          } else {
+            handleDialogTab(event);
           }
         }}
         static={!closeOnEscape && !closeOnOverlayClick}
@@ -113,16 +117,17 @@ export function Modal({
         {/* Backdrop */}
         <TransitionChild
           as={Fragment}
-          enter="ease-out duration-300"
+          enter="ease-out duration-150 motion-reduce:duration-0"
           enterFrom="opacity-0"
           enterTo="opacity-100"
-          leave="ease-in duration-200"
+          leave="ease-in duration-100 motion-reduce:duration-0"
           leaveFrom="opacity-100"
           leaveTo="opacity-0"
         >
           <div
+            data-ui-motion
             data-modal-overlay="true"
-            className="fixed inset-0 bg-black/50"
+            className="fixed inset-0 bg-black/55"
             aria-hidden="true"
             onContextMenu={guardModalContextMenu}
           />
@@ -136,14 +141,16 @@ export function Modal({
         >
           <TransitionChild
             as={Fragment}
-            enter="ease-out duration-300"
-            enterFrom="opacity-0 scale-95"
-            enterTo="opacity-100 scale-100"
-            leave="ease-in duration-200"
-            leaveFrom="opacity-100 scale-100"
-            leaveTo="opacity-0 scale-95"
+            enter="ease-out duration-150 motion-reduce:duration-0"
+            enterFrom="opacity-0 translate-y-1 motion-reduce:translate-y-0"
+            enterTo="opacity-100 translate-y-0"
+            leave="ease-in duration-100 motion-reduce:duration-0"
+            leaveFrom="opacity-100 translate-y-0"
+            leaveTo="opacity-0 translate-y-1 motion-reduce:translate-y-0"
           >
             <DialogPanel
+              onKeyDown={onKeyDown}
+              data-ui-motion
               data-modal-panel="true"
               onContextMenu={guardModalContextMenu}
               onMouseDown={guardModalPointerEvent}
@@ -153,43 +160,20 @@ export function Modal({
               onPointerMove={guardModalPointerEvent}
               onPointerUp={guardModalPointerEvent}
               className={classNames(
-                'bg-daw-panel border border-daw-border rounded-lg shadow-xl',
+                'min-w-0 bg-daw-panel border border-daw-border-light rounded-lg shadow-2xl',
                 modalSizeStyles[size],
-                fullHeight ? 'flex max-h-[90vh] flex-col overflow-hidden' : 'max-h-[90vh] flex flex-col overflow-hidden',
+                'flex max-h-[90dvh] flex-col overflow-hidden',
                 className
               )}
             >
-              {/* Header */}
-              {title && (
-                <div className="flex items-center justify-between p-4 border-b border-daw-border">
-                  <DialogTitle className="text-lg font-semibold text-daw-text">
-                    {title}
-                  </DialogTitle>
-                  {showCloseButton && (
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      onClick={onClose}
-                      title="Close modal"
-                      aria-label="Close modal"
-                    >
-                      <X size={16} />
-                    </Button>
-                  )}
-                </div>
-              )}
+              {title && <ModalHeader title={title} onClose={onClose} showCloseButton={showCloseButton} />}
 
               {/* Content */}
-              <div className={classNames('flex min-h-0 flex-1 flex-col overflow-y-auto', !fullHeight && 'p-4')}>
+              <div className={classNames('flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain', !fullHeight && 'p-4')}>
                 {children}
               </div>
 
-              {/* Footer */}
-              {footer && (
-                <div className="flex justify-end gap-2 p-4 border-t border-daw-border">
-                  {footer}
-                </div>
-              )}
+              {footer && <ModalFooter>{footer}</ModalFooter>}
             </DialogPanel>
           </TransitionChild>
         </div>

@@ -290,8 +290,29 @@ int runIsolatedPluginRegression(const juce::File& directory, bool exerciseEditor
                 editorDetail += "cycle=" + juce::String(cycle) + " openAck=" + juce::String(static_cast<int>(opened))
                     + " visible=" + juce::String(static_cast<int>(plugin->remoteEditorIsOpen())) + " focus=" + juce::String(static_cast<int>(plugin->remoteEditorHasFocus()));
                 focusPass &= plugin->remoteEditorIsOpen() && plugin->remoteEditorHasFocus();
+               #if JUCE_WINDOWS
+                const auto foregroundPid = [] {
+                    DWORD pid = 0;
+                    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+                    return pid;
+                };
+                const auto owner = foregroundPid();
+                const auto hostHandle = static_cast<HWND>(host.getWindowHandle());
+                // BringWindowToTop alone need not activate a different process.
+                if (owner == plugin->processId())
+                    SetForegroundWindow(hostHandle);
+               #else
                 host.toFront(true);
+               #endif
                 juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
+               #if JUCE_WINDOWS
+                const auto returned = foregroundPid();
+                editorDetail += " editorPid=" + juce::String((int) plugin->processId())
+                    + " foregroundBefore=" + juce::String((int) owner)
+                    + " foregroundAfter=" + juce::String((int) returned)
+                    + " hostPid=" + juce::String((int) GetCurrentProcessId());
+                focusPass &= owner == plugin->processId() && GetForegroundWindow() == hostHandle;
+               #endif
                 focusPass &= !plugin->remoteEditorHasFocus();
                 plugin->closeRemoteEditor();
                 editorDetail += " afterCloseVisible=" + juce::String(static_cast<int>(plugin->remoteEditorIsOpen())) + " " + plugin->failureDescription() + "; ";

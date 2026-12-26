@@ -1,3 +1,5 @@
+#include "RealtimeProcessingTrace.h"
+#include "ReverbSampleSafety.h"
 #include "RuntimeLocation.h"
 #include "BuiltInEffects2.h"
 #include "BuiltInInstrumentTail.h"
@@ -15,7 +17,9 @@
 #include "NAM/wavenet/model.h"
 
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
+#include <tuple>
 #include <limits>
 #include <mutex>
 #include <thread>
@@ -4493,11 +4497,11 @@ float OpenStudioOctaveShimmerShifter::readFractionalDelay(
 {
     const int ringSize =
         static_cast<int>(delayBuffer.size());
-    const float requiredHistory =
-        std::ceil(delaySamples) + 2.0f;
+    // History is an integer number of frames. For a fractional tap d,
+    // history >= ceil(d) + 2 is exactly history - 2 >= d. Keep the two
+    // interpolation guard frames without rounding on every grain read.
     if (ringSize <= 4
-        || static_cast<float>(validHistorySamples)
-            < requiredHistory)
+        || static_cast<float>(validHistorySamples - 2) < delaySamples)
         return 0.0f;
 
     float readPosition =
@@ -4562,6 +4566,11 @@ float OpenStudioOctaveShimmerShifter::readFractionalDelay(
     // already-live tank, so that history boundary was audible as an isolated
     // click. Fade availability over a five-millisecond history margin;
     // steady-state grains retain the original interpolation and gain.
+    // Past the transition the smoothstep below is exactly one. Leave an
+    // extra frame for fractional taps and keep the original quantized fade.
+    if (static_cast<float>(validHistorySamples - 3) - delaySamples >= historyAvailabilityFadeSamples)
+        return interpolated;
+    const float requiredHistory = std::ceil(delaySamples) + 2.0f;
     const float historyMargin =
         static_cast<float>(validHistorySamples)
         - requiredHistory;
@@ -6397,7 +6406,7 @@ void OpenStudioReverb::processLegacyBlock(juce::AudioBuffer<float>& buffer,
         const float delayedR = preDelayLineR.popSample(0);
         const bool historyValid =
             static_cast<float>(validPreDelayHistorySamples)
-                >= std::ceil(effectivePreDelaySamples);
+                >= effectivePreDelaySamples;
 
         pL[i] = preDelaySamples > 0.5f
             ? (historyValid ? delayedL : 0.0f)
@@ -6463,8 +6472,7 @@ void OpenStudioReverb::processLegacyBlock(juce::AudioBuffer<float>& buffer,
         auto readLateLine = [&] (int line, float delaySamplesToRead) -> float
         {
             delaySamplesToRead = juce::jlimit(1.0f, static_cast<float>(ringSize - 2), delaySamplesToRead);
-            if (static_cast<float>(validLateHistorySamples)
-                < std::ceil(delaySamplesToRead))
+            if (static_cast<float>(validLateHistorySamples) < delaySamplesToRead)
                 return 0.0f;
             float readPosition = static_cast<float>(lateTankWriteIndex) - delaySamplesToRead;
             while (readPosition < 0.0f)
@@ -7066,8 +7074,7 @@ void OpenStudioReverb::processV2Block(juce::AudioBuffer<float>& buffer,
         const bool historyValid =
             static_cast<float>(
                 validPreDelayHistorySamples)
-            >= std::ceil(
-                effectivePreDelaySamples);
+            >= effectivePreDelaySamples;
         preDelayedL[sample] =
             preDelaySamples > 0.5f
                 ? (historyValid
@@ -7303,10 +7310,7 @@ void OpenStudioReverb::processV2Block(juce::AudioBuffer<float>& buffer,
                     static_cast<float>(
                         capacity - 3),
                     delaySamplesToRead);
-            if (static_cast<float>(
-                    v2ValidLateHistorySamples)
-                < std::ceil(
-                    delaySamplesToRead))
+            if (static_cast<float>(v2ValidLateHistorySamples) < delaySamplesToRead)
                 return 0.0f;
 
             float readPosition =
@@ -8767,15 +8771,36 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
             v4EarlyTapMsR,
             v4ActiveLongFieldAmount,
             v4ActiveEarlyTapSamplesR);
-        prepareEarlyTapSamples(
-            v4EarlyTapMsL,
-            v4TargetLongFieldAmount,
-            v4TargetEarlyTapSamplesL);
-        prepareEarlyTapSamples(
-            v4EarlyTapMsR,
-            v4TargetLongFieldAmount,
-            v4TargetEarlyTapSamplesR);
+        if (v4TankSizeMorphActive)
+        {
+            prepareEarlyTapSamples(
+                v4EarlyTapMsL, v4TargetLongFieldAmount, v4TargetEarlyTapSamplesL);
+            prepareEarlyTapSamples(
+                v4EarlyTapMsR, v4TargetLongFieldAmount, v4TargetEarlyTapSamplesR);
+        }
     }
+
+    // Tank geometry only changes at block boundaries. During a size morph
+    // both tap sets stay fixed while the crossfade advances sample by sample.
+    struct LateTaps { int main, auxiliary; };
+    using TapSet = std::array<LateTaps, lateLineCount>;
+    TapSet activeTaps {}, targetTaps {};
+    const auto prepareLateTaps = [&] (const auto& delays, TapSet& taps) noexcept
+    {
+        for (size_t i = 0; i < taps.size(); ++i)
+        {
+            taps[i].main = juce::jlimit(1, lateRingSize - 2, delays[i]);
+            if (processLargeV4)
+            {
+                const auto auxiliary = juce::roundToInt(
+                    static_cast<float>(delays[i]) * auxiliaryOutputTapFraction[i]);
+                taps[i].auxiliary = juce::jlimit(1, lateRingSize - 2, auxiliary);
+            }
+        }
+    };
+    prepareLateTaps(processLargeV4 ? v4ActiveLateDelaySamples : v3LateDelaySamples, activeTaps);
+    if (processLargeV4 && v4TankSizeMorphActive)
+        prepareLateTaps(v4MorphTargetLateDelaySamples, targetTaps);
     std::uint64_t safetyGuardEventCount = 0;
     std::uint64_t nonFiniteStateEventCount = 0;
     std::uint64_t filterNonFiniteEventCount = 0;
@@ -8784,7 +8809,7 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
     auto sanitizeWetState =
         [&] (float value) noexcept
         {
-            if (std::isfinite(value))
+            if (ReverbSampleSafety::isFinite(value))
                 return value;
 
             ++safetyGuardEventCount;
@@ -8792,10 +8817,8 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
             return 0.0f;
         };
 
-    auto readLateLine =
-        [&] (int line,
-             float delaySamplesToRead,
-             bool fractional) noexcept
+    auto readModulatedLine =
+        [&] (int line, float delaySamplesToRead) noexcept
     {
         delaySamplesToRead =
             juce::jlimit(
@@ -8803,9 +8826,7 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
                 static_cast<float>(
                     lateRingSize - 2),
                 delaySamplesToRead);
-        if (static_cast<float>(
-                validLateHistorySamples)
-            < std::ceil(delaySamplesToRead))
+        if (static_cast<float>(validLateHistorySamples) < delaySamplesToRead)
         {
             return 0.0f;
         }
@@ -8823,8 +8844,6 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
             sanitizeWetState(
                 lateTankChannels[
                     static_cast<size_t>(line)][indexA]);
-        if (! fractional)
-            return sampleA;
 
         const int indexB =
             indexA + 1 < lateRingSize
@@ -8844,11 +8863,6 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
         [&] (int line,
              int delaySamplesToRead) noexcept
     {
-        delaySamplesToRead =
-            juce::jlimit(
-                1,
-                lateRingSize - 2,
-                delaySamplesToRead);
         if (validLateHistorySamples
             < delaySamplesToRead)
         {
@@ -8864,7 +8878,6 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
             lateTankChannels[
                 static_cast<size_t>(line)][readIndex]);
     };
-
     auto processDiffusionLine =
         [&] (int line,
              float input,
@@ -8949,13 +8962,7 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
         [&] (int channel,
              int delaySamplesToRead) noexcept
     {
-        if (v4EarlyRingSize <= 2)
-            return 0.0f;
-        delaySamplesToRead =
-            juce::jlimit(
-                1,
-                v4EarlyRingSize - 2,
-                delaySamplesToRead);
+        // prepareEarlyTapSamples bounded every delay for this ring.
         if (validEarlyHistorySamples
             < delaySamplesToRead)
         {
@@ -9012,7 +9019,7 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
             input = sanitizeWetState(input);
             float filtered =
                 lowCutFilter.processSample(input);
-            if (! std::isfinite(filtered))
+            if (! ReverbSampleSafety::isFinite(filtered))
             {
                 ++safetyGuardEventCount;
                 ++filterNonFiniteEventCount;
@@ -9023,7 +9030,7 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
 
             filtered =
                 highCutFilter.processSample(filtered);
-            if (! std::isfinite(filtered))
+            if (! ReverbSampleSafety::isFinite(filtered))
             {
                 ++safetyGuardEventCount;
                 ++filterNonFiniteEventCount;
@@ -9123,11 +9130,11 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
             const bool activeHistoryValid =
                 static_cast<float>(
                     validPreDelayHistorySamples)
-                >= std::ceil(activePreDelay);
+                >= activePreDelay;
             const bool targetHistoryValid =
                 static_cast<float>(
                     validPreDelayHistorySamples)
-                >= std::ceil(targetPreDelay);
+                >= targetPreDelay;
             const float morph =
                 smoothedV3PreDelayMorph
                     .getNextValue();
@@ -9170,7 +9177,7 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
             preDelayHistoryValid =
                 static_cast<float>(
                     validPreDelayHistorySamples)
-                >= std::ceil(activePreDelay);
+                >= activePreDelay;
         }
         float diffusedL =
             preDelayHistoryValid
@@ -9218,7 +9225,7 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
                 --v3PadDrainSamplesRemaining;
             }
 
-            v3PadDuckEnvelope = std::isfinite(v3PadDuckEnvelope)
+            v3PadDuckEnvelope = ReverbSampleSafety::isFinite(v3PadDuckEnvelope)
                 ? v3PadDuckEnvelope
                 : 0.0f;
             const float detector = padInputEnabled
@@ -9243,7 +9250,7 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
                        * 1.4f);
 
             v3PadBloomEnvelope =
-                std::isfinite(v3PadBloomEnvelope)
+                ReverbSampleSafety::isFinite(v3PadBloomEnvelope)
                     ? v3PadBloomEnvelope
                     : 0.0f;
             const float bloomCoefficient =
@@ -9399,119 +9406,31 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
              line < lateLineCount;
              ++line)
         {
-            const size_t lineIndex =
-                static_cast<size_t>(line);
-            const int activeDelaySamples =
-                processLargeV4
-                    ? v4ActiveLateDelaySamples[
-                          lineIndex]
-                    : v3LateDelaySamples[lineIndex];
-            float activeDelaySamplesToRead =
-                static_cast<float>(
-                    activeDelaySamples);
-            float targetDelaySamplesToRead =
-                static_cast<float>(
-                    v4MorphTargetLateDelaySamples[
-                        lineIndex]);
-            bool fractional = false;
-            int modulationVoice = -1;
-            if (! processLargeV4
-                && line < 2)
+            const auto index = static_cast<size_t>(line);
+            if (! processLargeV4 && line < 2)
             {
-                modulationVoice = line;
+                const float depthSeconds = line == 0 ? 0.000021f : 0.000027f;
+                const float offset = lookupModulationSine(v3ModPhase[index])
+                                   * safeSampleRate * depthSeconds;
+                tankRead[index] = readModulatedLine(
+                    line, static_cast<float>(v3LateDelaySamples[index]) + offset);
+                continue;
             }
-            if (modulationVoice >= 0)
+
+            const auto active = activeTaps[index];
+            tankRead[index] = readLateIntegerLine(line, active.main);
+            if (! processLargeV4)
+                continue;
+
+            auxiliaryTankRead[index] = readLateIntegerLine(line, active.auxiliary);
+            if (v4TankSizeMorphActive)
             {
-                const float phase =
-                    v3ModPhase[
-                        static_cast<size_t>(
-                            modulationVoice)];
-                const float modulationDepthSeconds =
-                    modulationVoice == 0
-                        ? 0.000021f
-                        : 0.000027f;
-                const float modulationOffsetSamples =
-                    lookupModulationSine(phase)
-                    * safeSampleRate
-                    * modulationDepthSeconds;
-                activeDelaySamplesToRead +=
-                    modulationOffsetSamples;
-                targetDelaySamplesToRead +=
-                    modulationOffsetSamples;
-                fractional = true;
-            }
-            const float activeRead =
-                fractional
-                    ? readLateLine(
-                          line,
-                          activeDelaySamplesToRead,
-                          true)
-                    : readLateIntegerLine(
-                          line,
-                          activeDelaySamples);
-            if (processLargeV4
-                && v4TankSizeMorphActive)
-            {
-                const float targetRead =
-                    fractional
-                        ? readLateLine(
-                              line,
-                              targetDelaySamplesToRead,
-                              true)
-                        : readLateIntegerLine(
-                              line,
-                              v4MorphTargetLateDelaySamples[
-                                  lineIndex]);
-                tankRead[lineIndex] =
-                    activeRead
-                    + (targetRead - activeRead)
-                        * tankSizeMorphAmount;
-            }
-            else
-            {
-                tankRead[lineIndex] =
-                    activeRead;
-            }
-            if (processLargeV4)
-            {
-                const int activeAuxiliaryDelay =
-                    juce::jmax(
-                        1,
-                        juce::roundToInt(
-                            static_cast<float>(
-                                activeDelaySamples)
-                            * auxiliaryOutputTapFraction[
-                                lineIndex]));
-                const float activeAuxiliaryRead =
-                    readLateIntegerLine(
-                        line,
-                        activeAuxiliaryDelay);
-                if (v4TankSizeMorphActive)
-                {
-                    const int targetAuxiliaryDelay =
-                        juce::jmax(
-                            1,
-                            juce::roundToInt(
-                                static_cast<float>(
-                                    v4MorphTargetLateDelaySamples[
-                                        lineIndex])
-                                * auxiliaryOutputTapFraction[
-                                    lineIndex]));
-                    const float targetAuxiliaryRead =
-                        readLateIntegerLine(
-                            line,
-                            targetAuxiliaryDelay);
-                    auxiliaryTankRead[lineIndex] =
-                        activeAuxiliaryRead
-                        + (targetAuxiliaryRead
-                           - activeAuxiliaryRead)
-                            * tankSizeMorphAmount;
-                }
-                else
-                {
-                    auxiliaryTankRead[lineIndex] =
-                        activeAuxiliaryRead;
-                }
+                const auto target = targetTaps[index];
+                const float targetMain = readLateIntegerLine(line, target.main);
+                const float targetAux = readLateIntegerLine(line, target.auxiliary);
+                tankRead[index] += (targetMain - tankRead[index]) * tankSizeMorphAmount;
+                auxiliaryTankRead[index] +=
+                    (targetAux - auxiliaryTankRead[index]) * tankSizeMorphAmount;
             }
         }
 
@@ -9817,7 +9736,7 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
                            - 1.0f)
                     + shimmerInjection;
             }
-            if (std::isfinite(write))
+            if (ReverbSampleSafety::isFinite(write))
             {
                 rawTankWritePeak =
                     juce::jmax(
@@ -10085,18 +10004,21 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
                     envelope +=
                         (magnitude - envelope)
                         * envelopeCoefficient;
-                    const float bandProportion =
-                        static_cast<float>(band)
-                        / static_cast<float>(
-                            v3PadSmearBandCount - 1);
-                    // Keep the PAD proportionate at normal and quiet live input
-                    // levels. The earlier floor was tuned only against the hot
-                    // regression fixture and suppressed quieter guitar bands.
-                    const float activationFloor =
-                        0.00080f - 0.00045f * bandProportion;
+                    // These quiet-input thresholds depend only on the band,
+                    // not on the sample, channel or session rate.
+                    static constexpr auto activationFloors = [] {
+                        std::array<float, v3PadSmearBandCount> floors {};
+                        for (size_t i = 0; i < floors.size(); ++i)
+                        {
+                            const float proportion = static_cast<float>(i)
+                                / static_cast<float>(floors.size() - 1);
+                            floors[i] = 0.00080f - 0.00045f * proportion;
+                        }
+                        return floors;
+                    }();
                     const float activation =
                         envelope
-                        / (envelope + activationFloor);
+                        / (envelope + activationFloors[band]);
                     smeared +=
                         padSourceBands[channel][band]
                         * activation
@@ -10133,11 +10055,22 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
                 whisperNoise[0] * 0.75f
                     - whisperNoise[1] * 0.66f
             };
-            std::array<float, v3PadSmearBandCount - 13>
-                whisperUpperDriver {};
+            static constexpr size_t firstWhisperBand = 13;
+            static constexpr size_t whisperBands = v3PadSmearBandCount - firstWhisperBand;
+            static constexpr auto whisperWeights = [] {
+                std::array<float, whisperBands> weights {};
+                for (size_t i = 0; i < weights.size(); ++i)
+                {
+                    const float proportion = static_cast<float>(i)
+                        / static_cast<float>(weights.size() - 1);
+                    weights[i] = 0.30f + 0.70f * proportion;
+                }
+                return weights;
+            }();
+            std::array<float, whisperBands> whisperUpperDriver {};
             float whisperDriverSum = 0.0f;
             float whisperDriverSumSquares = 0.0f;
-            for (size_t band = 13;
+            for (size_t band = firstWhisperBand;
                  band < v3PadSmearBandCount;
                  ++band)
             {
@@ -10168,7 +10101,7 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
                         * coefficient;
                     driver = v3PadWhisperExtremeEnvelope;
                 }
-                whisperUpperDriver[band - 13] = driver;
+                whisperUpperDriver[band - firstWhisperBand] = driver;
                 whisperDriverSum += driver;
                 whisperDriverSumSquares += driver * driver;
             }
@@ -10267,45 +10200,24 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
                  channel < padSmearedInput.size();
                  ++channel)
             {
-                std::array<float, v3PadSmearBandCount> whisperBands {};
-                float previousWhisperLowPass = 0.0f;
-                for (size_t crossover = 0;
-                     crossover < v3PadSmearCrossoverCount;
-                     ++crossover)
+                // These filters run in parallel. Band 13 needs low-passes
+                // 12 and 13, but no lower crossover contributes to the return.
+                // The separate full-band source envelope bank stays intact.
+                auto& split = v3PadWhisperSplitState[channel];
+                for (size_t crossover = firstWhisperBand - 1; crossover < split.size(); ++crossover)
                 {
-                    float& whisperSplitState =
-                        v3PadWhisperSplitState[channel][crossover];
-                    whisperSplitState =
-                        sanitizeWetState(whisperSplitState);
-                    whisperSplitState +=
-                        (whisperCarrier[channel]
-                         - whisperSplitState)
+                    auto& state = split[crossover];
+                    state = sanitizeWetState(state);
+                    state += (whisperCarrier[channel] - state)
                         * v3PadSmearCrossoverCoefficient[crossover];
-                    whisperBands[crossover] =
-                        whisperSplitState - previousWhisperLowPass;
-                    previousWhisperLowPass = whisperSplitState;
                 }
-                whisperBands[v3PadSmearBandCount - 1] =
-                    whisperCarrier[channel] - previousWhisperLowPass;
 
                 float upperWhisper = 0.0f;
-                for (size_t band = 0;
-                     band < v3PadSmearBandCount;
-                     ++band)
+                for (size_t i = 0; i < whisperBands; ++i)
                 {
-                    if (band >= 13)
-                    {
-                        const float upperProportion =
-                            static_cast<float>(band - 13)
-                            / static_cast<float>(
-                                v3PadSmearBandCount - 14);
-                        const float upperWeight =
-                            0.30f + 0.70f * upperProportion;
-                        upperWhisper +=
-                            whisperBands[band]
-                            * whisperUpperDriver[band - 13]
-                            * upperWeight;
-                    }
+                    const auto band = firstWhisperBand + i;
+                    const float high = band < split.size() ? split[band] : whisperCarrier[channel];
+                    upperWhisper += (high - split[band - 1]) * whisperUpperDriver[i] * whisperWeights[i];
                 }
                 padWhisperUpper[channel] =
                     sanitizeWetState(
@@ -10363,12 +10275,13 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
                         : 0;
                 const float readFraction =
                     readPosition - static_cast<float>(readIndex0);
-                const int requiredHistory = juce::jmin(
-                    capacity,
-                    juce::roundToInt(std::ceil(delaySamples)) + 2);
+                // Once the line is full every tap is valid. During fill,
+                // require two guard frames beyond the fractional delay.
+                const int history = v3PadTankValidHistorySamples[lineIndex];
+                const bool ready = history >= capacity
+                    || static_cast<float>(history - 2) >= delaySamples;
                 const float delayed =
-                    v3PadTankValidHistorySamples[lineIndex]
-                            >= requiredHistory
+                    ready
                         ? sanitizeWetState(
                               v3PadTankPool[static_cast<size_t>(
                                   v3PadTankOffsets[lineIndex]
@@ -10660,14 +10573,14 @@ void OpenStudioReverb::processV3Block(juce::AudioBuffer<float>& buffer,
             }
         }
 
-        if (std::isfinite(outputWetL))
+        if (ReverbSampleSafety::isFinite(outputWetL))
         {
             rawWetOutputPeak =
                 juce::jmax(
                     rawWetOutputPeak,
                     std::abs(outputWetL));
         }
-        if (std::isfinite(outputWetR))
+        if (ReverbSampleSafety::isFinite(outputWetR))
         {
             rawWetOutputPeak =
                 juce::jmax(
@@ -13937,7 +13850,12 @@ void OpenStudioSaturator::processBlock(juce::AudioBuffer<float>& buffer, juce::M
 
     float inputPeak=0;for(int ch=0;ch<numChannels;++ch)inputPeak=juce::jmax(inputPeak,buffer.getMagnitude(ch,0,numSamples));
     inputLevelDb.store(juce::Decibels::gainToDecibels(inputPeak,-100.0f));
-    colour.configure({activeColourEngine,colourDynamics.load(),colourTone.load(),cornerBump.load(),lowCutFreq.load(),toneFreq.load(),steepCut.load()>=.5f},1<<juce::jlimit(0,2,activeOversamplingMode.load()));
+    // Embedded Drive always uses the classic circuit. Standalone instances
+    // can switch voices mid-block, so keep their colour settings ready.
+    if (!useLowLatencyOversampling)
+        colour.configure({activeColourEngine, colourDynamics.load(), colourTone.load(),
+                          cornerBump.load(), lowCutFreq.load(), toneFreq.load(), steepCut.load() >= .5f},
+                         1 << juce::jlimit(0, 2, activeOversamplingMode.load()));
     const auto processTone=[&](float sample,int channel){return activeColourEngine>0?colour.post(sample,channel):(channel==0?toneFilterL.processSample(sample):toneFilterR.processSample(sample));};
 
     // Update tone filter if frequency changed
@@ -13973,15 +13891,10 @@ void OpenStudioSaturator::processBlock(juce::AudioBuffer<float>& buffer, juce::M
             lowCutCoefficientsSmoothing = true;
         }
     }
-    const float filterSmoothingCoefficient =
-        1.0f
-        - std::exp(
-            -1.0f
-            / static_cast<float>(
-                    juce::jmax(
-                        1.0,
-                        cachedSampleRate
-                            * filterSmoothingSeconds)));
+    const float filterSmoothingCoefficient = (toneCoefficientsSmoothing || lowCutCoefficientsSmoothing)
+        ? 1.0f - std::exp(-1.0f / static_cast<float>(
+            juce::jmax(1.0, cachedSampleRate * filterSmoothingSeconds)))
+        : 0.0f;
     const auto advanceToneCoefficients =
         [&] () noexcept
     {
@@ -14211,16 +14124,24 @@ void OpenStudioSaturator::processBlock(juce::AudioBuffer<float>& buffer, juce::M
         if (! processRightDiode)
             diodeCapacitorState[1] = 0.0f;
 
+        // Only the embedded diode circuit can reuse a solve. Keep both
+        // filters and smoothers running: equal raw input says nothing about
+        // the low-cut or tone tails after a stereo passage.
+        const bool shareableDiode = useLowLatencyOversampling && zeroInputInvariantEnabled
+            && activeColourEngine == 0 && type == SatType::DiodeClipper && wetRight != nullptr
+            && std::memcmp(wetLeft, wetRight, sizeof(float) * static_cast<size_t>(numSamples)) == 0;
+        const auto sameBits = [] (float a, float b) noexcept
+        {
+            return std::memcmp(&a, &b, sizeof(float)) == 0;
+        };
+
         auto shapeSample =
             [this, type] (
                 float driven,
                 float currentAsymmetry,
                 int channel,
                 bool processDiode,
-                juce::SmoothedValue<
-                    float,
-                    juce::ValueSmoothingTypes::Linear>&
-                    modeSmoother)
+                float modeMix)
         {
             if (! processDiode)
             {
@@ -14244,8 +14165,6 @@ void OpenStudioSaturator::processBlock(juce::AudioBuffer<float>& buffer, juce::M
                 SatType::DiodeClipper,
                 currentAsymmetry,
                 channel);
-            const float modeMix =
-                modeSmoother.getNextValue();
             return precisionSample
                 + (distortionSample - precisionSample)
                     * modeMix;
@@ -14275,14 +14194,15 @@ void OpenStudioSaturator::processBlock(juce::AudioBuffer<float>& buffer, juce::M
                 drivenLeft =
                     static_cast<float>(lowCutFilterL.processSample(drivenLeft));
             drivenLeft *= driveLinear;
-            float processedLeft = shapeSample(
+            const float previousLeft = diodeCapacitorState[0];
+            const float leftMode = processLeftDiode ? leftModeSmoother.getNextValue() : 0.0f;
+            const float shapedLeft = shapeSample(
                 drivenLeft,
                 leftAsymmetry,
                 0,
                 processLeftDiode,
-                leftModeSmoother);
-            processedLeft =
-                processTone(processedLeft,0);
+                leftMode);
+            float processedLeft = processTone(shapedLeft, 0);
             if (! lowCutBeforeSaturation)
             {
                 processedLeft =
@@ -14319,14 +14239,20 @@ void OpenStudioSaturator::processBlock(juce::AudioBuffer<float>& buffer, juce::M
                         static_cast<float>(lowCutFilterR.processSample(drivenRight));
                 }
                 drivenRight *= driveLinear;
-                float processedRight = shapeSample(
-                    drivenRight,
-                    rightAsymmetry,
-                    1,
-                    processRightDiode,
-                    rightModeSmoother);
-                processedRight =
-                    processTone(processedRight,1);
+                const float rightMode = processRightDiode ? rightModeSmoother.getNextValue() : 0.0f;
+                float shapedRight;
+                if (shareableDiode && sameBits(drivenLeft, drivenRight)
+                    && sameBits(previousLeft, diodeCapacitorState[1])
+                    && sameBits(leftAsymmetry, rightAsymmetry) && sameBits(leftMode, rightMode))
+                {
+                    diodeCapacitorState[1] = diodeCapacitorState[0];
+                    shapedRight = shapedLeft;
+                }
+                else
+                {
+                    shapedRight = shapeSample(drivenRight, rightAsymmetry, 1, processRightDiode, rightMode);
+                }
+                float processedRight = processTone(shapedRight, 1);
                 if (! lowCutBeforeSaturation)
                 {
                     processedRight =
@@ -17107,31 +17033,36 @@ void OpenStudioNAMRack::skipChaosSmallSignalNormalizer(
         juce::ignoreUnused(getNextChaosSmallSignalScale());
 }
 
-void OpenStudioNAMRack::synchroniseChaosTopologyWhileBypassed() noexcept
+const OpenStudioNAMRack::ChaosBypassCoefficientCache&
+OpenStudioNAMRack::resolveChaosBypassCoefficients(
+    float mode, float drive, float tone, float weight, int profile) noexcept
 {
-    // This path replaces smoother state directly. The next audible callback
-    // must resolve its complete target snapshot even if the controls match.
-    chaosCoefficientCache.valid = false;
-    const float mode = std::isfinite(chaosBlockMode)
-        ? juce::jlimit(0.0f, 2.0f, chaosBlockMode)
+    mode = std::isfinite(mode)
+        ? juce::jlimit(0.0f, 2.0f, mode)
         : 0.0f;
-    const float drive = std::isfinite(chaosBlockDrive)
-        ? juce::jlimit(0.0f, 1.0f, chaosBlockDrive)
+    drive = std::isfinite(drive)
+        ? juce::jlimit(0.0f, 1.0f, drive)
         : 0.0f;
-    const float tone = std::isfinite(chaosBlockTone)
-        ? juce::jlimit(0.0f, 1.0f, chaosBlockTone)
+    tone = std::isfinite(tone)
+        ? juce::jlimit(0.0f, 1.0f, tone)
         : 0.55f;
-    const float weight = std::isfinite(chaosBlockWeight)
-        ? juce::jlimit(0.0f, 1.0f, chaosBlockWeight)
+    weight = std::isfinite(weight)
+        ? juce::jlimit(0.0f, 1.0f, weight)
         : 0.50f;
-    const bool bassProfile =
-        chaosBlockProfile == bassInstrumentProfile;
-    const auto voice = getNAMChaosVoice(mode, drive);
     const float embeddedRate = static_cast<float>(juce::jmax(
         1.0,
         cachedSampleRate * static_cast<double>(
             activeEmbeddedDriveOversamplingFactor.load(
                 std::memory_order_relaxed))));
+    auto& targets = chaosBypassCoefficientCache;
+    if (targets.valid && targets.sampleRate == embeddedRate
+        && targets.mode == mode && targets.drive == drive
+        && targets.tone == tone && targets.weight == weight
+        && targets.profile == profile)
+        return targets;
+    const bool bassProfile =
+        profile == bassInstrumentProfile;
+    const auto voice = getNAMChaosVoice(mode, drive);
     const auto onePole = [embeddedRate] (float hz) noexcept
     {
         return 1.0f - std::exp(
@@ -17144,59 +17075,83 @@ void OpenStudioNAMRack::synchroniseChaosTopologyWhileBypassed() noexcept
            + (1.0f - weight) * (1.0f - weight)
                * (voice.weightMaximumHz - voice.weightMinimumHz));
 
-    smoothedChaosWetMix.setCurrentAndTargetValue(juce::jlimit(
-        0.0f, 1.0f, chaosMix.load(std::memory_order_relaxed)));
-    smoothedChaosPreGain.setCurrentAndTargetValue(
-        juce::Decibels::decibelsToGain(voice.preGainDb));
-    smoothedChaosDensity.setCurrentAndTargetValue(voice.density);
-    smoothedChaosClippingSymmetry.setCurrentAndTargetValue(
-        voice.clippingSymmetry);
-    smoothedChaosPreLowCoefficient.setCurrentAndTargetValue(onePole(
+    targets.preGain = juce::Decibels::decibelsToGain(voice.preGainDb);
+    targets.density = voice.density;
+    targets.clippingSymmetry = voice.clippingSymmetry;
+    targets.preLowCoefficient = onePole(
         voice.preLowMinimumHz
-        + (voice.preLowMaximumHz - voice.preLowMinimumHz) * toneCurve));
-    smoothedChaosFirmBlend.setCurrentAndTargetValue(voice.firmBlend);
-    smoothedChaosCompressionBlend.setCurrentAndTargetValue(
-        voice.compressionBlend);
-    smoothedChaosDiodeBlend.setCurrentAndTargetValue(voice.diodeBlend);
-    smoothedChaosMakeupGain.setCurrentAndTargetValue(
-        juce::Decibels::decibelsToGain(voice.makeupGainDb));
-    smoothedChaosWeightCoefficient.setCurrentAndTargetValue(
-        onePole(weightCutHz));
-    smoothedChaosInterstageLowCoefficient.setCurrentAndTargetValue(onePole(
+        + (voice.preLowMaximumHz - voice.preLowMinimumHz) * toneCurve);
+    targets.firmBlend = voice.firmBlend;
+    targets.compressionBlend = voice.compressionBlend;
+    targets.diodeBlend = voice.diodeBlend;
+    targets.makeupGain = juce::Decibels::decibelsToGain(voice.makeupGainDb);
+    targets.weightCoefficient = onePole(weightCutHz);
+    targets.interstageLowCoefficient = onePole(
         voice.interstageMinimumHz
         + (voice.interstageMaximumHz - voice.interstageMinimumHz)
-            * toneCurve));
-    smoothedChaosPresenceCoefficient.setCurrentAndTargetValue(
-        onePole(voice.presenceHz));
-    smoothedChaosPresenceAmount.setCurrentAndTargetValue(
-        voice.presenceAmount + (tone - 0.5f) * 0.62f);
-    smoothedChaosBodyLowCoefficient.setCurrentAndTargetValue(
-        onePole(voice.bodyLowHz));
-    smoothedChaosBodyHighCoefficient.setCurrentAndTargetValue(
-        onePole(voice.bodyHighHz));
-    smoothedChaosBodyAmount.setCurrentAndTargetValue(voice.bodyAmount);
-    smoothedChaosAttackLowCoefficient.setCurrentAndTargetValue(
-        onePole(voice.attackLowHz));
-    smoothedChaosAttackHighCoefficient.setCurrentAndTargetValue(
-        onePole(voice.attackHighHz));
-    smoothedChaosAttackAmount.setCurrentAndTargetValue(voice.attackAmount);
-    smoothedChaosHarshLowCoefficient.setCurrentAndTargetValue(
-        onePole(voice.harshLowHz));
-    smoothedChaosHarshHighCoefficient.setCurrentAndTargetValue(
-        onePole(voice.harshHighHz));
-    smoothedChaosHarshAmount.setCurrentAndTargetValue(voice.harshAmount);
-    smoothedChaosPostLowCoefficient.setCurrentAndTargetValue(onePole(
+            * toneCurve);
+    targets.presenceCoefficient = onePole(voice.presenceHz);
+    targets.presenceAmount = voice.presenceAmount + (tone - 0.5f) * 0.62f;
+    targets.bodyLowCoefficient = onePole(voice.bodyLowHz);
+    targets.bodyHighCoefficient = onePole(voice.bodyHighHz);
+    targets.bodyAmount = voice.bodyAmount;
+    targets.attackLowCoefficient = onePole(voice.attackLowHz);
+    targets.attackHighCoefficient = onePole(voice.attackHighHz);
+    targets.attackAmount = voice.attackAmount;
+    targets.harshLowCoefficient = onePole(voice.harshLowHz);
+    targets.harshHighCoefficient = onePole(voice.harshHighHz);
+    targets.harshAmount = voice.harshAmount;
+    targets.postLowCoefficient = onePole(
         voice.postLowMinimumHz
-        + (voice.postLowMaximumHz - voice.postLowMinimumHz) * toneCurve));
-    smoothedChaosLowPreservation.setCurrentAndTargetValue(
-        bassProfile
+        + (voice.postLowMaximumHz - voice.postLowMinimumHz) * toneCurve);
+    targets.lowPreservation = bassProfile
             ? voice.bassLowPreservation
-            : voice.guitarLowPreservation);
-    rackChaos.drive.store(voice.diodeDriveDb, std::memory_order_relaxed);
+            : voice.guitarLowPreservation;
+    targets.diodeDriveDb = voice.diodeDriveDb;
+    targets.sampleRate = embeddedRate;
+    targets.mode = mode; targets.drive = drive; targets.tone = tone; targets.weight = weight;
+    targets.profile = profile; targets.valid = true;
+    diagnosticChaosBypassDesignCount.fetch_add(1, std::memory_order_relaxed);
+    return targets;
+}
+
+void OpenStudioNAMRack::synchroniseChaosTopologyWhileBypassed() noexcept
+{
+    // State publication stays at its original bypass boundary. Preparing these
+    // numeric targets must not reset or advance an audible processor.
+    chaosCoefficientCache.valid = false;
+    const auto& targets = resolveChaosBypassCoefficients(
+        chaosBlockMode, chaosBlockDrive, chaosBlockTone, chaosBlockWeight, chaosBlockProfile);
+    smoothedChaosWetMix.setCurrentAndTargetValue(juce::jlimit(
+        0.0f, 1.0f, chaosMix.load(std::memory_order_relaxed)));
+    smoothedChaosPreGain.setCurrentAndTargetValue(targets.preGain);
+    smoothedChaosDensity.setCurrentAndTargetValue(targets.density);
+    smoothedChaosClippingSymmetry.setCurrentAndTargetValue(targets.clippingSymmetry);
+    smoothedChaosPreLowCoefficient.setCurrentAndTargetValue(targets.preLowCoefficient);
+    smoothedChaosFirmBlend.setCurrentAndTargetValue(targets.firmBlend);
+    smoothedChaosCompressionBlend.setCurrentAndTargetValue(targets.compressionBlend);
+    smoothedChaosDiodeBlend.setCurrentAndTargetValue(targets.diodeBlend);
+    smoothedChaosMakeupGain.setCurrentAndTargetValue(targets.makeupGain);
+    smoothedChaosWeightCoefficient.setCurrentAndTargetValue(targets.weightCoefficient);
+    smoothedChaosInterstageLowCoefficient.setCurrentAndTargetValue(targets.interstageLowCoefficient);
+    smoothedChaosPresenceCoefficient.setCurrentAndTargetValue(targets.presenceCoefficient);
+    smoothedChaosPresenceAmount.setCurrentAndTargetValue(targets.presenceAmount);
+    smoothedChaosBodyLowCoefficient.setCurrentAndTargetValue(targets.bodyLowCoefficient);
+    smoothedChaosBodyHighCoefficient.setCurrentAndTargetValue(targets.bodyHighCoefficient);
+    smoothedChaosBodyAmount.setCurrentAndTargetValue(targets.bodyAmount);
+    smoothedChaosAttackLowCoefficient.setCurrentAndTargetValue(targets.attackLowCoefficient);
+    smoothedChaosAttackHighCoefficient.setCurrentAndTargetValue(targets.attackHighCoefficient);
+    smoothedChaosAttackAmount.setCurrentAndTargetValue(targets.attackAmount);
+    smoothedChaosHarshLowCoefficient.setCurrentAndTargetValue(targets.harshLowCoefficient);
+    smoothedChaosHarshHighCoefficient.setCurrentAndTargetValue(targets.harshHighCoefficient);
+    smoothedChaosHarshAmount.setCurrentAndTargetValue(targets.harshAmount);
+    smoothedChaosPostLowCoefficient.setCurrentAndTargetValue(targets.postLowCoefficient);
+    smoothedChaosLowPreservation.setCurrentAndTargetValue(targets.lowPreservation);
+    rackChaos.drive.store(targets.diodeDriveDb, std::memory_order_relaxed);
     rackChaos.toneFreq.store(
-        3000.0f + tone * 10500.0f, std::memory_order_relaxed);
+        3000.0f + targets.tone * 10500.0f, std::memory_order_relaxed);
     rackChaos.asymmetry.store(
-        voice.clippingSymmetry, std::memory_order_relaxed);
+        targets.clippingSymmetry, std::memory_order_relaxed);
     rackChaos.mix.store(1.0f, std::memory_order_relaxed);
     // The embedded Saturator owns additional drive/asymmetry/filter smoothers.
     // Synchronise those only after publishing the new atomics, while the
@@ -17204,10 +17159,10 @@ void OpenStudioNAMRack::synchroniseChaosTopologyWhileBypassed() noexcept
     // Extreme topology under a newly-unity normalizer target.
     rackChaos.resetRealtimeStateForEmbeddedBypass();
     setChaosSmallSignalNormalizerTarget(
-        mode,
-        drive,
-        tone,
-        weight,
+        targets.mode,
+        targets.drive,
+        targets.tone,
+        targets.weight,
         chaosBlockProfile,
         true);
 }
@@ -17552,6 +17507,12 @@ OpenStudioNAMRack::ReverbMacroState OpenStudioNAMRack::resolveReverbMacroState(
         }
         case studioReverbVoice:
         default:
+        {
+           #if defined(__clang__)
+            // Match the separate float rounding of the original Studio preset
+            // on targets where Clang would fuse the multiply and subtraction.
+            #pragma clang fp contract(off)
+           #endif
             // Do not reorder or simplify this mapping: it is the exact V4 Rack
             // macro and is the compatibility oracle for every pre-V9 preset.
             result.voice = studioReverbVoice;
@@ -17568,6 +17529,7 @@ OpenStudioNAMRack::ReverbMacroState OpenStudioNAMRack::resolveReverbMacroState(
             result.earlyLate = 0.55f;
             result.shimmerRegen = 0.55f;
             break;
+        }
     }
 
     // PAD is an additive topology selector, not another macro page. Every
@@ -18007,6 +17969,7 @@ void OpenStudioNAMRack::invalidateEmbeddedDriveCoefficientCaches() noexcept
 {
     precisionDriveCoefficientCache.valid = false;
     chaosCoefficientCache.valid = false;
+    chaosBypassCoefficientCache.valid = false;
     precisionDriveVolumeCache.valid = false;
     chaosLevelCache.valid = false;
     embeddedDriveOperatingGainCache.valid = false;
@@ -18019,6 +17982,7 @@ void OpenStudioNAMRack::prepareToPlay(double sampleRate, int samplesPerBlock)
     invalidateEmbeddedDriveCoefficientCaches();
     diagnosticPrecisionDriveCoefficientDesignCount.store(0, std::memory_order_relaxed);
     diagnosticChaosCoefficientDesignCount.store(0, std::memory_order_relaxed);
+    diagnosticChaosBypassDesignCount.store(0, std::memory_order_relaxed);
     publishedTempoBpm.store(0.0f, std::memory_order_relaxed);
     publishedDelayTailSeconds.store(0.0f, std::memory_order_relaxed);
     namEffectsDspVersion.store(
@@ -18417,13 +18381,24 @@ void OpenStudioNAMRack::prepareToPlay(double sampleRate, int samplesPerBlock)
         false,
         false,
         true);
-    embeddedDriveSharedDryBuffer.clear();
-    embeddedDriveOperatingGainBuffer.clear();
-    precisionDriveGateGainBuffer.clear();
-    chaosGateGainBuffer.clear();
-    chaosPreDiodeBuffer.clear();
-    precisionDriveBypassBuffer.clear();
-    chaosBypassBuffer.clear();
+    // Reserving address space alone leaves later channels demand-paged: these
+    // buffers retain at least 8192 frames even for a 16-frame device callback.
+    // Write every reserved scratch page here, before publication, rather than
+    // paying for its first physical write in processBlock(). Force the write on
+    // reprepare too, even if JUCE still considers an unused buffer logically clear.
+    for (auto* scratch : { &workBuffer, &octaverExcitationGainBuffer,
+            &namInputBuffer, &namOutputBuffer, &namResampledInputBuffer,
+            &namResampledOutputBuffer, &namTransitionBuffer, &cabStereoBuffer,
+            &cabStereoTransitionBuffer, &dualNAMStagingBuffer, &dualNAMDelayedDryBuffer,
+            &ampBypassBuffer, &cabDirectBuffer, &liveTransitionBuffer,
+            &globalGateGainBuffer, &preEqDryBuffer, &graphicEqDryBuffer, &postCabDryBuffer,
+            &embeddedDriveSharedDryBuffer, &embeddedDriveOperatingGainBuffer,
+            &precisionDriveGateGainBuffer, &chaosGateGainBuffer, &chaosPreDiodeBuffer,
+            &precisionDriveBypassBuffer, &chaosBypassBuffer })
+    {
+        scratch->setNotClear();
+        scratch->clear();
+    }
     namInputPtrs.resize(2);
     namOutputPtrs.resize(2);
 
@@ -18487,15 +18462,9 @@ void OpenStudioNAMRack::prepareToPlay(double sampleRate, int samplesPerBlock)
             // prepare the currently published IR for the new host format.
             cabIR->transitionFrom = nullptr;
             cabIR->transitionSamplesRemaining.store(0, std::memory_order_release);
-            cabIR->stereoConvolution.prepare(convolutionSpec);
-            cabIR->stereoConvolution.reset();
-            cabIR->dualMonoConvolution.prepare(convolutionSpec);
-            cabIR->dualMonoConvolution.reset();
+            cabIR->prepareEngines(convolutionSpec);
             cabIR->preparedHostSampleRate = cachedSampleRate;
             cabIR->preparedHostBlockSize = cachedBlockSize;
-            cabIR->preparedIRSize = juce::jmax(
-                cabIR->stereoConvolution.getCurrentIRSize(),
-                cabIR->dualMonoConvolution.getCurrentIRSize());
         }
     }
     // The embedded Delay must know that Rack-only topologies are available
@@ -18605,6 +18574,10 @@ void OpenStudioNAMRack::prepareToPlay(double sampleRate, int samplesPerBlock)
         smoothedScreamerToneA1, preparedScreamerTone.a1);
     resetPrecisionDriveSmoother(
         smoothedScreamerToneA2, preparedScreamerTone.a2);
+    // All smoother targets are now prepared. Publish their matching cache and
+    // rate constants here so the first audio block only handles actual edits.
+    updatePrecisionDriveCoefficients(static_cast<float>(embeddedDriveSampleRate),
+        preparedPrecisionDrive, preparedPrecisionAttack, preparedPrecisionBright, isBassInstrumentProfile());
     precisionDriveAttackLowState.fill(0.0f);
     precisionDriveBassWetLowState.fill(0.0f);
     precisionDriveBrightLowState.fill(0.0f);
@@ -18765,6 +18738,8 @@ void OpenStudioNAMRack::prepareToPlay(double sampleRate, int samplesPerBlock)
         isBassInstrumentProfile()
             ? preparedChaosVoice.bassLowPreservation
             : preparedChaosVoice.guitarLowPreservation);
+    resolveChaosBypassCoefficients(preparedChaosMode, preparedChaosDrive,
+        preparedChaosTone, preparedChaosWeight, getInstrumentProfile());
     chaosPreLowState.fill(0.0f);
     chaosWeightLowState.fill(0.0f);
     chaosCell1LowState.fill(0.0f);
@@ -18941,6 +18916,8 @@ void OpenStudioNAMRack::prepareToPlay(double sampleRate, int samplesPerBlock)
     lastGraphicEqHPFHz = -1.0f;
     lastGraphicEqLPFHz = -1.0f;
     rackFilterCoefficientsInitialised = false;
+    preEqBankNeedsSettle = false;
+    graphicEqBankNeedsSettle = false;
     preEqHPFWasProcessing = false;
     preEqLPFWasProcessing = false;
     graphicEqHPFWasProcessing = false;
@@ -19050,9 +19027,7 @@ void OpenStudioNAMRack::prepareToPlay(double sampleRate, int samplesPerBlock)
     rackFilterCoefficientsInitialised = true;
     updateReportedLatency();
 
-    // Coefficient updates above switch the filters from their default
-    // first-order identity state to biquads. Reset once here so JUCE grows the
-    // filter state on the message thread, never on the first audio callback.
+    // Keep both banks clear after target setup. Idle bands need no writes.
     lowShelfFilter.resetState();
     midPeakFilter.resetState();
     highShelfFilter.resetState();
@@ -19157,8 +19132,7 @@ void OpenStudioNAMRack::releaseResources()
         const juce::ScopedLock lock(cabIRLock);
         if (cabIR != nullptr)
         {
-            cabIR->stereoConvolution.reset();
-            cabIR->dualMonoConvolution.reset();
+            cabIR->resetEngines();
             cabIR->transitionFrom = nullptr;
             cabIR->transitionSamplesRemaining.store(0, std::memory_order_release);
         }
@@ -19515,6 +19489,7 @@ void OpenStudioNAMRack::reset()
     invalidateEmbeddedDriveCoefficientCaches();
     diagnosticPrecisionDriveCoefficientDesignCount.store(0, std::memory_order_relaxed);
     diagnosticChaosCoefficientDesignCount.store(0, std::memory_order_relaxed);
+    diagnosticChaosBypassDesignCount.store(0, std::memory_order_relaxed);
     publishedTempoBpm.store(0.0f, std::memory_order_relaxed);
     publishedDelayTailSeconds.store(0.0f, std::memory_order_relaxed);
     inputLevelDb.store(-90.0f, std::memory_order_relaxed);
@@ -19689,6 +19664,8 @@ void OpenStudioNAMRack::reset()
         resetScreamerTone.a1);
     smoothedScreamerToneA2.setCurrentAndTargetValue(
         resetScreamerTone.a2);
+    updatePrecisionDriveCoefficients(resetPrecisionSampleRate,
+        resetPrecisionDrive, resetPrecisionAttack, resetPrecisionBright, isBassInstrumentProfile());
     precisionDriveAttackLowState.fill(0.0f);
     precisionDriveBassWetLowState.fill(0.0f);
     precisionDriveBrightLowState.fill(0.0f);
@@ -19820,6 +19797,8 @@ void OpenStudioNAMRack::reset()
         isBassInstrumentProfile()
             ? resetChaosVoice.bassLowPreservation
             : resetChaosVoice.guitarLowPreservation);
+    resolveChaosBypassCoefficients(resetChaosMode, resetChaosDrive,
+        resetChaosTone, resetChaosWeight, getInstrumentProfile());
     chaosPreLowState.fill(0.0f);
     chaosWeightLowState.fill(0.0f);
     chaosCell1LowState.fill(0.0f);
@@ -19972,6 +19951,8 @@ void OpenStudioNAMRack::reset()
     lastGraphicEqHPFHz = -1.0f;
     lastGraphicEqLPFHz = -1.0f;
     rackFilterCoefficientsInitialised = false;
+    preEqBankNeedsSettle = false;
+    graphicEqBankNeedsSettle = false;
     preEqHPFWasProcessing = false;
     preEqLPFWasProcessing = false;
     graphicEqHPFWasProcessing = false;
@@ -19998,8 +19979,7 @@ void OpenStudioNAMRack::reset()
         const juce::ScopedLock lock(cabIRLock);
         if (cabIR != nullptr)
         {
-            cabIR->stereoConvolution.reset();
-            cabIR->dualMonoConvolution.reset();
+            cabIR->resetEngines();
             cabIR->transitionFrom = nullptr;
             cabIR->transitionSamplesRemaining.store(0, std::memory_order_release);
         }
@@ -22654,18 +22634,24 @@ std::shared_ptr<OpenStudioNAMRack::LoadedCabIR> OpenStudioNAMRack::prepareCabIR(
     try
     {
         auto prepared = std::make_shared<LoadedCabIR>();
-        if (! inspectCabImpulseResponseFile(irFile, durationSeconds, error, &prepared->hasStereoResponse))
+        bool hasStereoResponse = false;
+        if (! inspectCabImpulseResponseFile(irFile, durationSeconds, error, &hasStereoResponse))
             return {};
         prepared->path = irFile.getFullPathName();
         prepared->durationSeconds = durationSeconds;
         prepared->preparedHostSampleRate = juce::jmax(1.0, hostSampleRate);
         prepared->preparedHostBlockSize = juce::jmax(1, hostBlockSize);
-        prepared->stereoConvolution.loadImpulseResponse(
-            irFile,
-            juce::dsp::Convolution::Stereo::yes,
-            juce::dsp::Convolution::Trim::yes,
-            0,
-            juce::dsp::Convolution::Normalise::yes);
+        if (hasStereoResponse)
+        {
+            prepared->stereoConvolution = std::make_unique<juce::dsp::Convolution>(
+                juce::dsp::Convolution::NonUniform { 256 });
+            prepared->stereoConvolution->loadImpulseResponse(
+                irFile,
+                juce::dsp::Convolution::Stereo::yes,
+                juce::dsp::Convolution::Trim::yes,
+                0,
+                juce::dsp::Convolution::Normalise::yes);
+        }
         prepared->dualMonoConvolution.loadImpulseResponse(
             irFile,
             juce::dsp::Convolution::Stereo::no,
@@ -22677,13 +22663,7 @@ std::shared_ptr<OpenStudioNAMRack::LoadedCabIR> OpenStudioNAMRack::prepareCabIR(
         convolutionSpec.sampleRate = prepared->preparedHostSampleRate;
         convolutionSpec.maximumBlockSize = static_cast<juce::uint32>(prepared->preparedHostBlockSize);
         convolutionSpec.numChannels = 2;
-        prepared->stereoConvolution.prepare(convolutionSpec);
-        prepared->stereoConvolution.reset();
-        prepared->dualMonoConvolution.prepare(convolutionSpec);
-        prepared->dualMonoConvolution.reset();
-        prepared->preparedIRSize = juce::jmax(
-            prepared->stereoConvolution.getCurrentIRSize(),
-            prepared->dualMonoConvolution.getCurrentIRSize());
+        prepared->prepareEngines(convolutionSpec);
         if (prepared->preparedIRSize <= 0)
         {
             error = "Failed to initialise cab IR: " + irFile.getFullPathName();
@@ -23413,24 +23393,6 @@ static std::array<float, 5> normaliseNAMRackBiquad(const std::array<float, 6>& c
              coefficients[5] * inverseA0 };
 }
 
-static void initialiseNAMRackBiquad(juce::dsp::IIR::Filter<float>& left,
-                                     juce::dsp::IIR::Filter<float>& right,
-                                     const std::array<float, 5>& target)
-{
-    const std::array<float, 6> withUnityA0 {
-        target[0], target[1], target[2], 1.0f, target[3], target[4]
-    };
-    *left.coefficients = withUnityA0;
-    *right.coefficients = withUnityA0;
-}
-
-void OpenStudioNAMRack::StableStereoBiquad::install(
-    StereoBank& bank,
-    const std::array<float, 5>& coefficients)
-{
-    initialiseNAMRackBiquad(bank.left, bank.right, coefficients);
-}
-
 void OpenStudioNAMRack::StableStereoBiquad::prepare(
     const juce::dsp::ProcessSpec& spec,
     double requestedTransitionSeconds)
@@ -23441,16 +23403,7 @@ void OpenStudioNAMRack::StableStereoBiquad::prepare(
     constexpr std::array<float, 5> identity {
         1.0f, 0.0f, 0.0f, 0.0f, 0.0f
     };
-    for (auto& bank : banks)
-    {
-        // Allocate the complete second-order coefficient/state layout here,
-        // before audio starts. Runtime target swaps keep this same capacity.
-        install(bank, identity);
-        bank.left.prepare(spec);
-        bank.right.prepare(spec);
-        bank.left.reset();
-        bank.right.reset();
-    }
+    banks = {};
     requestedCoefficients = identity;
     activeCoefficients = identity;
     transitionCoefficients = identity;
@@ -23460,6 +23413,7 @@ void OpenStudioNAMRack::StableStereoBiquad::prepare(
     transitionActive = false;
     transitionMix.reset(sampleRate, transitionSeconds);
     transitionMix.setCurrentAndTargetValue(1.0f);
+    stateNeedsReset = false;
 }
 
 void OpenStudioNAMRack::StableStereoBiquad::setImmediate(
@@ -23468,17 +23422,13 @@ void OpenStudioNAMRack::StableStereoBiquad::setImmediate(
     requestedCoefficients = coefficients;
     activeCoefficients = coefficients;
     transitionCoefficients = coefficients;
-    for (auto& bank : banks)
-    {
-        install(bank, coefficients);
-        bank.left.reset();
-        bank.right.reset();
-    }
+    banks = {};
     activeBank = 0;
     transitionBank = 1;
     targetPending = false;
     transitionActive = false;
     transitionMix.setCurrentAndTargetValue(1.0f);
+    stateNeedsReset = false;
 }
 
 void OpenStudioNAMRack::StableStereoBiquad::requestTarget(
@@ -23503,10 +23453,7 @@ void OpenStudioNAMRack::StableStereoBiquad::beginBlock()
 
     transitionBank = 1 - activeBank;
     transitionCoefficients = requestedCoefficients;
-    auto& destination = banks[static_cast<size_t>(transitionBank)];
-    install(destination, transitionCoefficients);
-    destination.left.reset();
-    destination.right.reset();
+    banks[static_cast<size_t>(transitionBank)] = {};
     targetPending = false;
     transitionActive = true;
     transitionMix.reset(sampleRate, transitionSeconds);
@@ -23515,12 +23462,18 @@ void OpenStudioNAMRack::StableStereoBiquad::beginBlock()
 }
 
 float OpenStudioNAMRack::StableStereoBiquad::processSafely(
-    juce::dsp::IIR::Filter<float>& filter,
+    History& state,
+    const std::array<float, 5>& c,
     float input,
     bool& recovered) noexcept
 {
     const float finiteInput = std::isfinite(input) ? input : 0.0f;
-    const float output = filter.processSample(finiteInput);
+    // Every rack band is second order with a0 already normalized to one.
+    // Preserve JUCE's transposed direct form II operation order, including
+    // the addition of z2 after the first feedback subtraction.
+    const float output = c[0] * finiteInput + state.z1;
+    state.z1 = (c[1] * finiteInput - c[3] * output) + state.z2;
+    state.z2 = c[2] * finiteInput - c[4] * output;
     const float maximumExpectedMagnitude = juce::jmax(
         64.0f,
         std::abs(finiteInput) * 32.0f);
@@ -23533,7 +23486,7 @@ float OpenStudioNAMRack::StableStereoBiquad::processSafely(
     // Recover only this band. Passing the current finite input keeps the rest
     // of the rack alive and prevents a poisoned IIR state from repeatedly
     // retriggering the final emergency mute.
-    filter.reset();
+    state = {};
     recovered = true;
     return finiteInput;
 }
@@ -23544,6 +23497,7 @@ void OpenStudioNAMRack::StableStereoBiquad::processFrame(
     bool hasRight,
     bool& recovered) noexcept
 {
+    stateNeedsReset = true;
     // A newer UI value may arrive while a prior 20 ms transition is active.
     // Commit and start that queued target at the exact next sample, not at the
     // next callback boundary; otherwise 8- and 512-sample hosts hear different
@@ -23557,9 +23511,9 @@ void OpenStudioNAMRack::StableStereoBiquad::processFrame(
     }
 
     auto& active = banks[static_cast<size_t>(activeBank)];
-    const float oldLeft = processSafely(active.left, left, recovered);
+    const float oldLeft = processSafely(active.left, activeCoefficients, left, recovered);
     const float oldRight = hasRight
-        ? processSafely(active.right, right, recovered)
+        ? processSafely(active.right, activeCoefficients, right, recovered)
         : 0.0f;
     if (! transitionActive)
     {
@@ -23570,9 +23524,9 @@ void OpenStudioNAMRack::StableStereoBiquad::processFrame(
     }
 
     auto& incoming = banks[static_cast<size_t>(transitionBank)];
-    const float newLeft = processSafely(incoming.left, left, recovered);
+    const float newLeft = processSafely(incoming.left, transitionCoefficients, left, recovered);
     const float newRight = hasRight
-        ? processSafely(incoming.right, right, recovered)
+        ? processSafely(incoming.right, transitionCoefficients, right, recovered)
         : 0.0f;
     const float mix = transitionMix.getNextValue();
     left = oldLeft + (newLeft - oldLeft) * mix;
@@ -23591,16 +23545,29 @@ void OpenStudioNAMRack::StableStereoBiquad::endBlock() noexcept
 
 void OpenStudioNAMRack::StableStereoBiquad::settleRequested()
 {
+    // Bypassed bands call this every block. Preserve their cleared history
+    // without recopying coefficient arrays at 6,000 Hz.
+    // A pending target or unfinished transition still takes the full settle
+    // path, so bypass edits and re-engagement retain their existing behavior.
+    // requestTarget marks every changed target pending; beginBlock either
+    // clears an identical request or starts a transition, and completion adopts
+    // that target. With neither flag set, requested == active by construction.
+    // Do not fetch both coefficient arrays for every idle band on a cold block.
+    if (!targetPending && !transitionActive)
+    {
+        resetState();
+        return;
+    }
     setImmediate(requestedCoefficients);
 }
 
 void OpenStudioNAMRack::StableStereoBiquad::resetState() noexcept
 {
-    for (auto& bank : banks)
-    {
-        bank.left.reset();
-        bank.right.reset();
-    }
+    // A bypassed band with no intervening samples has no history to clear.
+    if (!stateNeedsReset)
+        return;
+    banks = {};
+    stateNeedsReset = false;
 }
 
 bool OpenStudioNAMRack::StableStereoBiquad::hasTransitionOrPending() const noexcept
@@ -23701,6 +23668,18 @@ void OpenStudioNAMRack::prepareFilterTargetTables()
         }
     }
 
+    // A 0 dB band must stay identical to bypass even while another band
+    // keeps the bank running. Equal numerator and denominator coefficients
+    // can accumulate round-off in the feedback history on FMA targets.
+    const auto setUnity = [] (auto& profiles)
+    {
+        for (auto& bands : profiles)
+            for (auto& table : bands)
+                table[filterGainTableSize / 2] = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    };
+    setUnity(toneFilterTables);
+    setUnity(preEqFilterTables);
+    setUnity(graphicEqFilterTables);
     filterTargetTablesPrepared = true;
 }
 
@@ -23805,6 +23784,8 @@ void OpenStudioNAMRack::updatePreEQFiltersIfNeeded()
 
     if (bandsChanged)
     {
+        if (rackFilterCoefficientsInitialised)
+            preEqBankNeedsSettle = true;
         lastPreEqInstrumentProfile = profile;
         const auto& tables =
             preEqFilterTables[static_cast<std::size_t>(profile)];
@@ -23902,6 +23883,8 @@ void OpenStudioNAMRack::updateGraphicEQFiltersIfNeeded()
 
     if (bandsChanged)
     {
+        if (rackFilterCoefficientsInitialised)
+            graphicEqBankNeedsSettle = true;
         lastGraphicEqInstrumentProfile = profile;
         const auto& tables =
             graphicEqFilterTables[static_cast<std::size_t>(profile)];
@@ -23961,12 +23944,14 @@ void OpenStudioNAMRack::processCabStage(juce::AudioBuffer<float>& buffer, Loaded
         || cabStereoTransitionBuffer.getNumChannels() < buffer.getNumChannels()
         || cabStereoTransitionBuffer.getNumSamples() < buffer.getNumSamples())
         return;
-    for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
-        workBuffer.copyFrom(channel, 0, buffer, channel, 0, buffer.getNumSamples());
+    const bool blendDry = smoothedCabMix.isSmoothing();
+    if (blendDry)
+        for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
+            workBuffer.copyFrom(channel, 0, buffer, channel, 0, buffer.getNumSamples());
     auto& processed = buffer;
 
     // Keep the previous IR running while a clear operation fades the cabinet
-    // mix to dry. Once the 20 ms bypass ramp completes, an unloaded slot cannot
+    // mix to dry. Once the bypass ramp completes, an unloaded slot cannot
     // accidentally reveal that retained engine if its power control is toggled.
     const bool shouldProcessCab = cabForBlock != nullptr
         && (irIsLoaded || smoothedCabMix.isSmoothing());
@@ -23975,8 +23960,12 @@ void OpenStudioNAMRack::processCabStage(juce::AudioBuffer<float>& buffer, Loaded
         smoothedCabStereoMix.setTargetValue(
             cabIRStereo.load(std::memory_order_relaxed) >= 0.5f
                 ? 1.0f : 0.0f);
-        for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
-            cabStereoBuffer.copyFrom(channel, 0, workBuffer, channel, 0, buffer.getNumSamples());
+        // Both stereo histories must stay warm during a mode switch. For
+        // mono IRs the two outputs are identical except during an IR swap.
+        const bool needsStereoEngine = cabForBlock->stereoConvolution != nullptr;
+        if (needsStereoEngine)
+            for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
+                cabStereoBuffer.copyFrom(channel, 0, buffer, channel, 0, buffer.getNumSamples());
 
         const int transitionRemaining = cabForBlock->transitionSamplesRemaining.load(
             std::memory_order_acquire);
@@ -23987,9 +23976,9 @@ void OpenStudioNAMRack::processCabStage(juce::AudioBuffer<float>& buffer, Loaded
         {
             for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
             {
-                namTransitionBuffer.copyFrom(channel, 0, workBuffer, channel, 0, buffer.getNumSamples());
-                cabStereoTransitionBuffer.copyFrom(
-                    channel, 0, workBuffer, channel, 0, buffer.getNumSamples());
+                namTransitionBuffer.copyFrom(channel, 0, buffer, channel, 0, buffer.getNumSamples());
+                if (cabForBlock->transitionFrom->stereoConvolution)
+                    cabStereoTransitionBuffer.copyFrom(channel, 0, buffer, channel, 0, buffer.getNumSamples());
             }
 
             auto previousDualMonoBlock = juce::dsp::AudioBlock<float>(namTransitionBuffer)
@@ -24005,8 +23994,8 @@ void OpenStudioNAMRack::processCabStage(juce::AudioBuffer<float>& buffer, Loaded
                 .getSubBlock(0, static_cast<size_t>(buffer.getNumSamples()));
             juce::dsp::ProcessContextReplacing<float> previousStereoContext(
                 previousStereoBlock);
-            if (cabForBlock->transitionFrom->hasStereoResponse)
-                cabForBlock->transitionFrom->stereoConvolution.process(previousStereoContext);
+            if (auto* previous = cabForBlock->transitionFrom->stereoConvolution.get())
+                previous->process(previousStereoContext);
             else
                 previousStereoBlock.copyFrom(previousDualMonoBlock);
         }
@@ -24015,61 +24004,69 @@ void OpenStudioNAMRack::processCabStage(juce::AudioBuffer<float>& buffer, Loaded
         juce::dsp::ProcessContextReplacing<float> dualMonoContext(dualMonoBlock);
         cabForBlock->dualMonoConvolution.process(dualMonoContext);
 
-        auto stereoBlock = juce::dsp::AudioBlock<float>(cabStereoBuffer)
-            .getSubsetChannelBlock(0, static_cast<size_t>(buffer.getNumChannels()))
-            .getSubBlock(0, static_cast<size_t>(buffer.getNumSamples()));
-        juce::dsp::ProcessContextReplacing<float> stereoContext(stereoBlock);
-        // Mono IRs have identical responses in both modes. Do not evaluate a
-        // second convolution just to crossfade two identical signals.
-        if (cabForBlock->hasStereoResponse)
-            cabForBlock->stereoConvolution.process(stereoContext);
-        else
-            stereoBlock.copyFrom(dualMonoBlock);
-
-        if (transitionActive)
+        if (!needsStereoEngine && !transitionActive)
         {
-            const int transitionTotal = cabForBlock->transitionSamplesTotal;
-            const int transitionProgress = transitionTotal - transitionRemaining;
+            // Preserve the exact smoother history for a later stereo swap.
+            if (smoothedCabStereoMix.isSmoothing())
+                for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
+                    smoothedCabStereoMix.getNextValue();
+        }
+        else
+        {
+            auto stereoBlock = juce::dsp::AudioBlock<float>(cabStereoBuffer)
+                .getSubsetChannelBlock(0, static_cast<size_t>(buffer.getNumChannels()))
+                .getSubBlock(0, static_cast<size_t>(buffer.getNumSamples()));
+            juce::dsp::ProcessContextReplacing<float> stereoContext(stereoBlock);
+            if (needsStereoEngine)
+                cabForBlock->stereoConvolution->process(stereoContext);
+            else
+                stereoBlock.copyFrom(dualMonoBlock);
+
+            if (transitionActive)
+            {
+                const int transitionTotal = cabForBlock->transitionSamplesTotal;
+                const int transitionProgress = transitionTotal - transitionRemaining;
+                for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
+                {
+                    const float newWeight = juce::jlimit(
+                        0.0f,
+                        1.0f,
+                        static_cast<float>(transitionProgress + sample + 1)
+                            / static_cast<float>(transitionTotal));
+                    for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
+                    {
+                        const float previousDualMono = namTransitionBuffer.getSample(channel, sample);
+                        const float nextDualMono = processed.getSample(channel, sample);
+                        processed.setSample(
+                            channel,
+                            sample,
+                            previousDualMono + (nextDualMono - previousDualMono) * newWeight);
+
+                        const float previousStereo = cabStereoTransitionBuffer.getSample(channel, sample);
+                        const float nextStereo = cabStereoBuffer.getSample(channel, sample);
+                        cabStereoBuffer.setSample(
+                            channel,
+                            sample,
+                            previousStereo + (nextStereo - previousStereo) * newWeight);
+                    }
+                }
+                cabForBlock->transitionSamplesRemaining.store(
+                    juce::jmax(0, transitionRemaining - buffer.getNumSamples()),
+                    std::memory_order_release);
+            }
+
             for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
             {
-                const float newWeight = juce::jlimit(
-                    0.0f,
-                    1.0f,
-                    static_cast<float>(transitionProgress + sample + 1)
-                        / static_cast<float>(transitionTotal));
+                const float stereoMix = smoothedCabStereoMix.getNextValue();
                 for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
                 {
-                    const float previousDualMono = namTransitionBuffer.getSample(channel, sample);
-                    const float nextDualMono = processed.getSample(channel, sample);
+                    const float dualMono = processed.getSample(channel, sample);
+                    const float stereo = cabStereoBuffer.getSample(channel, sample);
                     processed.setSample(
                         channel,
                         sample,
-                        previousDualMono + (nextDualMono - previousDualMono) * newWeight);
-
-                    const float previousStereo = cabStereoTransitionBuffer.getSample(channel, sample);
-                    const float nextStereo = cabStereoBuffer.getSample(channel, sample);
-                    cabStereoBuffer.setSample(
-                        channel,
-                        sample,
-                        previousStereo + (nextStereo - previousStereo) * newWeight);
+                        dualMono + (stereo - dualMono) * stereoMix);
                 }
-            }
-            cabForBlock->transitionSamplesRemaining.store(
-                juce::jmax(0, transitionRemaining - buffer.getNumSamples()),
-                std::memory_order_release);
-        }
-
-        for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
-        {
-            const float stereoMix = smoothedCabStereoMix.getNextValue();
-            for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
-            {
-                const float dualMono = processed.getSample(channel, sample);
-                const float stereo = cabStereoBuffer.getSample(channel, sample);
-                processed.setSample(
-                    channel,
-                    sample,
-                    dualMono + (stereo - dualMono) * stereoMix);
             }
         }
     }
@@ -24120,6 +24117,7 @@ void OpenStudioNAMRack::processCabStage(juce::AudioBuffer<float>& buffer, Loaded
         }
     }
 
+    if (!blendDry) return;
     for (int sample = 0; sample < numSamples; ++sample)
     {
         const float wetAmount = smoothedCabMix.getNextValue();
@@ -24346,8 +24344,12 @@ void OpenStudioNAMRack::processPreEQ(juce::AudioBuffer<float>& buffer)
         // stale coefficients for the next engage. Since this lane is fully
         // inaudible, install new targets immediately instead of spending the
         // next enabled callback morphing from an obsolete curve.
-        for (auto& filter : preEqFilters)
-            filter.settleRequested();
+        if (preEqBankNeedsSettle)
+        {
+            for (auto& filter : preEqFilters)
+                filter.settleRequested();
+            preEqBankNeedsSettle = false;
+        }
         smoothedPreEqHPFPower.setCurrentAndTargetValue(
             hpfEnabled ? 1.0f : 0.0f);
         smoothedPreEqLPFPower.setCurrentAndTargetValue(
@@ -24398,6 +24400,7 @@ void OpenStudioNAMRack::processPreEQ(juce::AudioBuffer<float>& buffer)
         preEqDryBuffer.getNumChannels() >= numChannels
         && preEqDryBuffer.getNumSamples() >= numSamples;
 
+    preEqBankNeedsSettle = true;
     for (auto& filter : preEqFilters)
         filter.beginBlock();
     const bool filterTransition = std::any_of(
@@ -24562,8 +24565,12 @@ void OpenStudioNAMRack::processGraphicEQ(juce::AudioBuffer<float>& buffer)
             hpfEnabled ? 1.0f : 0.0f);
         smoothedGraphicEqLPFPower.setCurrentAndTargetValue(
             lpfEnabled ? 1.0f : 0.0f);
-        for (auto& filter : graphicEqFilters)
-            filter.settleRequested();
+        if (graphicEqBankNeedsSettle)
+        {
+            for (auto& filter : graphicEqFilters)
+                filter.settleRequested();
+            graphicEqBankNeedsSettle = false;
+        }
         const bool keepEdgeFiltersWarm = hpfEnabled
             || lpfEnabled
             || graphicEqHPFWasProcessing
@@ -24623,6 +24630,7 @@ void OpenStudioNAMRack::processGraphicEQ(juce::AudioBuffer<float>& buffer)
             >= numChannels
         && graphicEqDryBuffer.getNumSamples()
             >= numSamples;
+    graphicEqBankNeedsSettle = true;
     for (auto& filter : graphicEqFilters)
         filter.beginBlock();
     const bool filterTransition = std::any_of(
@@ -26024,6 +26032,7 @@ void OpenStudioNAMRack::processEmbeddedDriveIsland(
         }
     }
 
+    markRealtimeDSPStage("drive.hostSetup");
     auto hostBlock =
         juce::dsp::AudioBlock<float>(buffer)
             .getSubsetChannelBlock(
@@ -26033,6 +26042,7 @@ void OpenStudioNAMRack::processEmbeddedDriveIsland(
     auto highRateBlock =
         embeddedDriveOversampler
             ->processSamplesUp(hostBlock);
+    markRealtimeDSPStage("drive.upsample");
     const int highRateSamples =
         static_cast<int>(
             highRateBlock.getNumSamples());
@@ -26055,9 +26065,12 @@ void OpenStudioNAMRack::processEmbeddedDriveIsland(
     prepareChaosGateGainEnvelope(
         highRateView,
         distortionMayProduceOutput);
+    markRealtimeDSPStage("drive.gates");
     processPrecisionDriveStage(
         highRateView, midi);
+    markRealtimeDSPStage("drive.precision");
     processChaosStage(highRateView, midi);
+    markRealtimeDSPStage("drive.distortion");
     embeddedDriveOversampler
         ->processSamplesDown(hostBlock);
 
@@ -26103,6 +26116,86 @@ void OpenStudioNAMRack::processEmbeddedDriveIsland(
         embeddedDriveIslandOwnedChaosWet = false;
         embeddedDriveIslandOwnedChaosMix = 1.0f;
     }
+}
+
+void OpenStudioNAMRack::updatePrecisionDriveCoefficients(
+    float embeddedSampleRate, float drive, float attack, float bright, bool bassProfile) noexcept
+{
+    auto& coefficients = precisionDriveCoefficientCache;
+    const bool rateChanged = ! coefficients.valid || coefficients.sampleRate != embeddedSampleRate;
+    const bool profileChanged = ! coefficients.valid || coefficients.bass != bassProfile;
+    const bool driveChanged = ! coefficients.valid || coefficients.drive != drive;
+    const bool attackChanged = ! coefficients.valid || coefficients.attack != attack;
+    const bool brightChanged = ! coefficients.valid || coefficients.bright != bright;
+    if (! rateChanged && ! profileChanged && ! driveChanged && ! attackChanged && ! brightChanged)
+        return;
+
+    if (driveChanged)
+    {
+        smoothedPrecisionDriveBandGain.setTargetValue(getNAMPrecisionDriveBandGain(drive));
+        smoothedScreamerDriveResistanceOhms.setTargetValue(getNAMScreamerDriveResistanceOhms(drive));
+    }
+    if (rateChanged || profileChanged || attackChanged)
+        smoothedPrecisionDriveAttackCoefficient.setTargetValue(
+            getNAMPrecisionDriveAttackCoefficient(attack, embeddedSampleRate, bassProfile));
+    if (profileChanged || attackChanged)
+        smoothedScreamerFeedbackLegCapacitanceFarads.setTargetValue(
+            getNAMScreamerFeedbackLegCapacitanceFarads(attack, bassProfile));
+    if (rateChanged || profileChanged || brightChanged)
+        smoothedPrecisionDriveBrightCoefficient.setTargetValue(
+            getNAMPrecisionDriveBrightCoefficient(bright, embeddedSampleRate, bassProfile));
+    if (profileChanged)
+        smoothedPrecisionDriveBassLowPreservation.setTargetValue(bassProfile ? 0.72f : 0.0f);
+    // Keep the historical voice ready too; a Drive-only edit does not change
+    // its tone network or any rate-dependent DC/high-pass coefficient.
+    if (rateChanged || brightChanged)
+    {
+        const auto tone = getNAMScreamerToneCoefficients(bright, embeddedSampleRate);
+        smoothedScreamerToneB0.setTargetValue(tone.b0);
+        smoothedScreamerToneB1.setTargetValue(tone.b1);
+        smoothedScreamerToneB2.setTargetValue(tone.b2);
+        smoothedScreamerToneA1.setTargetValue(tone.a1);
+        smoothedScreamerToneA2.setTargetValue(tone.a2);
+    }
+    if (rateChanged)
+    {
+        coefficients.dcCoefficient = std::exp(
+            -juce::MathConstants<float>::twoPi * namNativeDriveDcBlockerHz / embeddedSampleRate);
+        coefficients.screamerInputHighPass1 = getNAMScreamerHighPassCoefficient(15.9f, embeddedSampleRate);
+        coefficients.screamerInputHighPass2 = getNAMScreamerHighPassCoefficient(15.6f, embeddedSampleRate);
+        coefficients.screamerOutputHighPass = getNAMScreamerHighPassCoefficient(1.59f, embeddedSampleRate);
+    }
+    coefficients.sampleRate = embeddedSampleRate;
+    coefficients.drive = drive;
+    coefficients.attack = attack;
+    coefficients.bright = bright;
+    coefficients.bass = bassProfile;
+    coefficients.valid = true;
+    diagnosticPrecisionDriveCoefficientDesignCount.fetch_add(1, std::memory_order_relaxed);
+}
+
+namespace
+{
+// The matching test and state transfer must use the same list. Include every
+// channel-local history in the enclosed circuit, even for a voice fading out.
+// Filter tails can differ long after the stereo inputs have become identical.
+template<class History>
+bool matchingDriveChannels(const juce::AudioBuffer<float>& buffer, const History& histories) noexcept
+{
+    return buffer.getNumChannels() == 2 && buffer.getNumSamples() > 0
+        && std::memcmp(buffer.getReadPointer(0), buffer.getReadPointer(1),
+                       static_cast<size_t>(buffer.getNumSamples()) * sizeof(float)) == 0
+        && std::apply([](const auto&... state) noexcept {
+            return ((std::memcmp(&state[0], &state[1], sizeof(state[0])) == 0) && ...);
+        }, histories);
+}
+
+template<class History>
+void mirrorDriveChannel(juce::AudioBuffer<float>& buffer, const History& histories) noexcept
+{
+    std::apply([](auto&... state) noexcept { ((state[1] = state[0]), ...); }, histories);
+    buffer.copyFrom(1, 0, buffer, 0, 0, buffer.getNumSamples());
+}
 }
 
 void OpenStudioNAMRack::processPrecisionDriveStage(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
@@ -26188,56 +26281,10 @@ void OpenStudioNAMRack::processPrecisionDriveStage(juce::AudioBuffer<float>& buf
     const float embeddedSampleRate = static_cast<float>(
         juce::jmax(1.0, cachedSampleRate * static_cast<double>(activeEmbeddedDriveOversamplingFactor.load(std::memory_order_relaxed))));
     const bool bassProfile = isBassInstrumentProfileForCurrentBlock();
-    auto& coefficients = precisionDriveCoefficientCache;
-    if (! coefficients.valid
-        || coefficients.sampleRate != embeddedSampleRate
-        || coefficients.drive != drive
-        || coefficients.attack != attack
-        || coefficients.bright != bright
-        || coefficients.bass != bassProfile)
-    {
-        smoothedPrecisionDriveBandGain.setTargetValue(
-            getNAMPrecisionDriveBandGain(drive));
-        smoothedPrecisionDriveAttackCoefficient.setTargetValue(
-            getNAMPrecisionDriveAttackCoefficient(
-                attack, embeddedSampleRate, bassProfile));
-        smoothedPrecisionDriveBrightCoefficient.setTargetValue(
-            getNAMPrecisionDriveBrightCoefficient(
-                bright, embeddedSampleRate, bassProfile));
-        smoothedPrecisionDriveBassLowPreservation.setTargetValue(
-            bassProfile ? 0.72f : 0.0f);
-        // The retired OD808 circuit remains available to internal historical
-        // regression fixtures. Keep its target ramps warm without redesigning
-        // its tone network on every unchanged public Precision callback.
-        smoothedScreamerDriveResistanceOhms.setTargetValue(
-            getNAMScreamerDriveResistanceOhms(drive));
-        smoothedScreamerFeedbackLegCapacitanceFarads.setTargetValue(
-            getNAMScreamerFeedbackLegCapacitanceFarads(attack, bassProfile));
-        const auto targetScreamerTone =
-            getNAMScreamerToneCoefficients(bright, embeddedSampleRate);
-        smoothedScreamerToneB0.setTargetValue(targetScreamerTone.b0);
-        smoothedScreamerToneB1.setTargetValue(targetScreamerTone.b1);
-        smoothedScreamerToneB2.setTargetValue(targetScreamerTone.b2);
-        smoothedScreamerToneA1.setTargetValue(targetScreamerTone.a1);
-        smoothedScreamerToneA2.setTargetValue(targetScreamerTone.a2);
-        coefficients.dcCoefficient = std::exp(
-            -juce::MathConstants<float>::twoPi
-            * namNativeDriveDcBlockerHz / embeddedSampleRate);
-        coefficients.screamerInputHighPass1 =
-            getNAMScreamerHighPassCoefficient(15.9f, embeddedSampleRate);
-        coefficients.screamerInputHighPass2 =
-            getNAMScreamerHighPassCoefficient(15.6f, embeddedSampleRate);
-        coefficients.screamerOutputHighPass =
-            getNAMScreamerHighPassCoefficient(1.59f, embeddedSampleRate);
-        coefficients.sampleRate = embeddedSampleRate;
-        coefficients.drive = drive;
-        coefficients.attack = attack;
-        coefficients.bright = bright;
-        coefficients.bass = bassProfile;
-        coefficients.valid = true;
-        diagnosticPrecisionDriveCoefficientDesignCount.fetch_add(1, std::memory_order_relaxed);
-    }
+    updatePrecisionDriveCoefficients(embeddedSampleRate, drive, attack, bright, bassProfile);
+    const auto& coefficients = precisionDriveCoefficientCache;
     smoothedPrecisionDriveVoice.setTargetValue(requestedVoice);
+    markRealtimeDSPStage("drive.precisionCoefficients");
     const bool renderScreamerCircuit =
         requestedVoice >= 0.5f
         || smoothedPrecisionDriveVoice.isSmoothing()
@@ -26276,6 +26323,16 @@ void OpenStudioNAMRack::processPrecisionDriveStage(juce::AudioBuffer<float>& buf
             ? buffer.getWritePointer(1)
             : nullptr
     };
+    const auto driveHistory = std::tie(
+        precisionDriveAttackLowState, precisionDriveBassWetLowState, precisionDriveBrightLowState,
+        precisionDriveDcInputState, precisionDriveDcOutputState,
+        screamerInputHighPass1InputState, screamerInputHighPass1OutputState,
+        screamerInputHighPass2InputState, screamerInputHighPass2OutputState,
+        screamerPreviousClipInputState, screamerFeedbackLegHighPassState,
+        screamerFeedbackVoltageState, screamerOpAmpOutputState, screamerToneState1, screamerToneState2,
+        screamerOutputHighPassInputState, screamerOutputHighPassOutputState);
+    const bool matching = matchingDriveChannels(buffer, driveHistory);
+    const int driveChannels = matching ? 1 : numChannels;
     for (int sample = 0; sample < numSamples; ++sample)
     {
         const float bandGain =
@@ -26303,7 +26360,7 @@ void OpenStudioNAMRack::processPrecisionDriveStage(juce::AudioBuffer<float>& buf
             smoothedScreamerToneA1.getNextValue();
         const float screamerToneA2 =
             smoothedScreamerToneA2.getNextValue();
-        for (int channel = 0; channel < numChannels; ++channel)
+        for (int channel = 0; channel < driveChannels; ++channel)
         {
             const auto stateIndex = static_cast<size_t>(channel);
             const float input = channels[stateIndex][sample];
@@ -26438,6 +26495,8 @@ void OpenStudioNAMRack::processPrecisionDriveStage(juce::AudioBuffer<float>& buf
         }
     }
 
+    if (matching) mirrorDriveChannel(buffer, driveHistory);
+
     if (! precisionDriveVolumeCache.valid || precisionDriveVolumeCache.control != volumeDb)
     {
         precisionDriveVolumeCache.control = volumeDb;
@@ -26495,30 +26554,32 @@ void OpenStudioNAMRack::processChaosStage(juce::AudioBuffer<float>& buffer, juce
         smoothedChaosPower.isSmoothing();
     if (! active && ! powerSmoothing)
     {
-        chaosPreLowState.fill(0.0f);
-        chaosWeightLowState.fill(0.0f);
-        chaosCell1LowState.fill(0.0f);
-        chaosCell2LowState.fill(0.0f);
-        chaosPrimaryADAAInputState.fill(0.0f);
-        chaosFirmADAAInputState.fill(0.0f);
-        chaosCompressionADAAInputState.fill(0.0f);
-        chaosPrimaryADAAStatePrimed.fill(false);
-        chaosFirmADAAStatePrimed.fill(false);
-        chaosCompressionADAAStatePrimed.fill(false);
-        chaosPresenceLowState.fill(0.0f);
-        chaosBodyLowState.fill(0.0f);
-        chaosBodyHighState.fill(0.0f);
-        chaosAttackLowState.fill(0.0f);
-        chaosAttackHighState.fill(0.0f);
-        chaosHarshLowState.fill(0.0f);
-        chaosHarshHighState.fill(0.0f);
-        chaosPostLowState.fill(0.0f);
-        chaosBassDryLowState.fill(0.0f);
-        chaosBassWetLowState.fill(0.0f);
-        chaosDcInputState.fill(0.0f);
-        chaosDcOutputState.fill(0.0f);
+        // prepare/reset and the shared-island retirement already clear these
+        // histories. Touch them again only after this stage has processed audio.
         if (chaosRealtimeStateNeedsReset)
         {
+            chaosPreLowState.fill(0.0f);
+            chaosWeightLowState.fill(0.0f);
+            chaosCell1LowState.fill(0.0f);
+            chaosCell2LowState.fill(0.0f);
+            chaosPrimaryADAAInputState.fill(0.0f);
+            chaosFirmADAAInputState.fill(0.0f);
+            chaosCompressionADAAInputState.fill(0.0f);
+            chaosPrimaryADAAStatePrimed.fill(false);
+            chaosFirmADAAStatePrimed.fill(false);
+            chaosCompressionADAAStatePrimed.fill(false);
+            chaosPresenceLowState.fill(0.0f);
+            chaosBodyLowState.fill(0.0f);
+            chaosBodyHighState.fill(0.0f);
+            chaosAttackLowState.fill(0.0f);
+            chaosAttackHighState.fill(0.0f);
+            chaosHarshLowState.fill(0.0f);
+            chaosHarshHighState.fill(0.0f);
+            chaosPostLowState.fill(0.0f);
+            chaosBassDryLowState.fill(0.0f);
+            chaosBassWetLowState.fill(0.0f);
+            chaosDcInputState.fill(0.0f);
+            chaosDcOutputState.fill(0.0f);
             rackChaos.resetRealtimeStateForEmbeddedBypass();
             chaosRealtimeStateNeedsReset = false;
             chaosTopologyNeedsBypassSync = true;
@@ -26701,6 +26762,27 @@ void OpenStudioNAMRack::processChaosStage(juce::AudioBuffer<float>& buffer, juce
     const int numSamples = buffer.getNumSamples();
     const int numChannels = buffer.getNumChannels();
     const float dcCoefficient = coefficients.dcCoefficient;
+    // Once symmetry is settled, getNextValue returns this exact float for the
+    // whole block. Reuse its exact tanhf result; keep the original per-sample
+    // calculation during an automation ramp (including its settling block).
+    const bool constantBias = ! smoothedChaosClippingSymmetry.isSmoothing();
+    const float settledZeroResponse = constantBias
+        ? std::tanh(smoothedChaosClippingSymmetry.getCurrentValue() * 0.35f)
+        : 0.0f;
+    // A centred mono input often reaches both sides of this oversampled
+    // circuit unchanged. Only reuse it when the entire block AND every
+    // history read by these cells are bit-identical (including signed zero).
+    // Rate/parameter smoothers advance once per sample in either path.
+    const auto cellHistory = std::tie(
+        chaosPreLowState, chaosWeightLowState, chaosCell1LowState, chaosCell2LowState,
+        chaosPrimaryADAAInputState, chaosPrimaryADAAStatePrimed,
+        chaosFirmADAAInputState, chaosFirmADAAStatePrimed,
+        chaosCompressionADAAInputState, chaosCompressionADAAStatePrimed,
+        chaosPresenceLowState, chaosBodyLowState, chaosBodyHighState,
+        chaosAttackLowState, chaosAttackHighState, chaosHarshLowState, chaosHarshHighState,
+        chaosDcInputState, chaosDcOutputState);
+    const bool matchingCells = matchingDriveChannels(buffer, cellHistory);
+    const int cellChannels = matchingCells ? 1 : numChannels;
     for (int sample = 0; sample < numSamples; ++sample)
     {
         const float preGain = smoothedChaosPreGain.getNextValue();
@@ -26740,9 +26822,9 @@ void OpenStudioNAMRack::processChaosStage(juce::AudioBuffer<float>& buffer, juce
         const float harshAmount =
             smoothedChaosHarshAmount.getNextValue();
         const float bias = symmetry * 0.35f;
-        const float zeroResponse = std::tanh(bias);
+        const float zeroResponse = constantBias ? settledZeroResponse : std::tanh(bias);
 
-        for (int channel = 0; channel < numChannels; ++channel)
+        for (int channel = 0; channel < cellChannels; ++channel)
         {
             const auto stateIndex = static_cast<std::size_t>(channel);
             const float input = buffer.getSample(channel, sample);
@@ -26822,6 +26904,8 @@ void OpenStudioNAMRack::processChaosStage(juce::AudioBuffer<float>& buffer, juce
         }
     }
 
+    if (matchingCells) mirrorDriveChannel(buffer, cellHistory);
+    // Keep the downstream diode, gate, dry/wet, and both channel tails live.
     for (int channel = 0; channel < numChannels; ++channel)
     {
         chaosPreDiodeBuffer.copyFrom(
@@ -26836,6 +26920,13 @@ void OpenStudioNAMRack::processChaosStage(juce::AudioBuffer<float>& buffer, juce
     chaosRealtimeStateNeedsReset = true;
 
     {
+        // matchingCells covers the saved pre-diode signal. The delayed dry
+        // tap and the diode/filter outputs can still carry different tails.
+        const auto postHistory = std::tie(chaosPostLowState, chaosBassDryLowState, chaosBassWetLowState);
+        const bool matchingPost = matchingCells && matchingDriveChannels(buffer, postHistory)
+            && std::memcmp(chaosBypassBuffer.getReadPointer(0), chaosBypassBuffer.getReadPointer(1),
+                           sizeof(float) * static_cast<size_t>(numSamples)) == 0;
+        const int postChannels = matchingPost ? 1 : numChannels;
         smoothedChaosWetMix.setTargetValue(wet);
         const float lowPreservationCoefficient =
             coefficients.lowPreservationCoefficient;
@@ -26856,7 +26947,7 @@ void OpenStudioNAMRack::processChaosStage(juce::AudioBuffer<float>& buffer, juce
             // equivalence cannot depend on channel count.
             const float smallSignalScale =
                 getNextChaosSmallSignalScale();
-            for (int channel = 0; channel < numChannels; ++channel)
+            for (int channel = 0; channel < postChannels; ++channel)
             {
                 const auto stateIndex =
                     static_cast<std::size_t>(channel);
@@ -26890,6 +26981,7 @@ void OpenStudioNAMRack::processChaosStage(juce::AudioBuffer<float>& buffer, juce
                     clean + (normalizedOutput - clean) * currentWet);
             }
         }
+        if (matchingPost) mirrorDriveChannel(buffer, postHistory);
     }
     const float levelDb = juce::jlimit(
         -12.0f, 12.0f, chaosLevelDb.load(std::memory_order_relaxed));
@@ -27421,15 +27513,19 @@ void OpenStudioNAMRack::processPostFX(juce::AudioBuffer<float>& buffer, juce::Mi
         {
             case namRackPostCabEQ:
                 processGraphicEQ(buffer);
+                markRealtimeDSPStage("nam.postEQ");
                 break;
             case namRackPostCabMod:
                 processModulationStage(buffer, midi);
+                markRealtimeDSPStage("nam.postModulation");
                 break;
             case namRackPostCabDelay:
                 processDelayStage(buffer, midi);
+                markRealtimeDSPStage("nam.postDelay");
                 break;
             case namRackPostCabReverb:
                 processReverbStage(buffer, midi);
+                markRealtimeDSPStage("nam.postReverb");
                 break;
             default:
                 break;
@@ -28109,7 +28205,9 @@ void OpenStudioNAMRack::processNAMModelLaneCore(juce::AudioBuffer<float>& buffer
     {
         try
         {
+            markRealtimeDSPStage("nam.beforeInference");
             processed = guardedNAMProcessBlock(model->dsp.get(), namInputPtrs.data(), namOutputPtrs.data(), dspSamples);
+            markRealtimeDSPStage(pedalSlot ? "nam.pedalInference" : "nam.ampInference");
         }
         catch (...)
         {
@@ -28556,6 +28654,7 @@ void OpenStudioNAMRack::processNAMSlot(juce::AudioBuffer<float>& buffer,
 
 void OpenStudioNAMRack::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
+    markRealtimeDSPStage("nam.enter");
     // Development-era selectors are accepted only as migration metadata. Pin
     // the runtime identity at the callback boundary so no internal caller can
     // accidentally revive a retired embedded branch between state changes.
@@ -28616,6 +28715,7 @@ void OpenStudioNAMRack::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
         modelSnapshotLockMissCount.fetch_add(
             1, std::memory_order_relaxed);
     }
+    markRealtimeDSPStage("nam.input.modelSnapshot");
     diagnosticLastBlockPedalModel.store(
         pedalModelForBlock, std::memory_order_relaxed);
     diagnosticLastBlockCabIR.store(
@@ -28631,6 +28731,7 @@ void OpenStudioNAMRack::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     const juce::ScopedValueSetter<bool> instrumentProfileLatchScope(
         instrumentProfileBlockLatched, true, false);
 
+    markRealtimeDSPStage("nam.input.profile");
     // Query the host transport only inside this callback. The embedded Delay
     // receives the value, never the playhead pointer, so neither processor can
     // dereference host state from prepare/reset/tail-reporting threads.
@@ -28654,6 +28755,7 @@ void OpenStudioNAMRack::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
         }
     }
 
+    markRealtimeDSPStage("nam.input.transport");
     // JUCE presents a mono-input/stereo-output processor with two buffer
     // channels, but only channel 0 contains valid input. Channel 1 is an
     // output-only destination and must not be read before the processor has
@@ -28732,6 +28834,7 @@ void OpenStudioNAMRack::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     diagnosticLastBlockAmpModel.store(
         ampModelForBlock, std::memory_order_relaxed);
 
+    markRealtimeDSPStage("nam.input.routing");
     diagnosticProcessedBlockCount.fetch_add(1, std::memory_order_relaxed);
     diagnosticLastBlockSize.store(numSamples, std::memory_order_relaxed);
     diagnosticMaxBlockSize.store(juce::jmax(diagnosticMaxBlockSize.load(std::memory_order_relaxed), numSamples), std::memory_order_relaxed);
@@ -28757,6 +28860,7 @@ void OpenStudioNAMRack::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
             inputNonFiniteSampleCount,
             std::memory_order_relaxed);
     }
+    markRealtimeDSPStage("nam.input.sanitize");
     const bool auditionSourceRendered = renderAuditionSourceIfNeeded(buffer, rawInputPeak);
     const float rawInputDb = juce::jlimit(
         -90.0f,
@@ -28799,6 +28903,7 @@ void OpenStudioNAMRack::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
         numSamples,
         cachedSampleRate,
         inputChannelMeterHoldSamplesRemaining[1]);
+    markRealtimeDSPStage("nam.input.meters");
     const float inputTrimForBlock = juce::jlimit(
         -24.0f, 24.0f, inputTrimDb.load(std::memory_order_relaxed));
     if (std::abs(inputTrimForBlock) > 0.000001f
@@ -28809,6 +28914,7 @@ void OpenStudioNAMRack::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
             juce::Decibels::decibelsToGain(inputTrimForBlock));
     }
     applySmoothedGain(buffer, smoothedInputGain);
+    markRealtimeDSPStage("nam.input.gain");
     const int inputRoutingMode =
         activeInputRoutingMode;
     const float inputMonoTarget =
@@ -28854,6 +28960,7 @@ void OpenStudioNAMRack::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     {
         smoothedInputMonoMix.skip(numSamples);
     }
+    markRealtimeDSPStage("nam.input.mono");
     // Detect from the clean, calibrated rack input, then consume this linked
     // envelope after the Pedal and Amp stages. NAM captures and nonlinear
     // pedals can emit or amplify noise even for near-zero input; pre-gating
@@ -28965,7 +29072,9 @@ void OpenStudioNAMRack::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
         }
     }
 
+    markRealtimeDSPStage("nam.input");
     processCompressorStage(buffer, midi);
+    markRealtimeDSPStage("nam.compressor");
     const bool cabDirectBufferReady =
         cabDirectBuffer.getNumChannels() >= numChannels
         && cabDirectBuffer.getNumSamples() >= numSamples;
@@ -28981,7 +29090,9 @@ void OpenStudioNAMRack::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
         OfflineStageCapturePoint::preDriveInput,
         buffer);
     processDualOctaverStage(buffer);
+    markRealtimeDSPStage("nam.octaver");
     processPreEQ(buffer);
+    markRealtimeDSPStage("nam.preEQ");
     publishDiagnosticSignalLevel(
         buffer,
         diagnosticDistortionInputPeakLinear,
@@ -28989,6 +29100,7 @@ void OpenStudioNAMRack::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     const auto embeddedDriveStartTicks =
         juce::Time::getHighResolutionTicks();
     processEmbeddedDriveIsland(buffer, midi);
+    markRealtimeDSPStage("nam.drive");
     const double embeddedDriveProcessMs = 1000.0
         * juce::Time::highResolutionTicksToSeconds(
             juce::Time::getHighResolutionTicks()
@@ -29127,7 +29239,17 @@ void OpenStudioNAMRack::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     captureOfflineStage(
         OfflineStageCapturePoint::postAmp,
         buffer);
+    markRealtimeDSPStage("nam.amp");
+   #if OPENSTUDIO_ENABLE_CALLBACK_DIAGNOSTICS
+    if (activeRealtimeProcessingTrace != nullptr)
+        activeRealtimeProcessingTrace->tracingCabinet = true;
+   #endif
     processCabStage(buffer, cabIRForBlock);
+   #if OPENSTUDIO_ENABLE_CALLBACK_DIAGNOSTICS
+    if (activeRealtimeProcessingTrace != nullptr)
+        activeRealtimeProcessingTrace->tracingCabinet = false;
+   #endif
+    markRealtimeDSPStage("nam.cab");
     publishDiagnosticSignalLevel(
         buffer,
         diagnosticPostCabPeakLinear,
@@ -29173,6 +29295,7 @@ void OpenStudioNAMRack::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
                      cabDoublerDelayMs.load(std::memory_order_relaxed))
     });
     rackCabPresentation.process(buffer);
+    markRealtimeDSPStage("nam.presentation");
 
     if (inputRoutingHandoffActive
         && inputRoutingGainEnvelope != nullptr)
@@ -29220,7 +29343,9 @@ void OpenStudioNAMRack::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
         finishInputRoutingHandoffBlock(numSamples);
     }
 
+    markRealtimeDSPStage("nam.postHandoff");
     processPostFX(buffer, midi);
+    markRealtimeDSPStage("nam.postFX");
     const float directMixTarget =
         isBassInstrumentProfileForCurrentBlock()
             ? juce::jlimit(
@@ -29280,6 +29405,7 @@ void OpenStudioNAMRack::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
             juce::Decibels::decibelsToGain(outputTrimForBlock));
     }
     applySmoothedGain(buffer, smoothedOutputGain);
+    markRealtimeDSPStage("nam.directOutput");
 
     // The Amp resource handoff also owns preset resource transactions. Its
     // first envelope is intentionally before the post effects so a new graph
@@ -29436,6 +29562,7 @@ void OpenStudioNAMRack::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
         numSamples,
         cachedSampleRate,
         outputChannelMeterHoldSamplesRemaining[1]);
+    markRealtimeDSPStage("nam.end");
 }
 
 void OpenStudioNAMRack::captureOfflineStage(

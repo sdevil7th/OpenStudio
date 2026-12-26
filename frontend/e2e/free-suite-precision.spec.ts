@@ -5,11 +5,65 @@ test.skip(nativeFreeSuiteSchemasUnavailable, "Export native editor schemas with 
 test.beforeEach(async ({ page }) => installFreeSuiteHarness(page, loadNativeFreeSuiteSchemas()));
 test.afterEach(async ({ page }) => page.evaluate(() => window.freeSuiteQA?.dispose()));
 
+test("transport and track input controls expose stable names instead of current values", async ({ page }) => {
+  await expect(page.getByRole("textbox", { name: "Tempo in beats per minute" })).toBeVisible();
+  for (const name of ["Track type", "Input mode", "Audio input"]) {
+    await expect(page.getByRole("combobox", { name: `${name} for Suite QA`, exact: true })).toBeVisible();
+  }
+});
+
+test("forced colors preserve knob and fader positions and mark the active tab", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "Chromium forced-colors emulation");
+  await page.emulateMedia({ forcedColors: "active" });
+  const editor = await mountFreeSuiteEditor(page, "reverb");
+  const knob = editor.locator(".suite-knob:not([aria-disabled=true])").first();
+  const pointer = () => knob.evaluate(element => {
+    const style = getComputedStyle(element, "::after");
+    return { fill: style.backgroundColor, face: getComputedStyle(element, "::before").backgroundColor, angle: style.transform };
+  });
+  const before = await pointer();
+  expect(before.fill).not.toBe(before.face);
+  await knob.press("End");
+  await expect.poll(async () => (await pointer()).angle).not.toBe(before.angle);
+  await expect(knob).toBeFocused();
+  const selected = editor.getByRole("tab", { selected: true });
+  await expect(selected).toHaveCSS("text-decoration-line", "underline");
+  await selected.press("ArrowRight");
+  await expect(editor.getByRole("tab", { selected: true })).toBeFocused();
+
+  const limiter = await mountFreeSuiteEditor(page, "limiter");
+  const fader = limiter.locator(".suite-fader").first();
+  const rail = await fader.evaluate(element => getComputedStyle(element, "::before").borderLeftWidth);
+  expect(parseFloat(rail)).toBeGreaterThan(0);
+  const position = () => fader.evaluate(element => getComputedStyle(element, "::after").top);
+  await fader.press("Home");
+  const low = await position();
+  await fader.press("End");
+  await expect.poll(position).not.toBe(low);
+});
+
+test("NAM Rack marks the active section and oversampling factor in forced colors", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "Chromium forced-colors emulation");
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.setViewportSize({ width: 940, height: 660 });
+  const rack = await mountFreeSuiteEditor(page, "nam");
+  const rates = rack.getByRole("radiogroup", { name: "Drive oversampling for all NAM Rack instances" });
+  const checked = rates.getByRole("radio", { checked: true });
+  await expect(checked).toHaveAccessibleName("4x oversampling");
+  const dot = (active: boolean) => rates.getByRole("radio", { checked: active }).first().locator("i")
+    .evaluate(element => getComputedStyle(element).backgroundColor);
+  expect(await dot(true)).not.toBe(await dot(false));
+  await expect(rack.locator('.nav-item[aria-current=page] b')).toHaveCSS("text-decoration-line", "underline");
+  await expect(rack.getByRole("button", { name: "Signal chain", exact: true })).toBeInViewport();
+});
+
 async function findParameter(page: Page, id: string, inactive = false) {
   await page.getByRole("button", { name: "Find a control or feature" }).click();
   await page.getByRole("textbox", { name: "Search controls and features" }).fill(id);
-  const result = page.getByRole("dialog").getByRole("button").filter({ has: page.locator("span", { hasText: new RegExp(`(?:^|[ ·])${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) }) });
-  await result.first().click();
+  const result = page.getByRole("dialog").locator(`button[data-feature-id="${id}"]`);
+  await expect(result).toHaveCount(1);
+  await expect(result).not.toHaveText(new RegExp(`(?:^|[ ·])${id}$`));
+  await result.click();
   if (inactive) {
     const notice = page.getByRole("status").filter({ hasText: "not active in the current configuration" });
     await expect(notice).toBeFocused();

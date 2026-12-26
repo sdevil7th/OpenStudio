@@ -20,6 +20,26 @@ afterEach(async () => {
   await useDAWStore.getState().cancelAutomationPreview(); vi.restoreAllMocks(); commandManager.clear(); useDAWStore.setState(initial);
 });
 function lane(param: string) { const state=useDAWStore.getState(); const id=state.addAutomationLane("track",param)!; commandManager.clear(); return id; }
+describe("Preview commit ownership across native restoration", () => {
+  for (const change of ["points", "safe"] as const) {
+    it(`does not overwrite a ${change} change while Cancel is awaiting native restoration`, async () => {
+      const id=lane("volume"),state=useDAWStore.getState();
+      await state.beginAutomationPreview("track",id);await state.setAutomationPreviewValue("track","volume",norm(-12));
+      await state.captureAutomationPreview();
+      let release!: (ok:boolean)=>void;
+      vi.mocked(nativeBridge.clearAutomationPreviews).mockImplementationOnce(()=>new Promise(done=>{release=done;}));
+      const pending=state.commitAutomationPreview();
+      await vi.waitFor(()=>expect(release).toBeTypeOf("function"));
+      if(change === "points")state.applyAutomationEnvelopeEdit("track",id,[{time:0,value:.4},{time:4,value:.6}],"Concurrent edit");
+      else state.setPluginAutomationSafe("track",["volume"],true);
+      const before=structuredClone(useDAWStore.getState().tracks[0].automationLanes);
+      release(true);
+      expect(await pending).toBe(false);
+      expect(useDAWStore.getState().tracks[0].automationLanes).toEqual(before);
+      expect(useDAWStore.getState().automationCapturedPreview).not.toBeNull();
+    });
+  }
+});
 describe("audible Preview, Capture and Commit", () => {
   it("auditions and cancels without changing stored points, manual controls or undo history", async () => {
     const id=lane("volume"), state=useDAWStore.getState();

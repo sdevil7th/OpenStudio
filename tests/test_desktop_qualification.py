@@ -33,6 +33,35 @@ SUPERVISOR = LIFECYCLE.with_name("owned-desktop-process.py")
 
 
 class DesktopQualification(unittest.TestCase):
+    def test_support_runtime_policy_is_limited_to_ad_hoc_frozen_child(self):
+        signer = load_tool("sign-macos-support")
+        with tempfile.TemporaryDirectory() as temporary:
+            launcher = Path(temporary) / "OpenStudioSupport.app"
+            child = launcher / "Contents/Helpers/arm64/OpenStudioSupport.app"
+            python = child / "Contents/Frameworks/Python.framework"
+            python.mkdir(parents=True)
+            for identity in ("-", "Developer ID Application: Test"):
+                with self.subTest(identity=identity), mock.patch.object(signer.subprocess, "run") as invoke:
+                    signer.sign(launcher, identity, identity != "-")
+                    commands = [call.args[0] for call in invoke.call_args_list]
+                    signed = {args[-1]: args for args in commands if "--sign" in args}
+                    self.assertIn("runtime", signed[str(launcher)])
+                    self.assertIn("runtime", signed[str(python)])
+                    self.assertEqual("runtime" in signed[str(child)], identity != "-")
+                    self.assertEqual(commands[-1], ["codesign", "--verify", "--deep", "--strict", str(launcher)])
+
+    def test_upgrade_rejects_unverified_installers_before_launch(self):
+        upgrade = load_tool("test-desktop-upgrade")
+        with tempfile.TemporaryDirectory() as temporary:
+            sample = Path(temporary) / "wrong-installer"
+            sample.write_bytes(b"unexpected package")
+            for platform in upgrade.BASELINES:
+                with self.subTest(platform=platform), mock.patch.object(upgrade.sys, "platform", platform), \
+                        mock.patch.object(upgrade, "run") as run:
+                    with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
+                        upgrade.baseline(sample.parent, sample)
+                    run.assert_not_called()
+
     def test_appimage_default_report_is_inside_retained_artifact_directory(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

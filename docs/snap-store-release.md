@@ -11,10 +11,12 @@ registered-snap checks passed. The temporary export
 was removed after encrypted GitHub storage. These facts do not establish Store
 distribution approval.
 
-Both repository delivery switches, `OPENSTUDIO_STORE_ENABLED` and
-`OPENSTUDIO_SNAP_ENABLED`, are enabled so the next release tag requires both
-Store preflights. Missing Snap qualification or Canonical approval blocks GitHub
-publication and both submissions. No tag or release was created during setup.
+For 0.1.10 keep `OPENSTUDIO_SNAP_ENABLED=false`. Canonical's
+[review response](https://forum.snapcraft.io/t/guidance-on-classic-confinement-eligibility-for-openstudio/54087/3)
+did not approve classic confinement. Leave the approval URL unset until
+explicit approval is granted. The unpublished test installation in Verify
+does not submit a Snap. Microsoft Store preflight, GitHub publication and
+website dispatch can continue independently with Snap disabled.
 
 The candidate package uses the exact versioned Ubuntu 22.04 DEB payload, plus a
 coherent core22 dependency stack. Snapcraft's classic ELF patching handles its

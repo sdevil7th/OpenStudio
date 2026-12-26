@@ -4,7 +4,7 @@ SessionInterchange::SessionInterchange() = default;
 SessionInterchange::~SessionInterchange() = default;
 
 // ═════════════════════════════════════════════════════════════════════
-// AAF Import (stub — requires libaaf for full support)
+// Legacy AAF header probe. Reviewed audio import uses SessionExchange.
 // ═════════════════════════════════════════════════════════════════════
 
 SessionData SessionInterchange::importAAF(const juce::File& aafFile)
@@ -53,15 +53,14 @@ SessionData SessionInterchange::importAAF(const juce::File& aafFile)
     if (!isOLE2)
     {
         result.error = "File does not appear to be a valid AAF/OLE2 file. "
-                       "AAF import requires the libaaf library which is not currently integrated. "
-                       "Consider exporting from your source DAW as RPP (REAPER) or EDL format instead.";
+                       "Use File > Import > AAF session to review the supported audio subset, "
+                       "or transfer rendered audio stems from the source app.";
         return result;
     }
 
-    // The file looks like a valid OLE2/AAF container, but we cannot parse it
-    result.error = "AAF format detected but full parsing is not supported. "
-                   "AAF import requires the libaaf library which is complex to integrate. "
-                   "Workaround: open this session in REAPER, save as .rpp, then import the RPP file. "
+    // Keep the legacy bridge fail-closed; never claim this probe imported data.
+    result.error = "The legacy importSession call only detects an AAF container. "
+                   "Use File > Import > AAF session to review and map the supported audio subset. "
                    "File: " + aafFile.getFileName() +
                    " (" + juce::String(fileSize / 1024) + " KB)";
 

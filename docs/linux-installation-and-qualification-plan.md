@@ -1,5 +1,117 @@
 # Linux installation and feature qualification
 
+## Experimental Linux ASIO
+
+Development checkout, December 14, 2026. ALSA and JACK remain the default
+Linux backends. The optional adapter registers one coupled ASIO device
+through JUCE. It requires the external ASIO SDK and a trusted, ABI-compatible
+Linux driver. It loads no Windows drivers, scans no project folders and
+installs no system services. The two synthetic drivers used here cannot
+operate an audio interface.
+
+From a Linux source checkout with ordinary build prerequisites and a built
+frontend, set `sdk` to the absolute path of the extracted ASIOSDK directory.
+The configuration expects `common/asiodrvr.h`, `common/asiosys.h` and
+`common/asio.h` there.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug \
+  -DOPENSTUDIO_ENABLE_LINUX_ASIO=ON -DOPENSTUDIO_LINUX_ASIO_SDK="$sdk"
+cmake --build build --config Debug
+cmake --build build --target check_linux_asio
+```
+
+The last target builds a private fixture and runs the adapter checks. It
+is excluded from normal builds. To exercise the UI with simulated I/O only,
+launch the built application from the same shell.
+
+```sh
+OPENSTUDIO_LINUX_ASIO_DRIVER="$PWD/build/libopenstudio_asio_fixture.so" \
+  build/OpenStudio_artefacts/Debug/OpenStudio
+```
+
+Select **View → Audio Settings → ASIO → Synthetic ASIO**. Unset the driver
+variable for ordinary use. Use `-DOPENSTUDIO_ENABLE_LINUX_ASIO=OFF` when
+reconfiguring to remove the adapter. The build does not bundle the SDK,
+a driver or the fixture. The supplied SDK sample may be built separately
+for a compatibility check.
+
+```sh
+sample="$sdk/driver/asiosample"
+c++ -std=c++17 -fPIC -shared -I"$sdk" tools/LinuxAsioFactory.cpp \
+  "$sample/makesamp.cpp" "$sample/asiosmpl.cpp" "$sample/linuxtimer.cpp" \
+  -pthread -Wl,-z,defs -o build/libSample.so
+```
+
+The factory wrapper exports `openstudioCreateASIODriverV1`. This is an
+OpenStudio integration contract. The module must supply the SDK's
+`AsioDriver* getDriver()` and transfer ownership of a fresh instance to
+the caller. The driver must quiesce callbacks on stop and disposal. Use
+the same SDK and compatible C++ toolchain on both sides. Only set the
+absolute module path for code you trust. Drivers run inside OpenStudio.
+
+The host queries inactive channel names, sample rates and buffer limits.
+It checks the selected channels and buffer constraints again at the opened
+rate. It accepts packed 16/24/32-bit PCM and 32-bit float in either byte
+order. DSD, aligned sub-word formats, 64-bit float, driver-specific control
+panels and simultaneous ASIO streams are outside this adapter. A reset,
+rate or latency change silences the stream and reports a fault. Reopen it
+from Audio Settings. Unsupported xrun telemetry remains unknown.
+
+**pass** · The default build omitted ASIO. The enabled build passed 28
+checks including missing modules, failed initialization, malformed buffers,
+PCM loopback, sparse channels, start failure, overloads, reset and recovery.
+The SDK sample completed the four-rack run at 256 frames. A request for
+16 was rejected when the actual size was 256. See the [monitoring log](nam-optimization-history.md#linux-monitoring)
+for 16-frame results using the separate fixture and for ALSA and JACK.
+
+**not_asserted** · A real Linux ASIO vendor driver, unplug/replug,
+full-duplex latency, hardware clock stability and audible quality remain open.
+
+## Linux ASIO feasibility · 14 December 2026
+
+Keep ALSA and JACK as the Linux audio systems. [Steinberg released ASIO
+SDK 2.3.5 on December 10](https://forums.steinberg.net/t/asio-2-3-5-sdk-released/1048398).
+The [SDK archive](https://www.steinberg.net/asiosdk) tested on Ubuntu
+26.04 x86-64 had SHA-256
+`ef5c3d2d6ce0ee83adfd90dad9fc1c77a7e0e82e46218312ff610919503d8da6`.
+This check used a temporary build outside the Linux checkout. No driver,
+system package, device settings or application dependencies were changed.
+
+* **pass** · Built the SDK's common library, sample driver and host with
+  CMake and Ninja. The host reached 882,176 samples and exited successfully.
+  A second host exercised start, callback, stop, buffer disposal and exit at
+  44.1 and 48 kHz. Both runs received 599 callbacks in 3 seconds.
+* **fail** · A standalone Linux build of OpenStudio's JUCE 9.0.1 with
+  `JUCE_ASIO=1`, `JUCE_ASIO_USE_EXTERNAL_SDK=1` and the new headers still
+  returned a null ASIO factory. ALSA and JACK factories were present. The
+  [JUCE factory](https://github.com/juce-framework/JUCE/blob/9.0.1/modules/juce_audio_devices/audio_io/juce_AudioIODeviceType.cpp)
+  gates ASIO on Windows. OpenStudio's `Source/ASIOCapabilities.h` also uses
+  Windows COM for inactive driver inspection. Updating the SDK path or
+  enabling the CMake flag alone cannot add a Linux device.
+* **diagnostic_only** · Linux `host/CMakeLists.txt` links the sample driver
+  directly. Its `makesamp.cpp` supplies the driver factory. This path does
+  not search for installed interfaces. The sample advertises 16 inputs and
+  16 outputs, synthetic waves and a fixed 256-frame block. Its timer truncates
+  the period to whole milliseconds. Observed mean intervals were 5.008 ms
+  at 44.1 kHz and 5.009 ms at 48 kHz, versus nominal 5.805 and 5.333 ms.
+  The first saw sample was `01 80` (little-endian −32767) while the sample
+  advertised big-endian Int16. Treat this as a sample implementation finding.
+* **not_asserted** · Physical ASIO, latency, audio quality and NAM deadlines.
+  Only onboard Ryzen and Radeon audio appeared in the current enumeration.
+  The earlier iD14 MKII result below used ALSA. [Audient's compatibility
+  list](https://support.audient.com/hc/en-us/articles/7931530978196-iD-Range-Compatibility)
+  does not list a Linux ASIO driver. PipeWire was active with the JACK2
+  client library installed and no `pipewire-jack` package or `pw-jack` command.
+
+This SDK-only baseline preceded the optional host described above.
+When a vendor Linux driver and its loading contract are available,
+compare actual duplex latency and missed deadlines
+against ALSA on the same interface, rate, block size and rack settings.
+Local diagnostic sources and results are under
+`output/playwright/asio-linux-dec14/` (`factory-result.log`, `probe.log`,
+`start.log`, `end.log`). No SDK files are included in these logs.
+
 ## 0.1.06 SSH candidate qualification (2026-10-23)
 
 The unpublished candidate passes the recorded Ubuntu 22.04/26.04 source,

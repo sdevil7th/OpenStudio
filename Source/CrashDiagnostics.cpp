@@ -293,12 +293,15 @@ int runSelfTest(const juce::File& isolatedDirectory, bool simulateCrash, bool si
     for (int index = 0; index < 128; ++index)
         recordBreadcrumb("fixture_operation", "sequence=" + juce::String(index) + ";");
     if (getBreadcrumbLogFile().existsAsFile()) return 3;
+    // The combined recovery/crash fixture runs real fault tests first. Preserve
+    // their pending evidence and assert the added incident relative to it.
+    const auto previousOverflows = realtimeFaults[static_cast<size_t>(RealtimeFault::recordingOverflow)].load();
     recordRealtimeFault(RealtimeFault::recordingOverflow);
     if (getBreadcrumbLogFile().existsAsFile()) return 4;
     flushRealtimeFaults();
     const auto evidence = getBreadcrumbLogFile().loadFileAsString();
     if (evidence.contains("sequence=0;") || ! evidence.contains("sequence=127;")
-        || ! evidence.contains("recordingOverflows=1")) return 5;
+        || ! evidence.contains("recordingOverflows=" + juce::String(previousOverflows + 1u) + " ")) return 5;
     // No timer or sleep between drains: the former five-second throttle lost
     // this second incident when stop and Quit followed it immediately.
     recordRealtimeFault(RealtimeFault::recordingLockMiss);

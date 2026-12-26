@@ -16,8 +16,14 @@ def sign(bundle, identity, timestamp):
                     files.append(path)
     bundles = [p for p in bundle.rglob('*') if p.suffix in ('.app', '.framework') and p.is_dir() and not p.is_symlink()]
     for path in files + sorted(bundles, key=lambda p: len(p.parts), reverse=True) + [bundle]:
+        # Signing an app seals its main executable again. PyInstaller's
+        # ad-hoc child has no Apple team ID to match its Python framework,
+        # so use its native ad-hoc mode only for this bundle. Keep hardened
+        # runtime for both launchers and every certificate-backed build.
+        frozen_child = path.suffix == '.app' and (path / 'Contents/Frameworks/Python.framework').is_dir()
+        options = [] if identity == '-' and frozen_child else ['--options', 'runtime']
         subprocess.run(['codesign', '--force', '--timestamp' if timestamp else '--timestamp=none',
-                        '--options', 'runtime', '--sign', identity, str(path)], check=True)
+                        *options, '--sign', identity, str(path)], check=True)
     subprocess.run(['codesign', '--verify', '--deep', '--strict', str(bundle)], check=True)
 
 

@@ -407,3 +407,17 @@ describe("remaining exact vendor actions", () => {
     unregister();
   });
 });
+
+
+describe("boundary availability without temporary sorting", () => {
+  it("matches the previous sorted reference on unsorted, invalid, negative and near-edge values", () => {
+    const values=Array.from({length:1000},(_,i)=>(i*37)%131-20).concat([NaN,Infinity,-Infinity,3+5e-8,3+2e-7]);
+    for(const current of [-3,0,3,100,200,NaN])for(const direction of ['previous','next'] as const){
+      const sorted=values.filter(Number.isFinite).map(x=>Math.max(0,x)).sort((a,b)=>a-b);
+      const expected=!Number.isFinite(current)?null:direction==='next'
+        ?sorted.find(x=>x>Math.max(0,current)+1e-7)??null
+        :sorted.filter(x=>x<Math.max(0,current)-1e-7).pop()??null;
+      expect(resolveAdjacentTimelineBoundary(current,values,direction)).toBe(expected);
+    }
+  });
+});

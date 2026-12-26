@@ -178,14 +178,24 @@ export function NAMCompactChain({
   onClose,
 }: NAMCompactChainProps) {
   return (
-    <aside className="nam-compact-chain" data-qa="nam-compact-chain" aria-label="NAM Rack signal chain">
+    <aside
+      className="nam-compact-chain"
+      data-qa="nam-compact-chain"
+      aria-label="NAM Rack signal chain"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        event.stopPropagation();
+        event.preventDefault();
+        onClose();
+      }}
+    >
       <div className="nam-compact-chain-titlebar">
         <div>
           <span>SUPPORTED ROUTE</span>
           <strong>Signal Chain</strong>
           <small>Stages wrap to fit. Select a stage to edit it. Only EQ, Mod, Delay, and Reverb can be reordered.</small>
         </div>
-        <button type="button" onClick={onClose} title="Close signal chain" aria-label="Close signal chain">
+        <button type="button" autoFocus onClick={onClose} title="Close signal chain" aria-label="Close signal chain">
           <X size={16} />
         </button>
       </div>

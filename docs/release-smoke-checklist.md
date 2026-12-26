@@ -4,6 +4,73 @@ Use this checklist for every release candidate before publishing installers, man
 
 ## Local RC Gate
 
+### Unpublished 0.1.10 Windows verification plan
+
+1. Review the exact previous application tag, committed tree difference and local
+   feature changes. Validate the resulting candidate notes before packaging.
+2. Exercise offline window startup, shutdown and detached-window lifecycle in
+   normal and safe modes with a dedicated WebView profile and report directory.
+   Run from a Release payload and record whether it was installed or extracted.
+3. Check that the final payload contains the expected frontend, runtime tools,
+   speech/video workers, model manifests and licences. Identify any model weights,
+   personal content, development tools or unexpected large files in that payload.
+4. After the final Release build, prepare an unsigned installer in a private
+   output directory. Inspect its contents independently and compare to the source
+   payload when an extractor supports this Inno format. Keep installed upgrade,
+   uninstall, signing and distribution results separate from inspection.
+
+**Local baseline, November 18.** Both Release lifecycle runs passed under a
+standard Windows user in distinct private WebView profiles. The ordinary run
+passed 100 checks and safe mode passed 91. Both reported zero audio-device
+starts and callbacks. An earlier payload snapshot contained an older
+translation worker, a Python bytecode cache and an obsolete online WebView
+bootstrapper. The Windows validation now checks the optional workers and
+licences against available source assets and the Inno file list filters both
+local leftovers. An injected optional model file was rejected by the lean
+bundle check. The current machine has a desktop 0.1.08 install and Store
+0.1.9.0; the production Inno script requests admin privileges and owns shared
+project associations. An installed upgrade requires a separate environment.
+
+The final **private, unsigned** installer is
+`dist/video-dubbing-rc/OpenStudio-Setup-x64.exe`, 275,903,748 bytes,
+SHA-256 `01c0c19696d1d0515b5ceb5fa144229cae8ccf902bf739ecf28b83c0195bc8d7`.
+The standard packaging entry point validated the notes and runtime. Independent
+archive extraction and comparison verified the hashes of all 1,374 expected
+files (393,240,909 bytes), including 177 frontend files. The extracted runtime
+passed the lean check, with the pinned FFmpeg/FFprobe, speech workers, manifests
+and licences present. The sole bundled ONNX model was the 230,444-byte Basic
+Pitch detector. The two required Windows installers account for 220,872,600
+uncompressed bytes. The developer bytecode cache and obsolete bootstrapper
+were absent. [Per-file desktop manifest](../output/review/dubbing-release-rc/final-payload.json)
+
+The executable extracted from this installer has SHA-256
+`a5e7d2d2887cd055b0562358232288ecbd36c163abf8ad9e0e02287f1d8359d6`.
+It passed all 100 ordinary and 91 safe-mode lifecycle assertions as a standard
+user, with separate private WebView profiles and zero audio callbacks.
+[Normal lifecycle](../output/review/dubbing-release-rc/final-normal.json) · [Safe lifecycle](../output/review/dubbing-release-rc/final-safe.json)
+The existing desktop and Store versions were verified after both runs.
+An elevated per-machine Inno install, upgrade, repair and uninstall still
+require an isolated Windows machine with the previous desktop release.
+
+**Store archive continuation.** Verify that the Store allowlist includes the
+same pinned FFprobe and FFmpeg as the direct installer, preserves the speech
+workers and licences, and omits worker caches and standalone prerequisites.
+Build the canonical unsigned 0.1.10.0 archive with the pinned fixed WebView2
+CAB, compare the unpacked payload, then report registration checks separately.
+
+The SDK produced the canonical `SouravDas.OpenStudio` x64 archive in
+`dist/video-dubbing-rc/store/OpenStudio-0.1.10.0-x64.msix`. It is
+464,799,271 bytes, SHA-256
+`6d6d3a3295687ab9beef763055d660e508986add563fb00634c172c8975aac34`.
+MakeAppx pack/unpack verified the staged payload. Independent ZIP/block-map
+inspection verified all 17,165 SHA-256 blocks across 2,014 payload files,
+including the fixed WebView2 runtime. All shipped scripts, frontend assets,
+licences and project media tools matched the Release input. The desktop
+prerequisite installers, worker caches and optional speech weights were absent.
+The private registered-identity results are recorded separately in the testing
+guide. Public-family upgrades and Store certification remain open.
+[Store block verification](../output/review/dubbing-release-rc/store-independent.json) · [Registered Windows workflow](testing.md#november-18-video-and-dubbing-verification)
+
 - Review the exact release diff and write `docs/releases/<version>.md` with concrete
   changes, known issues, upgrade notes and a source link. Run
   `python tools/validate-release-notes.py --version <version>`; unfinished templates
@@ -119,7 +186,8 @@ Linux Xvfb/Openbox evidence as X11/XWayland, not native Wayland qualification.
 - Confirm the app bundle startup self-test passes.
 - Confirm the startup log reports the packaged frontend and shell-critical startup assets as present.
 - Starting with a freshly browser-downloaded DMG, record `xattr -p com.apple.quarantine <dmg>` and the exact Gatekeeper result before changing the artifact.
-- Confirm the unsigned DMG mounts and the app launches after Apple's per-app Gatekeeper override flow (attempt launch, then **Privacy & Security > Open Anyway**). Do not remove quarantine before this check.
+- For an unnotarized build, check the DMG includes **Start Here.txt**. After verifying the checksum, install both apps together in Finder and eject the DMG. Test OpenStudio and, after quitting it, Support. Check each first launch, per-app approval if needed (**Privacy & Security > Open Anyway**) and relaunch. Preserve quarantine. Stop on malware or damage warnings.
+- Install Support alone into a new folder with no adjacent OpenStudio.app. Confirm it opens after approval, runs diagnostics and can save the report. Verify that declining access fails cleanly and leaves earlier reports intact.
 - Run the native-window lifecycle smoke test against the packaged app and require `boot-ready` from main, Mixer, MIDI, and built-in editor views across close/reopen cycles.
 - If signing/notarization credentials are enabled, require `codesign --verify --deep --strict`, `spctl` acceptance, and a successful first launch with quarantine intact.
 - If startup is forced to fail, confirm the startup doctor/fallback identifies the failure branch and shows the log/safe-mode recovery path.
