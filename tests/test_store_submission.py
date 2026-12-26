@@ -658,6 +658,18 @@ class StoreSubmissionTests(unittest.TestCase):
         self.assertTrue(result.endswith("/releases/tag/v0.1.2"))
         self.assertIn("tested improvement.", result)
 
+    def test_0110_store_summary_is_reviewed_and_complete(self):
+        notes = store.validated_notes("0.1.10", store.ROOT / "docs/releases/0.1.10.md")
+        self.assertNotIn("development preview", notes.lower())
+        self.assertNotIn("no application tag or public distribution", notes.lower())
+        self.assertEqual(notes.count("\n## What's new\n"), 1)
+        summary = notes.split("\n## What's new\n", 1)[1].split("\n## ", 1)[0].strip()
+        self.assertTrue(summary.endswith("."))
+        listing = store.store_notes(notes, "v0.1.10")
+        self.assertIn("\n\n" + summary + "\n\n", listing)
+        self.assertLessEqual(len(listing.encode("utf-16-le")) // 2, 1500)
+        self.assertTrue(listing.endswith("/releases/tag/v0.1.10"))
+
     def test_reviewed_store_summary_excludes_internal_release_material(self):
         notes = store.validated_notes("0.1.09", store.ROOT / "docs/releases/0.1.09.md")
         summary = store.store_notes(notes, "v0.1.09")

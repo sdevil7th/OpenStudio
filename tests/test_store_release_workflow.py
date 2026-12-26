@@ -192,6 +192,25 @@ class StoreReleaseWorkflowTests(unittest.TestCase):
         dispatch = self.jobs["publish-website"]["steps"][-1]["with"]["client-payload"]
         self.assertEqual(json.loads(dispatch)["tag"], "${{ needs.publish.outputs.tag }}")
 
+    def test_missing_update_or_site_credentials_stop_before_build(self):
+        steps = self.jobs["validate-release-notes"]["steps"]
+        gate = next(step for step in steps if step.get("name") == "Check update and website configuration before building")
+        self.assertEqual(gate["env"], {
+            "HAS_UPDATER_KEY": "${{ secrets.OPENSTUDIO_UPDATE_SIGNING_SEED != '' }}",
+            "HAS_SITE_TOKEN": "${{ secrets.OPENSTUDIO_WEBSITE_DISPATCH_TOKEN != '' }}",
+        })
+        self.assertFalse(gate.get("continue-on-error"))
+        self.assertNotIn("if", gate)
+        if os.name == "nt" or not shutil.which("bash"):
+            return
+        for key in ("true", "false"):
+            for token in ("true", "false"):
+                with self.subTest(key=key, token=token):
+                    result = subprocess.run(["bash", "-eo", "pipefail", "-c", gate["run"]],
+                                            env={**os.environ, "HAS_UPDATER_KEY": key, "HAS_SITE_TOKEN": token},
+                                            capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode == 0, key == token == "true")
+
     def test_enabled_tag_automatically_preflights_and_submits(self):
         self.assertTrue(self.job_runs("preflight-store"))
         self.assertTrue(self.job_runs("publish"))

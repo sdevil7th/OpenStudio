@@ -24,7 +24,8 @@ def main():
         shutil.copytree(args.bundle / 'OpenStudioSupport.app', helper, symlinks=True)
         shortcut = stage / 'OpenStudio Support.app'
         shutil.copytree(args.bundle / shortcut.name, shortcut, symlinks=True)
-        subprocess.run(['lipo', str(helper / 'Contents/MacOS/OpenStudioSupport'), '-verify_arch', 'arm64', 'x86_64'], check=True)
+        for arch in ('arm64', 'x86_64'):
+            subprocess.run(['lipo', str(helper / 'Contents/MacOS/OpenStudioSupport'), '-verify_arch', arch], check=True)
         subprocess.run(['codesign', '--verify', '--deep', '--strict', str(helper)], check=True)
         image = work / 'support-qualification.dmg'
         subprocess.run(['hdiutil', 'create', '-srcfolder', str(stage), '-format', 'UDZO', str(image)], check=True)

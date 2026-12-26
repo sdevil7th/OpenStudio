@@ -763,6 +763,10 @@ jobs:
             if ($uninstall.ExitCode -ne 0) { throw 'Candidate uninstall failed.' }
           }
 
+      - name: Upgrade the previous Windows release, repair and uninstall
+        shell: pwsh
+        run: python tools/test-desktop-upgrade.py --candidate dist/windows/OpenStudio-Setup-x64.exe --version "$env:VERSION"
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: candidate-windows-x64
@@ -957,6 +961,10 @@ jobs:
       - name: Qualify installed apps from the finished candidate DMG
         if: env.CALLBACK_DIAGNOSTICS == 'OFF'
         run: python3 tools/test-macos-candidate.py --dmg dist/macos/OpenStudio-macOS.dmg --version "$VERSION" --output "$RUNNER_TEMP/candidate-macos-installed"
+
+      - name: Exercise Mac bundle replacement and rollback from the previous release
+        if: env.CALLBACK_DIAGNOSTICS == 'OFF'
+        run: python3 tools/test-desktop-upgrade.py --candidate dist/macos/OpenStudio-macOS.dmg --version "$VERSION"
 
       - name: Check callback diagnostic build contract
         shell: pwsh
@@ -1193,6 +1201,10 @@ jobs:
           sudo apt-get install -y ./dist/linux/OpenStudio-*-ubuntu-22.04-amd64.deb
           xvfb-run -a python3 tools/run-linux-qualification.py --app /usr/bin/OpenStudio --output output/linux-native --desktop --render --features --nam-fixtures "$BUILD_DIR/_deps/neural_amp_modeler_core-src/example_models"
           xvfb-run -a python3 tools/run-linux-qualification.py --app /usr/bin/OpenStudio --output output/linux-native-safe --desktop --safe-mode
+
+      - name: Upgrade the previous Ubuntu package after clean-install checks
+        shell: bash
+        run: xvfb-run -a python3 tools/test-desktop-upgrade.py --candidate ./dist/linux/OpenStudio-*-ubuntu-22.04-amd64.deb --version "$VERSION"
 
       - name: Package AppImage
         shell: bash

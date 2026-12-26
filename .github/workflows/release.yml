@@ -153,6 +153,17 @@ jobs:
         id: notes
         run: python3 tools/validate-release-notes.py --version "$VERSION" --notes-file "$NOTES_FILE" --github-output "$GITHUB_OUTPUT"
 
+      - name: Check update and website configuration before building
+        shell: bash
+        env:
+          HAS_UPDATER_KEY: ${{ secrets.OPENSTUDIO_UPDATE_SIGNING_SEED != '' }}
+          HAS_SITE_TOKEN: ${{ secrets.OPENSTUDIO_WEBSITE_DISPATCH_TOKEN != '' }}
+        run: |
+          if [[ "$HAS_UPDATER_KEY" != true || "$HAS_SITE_TOKEN" != true ]]; then
+            echo "Configure the updater signing seed and website dispatch token before releasing." >&2
+            exit 1
+          fi
+
       - name: Validate application tag and source before building
         id: source
         env:
@@ -699,6 +710,10 @@ jobs:
           KEYCHAIN_PASSWORD="$(resolve_release_value MACOS_KEYCHAIN_PASSWORD "${MACOS_KEYCHAIN_PASSWORD:-}")"
           unset DOPPLER_TOKEN MACOS_CERTIFICATE_BASE64 MACOS_CERTIFICATE_PASSWORD MACOS_KEYCHAIN_PASSWORD
           if [[ -z "$CERTIFICATE_BASE64" ]]; then
+            if [[ -n "$CERTIFICATE_PASSWORD" || -n "$KEYCHAIN_PASSWORD" ]]; then
+              echo "Incomplete macOS certificate configuration." >&2
+              exit 1
+            fi
             echo "No macOS code-signing certificate was provided."
             exit 0
           fi
@@ -710,6 +725,7 @@ jobs:
           echo "::add-mask::$CERTIFICATE_PASSWORD"
           echo "::add-mask::$KEYCHAIN_PASSWORD"
 
+          echo "MACOS_CODESIGN_KIND=developer-id" >> "$GITHUB_ENV"
           CERT_PATH="$RUNNER_TEMP/openstudio-macos-signing.p12"
           KEYCHAIN_PATH="$RUNNER_TEMP/openstudio-signing.keychain-db"
           EXISTING_KEYCHAINS="$(security list-keychains -d user | sed 's/^[[:space:]]*//; s/^\"//; s/\"$//')"
@@ -851,9 +867,6 @@ jobs:
             exit 1
           fi
           ./tools/package-macos-release.sh "$APP_PATH" "$VERSION" dist/macos "$RELEASE_NOTES_FILE"
-          if [[ -n "$MACOS_CODESIGN_IDENTITY" ]]; then
-            echo "OPENSTUDIO_MACOS_PACKAGE_SIGNED=true" >> "$GITHUB_ENV"
-          fi
           if [[ -n "$APPLE_ID" && -n "$APPLE_TEAM_ID" && -n "$APPLE_APP_PASSWORD" ]]; then
             echo "OPENSTUDIO_MACOS_PACKAGE_NOTARIZED=true" >> "$GITHUB_ENV"
           fi
@@ -873,9 +886,8 @@ jobs:
           APP_PATH="$MOUNT_DIR/OpenStudio.app"
           test -x "$APP_PATH/Contents/MacOS/OpenStudio"
 
-          if [[ "${OPENSTUDIO_MACOS_PACKAGE_SIGNED:-false}" == "true" ]]; then
-            codesign --verify --deep --strict --verbose=2 "$APP_PATH"
-          fi
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+          codesign --verify --deep --strict --verbose=2 "$MOUNT_DIR/OpenStudio Support.app"
 
           if [[ "${OPENSTUDIO_MACOS_PACKAGE_NOTARIZED:-false}" == "true" ]]; then
             spctl --assess --type execute --verbose=2 "$APP_PATH"

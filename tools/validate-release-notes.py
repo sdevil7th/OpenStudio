@@ -33,6 +33,8 @@ def validate_text(version: str, text: str) -> str:
         raise ValueError("Release-note title must match the exact release version.")
     if PLACEHOLDERS.search(text):
         raise ValueError("Release notes contain unfinished template text.")
+    if re.search(r"^development preview\b|\bno application tag or public distribution\b", text, re.I | re.M):
+        raise ValueError("Release notes still identify an unpublished development preview.")
     # Bind each body to its exact level-two heading. A subheading or a line
     # ending in "## Highlights" must not supply prose for an empty section.
     parts = re.split(r"^## (.+)$", text, flags=re.M)

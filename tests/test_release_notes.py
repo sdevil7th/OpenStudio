@@ -31,6 +31,12 @@ class ReleaseNotesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check_text(self.valid + "\nSummarize the biggest user-facing improvements here.")
 
+    def test_unpublished_preview_is_rejected_but_preview_features_are_valid(self):
+        for phrase in ("Development preview for PR #42", "This preview has no application tag or public distribution."):
+            with self.subTest(phrase=phrase), self.assertRaisesRegex(ValueError, "unpublished"):
+                self.check_text(self.valid.replace("## Highlights", phrase + "\n\n## Highlights"))
+        self.check_text(self.valid + "\nPreview the audio before exporting.")
+
     def test_wrong_version_is_rejected(self):
         with self.assertRaises(ValueError):
             self.check_text(self.valid.replace("# OpenStudio 0.1.01", "# OpenStudio 0.1.02", 1))
@@ -96,6 +102,27 @@ class DirectPackagingNotesTests(unittest.TestCase):
             file.write_text("test fixture", encoding="utf-8")
         (self.source / "OpenStudio.version").write_text("0.1.01", encoding="utf-8")
         self.output = self.root / "package-output"
+
+    @unittest.skipIf(os.name == "nt", "Shell entry test runs on POSIX CI")
+    def test_missing_signer_or_partial_notarization_never_downgrades(self):
+        self.path.write_text(self.valid, encoding="utf-8")
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith(("MACOS_", "APPLE_"))}
+        cases = [
+            ({"MACOS_CODESIGN_KIND": "developer-id"}, "requires a certificate identity"),
+            ({"MACOS_CODESIGN_KIND": "ad-hoc", "MACOS_CODESIGN_IDENTITY": "test"}, "cannot use a certificate"),
+            ({"APPLE_ID": "test"}, "requires APPLE_ID"),
+            ({"APPLE_ID": "test", "APPLE_TEAM_ID": "test", "APPLE_APP_PASSWORD": "test"}, "Only Developer ID"),
+        ]
+        for config, expected in cases:
+            with self.subTest(expected=expected):
+                result = subprocess.run(["bash", str(self.root / "tools/package-macos-release.sh"),
+                                         str(self.source), "0.1.01", str(self.output)],
+                                        env={**env, **config, "TMPDIR": str(self.root)},
+                                        capture_output=True, text=True, timeout=20)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+                self.assertFalse(list(self.root.glob("openstudio-package.*")))
 
     def invoke(self, kind, custom_notes=None):
         if kind == "prod":

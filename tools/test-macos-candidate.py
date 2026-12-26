@@ -41,8 +41,9 @@ def main():
             shortcut = install / 'OpenStudio Support.app'
             for bundle in (app, shortcut):
                 subprocess.run(['codesign', '--verify', '--deep', '--strict', str(bundle)], check=True)
-            subprocess.run(['lipo', str(app / 'Contents/MacOS/OpenStudio'),
-                            '-verify_arch', 'arm64', 'x86_64'], check=True)
+            for arch in ('arm64', 'x86_64'):
+                subprocess.run(['lipo', str(app / 'Contents/MacOS/OpenStudio'),
+                                '-verify_arch', arch], check=True)
             for tool in ('release_build_policy.py', 'validate-support-tool.py'):
                 subprocess.run([sys.executable, str(ROOT / 'tools' / tool), '--bundle',
                                 str(app), '--version', args.version], check=True)
