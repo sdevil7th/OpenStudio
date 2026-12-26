@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadReferenceTranscript, normalizeReferenceTranscript, saveReferenceTranscript, transcribeReference, setupReferenceTranscription } from "../services/referenceTranscript";
 import * as jobs from "../services/productionJobs";
 import { parseCloneReference, parseSpeechResult, type CloneReference } from "../utils/speechSynthesis";
-import { cloneReferenceSignature } from "../utils/characterVoice";
+import { cloneReferenceSignature, cloneRequestSignature } from "../utils/characterVoice";
+import { voiceTextDigest } from "../services/voiceTextDigest";
 import { generateClonedSpeech } from "../services/speechSynthesis";
 import { createFreshProjectDocumentState, useDAWStore } from "../store/useDAWStore";
 import { emptyProductionDocument, parseProductionDocument } from "../utils/productionDocument";
@@ -14,9 +15,37 @@ const fingerprint=async(text:string)=>Array.from(new Uint8Array(await crypto.sub
 const reference=async(text="Private reference words",revision=1):Promise<CloneReference>=>({...ref,transcript:{version:1,revision,language:"en",sha256:text?await fingerprint(text):""}});
 const cue={id:"cue",kind:"speech" as const,start:1,end:12,text:"New speech",voiceId:""};
 const result=(clone:CloneReference)=>({version:1,provider:"qwen3-local",projectId:useDAWStore.getState().projectPersistentId,requestId:"c".repeat(32),voiceId:ref.id,voiceName:ref.label,language:"English",rate:1,cue,text:cue.text,createdAt:1,duration:3,sampleRate:24000,sha256:"d".repeat(64),filePath:"C:/result.wav",state:"done",clone,modelRevision:"5d83992436eae1d760afd27aff78a71d676296fc",endOfSpeech:true,generationPolicy:clone.transcript?.sha256?"qwen-reference-text-seed42-max250-v1":"qwen-default-seed42-max250-v1"});
-afterEach(()=>{vi.restoreAllMocks();useDAWStore.setState(initial);});
+afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();useDAWStore.setState(initial);});
 
 describe("protected editable reference transcripts",()=>{
+  it("keeps transcripts and casting signatures compatible on WebViews without SubtleCrypto",async()=>{
+    const words="Café, two.\nLet’s go!", saved=await reference(words);
+    const subtle=crypto.subtle;
+    const task=vi.spyOn(jobs,"runProductionTask");
+    const library=vi.spyOn(jobs,"productionLibrary").mockImplementation(async(action,options)=>{
+      if(action==="speechCloneTranscript")return {success:true,reference:saved,transcriptText:words};
+      if(action!=="speechCloneTextDigest"||typeof options.text!=="string")throw Error("Unexpected request");
+      const digest=await subtle.digest("SHA-256",new TextEncoder().encode(options.text));
+      return {success:true,sha256:Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("")};
+    });
+    const signature=await cloneReferenceSignature(saved), request=await cloneRequestSignature(saved);
+    expect(library).not.toHaveBeenCalled();
+    vi.stubGlobal("crypto",{});
+    expect(await loadReferenceTranscript(saved)).toEqual({reference:saved,transcriptText:words});
+    expect(library).toHaveBeenCalledWith("speechCloneTextDigest",{text:words});
+    expect(await cloneReferenceSignature(saved)).toBe(signature);
+    expect(await cloneRequestSignature(saved)).toBe(request);
+    expect(task).not.toHaveBeenCalled();
+  });
+  it("rejects invalid or missing native fingerprints without downgrading verification",async()=>{
+    vi.stubGlobal("crypto",{});
+    const library=vi.spyOn(jobs,"productionLibrary").mockResolvedValue({success:true,sha256:"invalid"});
+    for(const text of ["a".repeat(16385),"a\0b"])await expect(voiceTextDigest(text)).rejects.toThrow(/input/);
+    expect(library).not.toHaveBeenCalled();
+    await expect(voiceTextDigest("words")).rejects.toThrow(/fingerprint/);
+    library.mockRejectedValueOnce(Error("Missing service"));
+    await expect(voiceTextDigest("words")).rejects.toThrow(/Missing service/);
+  });
   it("requires explicit optional-model setup and never places recognized words in shared task options",async()=>{
     const task=vi.spyOn(jobs,"runProductionTask").mockResolvedValue({success:true,draftEnvelope:"ciphertext"});
     const library=vi.spyOn(jobs,"productionLibrary").mockResolvedValue({success:true,reference:ref,model:"whisper-tiny-en-cpu-v1",transcriptText:"Recognized private words"});

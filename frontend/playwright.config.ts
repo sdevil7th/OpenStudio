@@ -34,7 +34,7 @@ export default defineConfig({
         userAgent: process.platform === 'darwin' ? devices['Desktop Safari'].userAgent
           : `Mozilla/5.0 (${desktopIdentity}) AppleWebKit/605.1.15 (KHTML, like Gecko) Safari/605.1.15`,
       },
-      testMatch: /(?:indic-speech|media-file-dialogs|mixer-controls|input-profile-wheel|automation-input-runtime|audio-settings-switching|ui-audit-regressions|render-export-flow|profile-onboarding|nam-rack-approved-surfaces|nam-fuzz-workflow|detached-pitch)\.spec\.ts/,
+      testMatch: /(?:indic-speech|stock-speech|media-file-dialogs|mixer-controls|input-profile-wheel|automation-input-runtime|audio-settings-switching|ui-audit-regressions|render-export-flow|profile-onboarding|nam-rack-approved-surfaces|nam-fuzz-workflow|detached-pitch)\.spec\.ts/,
     },
   ],
   webServer: process.env.OPENSTUDIO_DUBBING_WEBUI ? undefined : {

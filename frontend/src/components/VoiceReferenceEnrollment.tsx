@@ -13,6 +13,7 @@ import {
   type MicrophoneTake,
 } from "./VoiceReferenceMicrophone";
 import { Button, Checkbox, Input, NativeSelect, Textarea } from "./ui";
+import { hostPlatform } from "../utils/windowEnvironment";
 
 const selfConsent =
   "This is my voice. I authorise synthetic speech from this excerpt for the use stated above.";
@@ -188,6 +189,13 @@ export function VoiceReferenceEnrollment({
       {guided && !review && (
         <p className="text-xs text-daw-text-secondary">
           OpenStudio uses a private recording as a reference. It won’t train a new model.
+        </p>
+      )}
+      {(hostPlatform === "macos" || hostPlatform === "linux") && (
+        <p className="text-xs text-daw-text-secondary">
+          {hostPlatform === "macos"
+            ? "Keep your login keychain unlocked to save or use a voice on this Mac."
+            : "Saving and using voices requires libsecret and an unlocked Secret Service keyring."}
         </p>
       )}
       <div hidden={review}>

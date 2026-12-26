@@ -664,6 +664,7 @@ target_sources(OpenStudio PRIVATE
     Source/ProductionTools.cpp
     Source/LocalSpeech.cpp
     Source/VoiceCloning.cpp
+    Source/VoiceReferenceProtection.cpp
     Source/CollaborationPrototype.cpp
     Source/PolyPitchDetector.cpp
     Source/StemSeparator.cpp
@@ -939,14 +940,14 @@ if(WIN32)
         JUCE_PLUGINHOST_AU=0
     )
 elseif(APPLE)
-    # macOS: WebKit browser, CoreAudio, AU hosting
+    # macOS: WebKit browser, CoreAudio
     target_compile_definitions(OpenStudio PRIVATE
         JUCE_WEB_BROWSER=1
         JUCE_USE_WIN_WEBVIEW2=0
         JUCE_ASIO=0
         JUCE_WASAPI=0
         JUCE_DIRECTSOUND=0
-        JUCE_PLUGINHOST_AU=1
+        JUCE_PLUGINHOST_AU=0
     )
 elseif(UNIX)
     # Linux: WebKit/GTK browser, ALSA, JACK
@@ -995,12 +996,14 @@ if(APPLE)
     set_target_properties(OpenStudio PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED YES)
     target_sources(OpenStudio PRIVATE Source/MicrophoneAccess.mm)
     find_library(AVFOUNDATION_FRAMEWORK AVFoundation REQUIRED)
+    find_library(SECURITY_FRAMEWORK Security REQUIRED)
     find_library(WEBKIT_FRAMEWORK WebKit)
     find_library(COREAUDIO_FRAMEWORK CoreAudio)
     find_library(COREMIDI_FRAMEWORK CoreMIDI)
     find_library(ACCELERATE_FRAMEWORK Accelerate)
     target_link_libraries(OpenStudio PRIVATE
         ${AVFOUNDATION_FRAMEWORK}
+        ${SECURITY_FRAMEWORK}
         ${WEBKIT_FRAMEWORK}
         ${COREAUDIO_FRAMEWORK}
         ${COREMIDI_FRAMEWORK}
@@ -1020,6 +1023,7 @@ if(UNIX AND NOT APPLE)
     # silently configure an application whose embedded interface cannot load.
     pkg_check_modules(WEBKIT REQUIRED webkit2gtk-4.1>=2.40)
     pkg_check_modules(GTK REQUIRED gtk+-3.0)
+    target_link_libraries(OpenStudio PRIVATE ${CMAKE_DL_LIBS} rt)
     if(ALSA_FOUND)
         target_link_libraries(OpenStudio PRIVATE ${ALSA_LIBRARIES})
         target_include_directories(OpenStudio PRIVATE ${ALSA_INCLUDE_DIRS})
@@ -1561,9 +1565,11 @@ endif()
 openstudio_copy_runtime_file("${INTERCHANGE_VENDOR}/SHA256SUMS" "scripts/interchange_vendor/SHA256SUMS" "Copying AAF adapter integrity manifest")
 openstudio_copy_runtime_file("${CMAKE_CURRENT_SOURCE_DIR}/tools/session_interchange.py" "scripts/session_interchange.py" "Copying audio AAF adapter")
 set(OPENSTUDIO_SPEECH_ASSETS
+    desktop_protection.py stock_speech.py stock-speech-licenses.md
     picture_dialogue.py dialogue_alignment.py dialogue_alignment_review.py cue_translation.py translation-m2m100-MIT.txt
     voice_design.py voice-design-model.json voice-design-licenses.md voice_clone.py voice-clone-model.json
-    voice-clone-requirements-windows-cpu.txt voice-clone-licenses.md voice-clone-Apache-2.0.txt
+    voice-clone-requirements-windows-cpu.txt voice-clone-requirements-macos-cpu.txt
+    voice-clone-requirements-linux-cpu.txt voice-clone-licenses.md voice-clone-Apache-2.0.txt
     reference_asr.py reference-asr-model.json reference-asr-MIT.txt alignment-multilingual-model.json
     indic_speech.py indic_speech_engines.py indic_speech_install.py indic-speech-models.json)
 foreach(VOICE_CLONE_FILE IN LISTS OPENSTUDIO_SPEECH_ASSETS)

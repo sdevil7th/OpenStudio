@@ -5,6 +5,7 @@ import importlib.metadata
 import importlib.util
 import json
 from pathlib import Path
+import platform
 import shutil
 import tempfile
 import sys
@@ -32,12 +33,44 @@ M2M_FILES = (
     (M2M_MODEL, M2M_REVISION, "onnx/decoder_model_quantized.onnx", 339181945, "6015e31c8976659aedb06058c4dadf0f400d087a3f9830f838e68f220d79bcb6"),
     (M2M_MODEL, M2M_REVISION, "tokenizer.json", 7988527, "03d9e111731c2d71f39a2c2a88499743e4c251385d07f0384b4349a23ba54363"),
     ("facebook/m2m100_418M", "55c2e61bbf05dfb8d7abccdc3fae6fc8512fd636", "sentencepiece.bpe.model", 2423393, "d8f7c76ed2a5e0822be39f0a4f95a55eb19c78f4593ce609e2edbc2aea4d380a"),
-    ("pypi", "https://files.pythonhosted.org/packages/dd/e9/932b9eae6fd7019548321eee1ab8d5e3b3d1294df9d9a0c9ac517c7b636d/", "sentencepiece-0.2.1-cp313-cp313-win_amd64.whl", 1054669, "10ed3dab2044c47f7a2e7b4969b0c430420cdd45735d78c8f853191fa0e3148b"),
 )
+
+# Official PyPI sentencepiece 0.2.1 CPython wheels. Keep tokenizer binaries in
+# the optional model directory, outside the shared Qwen environment.
+TOKENIZER_WHEELS = {
+    ("win32", 13): ("dd/e9/932b9eae6fd7019548321eee1ab8d5e3b3d1294df9d9a0c9ac517c7b636d", 1054669, "10ed3dab2044c47f7a2e7b4969b0c430420cdd45735d78c8f853191fa0e3148b"),
+    ("darwin", 11): ("bb/88/2b41e07bd24f33dcf2f18ec3b74247aa4af3526bad8907b8727ea3caba03", 1253319, "02593eca45440ef39247cee8c47322a34bdcc1d8ae83ad28ba5a899a2cf8d79a"),
+    ("darwin", 12): ("19/84/42eb3ce4796777a1b5d3699dfd4dca85113e68b637f194a6c8d786f16a04", 1253645, "d9381351182ff9888cc80e41c632e7e274b106f450de33d67a9e8f6043da6f76"),
+    ("darwin", 13): ("8d/de/5a007fb53b1ab0aafc69d11a5a3dd72a289d5a3e78dcf2c3a3d9b14ffe93", 1253641, "097f3394e99456e9e4efba1737c3749d7e23563dd1588ce71a3d007f25475fff"),
+    ("linux", 11): ("ef/66/fb191403ade791ad2c3c1e72fe8413e63781b08cfa3aa4c9dfc536d6e795", 1387785, "4f5a3e0d9f445ed9d66c0fec47d4b23d12cfc858b407a03c194c1b26c2ac2a63"),
+    ("linux", 12): ("04/88/14f2f4a2b922d8b39be45bf63d79e6cd3a9b2f248b2fcb98a69b12af12f5", 1387881, "0cdfecef430d985f1c2bcbfff3defd1d95dae876fbd0173376012d2d7d24044b"),
+    ("linux", 13): ("96/df/0cfe748ace5485be740fed9476dee7877f109da32ed0d280312c94ec259f", 1387882, "c7f0fd2f2693309e6628aeeb2e2faf6edd221134dfccac3308ca0de01f8dab47"),
+}
+
+
+def tokenizer_wheel():
+    major, minor = sys.version_info[:2]
+    abi = TOKENIZER_WHEELS.get((sys.platform, minor))
+    arch = platform.machine().lower()
+    targets = {"darwin": ("arm64", "macosx_11_0_arm64", f"cpython-3{minor}-darwin.so"),
+               "linux": ("x86_64", "manylinux_2_27_x86_64.manylinux_2_28_x86_64", f"cpython-3{minor}-x86_64-linux-gnu.so"),
+               "win32": ("amd64", "win_amd64", f"cp3{minor}-win_amd64.pyd")}
+    if sys.platform == "win32" and arch == "x86_64":
+        arch = "amd64"
+    if not abi or major != 3 or sys.implementation.name != "cpython" or targets[sys.platform][0] != arch:
+        raise ValueError("Set up a compatible local speech environment to translate with M2M100.")
+    path, size, digest = abi
+    _, tag, extension = targets[sys.platform]
+    name = f"sentencepiece-0.2.1-cp3{minor}-cp3{minor}-{tag}.whl"
+    return ("pypi", f"https://files.pythonhosted.org/packages/{path}/", name, size, digest), "_sentencepiece." + extension
+
+
+def linked(path):
+    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
 
 
 def verified(file, size, digest):
-    if file.is_symlink() or file.is_junction() or not file.is_file() or file.stat().st_size != size:
+    if linked(file) or not file.is_file() or file.stat().st_size != size:
         return False
     with file.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest() == digest
@@ -56,9 +89,9 @@ def publish_bytes(path, data):
 
 def prepare(folder, download, provider="opus"):
     for part in (folder, *folder.parents):
-        if part.is_symlink() or part.is_junction():
+        if linked(part):
             raise ValueError("Linked translation storage is unsupported.")
-    files = M2M_FILES if provider == "m2m100" else FILES
+    files = M2M_FILES + (tokenizer_wheel()[0],) if provider == "m2m100" else FILES
     if download:
         folder.mkdir(parents=True, exist_ok=True)
     for repo, revision, name, size, digest in files:
@@ -136,14 +169,14 @@ def opus_tokens(folder, text):
 
 
 def install_sentencepiece(folder, setup):
-    # This optional Windows runtime already pins CPython 3.13 x64. The upstream
-    # tokenizer includes valid source pieces that the pruned decoder vocabulary omits.
-    # Use the original SentencePiece model and its official wheel for exact segmentation.
+    # The upstream tokenizer includes valid pieces omitted from the pruned
+    # vocabulary. Use the original SentencePiece model for exact segmentation.
+    wheel_asset, extension = tokenizer_wheel()
     package = folder / "lib" / "sentencepiece"
-    if any(p.is_symlink() or p.is_junction() for p in (package, package.parent)):
+    if any(linked(p) for p in (package, package.parent)):
         raise ValueError("Linked tokenizer storage is unsupported.")
-    with zipfile.ZipFile(folder / M2M_FILES[-1][2]) as wheel:
-        for name in ("__init__.py", "_version.py", "_sentencepiece.cp313-win_amd64.pyd"):
+    with zipfile.ZipFile(folder / wheel_asset[2]) as wheel:
+        for name in ("__init__.py", "_version.py", extension):
             payload = wheel.read("sentencepiece/" + name)
             path = package / name
             if verified(path, len(payload), hashlib.sha256(payload).hexdigest()):

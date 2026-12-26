@@ -108,7 +108,7 @@ function TranscriptForm({ reference, blocked, run, onSaved, onStale, onDirty, st
       {language==="en"&&<Button size="sm" disabled={blocked} onClick={()=>run(async()=>{const value=await referenceTranscriptionStatus();if(alive.current)setAsr(value);})}>Check local transcription</Button>}
       {asr&&language==="en"&&<div className="space-y-2 text-xs">
         <p>Whisper tiny.en drafts the English words in this excerpt locally. Check every word against the audio before saving. It can miss words or add extra ones.</p>
-        {!asr.available?<p>Protected local transcription currently requires Windows.</p>:!asr.runtimeReady?<p>Set up local cloning first to prepare the shared speech environment.</p>:!asr.ready?<>
+        {!asr.available?<p>Local transcription is unavailable on this system. You can still enter the exact words manually.</p>:!asr.runtimeReady?<p>Set up local cloning first to prepare the shared speech environment.</p>:!asr.ready?<>
           <Checkbox label="Download the optional 155 MB English transcription model from Hugging Face" checked={download} disabled={blocked} onChange={e=>setDownload(e.target.checked)}/>
           <Button disabled={blocked||!download} onClick={()=>run(async()=>{const value=await setupReferenceTranscription(download);if(alive.current){setAsr(value);setDownload(false);}})}>Set up local transcription</Button>
           <p>This MIT-licensed model uses the existing speech environment. Your audio and words stay on this computer. You can cancel setup in the task controls.</p>

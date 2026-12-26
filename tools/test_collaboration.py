@@ -17,7 +17,7 @@ import wave
 
 import collaboration_server as server
 import collaboration_client as client
-from collaboration_private import unseal, seal, crypt
+from collaboration_private import unseal, seal, crypt, create_local_identity
 
 
 def wav():
@@ -164,18 +164,38 @@ class TLSAndQueueTests(unittest.TestCase):
     def setUpClass(cls):
         import os
         cls.temp = tempfile.TemporaryDirectory()
-        cls.root = Path(cls.temp.name)
+        cls.addClassCleanup(cls.temp.cleanup)
+        cls.root = Path(cls.temp.name).resolve()
         cls.host = cls.root / "hosts" / ("a" * 32)
-        powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-        certificate = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(Path(__file__).with_name("collaboration-certificate.ps1")), "-Directory", str(cls.host)], capture_output=True)
-        if certificate.returncode:
-            raise RuntimeError(certificate.stderr.decode(errors="replace"))
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
-        key = cls.host / "test-key.pem"
-        key.write_bytes(crypt((cls.host / "key.dpapi").read_bytes()))
-        context.load_cert_chain(cls.host / "cert.pem", key)
-        key.unlink()
+        if os.name == "nt":
+            powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+            certificate = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(Path(__file__).with_name("collaboration-certificate.ps1")), "-Directory", str(cls.host)], capture_output=True)
+            if certificate.returncode:
+                raise RuntimeError(certificate.stderr.decode(errors="replace"))
+            key = cls.host / "test-key.pem"
+            key.write_bytes(crypt((cls.host / "key.dpapi").read_bytes()))
+            context.load_cert_chain(cls.host / "cert.pem", key)
+            key.unlink()
+        else:
+            # This suite owns no desktop keyring. Use opaque in-memory handles
+            # for the credential service only. The native regression exercises
+            # real Keychain / Secret Service credentials and child processes.
+            values = {}
+            def credential(data, protect=False):
+                if protect:
+                    handle = os.urandom(32)
+                    values[handle] = bytes(data)
+                    return handle
+                return values[data]
+            service = patch("desktop_protection.crypt", side_effect=credential)
+            service.start()
+            cls.addClassCleanup(service.stop)
+            cls.host.mkdir(mode=0o700, parents=True)
+            create_local_identity(cls.host)
+            context.load_cert_chain(cls.host / "cert.pem", cls.host / "server-key.pem",
+                                    password=crypt((cls.host / "password.secret").read_bytes()))
         cls.server = server.Server(("127.0.0.1", 0), context, server.Room(cls.host, "test-owner-token"))
         cls.config = {"token": "test-owner-token", "endpoint": "https://localhost:" + str(cls.server.server_port), "cert": (cls.host / "cert.pem").read_text()}
         seal(cls.host / "host.secret", cls.config)
@@ -188,7 +208,6 @@ class TLSAndQueueTests(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
         cls.thread.join()
-        cls.temp.cleanup()
     def test_tls_checks_hostname_and_trust_without_system_store_changes(self):
         self.assertTrue(client.request(self.config, "/snapshot")["success"])
         with self.assertRaises(ValueError):

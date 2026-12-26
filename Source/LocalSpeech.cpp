@@ -2,6 +2,7 @@
 #include "LocalSpeech.h"
 #include "ProductionDataRoot.h"
 #include "VoiceCloning.h"
+#include "VoiceRuntimeLock.h"
 #include "SpeechCloneProvider.h"
 #include "SpeechTimingFit.h"
 #include "ProjectFileStore.h"
@@ -9,13 +10,9 @@
 #include <cmath>
 #include <map>
 #include <stdexcept>
-#if JUCE_WINDOWS
- #include <winrt/Windows.Foundation.h>
- #include <winrt/Windows.Foundation.Collections.h>
- #include <winrt/Windows.Media.Core.h>
- #include <winrt/Windows.Media.SpeechSynthesis.h>
- #include <winrt/Windows.Storage.Streams.h>
-#endif
+#include "OwnedChildProcess.h"
+#include "RuntimeLocation.h"
+#include "SessionExchange.h"
 
 namespace
 {
@@ -139,7 +136,7 @@ juce::var captureSpeechCue(const juce::var& cue)
 juce::var reconcile(const juce::File& folder,juce::var job,bool verify)
 {
     const auto state=job["state"].toString();
-    juce::InterProcessLock lock("OpenStudio-speech-"+folder.getFileName());
+    VoiceRuntimeLock lock("OpenStudio-speech-"+folder.getFileName());
     if(state=="running"||state=="interrupted"||state=="error")
     {
         if(lock.enter(0))
@@ -159,92 +156,7 @@ juce::var reconcile(const juce::File& folder,juce::var job,bool verify)
 }
 #include "LocalSpeechFit.inc"
 #include "LocalSpeechRepair.inc"
-#if JUCE_WINDOWS
-using namespace winrt::Windows::Media::SpeechSynthesis;
-struct Apartment
-{
-    Apartment(){winrt::init_apartment(winrt::apartment_type::multi_threaded);}
-    ~Apartment(){winrt::uninit_apartment();}
-};
-juce::String string(const winrt::hstring& value){return juce::String(value.c_str());}
-void captureWordOnsets(const SpeechSynthesisStream& stream, juce::var& job)
-{
-    using winrt::Windows::Media::Core::SpeechCue;
-    for (const auto& track : stream.TimedMetadataTracks())
-    {
-        if (track.Label() != L"SpeechWord") continue;
-        const auto cues = track.Cues();
-        if (cues.Size() == 0 || cues.Size() > 512) return;
-        juce::Array<juce::var> words;
-        double previous = -1.0;
-        for (const auto& media : cues)
-        {
-            const auto cue = media.try_as<SpeechCue>();
-            if (!cue) return;
-            // WinRT reports zero durations. Keep only actual starts in the generated stream.
-            const double at = static_cast<double>(media.StartTime().count()) / 10000000.0;
-            const auto word = string(cue.Text()).trim();
-            if (word.isEmpty() || word.length() > 1000 || at < 0.0 || at <= previous || at >= 60.0) return;
-            auto entry = object();
-            put(entry, "word", word);
-            put(entry, "at", at);
-            words.add(entry);
-            previous = at;
-        }
-        put(job, "wordOnsets", words);
-        return;
-    }
-}
-template<class Operation> void wait(Operation& operation,const std::atomic<bool>& cancelled,double began)
-{
-    while(operation.Status()==winrt::Windows::Foundation::AsyncStatus::Started)
-    {
-        if(cancelled.load()||juce::Time::getMillisecondCounterHiRes()-began>90000){operation.Cancel();fail(cancelled.load()?"Speech task cancelled.":"The installed speech engine exceeded 90 seconds.");}
-        juce::Thread::sleep(20);
-    }
-    if(cancelled.load()){operation.Cancel();fail("Speech task cancelled.");}
-}
-#endif
-juce::var voices()
-{
-    auto result=object();put(result,"success",true);juce::Array<juce::var> list;
-#if JUCE_WINDOWS
-    Apartment apartment;
-    const auto defaultVoice=SpeechSynthesizer::DefaultVoice();const auto defaultId=defaultVoice?defaultVoice.Id():winrt::hstring();
-    for(const auto& voice:SpeechSynthesizer::AllVoices())
-    {
-        if(list.size()>=128)break;auto entry=object();put(entry,"id",string(voice.Id()));put(entry,"name",string(voice.DisplayName()));
-        put(entry,"language",string(voice.Language()));put(entry,"isDefault",voice.Id()==defaultId);put(entry,"gender",voice.Gender()==VoiceGender::Female?"female":"male");list.add(entry);
-    }
-#endif
-    put(result,"available",!list.isEmpty());put(result,"voices",list);
-    put(result,"reason",list.isEmpty()?"Local stock speech needs Windows with an installed Microsoft speech voice. Cloning uses its separate setup.":"");return result;
-}
-juce::MemoryBlock generate(const juce::String& text,const juce::String& voiceId,double rate,double pitch,const juce::String& language,juce::var& job,const std::atomic<bool>& cancelled)
-{
-#if JUCE_WINDOWS
-    Apartment apartment;SpeechSynthesizer synth;
-    const juce::ScopeGuard close{[&]()noexcept{try{synth.Close();}catch(...){}}};bool found=false;
-    for(const auto& voice:SpeechSynthesizer::AllVoices())if(string(voice.Id())==voiceId){synth.Voice(voice);put(job,"voiceName",string(voice.DisplayName()));put(job,"language",string(voice.Language()));found=true;break;}
-    if(!found)fail("The selected Microsoft speech voice is no longer installed. Refresh voices and choose one explicitly.");
-    if(language.isNotEmpty()&&job["language"].toString()!=language)fail("The selected voice language changed. Refresh installed voices.");
-    const auto assigned=job["cue"]["assignment"]["language"].toString().toLowerCase();
-    if(assigned.isNotEmpty()&&assigned!="und"&&assigned.upToFirstOccurrenceOf("-",false,false)!=job["language"].toString().toLowerCase().upToFirstOccurrenceOf("-",false,false))fail("The selected voice does not match the saved dialogue language.");
-    synth.Options().SpeakingRate(rate);synth.Options().AudioPitch(pitch);
-    synth.Options().IncludeWordBoundaryMetadata(true);
-    const auto began=juce::Time::getMillisecondCounterHiRes();
-    auto operation=job.hasProperty("script")?synth.SynthesizeSsmlToStreamAsync(stockSpeechSsml(job["script"],job["language"].toString()).toWideCharPointer()):synth.SynthesizeTextToStreamAsync(text.toWideCharPointer());wait(operation,cancelled,began);
-    auto stream=operation.GetResults();const juce::ScopeGuard closeStream{[&]()noexcept{try{stream.Close();}catch(...){}}};
-    if(stream.Size()==0||stream.Size()>16*1024*1024)fail("The speech stream exceeds 16 MiB or is empty.");
-    captureWordOnsets(stream, job);
-    winrt::Windows::Storage::Streams::DataReader reader(stream.GetInputStreamAt(0));const juce::ScopeGuard closeReader{[&]()noexcept{try{reader.Close();}catch(...){}}};
-    const auto size=static_cast<uint32_t>(stream.Size());auto loaded=reader.LoadAsync(size);wait(loaded,cancelled,began);
-    if(loaded.GetResults()!=size)fail("The speech engine returned an incomplete stream.");
-    std::vector<uint8_t> bytes(size);reader.ReadBytes(bytes);return juce::MemoryBlock(bytes.data(),bytes.size());
-#else
-    juce::ignoreUnused(text,voiceId,rate,pitch,language,job,cancelled);fail("Local stock speech is available on Windows only. Cloning uses its separate setup.");
-#endif
-}
+#include "LocalStockSpeech.inc"
 juce::var synthesizeAt(const juce::File& root,const juce::var& options,const std::atomic<bool>& cancelled,VoiceCloning::BatchSession* batch=nullptr)
 {
     const auto provider=options.hasProperty("provider")?options["provider"].toString():juce::String("windows-local");
@@ -270,9 +182,9 @@ juce::var synthesizeAt(const juce::File& root,const juce::var& options,const std
     if(clone&&assigned.isNotEmpty()&&assigned!="und"&&assigned.upToFirstOccurrenceOf("-",false,false)!=VoiceCloning::languageTag(provider,language))fail("The selected cloning output language does not match the saved dialogue label.");
     const auto script=speechScript(options["script"],text,provider);
     const auto project=projectFolder(root,options),folder=jobFolder(root,options);const auto requestId=identity(options["requestId"]);
-    juce::InterProcessLock lock("OpenStudio-speech-"+requestId);if(!lock.enter(0))fail("This speech request is still running.");const juce::ScopeGuard unlock{[&]{lock.exit();}};
+    VoiceRuntimeLock lock("OpenStudio-speech-"+requestId);if(!lock.enter(0))fail("This speech request is still running.");const juce::ScopeGuard unlock{[&]{lock.exit();}};
     if(folder.exists())fail("This speech request already has history. Recheck it before generating a new request.");
-    juce::InterProcessLock admission("OpenStudio-speech-project-"+identity(options["projectId"]));
+    VoiceRuntimeLock admission("OpenStudio-speech-project-"+identity(options["projectId"]));
     if(!admission.enter(0))fail("Another app is preparing speech history for this project. Retry after it finishes.");
     bool admissionHeld=true;const juce::ScopeGuard releaseAdmission{[&]{if(admissionHeld)admission.exit();}};
     int count=0;for(const auto& entry:project.findChildFiles(juce::File::findDirectories,false))if(entry.getChildFile("job.json").existsAsFile())++count;
@@ -289,7 +201,7 @@ juce::var synthesizeAt(const juce::File& root,const juce::var& options,const std
     try
     {
         if(cancelled.load())fail("Speech task cancelled before synthesis.");
-        const auto bytes=clone?VoiceCloning::generate(options,job,folder,cancelled,batch):generate(text,voiceId,rate,pitch,language,job,cancelled);save(folder,job);
+        const auto bytes=clone?VoiceCloning::generate(options,job,folder,cancelled,batch):generateStock(folder,text,voiceId,rate,pitch,language,job,cancelled);save(folder,job);
         juce::TemporaryFile staged(folder.getChildFile("audio.wav"));
         auto output=staged.getFile().createOutputStream();if(!output)fail("Speech audio output could not be opened.");
         const bool written=output->write(bytes.getData(),bytes.getSize());output->flush();const bool flushed=output->getStatus().wasOk();output.reset();
@@ -305,9 +217,6 @@ juce::var synthesizeAt(const juce::File& root,const juce::var& options,const std
     {
         const auto failure=std::current_exception();juce::String error="Speech engine failed.";
         try { std::rethrow_exception(failure); }
-#if JUCE_WINDOWS
-        catch(const winrt::hresult_error& e){error=string(e.message());}
-#endif
         catch(const std::exception& e){error=juce::String::fromUTF8(e.what());}catch(...){}
         put(job,"state",cancelled.load()?"cancelled":"error");put(job,"error",error);
         try{save(folder,job);}catch(...){}fail(error+" The request remains in local speech history; recheck before retrying.");
@@ -358,7 +267,7 @@ juce::var libraryAt(const juce::File& root,const juce::String& action,const juce
     if(action=="speechGet"){put(result,"job",reconcile(folder,job,true));return result;}
     if(action=="speechForget")
     {
-        juce::InterProcessLock lock("OpenStudio-speech-"+folder.getFileName());if(!lock.enter(0))fail("Finish or cancel this speech request first.");const juce::ScopeGuard unlock{[&]{lock.exit();}};
+        VoiceRuntimeLock lock("OpenStudio-speech-"+folder.getFileName());if(!lock.enter(0))fail("Finish or cancel this speech request first.");const juce::ScopeGuard unlock{[&]{lock.exit();}};
         if(!folder.getChildFile("job.json").deleteFile())fail("Speech history could not be removed.");return result; // Audio is retained for project/Undo references.
     }
     fail("Unknown speech history action.");
@@ -368,11 +277,13 @@ juce::var libraryAt(const juce::File& root,const juce::String& action,const juce
 juce::var LocalSpeech::library(const juce::String& action,const juce::var& options)
 {
     try{return libraryAt(defaultRoot(),action,options);}
-#if JUCE_WINDOWS
-    catch(const winrt::hresult_error& e){auto result=object();put(result,"success",false);put(result,"error",string(e.message()));return result;}
-#endif
     catch(const std::exception& e){auto result=object();put(result,"success",false);put(result,"error",juce::String::fromUTF8(e.what()));return result;}
 }
+juce::var LocalSpeech::setupStock(const juce::var& options,const std::atomic<bool>& cancelled)
+{
+    return installStock(options,cancelled);
+}
+
 juce::var LocalSpeech::repair(const juce::var& options,const std::atomic<bool>& cancelled){return repairAt(defaultRoot(),options,cancelled);}
 juce::var LocalSpeech::fit(const juce::var& options,const std::atomic<bool>& cancelled){return fitAt(defaultRoot(),options,cancelled);}
 juce::var LocalSpeech::synthesize(const juce::var& options,const std::atomic<bool>& cancelled){return synthesizeAt(defaultRoot(),options,cancelled);}
@@ -385,16 +296,20 @@ juce::var LocalSpeech::regression(const juce::File& directory, bool sceneScale)
     try
     {
         directory.createDirectory();const auto catalog=voices();put(result,"catalog",catalog);
-#if JUCE_WINDOWS
         const auto rejected=[&](const std::function<void()>& fn){try{fn();return false;}catch(...){return true;}};
         check("speech_real_installed_voice_available",static_cast<bool>(catalog["available"]));
-        if(!static_cast<bool>(catalog["available"]))fail("No installed Microsoft voice for the real-output fixture.");
+        if(!static_cast<bool>(catalog["available"]))fail("Install the offline stock voices before running this fixture.");
         auto options=juce::JSON::parse(R"({"projectId":"11111111-1111-4111-8111-111111111111","requestId":"22222222-2222-4222-8222-222222222222","text":"Open Studio speech check. One, two, three.","rate":1,"cue":{"id":"cue","start":1,"end":11,"kind":"speech","text":"Open Studio speech check. One, two, three.","voiceId":""}})");
         put(options,"voiceId",catalog["voices"][0]["id"]);const std::atomic<bool> cancelled{false};
         const auto firstReadStart=juce::Time::getMillisecondCounterHiRes();
         const auto generated=synthesizeAt(directory,options,cancelled);put(result,"generated",generated);
         put(result,"firstStockReadMillisecondsAfterCatalog",juce::Time::getMillisecondCounterHiRes()-firstReadStart);
         check("speech_real_plain_text_output",static_cast<bool>(generated["success"])&&static_cast<double>(generated["job"]["duration"])>0);
+        check("speech_engine_reports_word_starts", generated["job"]["wordOnsets"].size() >= 4
+            && generated["job"]["wordOnsets"][0]["word"].toString() == "Open");
+        auto obsolete = options.clone(); put(obsolete,"voiceId","legacy-installed-voice");
+        put(obsolete,"requestId",juce::Uuid().toString()); put(obsolete,"projectId",juce::Uuid().toString());
+        check("speech_never_substitutes_a_missing_voice",rejected([&]{synthesizeAt(directory,obsolete,cancelled);}));
         // A second project exercises standalone requests without disturbing the legacy recovery fixtures.
         auto paragraph=options.clone();put(paragraph,"projectId",juce::Uuid().toString());put(paragraph,"requestId",juce::Uuid().toString());
         paragraph.getDynamicObject()->removeProperty("cue");auto origin=object();put(origin,"paragraphId",juce::Uuid().toString());put(paragraph,"narration",origin);
@@ -604,14 +519,7 @@ juce::var LocalSpeech::regression(const juce::File& directory, bool sceneScale)
         }
 #include "LocalSpeechPreparationRegression.inc"
         const auto file=juce::File(generated["job"]["filePath"].toString());check("speech_forget_preserves_audio",static_cast<bool>(libraryAt(directory,"speechForget",options)["success"])&&file.existsAsFile());
-#else
-        juce::ignoreUnused(sceneScale);
-        check("speech_non_windows_unavailable",!static_cast<bool>(catalog["available"]));
-#endif
     }
-#if JUCE_WINDOWS
-    catch(const winrt::hresult_error& e){check("speech_fixture_provider_exception",false);put(result,"error",string(e.message()));}
-#endif
     catch(const std::exception& e){check("speech_fixture_exception",false);put(result,"error",juce::String::fromUTF8(e.what()));}
     put(result,"checks",checks);put(result,"overallPass",passed);put(result,"subjectiveQuality","not_asserted");put(result,"hardware","not_asserted");put(result,"deadlineQualification","pending");return result;
 }

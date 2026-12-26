@@ -167,6 +167,40 @@ juce::var runOpenStudioMIDICLAPReview()
         auto* row = new juce::DynamicObject(); row->setProperty("name", name); row->setProperty("pass", ok);
         checks.add(row); pass = pass && ok;
     };
+   #if JUCE_MAC
+    // Exercise discovery and cache invalidation without loading a vendor module.
+    check("mac_clap_bundle_discovery_and_identity", [] {
+        const auto root = juce::File::getSpecialLocation(juce::File::tempDirectory)
+            .getChildFile("OpenStudio-CLAP-Test-" + juce::Uuid().toString());
+        if (::mkdir(root.getFullPathName().toRawUTF8(), 0700) != 0) return false;
+        const juce::ScopeGuard cleanup{[&] { root.deleteRecursively(); }};
+        const auto bundle = root.getChildFile("Vendor/Test.clap");
+        const auto executable = bundle.getChildFile("Contents/MacOS/Inner name");
+        const auto info = bundle.getChildFile("Contents/Info.plist");
+        const auto setName = [&](const juce::String& name) {
+            return info.replaceWithText("<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>"
+                + name + "</string></dict></plist>");
+        };
+        if (executable.getParentDirectory().createDirectory().failed() || !executable.replaceWithText("fixture")
+            || !executable.getSiblingFile("Nested.clap").replaceWithText("fixture") || !setName("Inner name"))
+            return false;
+        CLAPPluginFormat format;
+        juce::FileSearchPath roots;
+        roots.add(root);
+        const auto found = format.searchPathsForPlugins(roots, true, false);
+        juce::PluginDescription description;
+        description.fileOrIdentifier = bundle.getFullPathName();
+        description.lastFileModTime = clapModificationTime(bundle, executable);
+        return found.size() == 1 && found[0] == description.fileOrIdentifier
+            && format.searchPathsForPlugins(roots, false, false).isEmpty()
+            && clapBinaryFile(bundle) == executable && format.doesPluginStillExist(description)
+            && !format.pluginNeedsRescanning(description)
+            && executable.setLastModificationTime(description.lastFileModTime + juce::RelativeTime::seconds(5))
+            && format.pluginNeedsRescanning(description)
+            && setName("../Info.plist") && !format.doesPluginStillExist(description)
+            && setName("Missing") && !format.doesPluginStillExist(description);
+    }());
+   #endif
     {
         CLAPReviewFixture fixture;
         auto context = std::make_unique<CLAPHostContext>(); context->plugin = &fixture.plugin;

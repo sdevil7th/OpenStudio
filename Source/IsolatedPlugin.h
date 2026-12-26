@@ -2,7 +2,7 @@
 #include <JuceHeader.h>
 #include <memory>
 
-// Windows opt-in, per-instance process hosting. No processor binary is loaded
+// Opt-in, per-instance process hosting. No processor binary is loaded
 // in the parent, including its state reader and native editor.
 class IsolatedPlugin final : public juce::AudioPluginInstance, private juce::Timer
 {

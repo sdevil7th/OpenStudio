@@ -17,14 +17,17 @@ import {CharacterVoicePanel} from "./CharacterVoicePanel";
 import {saveCloneCharacterVoice,saveStockCharacterVoice} from "../services/characterVoice";
 import {VoiceCloningPanel} from "./VoiceCloningPanel";
 import {prepareSpeech,suggestStockVoices,type SpeechScript,type StockWordCue} from "../utils/speechPreparation";
+import {StockVoiceSetup} from "./StockVoiceSetup";
 import {StockWordControls} from "./StockWordControls";
 
 export function SpeechSynthesisPanel({cue,saved,blocked,run,onRewrite}:{cue:LyricCue|null;saved:boolean;blocked:boolean;run:(fn:()=>Promise<unknown>|unknown)=>void;onRewrite:()=>void}){
   const projectId=useDAWStore(useShallow(s=>s.projectPersistentId));
-  const [provider,setProvider]=useState<"stock"|"clone">("stock");
+  const [providerChoice,setProvider]=useState<"stock"|"clone">();
+  const [stockCatalog,setStockCatalog]=useState<Awaited<ReturnType<typeof installedSpeechVoices>>>();
+  const provider=providerChoice??(stockCatalog?.available===false?"clone":"stock");
   const preparation=useDAWStore(useShallow(s=>s.productionDocument.speechPreparation));
   const [description,setDescription]=useState(""),[emphasis,setEmphasis]=useState<SpeechScript["emphasis"]>("none"),[pauseMs,setPauseMs]=useState(0);
-  const [voices,setVoices]=useState<SpeechVoice[]>([]),[reason,setReason]=useState("Load the Microsoft voices installed on this PC."),[voiceId,setVoiceId]=useState(""),[rate,setRate]=useState(1),[pitch,setPitch]=useState(1),[language,setLanguage]=useState("");
+  const [voices,setVoices]=useState<SpeechVoice[]>([]),[reason,setReason]=useState("Load offline stock voices."),[voiceId,setVoiceId]=useState(""),[rate,setRate]=useState(1),[pitch,setPitch]=useState(1),[language,setLanguage]=useState("");
   const [nextCursor,setNextCursor]=useState(""),[onlyCue,setOnlyCue]=useState(false);
   const [jobs,setJobs]=useState<SpeechHistoryEntry[]>([]),[requestId,setRequestId]=useState(""),[result,setResult]=useState<SpeechResult|null>(null);
   const [comparison,setComparison]=useState<SpeechResult|null>(null);
@@ -48,7 +51,7 @@ export function SpeechSynthesisPanel({cue,saved,blocked,run,onRewrite}:{cue:Lyri
   },[projectId]);
   const refresh=async(loadVoices=false,cursor="")=>{
     const ticket=++revision.current;const page=await speechHistoryPage(cursor,onlyCue?cue?.id:"");if(!alive.current||ticket!==revision.current)return;
-    setNextCursor(page.next);setJobs(previous=>cursor?[...previous,...page.jobs.filter(j=>!previous.some(v=>v.requestId===j.requestId))]:page.jobs);if(loadVoices){const catalog=await installedSpeechVoices();if(!alive.current||ticket!==revision.current)return;setVoices(catalog.voices);setReason(catalog.reason);setVoiceId(current=>catalog.voices.some(v=>v.id===current)?current:catalog.voices.find(v=>v.isDefault)?.id??catalog.voices[0]?.id??"");}
+    setNextCursor(page.next);setJobs(previous=>cursor?[...previous,...page.jobs.filter(j=>!previous.some(v=>v.requestId===j.requestId))]:page.jobs);if(loadVoices){const catalog=await installedSpeechVoices();if(!alive.current||ticket!==revision.current)return;setStockCatalog(catalog);setVoices(catalog.voices);setReason(catalog.reason);setVoiceId(current=>current ? (catalog.voices.some(v=>v.id===current)?current:"") : deliveryNotice ? "" : catalog.voices.find(v=>v.isDefault)?.id??catalog.voices[0]?.id??"");}
   };
   useEffect(()=>{let retired=false;void refresh(true).catch(()=>{if(!retired&&alive.current)setReason("Voices could not be loaded. Use Load installed voices and history to retry.");});return()=>{retired=true;};},[projectId,onlyCue,onlyCue?cue?.id:""]);
   useLayoutEffect(() => {
@@ -134,13 +137,14 @@ export function SpeechSynthesisPanel({cue,saved,blocked,run,onRewrite}:{cue:Lyri
   const selectedPreview=result&&!playingComparison&&preview.path!==result.filePath?{...preview,path:result.filePath,state:"stopped" as const,position:0,duration:0}:preview;
   return <section aria-label="Local speech synthesis" className="space-y-3 rounded border border-daw-border p-3">
     <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-medium">Generate speech</h3><div className="flex gap-1" aria-label="Speech source"><Button size="sm" variant={provider==="stock"?"primary":"ghost"} aria-pressed={provider==="stock"} onClick={()=>setProvider("stock")}>Installed voice</Button><Button size="sm" variant={provider==="clone"?"primary":"ghost"} aria-pressed={provider==="clone"} onClick={()=>{setProvider("clone");setWordEdit(edit=>edit?.pending?{...edit,pending:false}:edit);}}>Voice reference</Button></div></div>
-    <WorkflowHelp title="Speech details">Choose an installed Windows voice or generate a new reading from a permitted voice reference.</WorkflowHelp>
+    <WorkflowHelp title="Speech details">Choose an offline stock voice or generate a new reading from a permitted voice reference.</WorkflowHelp>
     <CharacterVoicePanel cue={cue} saved={saved} blocked={blocked} run={run}
       onLoadStock={({binding,voices:catalog})=>{setVoices(catalog);setReason("");setVoiceId(binding.voiceId);setLanguage(binding.language);setRate(binding.rate);setPitch(binding.pitch);setEmphasis(binding.delivery?.emphasis??"none");setPauseMs(binding.delivery?.pauseMs??0);}}
       onResult={showGeneration}/>
     {provider==="stock"&&<>
     <div className="flex flex-wrap gap-2"><Button ref={loadVoices} size="sm" disabled={blocked} onClick={()=>run(()=>refresh(true))}>Load installed voices and history</Button></div>
-    {reason&&<p role="status" className="text-xs break-words">{reason}</p>}
+    <StockVoiceSetup catalog={stockCatalog} blocked={blocked} run={run} refresh={()=>refresh(true)}/>
+    {reason&&!stockCatalog?.canSetup&&<p role="status" className="text-xs break-words">{reason}</p>}
     <details className="space-y-2 text-xs leading-5"><summary>Find a stock voice</summary><WorkflowHelp title="Speech details">Suggestions use the saved cue language, installed voice name and reported gender. Enter an installed name or male/female preference. Review the suggestion before saving it for the character.</WorkflowHelp><Input label="Stock voice preference" value={description} disabled={blocked} onChange={e=>setDescription(e.target.value)} fullWidth/><Button disabled={blocked||!suggested.length} onClick={()=>{setVoiceId(suggested[0].id);setLanguage(suggested[0].language);}}>Suggest matching stock voice</Button>{suggested[0]&&<p>Catalogue match: {suggested[0].name} / {suggested[0].language} / {suggested[0].gender??"gender not reported"}</p>}</details>
     <WorkflowHelp title="Available speech controls">{speechCapabilities["windows-local"].name} support rate, relative pitch, emphasis and line pauses. With an English (United States) voice, choose up to eight spoken words for individual IPA pronunciations and pauses. These word choices apply to the current cue. Character presets retain the voice, rate, pitch, emphasis and line pauses. VoiceDesign accepts written direction in ten languages.</WorkflowHelp>
     <div className="flex flex-wrap gap-3">

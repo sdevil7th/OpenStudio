@@ -15,9 +15,9 @@ const unreviewedId = "b".repeat(32);
 const script = "আজ সকালে আমি একটি চিঠি লিখেছি।";
 
 /** The renderer, Zustand document, job polling and validators are real. Only native devices, models and disk are substituted. */
-async function openSpeech(page: Page, installed = true, emptyVault = false, workspace=false) {
+async function openSpeech(page: Page, installed = true, emptyVault = false, workspace=false, supportsCuda=true) {
   await loadDubbingScene(page, false);
-  await page.evaluate(async ({ reviewedId, unreviewedId, engines, installed, emptyVault }) => {
+  await page.evaluate(async ({ reviewedId, unreviewedId, engines, installed, emptyVault, supportsCuda }) => {
     const store = window.__dubbingEditorStore;
     const bridge = window.__dubbingEditorBridge;
     const calls = window.__indicCalls = [] as typeof window.__indicCalls;
@@ -53,7 +53,7 @@ async function openSpeech(page: Page, installed = true, emptyVault = false, work
       const options = raw as Record<string, unknown>;
       calls.push({ action, options });
       const provider = options.provider as keyof typeof engines;
-      if (action === "speechCloneStatus") return { success: true, available: true, ready: ready.has(provider), reason: "Local fixture", installPath:options.installParent?String(options.installParent)+"/OpenStudio/VoicePacks/"+provider:undefined,freeDiskBytes:20e9, modelRevision: engines[provider]?.revision };
+      if (action === "speechCloneStatus") return { success: true, available: true, ready: ready.has(provider), reason: "Local fixture", supportsCuda, installPath:options.installParent?String(options.installParent)+"/OpenStudio/VoicePacks/"+provider:undefined,freeDiskBytes:20e9, modelRevision: engines[provider]?.revision };
       if (action === "speechCloneRelease") return {success:true};
       if (action === "voiceMicAudition") return {success:true};
       if (action === "speechCloneRename") {
@@ -127,7 +127,7 @@ async function openSpeech(page: Page, installed = true, emptyVault = false, work
       return { requestId: req.requestId, state: "done", result: { success: true, job: jobs.get(req.requestId) } };
     };
     store.setState({ productionPanel: "legacyNarration" });
-  }, { reviewedId, unreviewedId, engines: cloneEngines, installed, emptyVault });
+  }, { reviewedId, unreviewedId, engines: cloneEngines, installed, emptyVault, supportsCuda });
   const dialog = page.getByRole("dialog", { name: "Speech & Voices" });
   if(workspace){
     await page.evaluate(()=>{
@@ -191,6 +191,16 @@ test("Indic narration generates both Bengali readings and auditions the matching
   expect(played).toEqual(attempts.map(a => "C:/fixture/" + a.requestId + ".wav"));
   await compare.getByRole("button", { name: "Clear comparison" }).click();
   await expect(compare.getByRole("button", { name: /^Play A/ })).toHaveCount(0);
+});
+
+test("Indic pack setup keeps CPU on a host without CUDA support", async ({ page }) => {
+  const dialog = await openSpeech(page, false, false, false, false);
+  await dialog.getByLabel("Voice engine").selectOption("banglabox-local");
+  await expect(dialog.getByText(/This computer uses CPU generation/)).toBeVisible();
+  await expect(dialog.getByLabel("Inference device")).toHaveCount(0);
+  await dialog.getByRole("checkbox", {name: /^Download the pinned model/}).check();
+  await dialog.getByRole("button", {name: "Install BanglaBox", exact: true}).click();
+  await expect.poll(() => page.evaluate(() => window.__indicCalls.find(c => c.action === "speechCloneSetup")?.options.device)).toEqual("cpu");
 });
 
 test("Indic pack setup reconfirms device and local folder", async ({ page }) => {
@@ -498,6 +508,7 @@ test("Speech workspace separates install drive from source, and requires confirm
   await panel.getByLabel("Output language").selectOption("bn");
   await panel.getByRole("button",{name:"Local models",exact:true}).click();
   const setup=page.getByRole("dialog",{name:"Local models"});
+  await expect(setup.getByText("hf auth login",{exact:true})).toBeVisible();
   await setup.getByRole("button",{name:"Install to…"}).click();
   await expect(setup.getByText(/OpenStudio\/VoicePacks/)).toBeVisible();
   await setup.getByRole("checkbox").check();
@@ -510,6 +521,87 @@ test("Speech workspace separates install drive from source, and requires confirm
   expect(call?.options).toMatchObject({installParent:"C:/model-snapshot",device:"cuda"});
   expect(call?.options).not.toHaveProperty("sourcePath");
 });
+
+for (const mode of ["narrate", "dialogue"] as const) {
+  test(`Qwen setup in ${mode} uses the checked drive with unavailable optional packs`, async ({page}) => {
+    await loadDubbingScene(page, false);
+    await page.evaluate(mode => {
+      const bridge = window.__dubbingEditorBridge;
+      const calls = window.__indicCalls = [] as typeof window.__indicCalls;
+      const folders = ["/Volumes/Offline", "/Volumes/Small", "/Volumes/External SSD/Models"];
+      let installed = "";
+      bridge.browseForFolder = async () => folders.shift() || "";
+      bridge.productionLibrary = async (action, raw) => {
+        const options = raw as Record<string, unknown>;
+        calls.push({action, options});
+        if (action === "speechCloneStatus") {
+          if (options.provider && options.provider !== "qwen3-local")
+            return {success:true, available:false, ready:false, reason:"Optional pack unavailable"};
+          const parent = String(options.installParent || installed || "/Users/Fixture");
+          return {success:true, available:true, ready:!!installed, installed:!!installed, reason:"CPU with Python 3.12",
+            installPath:parent+"/OpenStudio/Qwen", freeDiskBytes:parent.endsWith("Offline") ? undefined :
+              parent.endsWith("Small") ? 12*1024**3-1 : 12*1024**3};
+        }
+        if (action === "speechVoices") return {success:true, available:false, voices:[], reason:"Optional pack unavailable"};
+        if (action === "speechCloneList") return {success:true, references:[], issues:[]};
+        if (action === "speechHistory") return {success:true, jobs:[]};
+        if (action === "speechDesignStatus") return {success:true, available:false, runtimeReady:false, ready:false,
+          downloadBytes:4520159099, presentBytes:0};
+        throw Error("Unexpected action "+action);
+      };
+      bridge.sessionInterchange = async (action, raw) => {
+        const options = raw as Record<string, unknown>;
+        if (action === "start") {
+          if (options.mode !== "speechCloneSetup") throw Error("Unexpected setup job");
+          calls.push({action:"speechCloneSetup", options});
+          installed = String(options.installParent);
+          return {started:true, requestId:options.requestId};
+        }
+        return {state:"done", requestId:options.requestId, result:{success:true}};
+      };
+      window.__dubbingEditorStore.setState({productionPanel:mode});
+    }, mode);
+    if (mode === "narrate") {
+      await expect(page.getByLabel("Speech model")).toHaveValue("qwen3-local");
+      await page.getByRole("button", {name:"Local models", exact:true}).click();
+    } else {
+      await page.getByRole("button", {name:"Generate takes for this line"}).click();
+      await expect(page.getByLabel("Voice engine")).toHaveValue("qwen3-local");
+      await page.getByText("Design an original voice (optional)").click();
+      await page.getByRole("button", {name:"Check voice design setup"}).click();
+      await expect(page.getByText(/Voice design needs a supported local Qwen3-TTS runtime/)).toBeVisible();
+    }
+    const setup = mode === "narrate" ? page.getByRole("dialog",{name:"Local models"})
+      : page.getByRole("region",{name:"Local voice cloning"});
+    await expect(setup.getByText("CPU with Python 3.12")).toBeVisible();
+    await expect(setup.getByLabel("Inference device")).toHaveCount(0);
+    await expect(setup.getByRole("button",{name:"Choose local model folder"})).toHaveCount(0);
+    const choose=setup.getByRole("button",{name:"Install to…"});
+    const consent=setup.getByRole("checkbox",{name:/^Download the pinned model/});
+    const install=setup.getByRole("button",{name:"Set up local cloning",exact:true});
+    await consent.check();
+    await choose.click();
+    await expect(consent).not.toBeChecked();
+    await expect(consent).toBeDisabled();
+    await expect(install).toBeDisabled();
+    await choose.click();
+    await expect(setup.getByText(/Free up space on this drive/)).toBeVisible();
+    await expect(install).toBeDisabled();
+    await choose.click();
+    await expect(setup.getByText(/External SSD\/Models\/OpenStudio\/Qwen/)).toBeVisible();
+    await expect(install).toBeDisabled();
+    await consent.check();
+    await install.click();
+    if(mode==="narrate") await expect(setup.getByText(/Qwen3-TTS · Ready/)).toBeVisible();
+    else await expect(setup.getByText("Local cloning ready")).toBeVisible();
+    await expect(setup.getByRole("button",{name:/Remove Qwen/})).toHaveCount(0);
+    const jobs=await page.evaluate(()=>window.__indicCalls.filter(c=>c.action==="speechCloneSetup"));
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].options).toMatchObject({installParent:"/Volumes/External SSD/Models",provider:"qwen3-local",confirmed:true});
+    expect(jobs[0].options).not.toHaveProperty("sourcePath");
+    expect(jobs[0].options).not.toHaveProperty("device");
+  });
+}
 
 test("Speech workspace keeps long native scripts and stale completions separate",async({page})=>{
   const dialog=await openSpeech(page,true,false,true);

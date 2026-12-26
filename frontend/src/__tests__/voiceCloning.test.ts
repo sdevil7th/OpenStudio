@@ -188,6 +188,25 @@ describe("bounded local voice cloning",()=>{
  });
  it("starts setup only through the explicit owned setup action",async()=>{
   await setupCloningRuntime();expect(jobs.runProductionTask).toHaveBeenCalledWith("speechCloneSetup",{confirmed:true});
+  expect(jobs.productionLibrary).toHaveBeenCalledWith("speechCloneStatus",{});
+ });
+ it.each(["/Volumes/External SSD/Models","/mnt/external/speech","D:/Models"])("checks and installs Qwen on the same drive at %s",async installParent=>{
+   const destination={provider:"qwen3-local",installParent};
+   const location={installed:false,available:true,ready:false,reason:"Local CPU",freeDiskBytes:12*1024**3,installPath:installParent+"/OpenStudio/Qwen"};
+   vi.mocked(jobs.productionLibrary).mockResolvedValueOnce({success:true,...location});
+   expect(await cloningStatus("qwen3-local",installParent)).toEqual(location);
+   expect(jobs.productionLibrary).toHaveBeenCalledWith("speechCloneStatus",destination);
+   expect(jobs.runProductionTask).not.toHaveBeenCalled();
+   await setupCloningRuntime("qwen3-local","cpu","",installParent);
+   expect(jobs.runProductionTask).toHaveBeenCalledWith("speechCloneSetup",{confirmed:true,...destination});
+   expect(jobs.productionLibrary).toHaveBeenLastCalledWith("speechCloneStatus",{});
+ });
+ it("rejects Qwen snapshot and CUDA requests and inconsistent capability reports",async()=>{
+   await expect(setupCloningRuntime("qwen3-local","cuda")).rejects.toThrow(/CPU/);
+   await expect(setupCloningRuntime("qwen3-local","cpu","D:/snapshot")).rejects.toThrow(/CPU/);
+   expect(jobs.runProductionTask).not.toHaveBeenCalled();
+   vi.mocked(jobs.productionLibrary).mockResolvedValueOnce({success:true,available:false,ready:true,reason:"Unavailable"});
+   await expect(cloningStatus()).rejects.toThrow(/status/);
  });
  it("captures selected reference hash and saved cue without attaching audio",async()=>{
   const before=state().productionDocument;await generateClonedSpeech("cue",ref());

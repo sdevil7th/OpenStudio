@@ -51,7 +51,7 @@ export function CharacterVoicePanel({ cue, saved, blocked, run, onResult, onLoad
       </div>}
       {checked && <p role="status" className="text-xs break-words">{checked.reason}</p>}
       {checked && checked.provider !== "windows-local" && <p className="text-xs break-words">Current allowed use: {checked.reference.scope}<br/>Permission evidence: {checked.reference.evidence}</p>}
-      <WorkflowHelp title="Character voice help">Each character can have a voice for each cue language. Check availability before generation; it is checked again when generating. Save/replace/clear supports Undo and affects future requests, not accepted takes. Cloning references stay private to their Windows user; this binding does not copy their audio or grant new permission.</WorkflowHelp>
+      <WorkflowHelp title="Character voice help">Choose a voice for each language the character speaks. OpenStudio checks availability again when generating. You can undo a voice change. Existing takes stay intact. Reference recordings remain private to your local account. Assigning a voice leaves its audio and permissions unchanged.</WorkflowHelp>
     </>}
   </section>;
 }

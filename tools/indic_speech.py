@@ -16,7 +16,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
 
-from voice_clone import verify_reference_fields, ProtocolError, check_warm_batch_memory, plain, reference_prompt, spoken_text, unprotect, worker_error, write_json
+from voice_clone import read_private_reference, verify_reference_fields, ProtocolError, check_warm_batch_memory, plain, reference_prompt, spoken_text, unprotect, worker_error, write_json
 from indic_speech_install import setup, spec_for, verify
 import indic_speech_engines as engines
 
@@ -38,9 +38,12 @@ def private_process():
 def authorized_reference(reference, expected, provider, *, conditioned_key=None):
     if not isinstance(expected, dict) or not re.fullmatch(r"[0-9a-f]{32}", expected.get("id", "")):
         raise ProtocolError("Choose an enrolled voice reference.")
-    if reference.name != expected["id"] + ".voice" or not 0 < reference.stat().st_size <= 8 * 1024**2:
-        raise ProtocolError("The selected protected reference changed.")
-    ref = unprotect(plain(reference))
+    if isinstance(reference, dict) and os.name != "nt":
+        ref = reference
+    else:
+        if reference.name != expected["id"] + ".voice" or not 0 < reference.stat().st_size <= 8 * 1024**2:
+            raise ProtocolError("The selected protected reference changed.")
+        ref = unprotect(plain(reference))
     verify_reference_fields(ref, expected)
     reference_prompt(ref, expected)
     words = (ref.get("transcript") or {}).get("text", "")
@@ -107,9 +110,15 @@ class Session:
         self.root, self.provider = root, provider
         self.engine = self.identity = self.key = self.device = None
         self.spec = spec_for(provider)
+        self.verified_receipt = None
 
-    def load(self):
-        ready, self.identity = verify(self.root, self.provider, self.identity)
+    def load(self, *, setup_probe=False):
+        ready, self.identity = verify(self.root, self.provider, self.identity, self.verified_receipt)
+        if setup_probe and os.name == "posix":
+            # Verification is the only operation allowed to use the receipt
+            # channel. Detach it before importing the installed model code.
+            with open(os.devnull, "rb") as empty:
+                os.dup2(empty.fileno(), 0, inheritable=False)
         if self.engine is None:
             self.device = ready["device"]
             self.engine = engines.load(self.provider, self.root / "model", self.device)
@@ -204,7 +213,13 @@ def serve(session, project, vault=None):
             ref_id = req["clone"]["id"]
             if req.get("projectId") != project.name or req.get("requestId") != key or not re.fullmatch(r"[0-9a-f]{32}", ref_id):
                 raise ProtocolError("The captured request does not belong to this batch project.")
-            ref = plain((vault or session.root.parent / "references") / (ref_id + ".voice"))
+            if os.name == "nt":
+                ref = plain((vault or session.root.parent / "references") / (ref_id + ".voice"))
+            else:
+                frame = read_private_reference(sys.stdin.buffer)
+                if not isinstance(frame.get("reference"), dict) or not re.fullmatch("[a-f0-9]{64}", frame.get("receipt", "")):
+                    raise ProtocolError("Missing authenticated speech inventory.")
+                ref, session.verified_receipt = frame["reference"], frame["receipt"]
             write_json(report, session.render(req, ref, folder / "clone-output.wav"))
         except Exception as error:
             write_json(report, {"success": False, "error": worker_error(error), "requestId": key})
@@ -240,9 +255,11 @@ def main():
                 if args.batch_project:
                     return serve(session, args.batch_project, vault)
                 if args.probe:
-                    session.load()
+                    session.load(setup_probe=True)
                     result = {"success": True}
                 else:
+                    if os.name != "nt":
+                        raise ProtocolError("Use the native private reference channel for local speech.")
                     req = capture(args.request)
                     ref_id = req["clone"]["id"]
                     if (not re.fullmatch(r"[0-9a-f]{32}", ref_id)

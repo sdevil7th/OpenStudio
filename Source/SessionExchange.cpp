@@ -92,7 +92,7 @@ juce::StringPairArray pythonEnvironment()
     return settings;
 }
 
-juce::File python(const std::atomic<bool>& cancelled)
+juce::File python(const std::atomic<bool>& cancelled, bool stockSpeech = false)
 {
     const auto data = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
     juce::Array<juce::File> candidates;
@@ -107,6 +107,19 @@ juce::File python(const std::atomic<bool>& cancelled)
        #endif
     }
 
+    if (stockSpeech)
+    {
+       #if JUCE_MAC
+        for (const auto* bin : { "/opt/homebrew/bin/python3", "/usr/local/bin/python3" })
+            candidates.addIfNotAlreadyThere(juce::File(bin));
+       #elif JUCE_WINDOWS
+        const auto local = juce::SystemStats::getEnvironmentVariable("LOCALAPPDATA", {});
+        if (juce::File::isAbsolutePath(local))
+            for (const auto* version : { "313", "312", "311", "310", "314" })
+                candidates.addIfNotAlreadyThere(juce::File(local).getChildFile("Programs/Python/Python" + juce::String(version) + "/python.exe"));
+       #endif
+    }
+
     // Only probe versions here. Never retry an actual read/write request
     // with a second interpreter after an adapter failure.
     const auto deadline = juce::Time::getMillisecondCounterHiRes() + 10000.0;
@@ -116,7 +129,8 @@ juce::File python(const std::atomic<bool>& cancelled)
         if (!file.existsAsFile()) continue;
         OwnedChildProcess probe;
         if (!probe.start({ file.getFullPathName(), "-I", "-B", "-S", "-c",
-                           "import sys;sys.exit(17 if sys.version_info >= (3,10) else 1)" }, 0, pythonEnvironment())) continue;
+                           stockSpeech ? "import sys,ctypes,wave,ssl,zipfile;sys.exit(17 if sys.version_info >= (3,10) and sys.maxsize>2**32 else 1)"
+                                       : "import sys;sys.exit(17 if sys.version_info >= (3,10) else 1)" }, 0, pythonEnvironment())) continue;
         const auto until = juce::jmin(deadline, juce::Time::getMillisecondCounterHiRes() + 3000.0);
         while (!cancelled.load() && probe.isRunning() && juce::Time::getMillisecondCounterHiRes() < until)
             juce::Thread::sleep(10);
@@ -160,6 +174,11 @@ float fade(float t, int shape)
         default: return t;
     }
 }
+}
+
+juce::File SessionExchange::stockInterpreter(const std::atomic<bool>& cancelled)
+{
+    return python(cancelled, true);
 }
 
 SessionExchange::~SessionExchange() { cancelled.store(true); if (worker.joinable()) worker.join(); }
@@ -216,9 +235,9 @@ juce::var SessionExchange::request(const juce::String& action, const juce::var& 
             if (workspace.getParentDirectory().createDirectory().failed() || !createExclusive(workspace)) fail("Cannot create an owned interchange workspace.");
             ownsWorkspace = true;
             const auto mode = input["mode"].toString();
-            if (juce::StringArray { "pictureDialogueDraft", "dubPreview", "dialogueSplitMicrophones", "dialogueAlignWords", "cueTranslationSetup", "cueTranslate", "speechDesignSetup", "speechVoiceDesign", "speechBatchRun", "speechCloneAsrSetup", "speechCloneTranscribe", "videoExport", "linkedVideoImport", "speechSynthesize", "speechFit", "speechRepair", "speechCloneSetup", "speechCloneUninstall", "versionCreate", "textRead", "textWrite", "scoreRead", "videoProbe", "videoFrame", "deliveryAnalyze" }.contains(mode))
+            if (juce::StringArray { "pictureDialogueDraft", "dubPreview", "dialogueSplitMicrophones", "dialogueAlignWords", "cueTranslationSetup", "cueTranslate", "speechDesignSetup", "speechVoiceDesign", "speechBatchRun", "speechCloneAsrSetup", "speechCloneTranscribe", "videoExport", "linkedVideoImport", "speechStockSetup", "speechSynthesize", "speechFit", "speechRepair", "speechCloneSetup", "speechCloneUninstall", "versionCreate", "textRead", "textWrite", "scoreRead", "videoProbe", "videoFrame", "deliveryAnalyze" }.contains(mode))
             {
-                update(mode == "pictureDialogueDraft" ? "Transcribing linked picture audio" : mode == "dialogueSplitMicrophones" ? "Preparing isolated microphone takes" : mode == "dialogueAlignWords" ? "Aligning the saved script to its take" : mode == "cueTranslationSetup" ? "Setting up English to Spanish translation" : mode == "cueTranslate" ? "Translating the saved cue locally" : mode == "speechVoiceDesign" ? "Designing an original voice sample" : mode == "speechDesignSetup" ? "Setting up optional voice design" : mode == "speechBatchRun" ? "Generating retained speech cue batch" : mode == "speechCloneTranscribe" ? "Transcribing reference locally" : mode == "speechCloneAsrSetup" ? "Setting up local reference transcription" : mode == "speechRepair" ? "Replacing the selected sentence" : mode == "speechFit" ? "Fitting a retained speech alternative" : mode == "speechCloneUninstall" ? "Removing the selected speech pack" : mode == "speechCloneSetup" ? "Setting up the pinned local cloning model" : mode == "speechSynthesize" ? "Generating speech with the selected local voice" : mode == "versionCreate" ? "Saving named project version" : mode == "deliveryAnalyze" ? "Measuring complete audio file" : mode == "videoProbe" ? "Inspecting video reference" : mode == "scoreRead" ? "Reading score" : "Reading/writing exchange file", 0.0);
+                update(mode == "pictureDialogueDraft" ? "Transcribing linked picture audio" : mode == "dialogueSplitMicrophones" ? "Preparing isolated microphone takes" : mode == "dialogueAlignWords" ? "Aligning the saved script to its take" : mode == "cueTranslationSetup" ? "Setting up English to Spanish translation" : mode == "cueTranslate" ? "Translating the saved cue locally" : mode == "speechVoiceDesign" ? "Designing an original voice sample" : mode == "speechDesignSetup" ? "Setting up optional voice design" : mode == "speechBatchRun" ? "Generating retained speech cue batch" : mode == "speechCloneTranscribe" ? "Transcribing reference locally" : mode == "speechCloneAsrSetup" ? "Setting up local reference transcription" : mode == "speechRepair" ? "Replacing the selected sentence" : mode == "speechFit" ? "Fitting a retained speech alternative" : mode == "speechCloneUninstall" ? "Removing the selected speech pack" : mode == "speechCloneSetup" ? "Setting up the pinned local cloning model" : mode == "speechStockSetup" ? "Installing offline stock voices" : mode == "speechSynthesize" ? "Generating speech with the selected local voice" : mode == "versionCreate" ? "Saving named project version" : mode == "deliveryAnalyze" ? "Measuring complete audio file" : mode == "videoProbe" ? "Inspecting video reference" : mode == "scoreRead" ? "Reading score" : "Reading/writing exchange file", 0.0);
                 const auto execute = [&] {
                     if (cancelled.load()) fail("Task cancelled.");
                     return ProductionTools::run(mode, input, workspace, cancelled, render, [this](const juce::String& phase, double fraction) { update(phase, fraction); });

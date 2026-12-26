@@ -1,6 +1,8 @@
 #include <algorithm>
 #include "CollaborationPrototype.h"
 #include "OwnedChildProcess.h"
+#include "ProtectedWorkerChannel.h"
+#include "VoiceRuntimeLock.h"
 #include "ProjectFileStore.h"
 #include "RuntimeLocation.h"
 #include <atomic>
@@ -10,6 +12,11 @@
 #include <thread>
 #if JUCE_WINDOWS
  #include <windows.h>
+#else
+ #include <sys/file.h>
+ #include <sys/stat.h>
+ #include <fcntl.h>
+ #include <unistd.h>
 #endif
 
 namespace
@@ -35,8 +42,30 @@ juce::File assets()
 }
 juce::File python()
 {
-    const juce::FileSearchPath paths(juce::SystemStats::getEnvironmentVariable("PATH",{}));
-    for(int i=0;i<paths.getNumPaths();++i)if(!paths[i].getFullPathName().containsIgnoreCase("WindowsApps"))for(const auto* name:{"python.exe","python3.exe"}){const auto file=paths[i].getChildFile(name);if(file.existsAsFile())return file;}
+    juce::StringArray paths;
+   #if JUCE_WINDOWS
+    paths.addTokens(juce::SystemStats::getEnvironmentVariable("PATH",{}),";","\"");
+    const juce::StringArray names{"python.exe","python3.exe"};
+   #else
+    paths.addTokens(juce::SystemStats::getEnvironmentVariable("PATH",{}),":","");
+    paths.addArray({"/opt/homebrew/bin","/usr/local/bin","/usr/bin"});
+    paths.add(juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile(".local/bin").getFullPathName());
+    const juce::StringArray names{"python3","python3.14","python3.13","python3.12","python3.11"};
+   #endif
+    for(const auto& path: paths)
+    {
+        if (!juce::File::isAbsolutePath(path) || path.containsIgnoreCase("WindowsApps")) continue;
+        for (const auto& name : names)
+        {
+            const auto file=juce::File(path).getChildFile(name);
+            if (!file.existsAsFile()) continue;
+            OwnedChildProcess probe;
+            if (!probe.start({file.getFullPathName(),"-I","-B","-c","import sys,ssl,sqlite3;sys.exit(int(sys.version_info<(3,11)))"},0)) continue;
+            const std::atomic<bool> running{true};
+            if (probe.waitForProcessToFinish(3000,running) && probe.getExitCode()==0) return file;
+            if (!probe.retirementConfirmed() && !probe.terminateAndWait(2000)) fail("Python capability check failed to stop.");
+        }
+    }
     fail("Install Python 3.11 or later with its standard TLS/SQLite modules, then restart OpenStudio. No system setup is performed automatically.");
 }
 juce::var inspect(const juce::var& options)
@@ -79,17 +108,28 @@ public:
         handle=CreateFileW(file.getFullPathName().toWideCharPointer(),GENERIC_READ|GENERIC_WRITE|DELETE,0,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_DELETE_ON_CLOSE,nullptr);
         if(handle==INVALID_HANDLE_VALUE)fail("This host is already active or its lease cannot be acquired.");
 #else
-        fail("This local host lease currently requires Windows.");
+        handle=::open(file.getFullPathName().toRawUTF8(),O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK,0600);
+        struct stat metadata {};
+        if(handle<0 || ::fstat(handle,&metadata)!=0 || !S_ISREG(metadata.st_mode) || metadata.st_uid!=::geteuid()
+           || metadata.st_nlink!=1 || ::flock(handle,LOCK_EX|LOCK_NB)!=0)
+        {
+            if(handle>=0) ::close(handle);
+            fail("This host is already active or its lease cannot be acquired.");
+        }
 #endif
     }
     ~HostLease(){
 #if JUCE_WINDOWS
         if(handle!=INVALID_HANDLE_VALUE)CloseHandle(handle);
+#else
+        if(handle>=0) ::close(handle);
 #endif
     }
 private:
 #if JUCE_WINDOWS
     HANDLE handle=INVALID_HANDLE_VALUE;
+#else
+    int handle=-1;
 #endif
 };
 
@@ -102,33 +142,57 @@ public:
     juce::var request(const juce::String& action,const juce::var& options)
     {
         const std::lock_guard<std::mutex> guard(mutex);if(stopping.load())fail("Collaboration is shutting down.");if(retirementFault)fail("A collaboration process did not retire. Restart the app before another request.");plain(root);
-#if !JUCE_WINDOWS
-        juce::ignoreUnused(action,options);fail("This bounded collaboration prototype currently requires Windows.");
-#endif
         if(action=="collabInspect")return inspect(options);
         if(action=="collabStop") {stopHost();auto result=object();put(result,"success",true);return result;}
         if(action=="collabHost"||action=="collabResume")
         {
             const auto hostId=action=="collabHost"?juce::Uuid().toString().removeCharacters("-"):id(options["hostId"]);
-            if(server&&server->isRunning())fail("Stop this app's current local host before starting another.");stopHost();
+            if(server&&server->isRunning())fail("Stop this app's current local host before starting another.");
+            stopHost();
             auto lease=std::make_unique<HostLease>(root.getChildFile("leases").getChildFile(hostId+".lock"));
             const auto folder=root.getChildFile("hosts").getChildFile(hostId);plain(folder);
+            // Serialize the capacity check through publication of host.secret.
+            // Interrupted first starts are invisible to the retained-host UI.
+            std::unique_ptr<HostLease> provisioning;
+            bool createdHere=false;
+            const juce::ScopeGuard cleanup{[&]{
+                if (createdHere && !retirementFault && !folder.isSymbolicLink() && !folder.getChildFile("host.secret").exists())
+                    folder.deleteRecursively();
+            }};
             if(action=="collabHost")
             {
-                if(root.getChildFile("hosts").findChildFiles(juce::File::findDirectories,false).size()>=8)fail("Eight hosts are retained. Delete/forget an old room before starting another.");
+                provisioning=std::make_unique<HostLease>(root.getChildFile("leases/provision.lock"));
+                int retained=0;
+                for (const auto& host : root.getChildFile("hosts").findChildFiles(juce::File::findDirectories,false))
+                    if (host.getChildFile("host.secret").existsAsFile() && ++retained>=8)
+                        fail("Eight hosts are retained. Delete/forget an old room before starting another.");
                 if(folder.exists())fail("This host directory already exists.");
 #if JUCE_WINDOWS
                 const auto powershell=juce::File(juce::SystemStats::getEnvironmentVariable("SystemRoot","C:\\Windows")).getChildFile("System32/WindowsPowerShell/v1.0/powershell.exe");
                 run({powershell.getFullPathName(),"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",assets().getChildFile("collaboration-certificate.ps1").getFullPathName(),"-Directory",folder.getFullPathName()},10000);
                 if(lastExit!=0)fail("The private localhost certificate could not be prepared. No certificate-store or policy change was made.");
+                createdHere=true;
+#else
+                if(folder.getParentDirectory().createDirectory().failed() || ::mkdir(folder.getFullPathName().toRawUTF8(),0700)!=0)
+                    fail("Cannot create the private collaboration host directory.");
+                createdHere=true;
+                run({python().getFullPathName(),"-I",assets().getChildFile("collaboration_private.py").getFullPathName(),folder.getFullPathName()},20000);
+                if(lastExit!=0)fail("Cannot create localhost credentials. Check the account keyring and /usr/bin/openssl.");
 #endif
             }
             else if(!folder.getChildFile("host.secret").existsAsFile())fail("The retained host identity is missing.");
             folder.getChildFile("ready.json").deleteFile();folder.getChildFile("startup-error.json").deleteFile();folder.getChildFile("startup-key.pem").deleteFile();
-            auto child=std::make_unique<OwnedChildProcess>();if(!child->start({python().getFullPathName(),"-I",assets().getChildFile("collaboration_server.py").getFullPathName(),"--root",folder.getFullPathName()},0))fail("The local TLS service could not start.");
+            auto service=std::make_unique<ProtectedWorkerChannel>(ProtectedWorkerChannel::Purpose::collaboration);
+            auto child=std::make_unique<OwnedChildProcess>();if(!service->start(*child,{python().getFullPathName(),"-I",assets().getChildFile("collaboration_server.py").getFullPathName(),"--root",folder.getFullPathName()},0))fail("The local TLS service could not start.");
             const auto began=juce::Time::getMillisecondCounterHiRes();while(child->isRunning()&&!folder.getChildFile("ready.json").existsAsFile()&&!stopping.load()&&juce::Time::getMillisecondCounterHiRes()-began<8000)juce::Thread::sleep(20);
-            if(!child->isRunning()||!folder.getChildFile("ready.json").existsAsFile()||stopping.load()){child->terminateAndWait(2000);fail("The local TLS host could not start. Check Python/TLS and retained port/certificate validity.");}
-            server=std::move(child);hostLease=std::move(lease);activeHost=hostId;
+            if(!child->isRunning()||!folder.getChildFile("ready.json").existsAsFile()||stopping.load())
+            {
+                if (!child->terminateAndWait(2000)) retirementFault=true;
+                fail("The local TLS host could not start. Check Python/TLS and retained port/certificate validity.");
+            }
+            createdHere=false;
+            provisioning.reset();
+            serverChannel=std::move(service);server=std::move(child);hostLease=std::move(lease);activeHost=hostId;
             if(action=="collabResume"){auto result=object();put(result,"success",true);put(result,"hostId",hostId);return result;}
             auto input=options.clone();put(input,"hostId",hostId);put(input,"connectionId",juce::Uuid().toString().removeCharacters("-"));
             auto result=helper("collabCreate",input);put(result,"hostId",hostId);return result;
@@ -141,8 +205,8 @@ public:
         }
         auto input=options.clone();
         if(action=="collabJoin"||action=="collabOwner")put(input,"connectionId",juce::Uuid().toString().removeCharacters("-"));
-        std::unique_ptr<juce::InterProcessLock> lock;
-        if(input.hasProperty("connectionId")){lock=std::make_unique<juce::InterProcessLock>("OpenStudio-collaboration-client-"+id(input["connectionId"]));if(!lock->enter(0))fail("This retained connection is busy in another window. Recheck shortly.");}
+        std::unique_ptr<VoiceRuntimeLock> lock;
+        if(input.hasProperty("connectionId")){lock=std::make_unique<VoiceRuntimeLock>("OpenStudio-collaboration-client-"+id(input["connectionId"]));if(!lock->enter(0))fail("This retained connection is busy in another window. Recheck shortly.");}
         const juce::ScopeGuard release{[&]{if(lock)lock->exit();}};
         auto result=helper(action,input);
         if(action=="collabList"){put(result,"activeHost",activeHost);put(result,"hostRunning",server&&server->isRunning());}
@@ -151,13 +215,14 @@ public:
 private:
     void stopHost()
     {
-        if(server){if(!server->terminateAndWait(3000)){retirementFault=true;fail("The collaboration host has not retired. Restart the app before starting another.");}server.reset();}
+        if(server){if(!server->terminateAndWait(3000)){retirementFault=true;fail("The collaboration host has not retired. Restart the app before starting another.");}server.reset();serverChannel.reset();}
         if(activeHost.isNotEmpty())root.getChildFile("hosts").getChildFile(activeHost).getChildFile("startup-key.pem").deleteFile();
         hostLease.reset();activeHost.clear();
     }
     void run(const juce::StringArray& args,int timeoutMs)
     {
-        OwnedChildProcess child;if(!child.start(args,3))fail("The collaboration helper could not start.");const auto began=juce::Time::getMillisecondCounterHiRes();char discard[4096];
+        ProtectedWorkerChannel service(ProtectedWorkerChannel::Purpose::collaboration);
+        OwnedChildProcess child;if(!service.start(child,args,3))fail("The collaboration helper could not start.");const auto began=juce::Time::getMillisecondCounterHiRes();char discard[4096];
         while(child.isRunning())
         {
             for(int i=0;i<4;++i)if(child.readProcessOutput(discard,sizeof(discard))==0)break;
@@ -179,6 +244,7 @@ private:
     juce::File root;
     std::mutex mutex;
     std::atomic<bool> stopping{false};
+    std::unique_ptr<ProtectedWorkerChannel> serverChannel;
     std::unique_ptr<OwnedChildProcess> server;
     std::unique_ptr<HostLease> hostLease;
     juce::String activeHost;
@@ -200,12 +266,17 @@ juce::var CollaborationPrototype::regression(const juce::File& directory)
     const auto rejects=[](const std::function<void()>& fn){try{fn();return false;}catch(...){return true;}};
     try
     {
-        if(directory.exists())fail("Use a fresh collaboration regression directory.");directory.createDirectory();
+        if(directory.exists())fail("Use a fresh collaboration regression directory.");
+        directory.createDirectory();
         const auto source=directory.getChildFile("original.wav");std::unique_ptr<juce::OutputStream> stream=source.createOutputStream();juce::WavAudioFormat wav;
         auto writer=wav.createWriterFor(stream,juce::AudioFormatWriterOptions().withSampleRate(16000).withNumChannels(1).withBitsPerSample(16));
-        if(!writer)fail("Could not create the owned media fixture.");juce::AudioBuffer<float> audio(1,16000);for(int i=0;i<16000;++i)audio.setSample(0,i,.2f*static_cast<float>(std::sin(juce::MathConstants<double>::twoPi*220*i/16000)));
-        if(!writer->writeFromAudioSampleBuffer(audio,0,16000))fail("Could not write the media fixture.");writer.reset();const auto hash=juce::SHA256(source).toHexString();
+        if(!writer)fail("Could not create the owned media fixture.");
+        juce::AudioBuffer<float> audio(1,16000);for(int i=0;i<16000;++i)audio.setSample(0,i,.2f*static_cast<float>(std::sin(juce::MathConstants<double>::twoPi*220*i/16000)));
+        if(!writer->writeFromAudioSampleBuffer(audio,0,16000))fail("Could not write the media fixture.");
+        writer.reset();const auto hash=juce::SHA256(source).toHexString();
         Instance owner(directory.getChildFile("owner"));auto guest=std::make_unique<Instance>(directory.getChildFile("guest"));
+        for (int i=0;i<8;++i)
+            directory.getChildFile("owner/hosts").getChildFile(juce::Uuid().toString()).createDirectory();
         const auto options=[](const char* key,const juce::var& value){auto result=object();put(result,key,value);return result;};
         auto inspectOptions=object();put(inspectOptions,"paths",juce::Array<juce::var>{source.getFullPathName(),directory.getChildFile("missing.wav").getFullPathName()});
         const auto inspected=owner.request("collabInspect",inspectOptions);check("collab_native_media_hash_and_missing_state",inspected["files"][0]["sha256"].toString()==hash&&!static_cast<bool>(inspected["files"][1]["available"]));
@@ -213,6 +284,7 @@ juce::var CollaborationPrototype::regression(const juce::File& directory)
         auto host=object();put(host,"base",base);put(host,"author","Owner native QA");juce::var state;std::exception_ptr startError;
         std::thread start([&]{try{state=owner.request("collabHost",host);}catch(...){startError=std::current_exception();}});start.join();if(startError)std::rethrow_exception(startError);
         const auto ownerId=state["connectionId"].toString(),hostId=state["hostId"].toString();
+        check("collab_interrupted_setups_do_not_exhaust_host_limit",hostId.isNotEmpty());
         check("collab_real_native_host_and_verified_tls",state["snapshot"]["role"].toString()=="owner"&&static_cast<int>(state["snapshot"]["revision"])==0);
         check("collab_tokens_do_not_enter_public_state",!juce::JSON::toString(state).contains("\"token\"")&&!juce::JSON::toString(state).contains("BEGIN CERTIFICATE"));
         auto own=options("connectionId",ownerId);auto invitation=own.clone();const auto invite=directory.getChildFile("private-editor.oscollab");put(invitation,"filePath",invite.getFullPathName());put(invitation,"role","editor");put(invitation,"author","Editor native QA");owner.request("collabInvite",invitation);

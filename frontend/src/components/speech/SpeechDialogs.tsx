@@ -9,6 +9,7 @@ import {
 import { Button, Input, Modal } from "../ui";
 import { VoiceReferenceEnrollment } from "../VoiceReferenceEnrollment";
 import { ReferenceTranscriptEditor } from "../ReferenceTranscriptEditor";
+import { StockVoiceSetup } from "../StockVoiceSetup";
 import { CloneEngineSetup } from "../CloneEngineSetup";
 import { useDAWStore } from "../../store/useDAWStore";
 import { cloneEngines, needsReferenceWords } from "../../utils/cloneLanguages";
@@ -284,6 +285,7 @@ export function SpeechDialog({
         {sheet === "models" && (
           <>
             <p>Local voices for {languageName(tag)}. Setup runs only when you choose to install.</p>
+            <StockVoiceSetup catalog={catalogue.stockCatalog} blocked={blocked} run={run} refresh={refresh}/>
             {compatible.map((p) => (
               <Button
                 key={p}
@@ -297,7 +299,7 @@ export function SpeechDialog({
             ))}
             {model && statuses[model] && (
               <CloneEngineSetup
-                key={model}
+                key={[model,statuses[model].installed,statuses[model].ready,statuses[model].installPath].join(":")}
                 provider={model}
                 blocked={blocked}
                 status={statuses[model]}
@@ -485,7 +487,8 @@ export function SpeechDialog({
                 </Button>
               </div>
             )}
-            {!!list.length && <strong className="block text-xs text-daw-text-secondary">System voices</strong>}
+            {!catalogue.voices.length && <StockVoiceSetup catalog={catalogue.stockCatalog} blocked={blocked} run={run} refresh={refresh}/>}
+            {!!list.length && <strong className="block text-xs text-daw-text-secondary">Stock voices</strong>}
             {list
               .filter((v) => matches(v.name))
               .map((v) => (

@@ -10523,11 +10523,6 @@ bool AudioEngine::retryBlacklistedPlugin(const juce::String& path)
 
 juce::var AudioEngine::getAvailablePlugins()
 {
-#if JUCE_WINDOWS
-    constexpr bool isolationAvailable = true;
-#else
-    constexpr bool isolationAvailable = false;
-#endif
     auto plugins = pluginManager.getAvailablePlugins();
 
     juce::Array<juce::var> pluginList;
@@ -10542,7 +10537,7 @@ juce::var AudioEngine::getAvailablePlugins()
         pluginObj->setProperty("isInstrument", plugin.isInstrument);
         pluginObj->setProperty("hasARA", plugin.hasARAExtension);
         pluginObj->setProperty("isolatedHosting", pluginManager.usesIsolatedHosting(plugin));
-        pluginObj->setProperty("isolationAvailable", isolationAvailable);
+        pluginObj->setProperty("isolationAvailable", true);
         pluginObj->setProperty("isolationLatencySamples", 2 * juce::jmax(512, currentBlockSize));
         pluginObj->setProperty("isolationLatencyMs", 2000.0 * juce::jmax(512, currentBlockSize) / juce::jmax(8000.0, currentSampleRate));
         pluginObj->setProperty("pluginFormatName", plugin.pluginFormatName);
@@ -78726,7 +78721,6 @@ juce::var AudioEngine::runRenderExportRegression(const juce::File& outputDirecto
         && afterCancelReport["ditherMode"].isInt() && static_cast<int>(afterCancelReport["ditherMode"]) == 0,
         "Publication wins over a late cancellation, and the next render is usable with its own dither mode.");
 
-#if JUCE_WINDOWS
     if (trackAdded && trackMap.count(trackId))
     {
         juce::PluginDescription description;
@@ -78754,15 +78748,6 @@ juce::var AudioEngine::runRenderExportRegression(const juce::File& outputDirecto
             "A pass-through isolated child must render aligned with the unhosted baseline and restore live mode.", difference);
         if (mounted) trackMap[trackId]->removeTrackFX(0);
     }
-#else
-    // The worker transport is currently Windows-only. Keep this coverage gap
-    // visible instead of reporting an unsupported feature as a render failure.
-    auto* isolationCheck = new juce::DynamicObject();
-    isolationCheck->setProperty("id", "isolated_plugin_render_pdc_parity");
-    isolationCheck->setProperty("status", "not_asserted");
-    isolationCheck->setProperty("detail", "Plugin isolation is currently supported only on Windows.");
-    checks.add(juce::var(isolationCheck));
-#endif
     const auto externalPlugin = juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_FX_REGRESSION_PLUGIN", "");
     if (trackAdded && externalPlugin.isNotEmpty())
     {

@@ -1,0 +1,124 @@
+name: Windows desktop checks
+
+on:
+  push:
+    branches:
+      - 'codex/qa-desktop-parity-*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  PYTHONUTF8: '1'
+
+jobs:
+  native:
+    name: Windows x64 Debug app and native workers
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      BUILD_DIR: build-worker-qa
+      ASIO_SDK_DIR: thirdparty/asio
+      ONNXRUNTIME_VERSION: 1.24.4
+      ONNXRUNTIME_WIN_X64_SHA256: d2319fddfb6ea4db99ccc4b60c85c517bcd855721f5daa6a06d40d7cb2ee2357
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.13'
+          architecture: x64
+
+      - name: Build the WebView assets before CMake configures their copy
+        working-directory: frontend
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+
+      - name: Install the pinned ASIO SDK
+        run: ./tools/setup-asio-sdk.ps1 -Destination $env:ASIO_SDK_DIR
+      - name: Install the pinned ONNX Runtime
+        run: ./tools/setup-onnxruntime.ps1 -Version $env:ONNXRUNTIME_VERSION -ExpectedSha256 $env:ONNXRUNTIME_WIN_X64_SHA256
+      - name: Verify and stage the pinned FFmpeg runtime
+        run: ./tools/setup-ffmpeg.ps1
+      - name: Prepare the signed Windows prerequisites
+        run: |
+          ./tools/setup-windows-prereqs.ps1
+          $dir = Join-Path $env:GITHUB_WORKSPACE 'thirdparty/windows-prereqs'
+          foreach ($installer in @(
+            @{ File = 'vc_redist.x64.exe'; Args = @('/install', '/quiet', '/norestart') }
+            @{ File = 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe'; Args = @('/silent', '/install') }
+          )) {
+            $process = Start-Process -FilePath (Join-Path $dir $installer.File) -ArgumentList $installer.Args -Wait -PassThru
+            if ($process.ExitCode -notin @(0, 3010, 1638)) {
+              Write-Warning "$($installer.File) exited with code $($process.ExitCode). Checking the built app directly."
+            }
+          }
+
+      - name: Configure the native x64 target
+        run: |
+          cmake -S . -B $env:BUILD_DIR -A x64 `
+            "-DJUCE_ASIOSDK_PATH=$env:GITHUB_WORKSPACE/$env:ASIO_SDK_DIR" `
+            -DOPENSTUDIO_REQUIRE_ASIO=ON `
+            -DOPENSTUDIO_ENABLE_EXTERNAL_PYTHON_AI_FALLBACK=OFF `
+            -DFETCHCONTENT_UPDATES_DISCONNECTED=ON
+      - name: Build OpenStudio Debug
+        run: cmake --build $env:BUILD_DIR --config Debug --target OpenStudio --parallel 2
+
+      - name: Check the built app and run native voice, collaboration, speech and isolation tests
+        timeout-minutes: 15
+        run: |
+          $bundle = Join-Path $env:GITHUB_WORKSPACE "$env:BUILD_DIR/OpenStudio_artefacts/Debug"
+          foreach ($file in @('OpenStudio.exe', 'webui/index.html', 'onnxruntime.dll', 'ffmpeg.exe',
+                              'scripts/voice_clone.py', 'scripts/indic_speech.py', 'scripts/indic_speech_install.py',
+                              'scripts/collaboration-certificate.ps1', 'scripts/stock_speech.py')) {
+            if (!(Test-Path -LiteralPath (Join-Path $bundle $file) -PathType Leaf)) {
+              throw "Missing Debug runtime file: $file"
+            }
+          }
+          # The native harness uses synthetic fixtures and a fresh temporary
+          # profile. Its only model-related download is the pinned stock pack.
+          python -B tools/check_desktop_workers.py --app "$bundle/OpenStudio.exe"
+
+      - name: Check Windows voice cloning, DPAPI, translation and local TLS protocols
+        working-directory: tools
+        run: python -B -m unittest -v test_voice_clone test_reference_asr test_cue_translation test_stock_speech test_collaboration
+
+  indic:
+    name: IndicF5 and BanglaBox worker contracts on Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.11'
+          architecture: x64
+          cache: pip
+          cache-dependency-path: |
+            tools/indic-speech-models.json
+            .github/workflows/windows-desktop-checks.yml
+      - name: Install CPU test dependencies without fetching model weights
+        run: |
+          python -m pip install --only-binary=:all: numpy==1.26.4 scipy==1.17.1 soundfile==0.13.1 safetensors==0.5.3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --only-binary=:all: --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip check
+      - name: Exercise DPAPI receipts, recovery, audio and model adapters with local fixtures
+        working-directory: tools
+        run: python -B -m unittest -v test_indic_speech test_voice_design

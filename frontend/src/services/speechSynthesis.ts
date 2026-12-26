@@ -15,6 +15,11 @@ import {isOriginalSpeechCue,languageMatches,speechRequestCue,speechTimingPlan} f
 const state=()=>useDAWStore.getState();
 function unlocked(){const s=state();if(s.isProjectLoading||recordingInProgress(s)||s.projectRestoreError||commandManager.isBusy()||isClipEditLocked(s))throw new Error("Finish the current edit or unlock this project.");}
 export async function installedSpeechVoices(){return parseSpeechVoices(await productionLibrary("speechVoices",{}));}
+export async function setupStockSpeech(installParent=""){
+  const result=parseSpeechVoices(await runProductionTask("speechStockSetup",{confirmed:true,...(installParent?{installParent}:{})}));
+  if(!result.available)throw Error(result.reason||"The stock voice installation did not finish.");
+  return result;
+}
 export async function speechHistoryPage(cursor="",cueId=""){
  const projectId=state().projectPersistentId,activation=getProjectActivation();
  const r=await productionLibrary("speechHistory",{projectId,pageSize:32,cursor,cueId});
@@ -31,9 +36,9 @@ export async function generateSpeech(cueId:string,voiceId:string,rate:number,pit
   if(!cue||cue.kind!=="speech"||!cue.text.trim()||cue.text.length>1000||!voiceId||!Number.isFinite(rate)||rate<.75||rate>1.5||!Number.isFinite(pitch)||pitch<.8||pitch>1.2||language&&!languageMatches(cue.dialogue?.language,language))throw new Error("Save a Speech/dialogue cue with 1–1000 characters and choose a stock voice/rate.");
   const script=prepareSpeech(cue.text.trim(),language||cue.dialogue?.language||"und","windows-local",forSpeechLine(state().productionDocument.speechPreparation,cue.id,cue.dialogue?.characterId),delivery?.emphasis,delivery?.pauseMs,delivery?.phoneme,delivery?.wordCues);
   const result=parseSpeechResult((await runProductionTask("speechSynthesize",{...(script?{script}:{}),projectId,cue:speechRequestCue(cue),text:cue.text.trim(),voiceId,rate,pitch,...(language?{language}:{})})).job);
-  if(result.projectId!==projectId)throw new Error("The speech engine returned another project's source.");
   if(JSON.stringify(result.script)!==JSON.stringify(script))throw Error("The speech engine returned different pronunciation or delivery controls.");
   if(epoch!==getProjectEpoch()||projectId!==state().projectPersistentId)throw new Error("Speech was retained in the original project's local history. Reopen that project to use it.");
+  if(result.projectId!==projectId||result.voiceId!==voiceId||result.provider!=="windows-local"||(language&&result.language!==language))throw new Error("The stock engine returned a different voice, language or project.");
   return result; // A completed file never silently edits a cue or arrangement.
 }
 export async function generateNarration(paragraphId:string,text:string,voiceId:string,language:string):Promise<SpeechResult>{
@@ -65,7 +70,7 @@ export async function fitSpeechResult(requestId:string):Promise<SpeechResult>{
 }
 function retainedSpeechVoice(result:SpeechResult,filePath=result.filePath) {
   const {filePath:unusedPath,projectId:unusedProject,state:unusedState,...speech}=result;void unusedPath;void unusedProject;void unusedState;
-  return {id:crypto.randomUUID(),name:("Speech · "+result.voiceName+(result.fit?" · fitted":"")).slice(0,200),filePath,rights:"synthetic" as const,evidence:result.clone?.origin?"Local "+(result.provider === "windows-local" ? "stock voice" : cloneEngines[result.provider].name)+" synthesis from an original designed voice. VoiceDesign model revision: "+result.clone.origin.modelRevision+". Allowed use: "+result.clone.scope:result.clone?"Local "+(result.provider === "windows-local" ? "stock voice" : cloneEngines[result.provider].name)+" synthesis using an explicitly permitted reference. Allowed use: "+result.clone.scope:"Local synthesis with the installed Microsoft stock voice; not a cloned speaker. Applicable voice/Windows usage terms still apply.",speech};
+  return {id:crypto.randomUUID(),name:("Speech · "+result.voiceName+(result.fit?" · fitted":"")).slice(0,200),filePath,rights:"synthetic" as const,evidence:result.clone?.origin?"Local "+(result.provider === "windows-local" ? "stock voice" : cloneEngines[result.provider].name)+" synthesis from an original designed voice. VoiceDesign model revision: "+result.clone.origin.modelRevision+". Allowed use: "+result.clone.scope:result.clone?"Local "+(result.provider === "windows-local" ? "stock voice" : cloneEngines[result.provider].name)+" synthesis using an explicitly permitted reference. Allowed use: "+result.clone.scope:result.voiceId.startsWith("espeak-ng:") ? "Offline eSpeak NG stock speech. No speaker reference was used." : "Retained Microsoft stock voice recording. Original usage terms apply.",speech};
 }
 export async function adoptSpeechResult(requestId:string,linkOriginalCue:boolean | "extend"){
   unlocked();const epoch=getProjectEpoch(),activation=getProjectActivation(),projectId=state().projectPersistentId;const result=await inspectSpeechResult(requestId);
@@ -91,16 +96,22 @@ export async function adoptSpeechResult(requestId:string,linkOriginalCue:boolean
   return voice;
 }
 export async function forgetSpeechRequest(requestId:string){await productionLibrary("speechForget",{projectId:state().projectPersistentId,requestId});}
-export interface CloningStatus {available:boolean;ready:boolean;reason:string;installed?:boolean;installPath?:string;freeDiskBytes?:number;installedModelBytes?:number;device?:"cpu"|"cuda"}
+export interface CloningStatus {available:boolean;ready:boolean;reason:string;installed?:boolean;installPath?:string;freeDiskBytes?:number;installedModelBytes?:number;supportsCuda?:boolean;device?:"cpu"|"cuda"}
+// Keep the original Qwen request shape for the default user installation.
+// A custom path always names the engine whose destination was checked.
+function cloningDestination(provider:CloneEngine,installParent:string) {
+  return installParent ? {provider,installParent} : provider==="qwen3-local" ? {} : {provider};
+}
 export async function cloningStatus(provider:CloneEngine="qwen3-local",installParent=""):Promise<CloningStatus>{
-  const r=await productionLibrary("speechCloneStatus",provider==="qwen3-local"?{}:{provider,...(installParent?{installParent}:{})});
-  if(typeof r.available!=="boolean"||typeof r.ready!=="boolean"||typeof r.reason!=="string"||r.reason.length>4000)throw new Error("Invalid local cloning status.");
+  const r=await productionLibrary("speechCloneStatus",cloningDestination(provider,installParent));
+  if(typeof r.available!=="boolean"||typeof r.ready!=="boolean"||r.ready&&!r.available||typeof r.reason!=="string"||r.reason.length>4000)throw new Error("Invalid local cloning status.");
   if(provider!=="qwen3-local" && r.ready && r.modelRevision!==cloneEngines[provider].revision)throw Error("This voice pack needs the matching model revision.");
   return{available:r.available,ready:r.ready,reason:r.reason,
     ...(typeof r.installed==="boolean"?{installed:r.installed}:{}),
     ...(typeof r.installPath==="string"&&r.installPath.length<=32768?{installPath:r.installPath}:{}),
     ...(typeof r.freeDiskBytes==="number"&&Number.isSafeInteger(r.freeDiskBytes)&&r.freeDiskBytes>=0?{freeDiskBytes:r.freeDiskBytes}:{}),
     ...(typeof r.installedModelBytes==="number"&&Number.isSafeInteger(r.installedModelBytes)&&r.installedModelBytes>=0?{installedModelBytes:r.installedModelBytes}:{}),
+    ...(typeof r.supportsCuda==="boolean"?{supportsCuda:r.supportsCuda}:{}),
     ...(r.device==="cpu"||r.device==="cuda"?{device:r.device}:{})};
 }
 export async function cloningReferences(){
@@ -119,7 +130,9 @@ export async function addCloningReference(options:{filePath:string;start:number;
 export async function deleteCloningReference(referenceId:string){await productionLibrary("speechCloneDelete",{referenceId});}
 export async function setupCloningRuntime(provider:CloneEngine="qwen3-local", device:"cpu"|"cuda"="cpu",sourcePath="",installParent=""){
   unlocked();
-  const options=provider==="qwen3-local"?{confirmed:true}:{confirmed:true,provider,device,...(installParent?{installParent}:{}),...(sourcePath?{sourcePath}:{})};
+  if(provider==="qwen3-local"&&(device!=="cpu"||sourcePath))throw Error("Qwen3-TTS setup supports a CPU download only.");
+  const options={confirmed:true,...cloningDestination(provider,installParent),
+    ...(provider==="qwen3-local"?{}:{device,...(sourcePath?{sourcePath}:{})})};
   await runProductionTask("speechCloneSetup",options);
   return cloningStatus(provider);
 }

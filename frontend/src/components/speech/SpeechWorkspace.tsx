@@ -91,7 +91,7 @@ interface Draft {
 type Panel = ReturnType<typeof useDAWStore.getState>["productionPanel"];
 const state = useDAWStore.getState;
 const number = (i: number) => String(i + 1).padStart(2, "0");
-const modelName = (p: Provider) => (p === stock ? "System voice" : cloneEngines[p].name);
+const modelName = (p: Provider) => (p === stock ? "Stock voice" : cloneEngines[p].name);
 // Only unsaved text and selections survive changing tools. Audio and catalogue data stay with the active workspace.
 interface Session {
   drafts: Map<string, Draft>;
@@ -269,7 +269,7 @@ export function SpeechWorkspace({ dub, blocked, run, replay, canReplay, onKeyDow
       ? "Unsaved choice"
       : ref
         ? ref.transcript?.sha256 ? languageName(ref.transcript.language) + " reference" : "My voices"
-        : voice ? "System voice" : "Voice library";
+        : voice ? "Stock voice" : "Voice library";
   const validTranslation =
     !cue?.translation ||
     revisionMatches(

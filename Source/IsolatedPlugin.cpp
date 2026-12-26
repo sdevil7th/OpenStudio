@@ -8,6 +8,8 @@
 #include <new>
 #if JUCE_WINDOWS
 #include <windows.h>
+#else
+#include "IsolatedPluginPosix.h"
 #endif
 
 namespace
@@ -162,6 +164,9 @@ struct IsolatedPlugin::Impl
     Shared* shared = nullptr;
 #if JUCE_WINDOWS
     HANDLE mapping = nullptr, wake = nullptr;
+#else
+    PosixMapping mapping;
+    PosixWake wake;
 #endif
     juce::CriticalSection controlLock;
     std::atomic<bool> paused { true };
@@ -245,12 +250,12 @@ struct IsolatedPlugin::Impl
         }
         return true;
     }
-    bool launch(double sampleRate, int block, juce::String& error)
+    bool launch(double sampleRate, int block, juce::String& error, juce::var& candidateMetadata)
     {
-#if JUCE_WINDOWS
         rate = sampleRate; quantum = juce::jlimit(128, frames, block);
         if (!shared)
         {
+           #if JUCE_WINDOWS
             const auto name = "Local\\OpenStudio-Isolated-" + juce::Uuid().toString();
             mappingName = name;
             mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(Shared), name.toWideCharPointer());
@@ -262,10 +267,29 @@ struct IsolatedPlugin::Impl
             directory = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("OpenStudio-Isolated")
                 .getChildFile(juce::Uuid().toString().substring(0, 16));
             if (!directory.createDirectory()) { error = "Cannot create isolated plugin state folder"; return false; }
+           #else
+            shared = mapping.create();
+            if (!shared) { error = "Cannot reserve shared memory for the isolated plugin"; return false; }
+            const auto candidate = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                .getChildFile("OpenStudio-Isolated-" + juce::Uuid().toString());
+            if (::mkdir(candidate.getFullPathName().toRawUTF8(), 0700) != 0)
+            { error = "Cannot create private isolated plugin state folder"; return false; }
+            directory = candidate;
+           #endif
             stateFile = directory.getChildFile("state.bin");
         }
+       #if JUCE_WINDOWS
         if (!child.start({ OpenStudioRuntime::executableFile().getFullPathName(),
                            "--isolated-plugin-worker", mappingName }, 0))
+       #else
+        // Existing automation proxies retain their mapping across restarts.
+        // A fresh wake handle prevents the old worker signalling its replacement.
+        shared->wakePending.store(0);
+        if (!wake.create(mappingName)) { error = "Cannot create isolated plugin signal"; return false; }
+        const juce::ScopeGuard removeName{[&] { wake.unlinkName(); }};
+        if (!child.start({ OpenStudioRuntime::executableFile().getFullPathName(),
+                           "--isolated-plugin-worker", mappingName }, 0, {}, mapping.descriptor()))
+       #endif
         { error = "Cannot launch isolated plugin worker"; return false; }
         shared->rate = rate; shared->quantum = static_cast<uint32_t>(quantum);
         auto request = std::make_unique<juce::DynamicObject>();
@@ -275,10 +299,15 @@ struct IsolatedPlugin::Impl
         if (text.getNumBytesAsUTF8() >= metadataBytes) { error = "Plugin description is too large"; return false; }
         memcpy(shared->text, text.toRawUTF8(), text.getNumBytesAsUTF8() + 1);
         shared->textBytes = static_cast<uint32_t>(text.getNumBytesAsUTF8());
-        if (!transact(initialise, 0, 20000)) {
+        const bool initialised = transact(initialise, 0, 20000);
+        const bool replied = shared->response.load(std::memory_order_acquire) == controlSequence && controlSequence != 0;
+       #if !JUCE_WINDOWS
+        if (replied) wake.attachedByChild();
+       #endif
+        if (!initialised) {
             error = "Isolated plugin failed to initialise (no in-process fallback)";
-            if (shared->textBytes < metadataBytes) {
-                const auto failureText = juce::String::fromUTF8(shared->text, static_cast<int>(shared->textBytes));
+            if (replied) {
+                const auto failureText = shared->controlText();
                 if (hasBoundedJsonEnvelope(failureText, metadataBytes)) {
                     const auto failure = juce::JSON::parse(failureText);
                     const auto reason = failure.getProperty("error", {}).toString().substring(0, 1024);
@@ -287,17 +316,14 @@ struct IsolatedPlugin::Impl
             }
             return false;
         }
-        if (shared->textBytes >= metadataBytes) { error = "Invalid isolated metadata size"; return false; }
-        const auto response = juce::String::fromUTF8(shared->text, static_cast<int>(shared->textBytes));
+        const auto response = shared->controlText();
         if (!hasBoundedJsonEnvelope(response, metadataBytes)) { error = "Invalid isolated metadata envelope"; return false; }
-        metadata = juce::JSON::parse(response);
-        const auto params = metadata.getProperty("parameters", {}), programs = metadata.getProperty("programs", {});
-        if (!metadata.isObject() || !params.isArray() || params.size() > parameters || !programs.isArray() || programs.size() > 4096)
+        candidateMetadata = juce::JSON::parse(response);
+        const auto params = candidateMetadata.getProperty("parameters", {}), programs = candidateMetadata.getProperty("programs", {});
+        if (!candidateMetadata.isObject() || !params.isArray() || params.size() > parameters
+            || static_cast<uint32_t>(params.size()) != shared->parameterCount || !programs.isArray() || programs.size() > 4096)
         { error = "Unsupported isolated parameter/program layout"; return false; }
         return true;
-#else
-        juce::ignoreUnused(sampleRate, block); error = "Isolated hosting is currently supported on Windows only"; return false;
-#endif
     }
     bool waitForSlot(Slot& slot)
     {
@@ -322,7 +348,9 @@ struct IsolatedPlugin::Impl
         auto& slot = shared->packets[wanted % slots];
         if (waitForSlot(slot) && slot.sequence == wanted && slot.generation == generation)
         {
-            if (!slot.midi.valid(quantum)) { fault.store(invalidPacket); return; }
+            // Validate the same bounded snapshot subsequently consumed by the callback.
+            outputMidi = slot.midi;
+            if (!outputMidi.valid(quantum)) { outputMidi.clear(); fault.store(invalidPacket); return; }
             for (int channel = 0; channel < channelCount; ++channel)
             {
                 const auto* source = slot.audio[channel];
@@ -330,7 +358,6 @@ struct IsolatedPlugin::Impl
                     if (!std::isfinite(source[i])) { fault.store(invalidAudio); return; }
                 output.copyFrom(channel, 0, source, quantum);
             }
-            outputMidi = slot.midi;
             slot.state.store(0, std::memory_order_release);
             consecutiveMisses = 0;
         }
@@ -354,6 +381,8 @@ struct IsolatedPlugin::Impl
         slot.state.store(1, std::memory_order_release);
 #if JUCE_WINDOWS
         SetEvent(wake); // Signal only; no wait, mutex, pipe or file access on RT.
+#else
+        wake.signal(*shared);
 #endif
     }
 };
@@ -364,7 +393,7 @@ std::unique_ptr<IsolatedPlugin> IsolatedPlugin::create(const juce::PluginDescrip
     { error = "Unsupported isolated sample rate/block size"; return {}; }
     auto state = std::make_unique<Impl>();
     state->description = description;
-    if (!state->launch(rate, block, error)) return {};
+    if (!state->launch(rate, block, error, state->metadata)) return {};
     bool valid = true;
     const auto buses = readBuses(state->metadata, valid);
     if (!valid) { error = "Unsupported isolated bus layout (maximum 32 active channels)"; return {}; }
@@ -539,7 +568,9 @@ const juce::String IsolatedPlugin::getProgramName(int index) { return impl->meta
 void IsolatedPlugin::getStateInformation(juce::MemoryBlock& state)
 {
     const juce::ScopedLock lock(impl->controlLock);
-    if (impl->transact(getState) && impl->stateFile.getSize() <= maxStateBytes)
+    const juce::ScopeGuard removeState{[&] { impl->stateFile.deleteFile(); }};
+    if (impl->transact(getState) && impl->stateFile.existsAsFile() && !impl->stateFile.isSymbolicLink()
+        && impl->stateFile.getSize() <= maxStateBytes)
     {
         juce::MemoryBlock value;
         if (impl->stateFile.loadFileAsData(value)) impl->acknowledgedState = std::move(value);
@@ -550,6 +581,7 @@ void IsolatedPlugin::setStateInformation(const void* data, int size)
 {
     const juce::ScopedLock lock(impl->controlLock);
     if (size < 0 || size > maxStateBytes || (size && !data)) { impl->fault.store(invalidPacket); return; }
+    const juce::ScopeGuard removeState{[&] { impl->stateFile.deleteFile(); }};
     juce::TemporaryFile temporary(impl->stateFile);
     if (!temporary.getFile().replaceWithData(data, static_cast<size_t>(size)) || !temporary.overwriteTargetFileWithTemporary())
     { impl->fault.store(controlFailure); return; }
@@ -577,7 +609,7 @@ bool IsolatedPlugin::remoteEditorHasFocus() const
     DWORD foreground = 0; GetWindowThreadProcessId(GetForegroundWindow(), &foreground);
     return remoteEditorIsOpen() && foreground == processId();
 #else
-    return false;
+    return remoteEditorIsOpen() && impl->shared->editorFocused.load(std::memory_order_acquire) != 0;
 #endif
 }
 bool IsolatedPlugin::setTestFailure(int value) { return impl->transact(testFailure, static_cast<uint32_t>(value)); }
@@ -591,9 +623,7 @@ bool IsolatedPlugin::takeUnhandledKey(juce::KeyPress& key, bool& repeat)
     const auto value = shared.keys[read % 16];
     shared.keyRead.store(read + 1, std::memory_order_release);
     if (!remoteEditorHasFocus() || value.code <= 0 || value.code > 0x40000 || value.character > 0x10ffff) return false;
-#if JUCE_WINDOWS
-    if (value.focusGeneration != shared.focusGeneration.load() || GetTickCount64() - value.ticks > 250) return false;
-#endif
+    if (value.focusGeneration != shared.focusGeneration.load() || keyTimestampMs() - value.ticks > 250) return false;
     key = juce::KeyPress(value.code, juce::ModifierKeys(value.modifiers & juce::ModifierKeys::allKeyboardModifiers), static_cast<juce::juce_wchar>(value.character));
     repeat = value.repeat;
     return true;
@@ -624,8 +654,7 @@ void IsolatedPlugin::drainParameterEdits()
     {
         const juce::ScopedLock lock(impl->controlLock);
         if (!impl->transact(getParameterPresentation)) return;
-        if (impl->shared->textBytes >= metadataBytes) { impl->fault.store(invalidPacket); return; }
-        const auto text = juce::String::fromUTF8(impl->shared->text, static_cast<int>(impl->shared->textBytes));
+        const auto text = impl->shared->controlText();
         if (!hasBoundedJsonEnvelope(text, metadataBytes)) { impl->fault.store(invalidPacket); return; }
         const auto result = juce::JSON::parse(text), items = result.getProperty("parameters", {});
         const auto revision = static_cast<juce::int64>(result.getProperty("revision", -1));
@@ -693,18 +722,21 @@ bool IsolatedPlugin::restart()
     for (auto& parameter : impl->shared->params) { parameter.revision.store(0); parameter.acknowledged.store(0); }
     impl->controlSequence = 0; impl->loggedFault = false;
     juce::String error;
-    if (!impl->launch(impl->rate, impl->quantum, error)) { impl->fault.store(controlFailure); return false; }
+    juce::var candidate;
+    if (!impl->launch(impl->rate, impl->quantum, error, candidate)) { impl->fault.store(controlFailure); return false; }
     // Existing automation parameters hold references to this mapping. Never
     // replace their identity/layout beneath live graph readers after an update.
-    for (const auto* key : { "inputs", "outputs" })
-        if (juce::JSON::toString(oldMetadata.getProperty(key, {})) != juce::JSON::toString(impl->metadata.getProperty(key, {})))
+    for (const auto* key : { "inputs", "outputs", "acceptsMidi", "producesMidi", "midiEffect" })
+        if (juce::JSON::toString(oldMetadata.getProperty(key, {})) != juce::JSON::toString(candidate.getProperty(key, {})))
         { impl->fault.store(incompatible); return false; }
-    const auto before = oldMetadata.getProperty("parameters", {}), after = impl->metadata.getProperty("parameters", {});
+    const auto before = oldMetadata.getProperty("parameters", {}), after = candidate.getProperty("parameters", {});
     if (!before.isArray() || !after.isArray() || before.size() != after.size()) { impl->fault.store(incompatible); return false; }
     for (int index = 0; index < before.size(); ++index)
         for (const auto* key : { "id", "steps", "discrete", "boolean", "automatable", "category", "enumLabels", "sampleAccurate", "linearQueue" })
             if (juce::JSON::toString(before[index].getProperty(key, {})) != juce::JSON::toString(after[index].getProperty(key, {})))
             { impl->fault.store(incompatible); return false; }
+    // A rejected candidate must never become the baseline for a second retry.
+    impl->metadata = std::move(candidate);
     prepareToPlay(impl->rate, impl->quantum);
     if (state.getSize()) setStateInformation(state.getData(), static_cast<int>(state.getSize()));
     drainParameterEdits();

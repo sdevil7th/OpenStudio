@@ -25,15 +25,79 @@ class PackTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.spec = install.spec_for("indicf5-local")
 
+    def test_hub_login_uses_active_location_and_respects_disabled_credentials(self):
+        xdg = self.root / "huggingface"
+        xdg.mkdir()
+        (xdg / "token").write_text("cache-fixture\n")
+        (self.root / "token").write_text("home-fixture")
+        override = self.root / "fixture"
+        override.write_text("path-fixture")
+        with patch.dict(install.os.environ, {"XDG_CACHE_HOME": str(self.root)}, clear=True):
+            self.assertEqual(install.hub_read_token(), "cache-fixture")
+            install.os.environ["HF_HOME"] = str(self.root)
+            self.assertEqual(install.hub_read_token(), "home-fixture")
+            install.os.environ["HF_TOKEN_PATH"] = str(override)
+            self.assertEqual(install.hub_read_token(), "path-fixture")
+            install.os.environ["HF_TOKEN"] = "session-fixture"
+            self.assertEqual(install.hub_read_token(), "session-fixture")
+            install.os.environ["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"
+            self.assertEqual(install.hub_read_token(), "")
+
+    def test_hub_denial_distinguishes_anonymous_and_authenticated_downloads(self):
+        url = install.asset_url(self.spec, "model.safetensors")
+        for token, message in (("", "without a Hugging Face sign-in"), ("fixture-only", "current sign-in")):
+            for code in (401, 403):
+                with self.subTest(code=code, authenticated=bool(token)), patch.object(install, "hub_read_token", return_value=token), \
+                        patch.object(install.urllib.request, "build_opener") as opener:
+                    opener.return_value.open.side_effect = install.urllib.error.HTTPError(url, code, "denied", {}, None)
+                    with self.assertRaisesRegex(worker.ProtocolError, message) as failure:
+                        install.open_url(url)
+                    self.assertNotIn("fixture-only", str(failure.exception))
+                    request = opener.return_value.open.call_args.args[0]
+                    self.assertEqual(request.has_header("Authorization"), bool(token))
+
+    def test_package_host_does_not_read_hub_credentials(self):
+        with patch.object(install, "hub_read_token") as login, patch.object(install.urllib.request, "build_opener") as opener:
+            install.open_url("https://pypi.org/simple/")
+            login.assert_not_called()
+            self.assertFalse(opener.return_value.open.call_args.args[0].has_header("Authorization"))
+
     def test_setup_discovers_versioned_python_when_default_is_newer(self):
-        commands = {"python3.11.exe": "C:/Python/bin/python3.11.exe"}
+        name = "python3.11.exe" if sys.platform == "win32" else "python3.11"
+        commands = {name: "C:/Python/bin/python3.11.exe" if sys.platform == "win32" else "/bin/python3.11"}
         with patch.object(install.sys, "version_info", (3, 13)), patch.object(install.shutil, "which", side_effect=commands.get), \
              patch.object(install.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as probe:
-            self.assertEqual(install.python_command(), [commands["python3.11.exe"]])
+            self.assertEqual(install.python_command(), [commands[name]])
         args, kwargs = probe.call_args
-        self.assertEqual(args[0][:3], [commands["python3.11.exe"], "-I", "-c"])
+        self.assertEqual(args[0][:3], [commands[name], "-I", "-c"])
         self.assertIn("sys.version_info[:2] == (3,11)", args[0][-1])
         self.assertEqual(kwargs["env"]["PYTHON_MANAGER_AUTOMATIC_INSTALL"], "false")
+        self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX private setup channel")
+    def test_offline_probe_detaches_stdin_after_verification_before_loading_models(self):
+        # Check a real descriptor in a disposable process. The second byte is
+        # available to the checker but must never reach the loaded engine.
+        test = """
+import os, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import indic_speech as worker
+def verify(*args):
+    assert os.read(0, 1) == b'a'
+    return {'device':'cpu'}, {}
+def load(*args):
+    assert os.read(0, 1) == b''
+    assert not os.get_inheritable(0)
+    return True
+with patch.object(worker, 'verify', verify), patch.object(worker.engines, 'load', load):
+    session = worker.Session(Path('.'), 'banglabox-local')
+    session.load(setup_probe=True)
+    assert session.engine is True
+"""
+        subprocess.run([sys.executable, "-I", "-B", "-c", test, str(Path(__file__).resolve().parent)],
+                       input=b"ab", check=True, timeout=20)
 
     def test_install_probe_requires_fresh_success_and_reports_only_fixed_errors(self):
         report = self.root / "probe.json"
@@ -66,10 +130,12 @@ class PackTests(unittest.TestCase):
     def test_fresh_indicf5_install_constrains_arrow_for_pinned_numpy(self):
         with patch.object(install, "python_command", return_value=[sys.executable]), \
              patch.object(install.subprocess, "run") as run, \
-             patch.object(install.subprocess, "check_output", return_value=b"[]"):
+             patch.object(install.subprocess, "check_output", return_value=b"[]") as listing:
             for provider in ("indicf5-local", "banglabox-local"):
                 spec = {**install.spec_for(provider), "sources": {}}
                 install.install_env(self.root / "env", spec, "cuda")
+                self.assertTrue(all(call.kwargs["stdin"] == subprocess.DEVNULL for call in run.call_args_list))
+                self.assertEqual(listing.call_args.kwargs["stdin"], subprocess.DEVNULL)
                 args = next(call.args[0] for call in run.call_args_list if "--no-build-isolation" in call.args[0])
                 self.assertEqual("pyarrow==" + install.INDICF5_ARROW_VERSION in args, provider == "indicf5-local")
                 run.reset_mock()
@@ -413,7 +479,13 @@ class WorkerTests(unittest.TestCase):
                     folder.mkdir(parents=True)
                     payload = {"projectId": project.name, "requestId": key, "provider": provider, "clone": self.expected}
                     (folder / "clone-input.json").write_text(json.dumps(payload))
-                stdin = SimpleNamespace(buffer=io.BytesIO(("\n".join(ids) + "\n").encode("ascii")))
+                # Qwen on POSIX receives a length-prefixed private record after
+                # each ID. The mocked generator needs only a valid JSON object.
+                record = b"2\n{}" if provider == "qwen3-local" and sys.platform != "win32" else b""
+                if provider != "qwen3-local" and sys.platform != "win32":
+                    payload = json.dumps({"reference": self.ref, "receipt": "a" * 64}).encode()
+                    record = str(len(payload)).encode() + b"\n" + payload
+                stdin = SimpleNamespace(buffer=io.BytesIO(b"".join(key.encode("ascii") + b"\n" + record for key in ids)))
                 def rendered(path):
                     path.write_bytes(b"completed fixture")
                     return {"success": True}

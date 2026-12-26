@@ -182,7 +182,7 @@ function validStart(at: unknown, previous: number, duration: number): at is numb
     && at >= 0 && at > previous && at < duration;
 }
 
-/** The Windows engine supplies word starts in the exact generated WAV. */
+/** The stock engine supplies word starts in the exact generated WAV. */
 export function parseWordOnsets(value: unknown, duration: number): SpeechWordOnset[] {
   if (!Array.isArray(value) || !value.length || value.length > 512) {
     throw new Error("Invalid generated word count.");

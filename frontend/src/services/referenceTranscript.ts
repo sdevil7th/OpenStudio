@@ -1,4 +1,5 @@
 import { productionLibrary, runProductionTask } from "./productionJobs";
+import { voiceTextDigest } from "./voiceTextDigest";
 import { parseCloneReference, type CloneReference, type ReferenceTranscript } from "../utils/speechSynthesis";
 import type { AlignmentLanguage } from "../utils/speechWordTiming";
 
@@ -37,7 +38,7 @@ async function readReply(raw:Record<string,unknown>,selected:CloneReference):Pro
   const reference=parseCloneReference(raw.reference);
   if(reference.id!==selected.id||reference.sha256!==selected.sha256||typeof raw.transcriptText!=="string")throw new Error("The reference changed while reading its transcript.");
   const words=normalizeReferenceTranscript(raw.transcriptText);
-  const hash=words?Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(words))),b=>b.toString(16).padStart(2,"0")).join(""):"";
+  const hash=words?await voiceTextDigest(words):"";
   if(words!==raw.transcriptText||hash!==(reference.transcript?.sha256??""))throw new Error("The protected transcript did not match its fingerprint.");
   return {reference,transcriptText:words};
 }

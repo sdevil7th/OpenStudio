@@ -113,14 +113,15 @@ export function parseSpeechResult(value:unknown):SpeechResult {
   if(!object(value)||!identity(value.projectId)||!text(value.filePath,32768)||(value.state!=="done"&&value.state!=="recovered"))throw new Error("The speech request has no completed source.");
   return {...provenance,projectId:value.projectId,filePath:value.filePath,state:value.state};
 }
-export function parseSpeechVoices(value:unknown):{available:boolean;reason:string;voices:SpeechVoice[]} {
+export function parseSpeechVoices(value:unknown):{available:boolean;reason:string;voices:SpeechVoice[];canSetup?:boolean;installPath?:string} {
   if(!object(value)||!Array.isArray(value.voices)||value.voices.length>128||typeof value.available!=="boolean"||!text(value.reason,2000,true))throw new Error("Invalid installed speech voices.");
   const ids=new Set<string>();const voices=value.voices.map(v=>{
     if(!object(v)||!text(v.id,2048)||ids.has(v.id)||!text(v.name,200)||!text(v.language,100)||typeof v.isDefault!=="boolean")throw new Error("Invalid installed speech voice.");
     if(v.gender!==undefined&&v.gender!=="female"&&v.gender!=="male")throw Error("Invalid installed voice attributes.");
     ids.add(v.id);return{id:v.id,name:v.name,language:v.language,isDefault:v.isDefault,...(v.gender===undefined?{}:{gender:v.gender as "female"|"male"})};
   });
-  if(value.available!==!!voices.length)throw new Error("Inconsistent speech availability.");return{available:value.available,reason:value.reason,voices};
+  if(value.available!==!!voices.length)throw new Error("Inconsistent speech availability.");return {available:value.available,reason:value.reason,voices,
+    ...(value.canSetup===true?{canSetup:true}:{}),...(text(value.installPath,32768)?{installPath:value.installPath}:{})};
 }
 export function parseSpeechHistory(value:unknown):SpeechHistoryEntry[] {
   if(!Array.isArray(value)||value.length>64)throw new Error("Invalid speech history.");const ids=new Set<string>();

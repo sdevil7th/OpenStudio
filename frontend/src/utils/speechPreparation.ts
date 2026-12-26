@@ -90,7 +90,7 @@ export function parseSpeechScript(value:unknown,text:string,provider:string):Spe
  if(!spokenText.trim()||spokenText.length>max||value.spokenText!==spokenText||isCloneEngine(provider)&&(value.emphasis!=="none"||value.pauseMs!==0))throw Error("The spoken preview or delivery controls do not match this provider.");
  const common={substitutions,spokenText,emphasis:value.emphasis as SpeechScript["emphasis"],pauseMs:value.pauseMs};
  if (value.version===2) {
-   if (provider!=="windows-local" || value.phoneme!==undefined) throw Error("Word controls require a stock Windows voice.");
+   if (provider!=="windows-local" || value.phoneme!==undefined) throw Error("Word controls require a stock voice.");
    return {version:2,...common,wordCues:parseStockWordCues(value.wordCues,spokenText)};
  }
  if (value.wordCues!==undefined) throw Error("Invalid speech word controls version.");

@@ -171,6 +171,7 @@ juce::var ProductionTools::run(const juce::String& mode, const juce::var& option
     if(mode=="speechBatchRun")return LocalSpeech::batch(options,cancelled);
     if(mode=="speechRepair")return LocalSpeech::repair(options,cancelled);
     if(mode=="speechFit")return LocalSpeech::fit(options,cancelled);
+    if(mode=="speechStockSetup")return LocalSpeech::setupStock(options,cancelled);
     if(mode=="speechSynthesize")return LocalSpeech::synthesize(options,cancelled);
     if(mode=="speechCloneUninstall")return VoiceCloning::uninstall(options,cancelled);
     if(mode=="speechCloneSetup")

@@ -3,7 +3,7 @@ import {useDAWStore,createDefaultTrack,createFreshProjectDocumentState} from "..
 import {commandManager} from "../store/commands";
 import {nativeBridge} from "../services/NativeBridge";
 import * as jobs from "../services/productionJobs";
-import {generateNarration,insertNarration,generateSpeech,adoptSpeechResult,inspectSpeechResult,installedSpeechVoices,speechHistory,forgetSpeechRequest,fitSpeechResult} from "../services/speechSynthesis";
+import {setupStockSpeech,generateNarration,insertNarration,generateSpeech,adoptSpeechResult,inspectSpeechResult,installedSpeechVoices,speechHistory,forgetSpeechRequest,fitSpeechResult} from "../services/speechSynthesis";
 import {parseSpeechProvenance,parseSpeechResult,parseSpeechHistory,parseSpeechVoices,type SpeechResult} from "../utils/speechSynthesis";
 import {parseProductionDocument,emptyProductionDocument} from "../utils/productionDocument";
 import {parseValidatedProject} from "../utils/projectValidation";
@@ -30,6 +30,25 @@ beforeEach(async()=>{
 });
 afterEach(async()=>{await resetSyncCache();commandManager.clear();vi.restoreAllMocks();useDAWStore.setState(initial);});
 describe("bounded local stock speech",()=>{
+ it("confirms a portable offline engine on the chosen drive and retains the legacy discriminator",async()=>{
+   const stock={id:"espeak-ng:en-US",name:"Studio A · English (US)",language:"en-US",isDefault:true};
+   const catalog={success:true,canSetup:true,installPath:"/Volumes/External/OpenStudio/stock",available:true,reason:"",voices:[stock]};
+   vi.mocked(jobs.runProductionTask).mockResolvedValueOnce(catalog);
+   expect(await setupStockSpeech("/Volumes/External")).toMatchObject({voices:[stock],canSetup:true,installPath:catalog.installPath});
+   expect(jobs.runProductionTask).toHaveBeenCalledWith("speechStockSetup",{confirmed:true,installParent:"/Volumes/External"});
+   const job={...result(),voiceId:stock.id,voiceName:stock.name,wordOnsets:[{at:0,word:"Hello"},{at:.4,word:"Open"}]};
+   vi.mocked(jobs.runProductionTask).mockResolvedValueOnce({success:true,job});
+   expect(await generateSpeech("cue",stock.id,1,1,"en-US")).toMatchObject(job);
+   vi.mocked(jobs.productionLibrary).mockResolvedValueOnce({success:true,job});
+   await adoptSpeechResult(requestId,true);
+   expect(state().productionDocument.voices[0].evidence).toContain("eSpeak NG");
+   expect(parseSpeechResult(result()).voiceName).toBe("Microsoft stock");
+ });
+ it("rejects an engine substituting a new stock ID for an unavailable voice",async()=>{
+   vi.mocked(jobs.runProductionTask).mockResolvedValueOnce({success:true,job:{...result(),voiceId:"espeak-ng:en-US"}});
+   await expect(generateSpeech("cue","legacy-voice",1)).rejects.toThrow(/different voice/);
+   expect(state().productionDocument.voices).toHaveLength(0);
+ });
  it("extends the cue to the verified reading in one undo while preserving the earlier approval for review",async()=>{
    const first = {id:"first",name:"First",filePath:"C:/first.wav",rights:"self" as const,evidence:"Own recording"};
    const dialogue = {...emptyDialogue(),takes:[{id:"take-a",voiceId:first.id,label:"First",offset:0,duration:1.5}]};

@@ -1,4 +1,4 @@
-"""Install verified snapshots in an isolated Windows environment. Only explicit setup uses the network."""
+"""Install verified snapshots in an isolated desktop environment. Only explicit setup uses the network."""
 from fnmatch import fnmatchcase
 import hashlib
 import json
@@ -45,21 +45,36 @@ class HubRedirect(urllib.request.HTTPRedirectHandler):
         return redir
 
 
+def hub_read_token():
+    # Follow the Hub CLI's active login location without importing the model runtime.
+    if os.environ.get("HF_HUB_DISABLE_IMPLICIT_TOKEN", "").strip().upper() in {"1","ON","YES","TRUE"}:
+        return ""
+    token = (os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN") or "").strip()
+    if token:
+        return token
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    home = Path(os.environ.get("HF_HOME") or cache / "huggingface")
+    path = Path(os.environ.get("HF_TOKEN_PATH") or home / "token").expanduser()
+    try:
+        return path.read_text(encoding="utf-8").strip() if path.is_file() else ""
+    except (OSError, UnicodeError):
+        raise ProtocolError("OpenStudio could not read the local Hugging Face sign-in. Check the account and token file permissions.") from None
+
+
 def open_url(url):
     req = urllib.request.Request(url)
-    if urllib.parse.urlsplit(url).hostname == "huggingface.co":
-        token = os.environ.get("HF_TOKEN")
-        if not token:
-            token_path = Path(os.environ.get("HF_HOME", Path.home() / ".cache/huggingface")) / "token"
-            if token_path.is_file():
-                token = token_path.read_text(encoding="utf-8").strip()
-        if token:
-            req.add_header("Authorization", "Bearer " + token)
+    target = urllib.parse.urlsplit(url)
+    hub = target.scheme == "https" and target.netloc == "huggingface.co"
+    token = hub_read_token() if hub else ""
+    if token:
+        req.add_header("Authorization", "Bearer " + token)
     try:
         return urllib.request.build_opener(HubRedirect).open(req, timeout=90)
     except urllib.error.HTTPError as error:
-        if error.code in (401, 403):
-            raise ProtocolError("Model access was denied. Accept the model terms on Hugging Face and sign in with a read token before setup.") from None
+        if error.code in (401, 403) and hub and urllib.parse.urlsplit(error.url).netloc == target.netloc:
+            if not token:
+                raise ProtocolError("This download was sent without a Hugging Face sign-in. If your account already has access, run hf auth login on this computer or choose a downloaded model folder.") from None
+            raise ProtocolError("Hugging Face denied this download with the current sign-in. Check the active account, model access and read permissions for gated models.") from None
         raise ProtocolError("The pinned model host did not return the requested asset.") from None
     except urllib.error.URLError:
         raise ProtocolError("The model host could not be reached. Check the connection and retry setup.") from None
@@ -209,7 +224,10 @@ def normalized_records(ready, spec):
 
 
 def protect_bytes(payload):
-    """Protect bytes for the current Windows user without prompting."""
+    """Only the native app can protect inventory records on POSIX."""
+    if os.name != "nt":
+        from desktop_protection import crypt
+        return crypt(payload, True)
     import ctypes
     from ctypes import wintypes
     class Blob(ctypes.Structure):
@@ -229,7 +247,7 @@ def protect_bytes(payload):
         free(dest.data)
 
 def seal_receipt(root):
-    """Bind the authenticated install inventory to this Windows user before loading any snapshot code."""
+    """Bind the authenticated install inventory to the current account before loading any snapshot code."""
     sealed = protect_bytes(json.dumps({"version": 1, "sha256": digest(root / "ready.json")}).encode())
     with plain(root / "ready.proof").open("xb") as stream:
         stream.write(sealed)
@@ -237,7 +255,7 @@ def seal_receipt(root):
         os.fsync(stream.fileno())
 
 
-def installed_receipt(root, provider):
+def installed_receipt(root, provider, verified_hash=None):
     spec = spec_for(provider)
     receipt = plain(root / "ready.json")
     proof = plain(root / "ready.proof")
@@ -245,7 +263,17 @@ def installed_receipt(root, provider):
             or not receipt.is_file() or not 0 < receipt.stat().st_size <= 256 * 1024):
         raise ProtocolError("The protected speech installation inventory is missing. Run setup again.")
     raw = receipt.read_bytes()
-    if unprotect(proof) != {"version": 1, "sha256": hashlib.sha256(raw).hexdigest()}:
+    if os.name == "nt":
+        claim = unprotect(proof)
+    elif verified_hash is not None:
+        # Native generation authenticates the proof for every request and
+        # passes its digest only in the same private frame as the reference.
+        claim = {"version": 1, "sha256": verified_hash}
+    else:
+        # On setup the unpublished offline probe inherits the installer socket.
+        from desktop_protection import crypt
+        claim = json.loads(crypt(proof.read_bytes()))
+    if claim != {"version": 1, "sha256": hashlib.sha256(raw).hexdigest()}:
         raise ProtocolError("The protected speech installation inventory changed. Run setup again.")
     ready = json.loads(raw)
     if (ready.get("version") != 1 or ready.get("id") != provider or ready.get("revision") != spec["revision"]
@@ -255,8 +283,8 @@ def installed_receipt(root, provider):
     return ready
 
 
-def verify(root, provider, cache=None):
-    ready = installed_receipt(root, provider)
+def verify(root, provider, cache=None, verified_hash=None):
+    ready = installed_receipt(root, provider, verified_hash)
     indexed = {item["path"]: item for item in ready["files"]}
     model = plain(root / "model")
     # Reject additional modules (including bytecode, extension modules and configs) in the import tree.
@@ -287,14 +315,14 @@ def verify(root, provider, cache=None):
 def python_command():
     if sys.maxsize > 2**32 and sys.version_info[:2] in ((3, 10), (3, 11)):
         return [sys.executable]
-    launcher = shutil.which("py")
+    launcher = shutil.which("py") if os.name == "nt" else None
     probe_env = dict(os.environ, PYTHON_MANAGER_AUTOMATIC_INSTALL="false")
     probe_env.pop("PYLAUNCHER_ALLOW_INSTALL", None)
     probe_env.pop("PYLAUNCHER_ALWAYS_INSTALL", None)
     for minor in (11, 10):
         version = "3." + str(minor)
         candidates = []
-        for name in ("python" + version + "-64.exe", "python" + version + ".exe"):
+        for name in (("python" + version + "-64.exe", "python" + version + ".exe") if os.name == "nt" else ("python" + version,)):
             exe = shutil.which(name)
             if exe:
                 candidates.append([exe])
@@ -304,12 +332,12 @@ def python_command():
         for command in candidates:
             try:
                 ok = subprocess.run([*command, "-I", "-c", probe], env=probe_env,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
                 if ok.returncode == 0:
                     return command
             except (OSError, subprocess.TimeoutExpired):
                 pass
-    raise ProtocolError("Install 64-bit Python 3.11 or 3.10 on Windows, make its versioned command or launcher available, and retry setup.")
+    raise ProtocolError("Install 64-bit Python 3.11 or 3.10 with venv, make its versioned command or launcher available, and retry setup.")
 
 
 def install_env(env, spec, device):
@@ -318,14 +346,19 @@ def install_env(env, spec, device):
     child_env = dict(os.environ, PIP_CONFIG_FILE=os.devnull, PIP_NO_INPUT="1",
                      TEMP=str(scratch), TMP=str(scratch), TMPDIR=str(scratch),
                      PIP_CACHE_DIR=str(scratch / "cache"), PIP_NO_CACHE_DIR="1")
-    quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, env=child_env)
+    # Never pass the installer's private receipt socket to package tools or
+    # their build scripts. Only the unpublished offline probe needs it.
+    quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                 check=True, env=child_env)
     try:
-        subprocess.run([*python_command(), "-I", "-m", "venv", str(env)], **quiet)
-        python = env / "Scripts/python.exe"
+        subprocess.run([*python_command(), "-I", "-m", "venv", "--copies", str(env)], **quiet)
+        python = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         pip = [str(python), "-I", "-m", "pip", "--isolated", "--disable-pip-version-check", "install", "--no-cache-dir"]
         subprocess.run([*pip, "--index-url", "https://pypi.org/simple", "--only-binary=:all:",
                         "setuptools==75.8.0", "wheel==0.45.1", "pip==25.1.1"], **quiet)
         index = "https://download.pytorch.org/whl/" + ("cu124" if device == "cuda" else "cpu")
+        if sys.platform == "darwin":
+            index = "https://pypi.org/simple"
         subprocess.run([*pip, "--only-binary=:all:", "--index-url", index, "torch==" + spec["torch"],
                         "torchaudio==" + spec["torch"], "torchvision==0.21.0"], **quiet)
         sources = []
@@ -342,7 +375,8 @@ def install_env(env, spec, device):
                         *sources, *spec["packages"], *compatibility], **quiet)
         subprocess.run([str(python), "-I", "-m", "pip", "--isolated", "check"], **quiet)
         listing = subprocess.check_output([str(python), "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
-                                           "list", "--format=json"], stderr=subprocess.DEVNULL, env=child_env)
+                                           "list", "--format=json"], stdin=subprocess.DEVNULL,
+                                          stderr=subprocess.DEVNULL, env=child_env)
         return python, {item["name"]: item["version"] for item in json.loads(listing)}
     except subprocess.CalledProcessError:
         raise ProtocolError("The isolated speech runtime could not be installed. Check Python, free space and package-index access.") from None
@@ -387,8 +421,8 @@ def probe_installation(python, root, provider):
 
 
 def setup(root, provider, source, device, *, retain_failed_probe=None):
-    if os.name != "nt":
-        raise ProtocolError("Local Indian speech setup currently requires Windows.")
+    if device not in ("cpu", "cuda") or (device == "cuda" and sys.platform == "darwin"):
+        raise ProtocolError("Choose CPU on this computer. CUDA needs a supported NVIDIA device.")
     root = plain(root)
     if root.name != provider:
         raise ProtocolError("The selected speech installation folder is invalid.")

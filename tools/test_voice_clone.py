@@ -2,8 +2,10 @@
 import hashlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import threading
 import time
@@ -14,6 +16,208 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location("voice_clone", Path(__file__).with_name("voice_clone.py"))
 worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
+
+
+class RuntimeTests(unittest.TestCase):
+    def test_cpu_wheel_lock_selection(self):
+        for system, arch, minors, target in (
+                ("win32", "AMD64", (13,), "windows"),
+                ("darwin", "arm64", (11, 12, 13), "macos"),
+                ("linux", "x86_64", (11, 12, 13), "linux")):
+            self.assertEqual(worker.manifest()["pythonByPlatform"][target], [f"3.{minor}" for minor in minors])
+            for minor in minors:
+                with self.subTest(system=system, minor=minor), \
+                        patch.object(worker.platform, "machine", return_value=arch), \
+                        patch.object(worker.platform, "mac_ver", return_value=("14.0", (), "arm64")), \
+                        patch.object(worker.sys, "platform", system), \
+                        patch.object(worker.sys, "version_info", (3, minor)):
+                    lock = worker.runtime_requirements()
+                    self.assertEqual(lock.name, f"voice-clone-requirements-{target}-cpu.txt")
+                    entries = [line for line in lock.read_text("utf-8").replace("\\\n", "").splitlines()
+                               if line.strip() and not line.lstrip().startswith("#")]
+                    self.assertTrue(any(line.startswith("qwen-tts==0.1.1 ") for line in entries))
+                    self.assertTrue(all(re.fullmatch(r'[\w.-]+==[^\s;]+(?:; python_version [>=]= "3\.\d+")?'
+                                                     r"(?:\s+--hash=sha256:[a-f0-9]{64})+", line)
+                                        for line in entries))
+                    torch = "2.10.0" if target == "macos" else "2.10.0+cpu"
+                    for package in ("torch", "torchaudio"):
+                        self.assertTrue(any(line.startswith(f"{package}=={torch} ") for line in entries))
+
+    def test_unsupported_systems_stop_before_creating_files(self):
+        for system, arch, minor in (("win32", "AMD64", 12), ("darwin", "x86_64", 12),
+                                    ("linux", "aarch64", 12), ("linux", "x86_64", 10),
+                                    ("darwin", "arm64", 14)):
+            with self.subTest(system=system, arch=arch, minor=minor), \
+                    patch.object(worker.platform, "machine", return_value=arch), \
+                    patch.object(worker.sys, "platform", system), \
+                    patch.object(worker.sys, "version_info", (3, minor)), \
+                    self.assertRaises(worker.ProtocolError):
+                worker.setup(None)
+
+    def test_macos_version_checked_before_creating_files(self):
+        for version in ("13.7.5", "", "unknown"):
+            with self.subTest(version=version), \
+                    patch.object(worker.platform, "machine", return_value="arm64"), \
+                    patch.object(worker.platform, "mac_ver", return_value=(version, (), "arm64")), \
+                    patch.object(worker.sys, "platform", "darwin"), \
+                    patch.object(worker.sys, "version_info", (3, 12)), \
+                    self.assertRaisesRegex(worker.ProtocolError, "macOS 14"):
+                worker.setup(None)
+
+    def test_setup_uses_only_isolated_wheels_and_checks_them_before_model_download(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(worker.subprocess, "run") as run, \
+                patch.object(worker, "install_model") as install, \
+                patch.object(worker.shutil, "disk_usage", return_value=types.SimpleNamespace(free=20 * 1024**3)), \
+                patch.object(worker, "runtime_requirements", return_value=Path(__file__).with_name(
+                    "voice-clone-requirements-macos-cpu.txt")) as lock:
+            root = Path(directory).resolve()
+            worker.setup(root)
+            create, wheels, check, probe = run.call_args_list
+            self.assertIn("--copies", create.args[0])
+            self.assertEqual(create.args[0][-1], str(root / "env"))
+            for step in (wheels, check, probe):
+                self.assertEqual(Path(step.args[0][0]).parent.parent, root / "env")
+                self.assertIn("-I", step.args[0])
+                self.assertEqual(Path(step.kwargs["env"]["TMPDIR"]).parent, root / ".openstudio-qwen-repair")
+                self.assertTrue(step.kwargs["check"])
+            for flag in ("--require-hashes", "--only-binary=:all:", "--isolated", "--require-virtualenv", "--no-cache-dir"):
+                self.assertIn(flag, wheels.args[0])
+            self.assertEqual(wheels.args[0][-1], str(lock.return_value))
+            self.assertEqual(check.args[0][-1], "check")
+            self.assertEqual(probe.args[0][-1], "--check-imports")
+            install.assert_called_once()
+            ready = json.loads((root / "ready.json").read_text())
+            self.assertEqual(ready["requirementsSha256"], worker.digest(lock.return_value))
+            install.reset_mock()
+            run.side_effect = [None, worker.subprocess.CalledProcessError(1, "pip")]
+            with self.assertRaisesRegex(worker.ProtocolError, "pinned cloning wheels"):
+                worker.setup(root)
+            self.assertEqual(json.loads((root / "ready.json").read_text()), ready)
+            self.assertFalse((root / ".openstudio-qwen-repair").exists())
+            install.assert_not_called()
+
+    def test_repair_across_python_minors_restores_on_failure_and_drops_old_aliases_on_success(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            env, ready = root / "env", root / "ready.json"
+            old = env / "bin" / "python"
+            old.parent.mkdir(parents=True)
+            old.write_bytes(b"3.11")
+            (env / "pyvenv.cfg").write_text("version = 3.11.9")
+            (env / "old-package").touch()
+            spec = worker.manifest()
+            previous = {"version": 1, "id": spec["id"], "revision": spec["revision"]}
+            worker.write_json(ready, previous)
+            for file in ("model/weight", "voice-design/peer", "notes"):
+                (root / file).parent.mkdir(exist_ok=True)
+                (root / file).write_bytes(b"keep")
+            for fail in (True, False):
+                try:
+                    with worker.fresh_runtime(root, spec):
+                        self.assertFalse(old.exists())
+                        self.assertFalse(ready.exists())
+                        old.parent.mkdir()
+                        old.write_bytes(b"3.12")
+                        if fail:
+                            raise RuntimeError("stopped")
+                        worker.write_json(ready, {**previous, "createdAt": 1})
+                except RuntimeError as error:
+                    self.assertTrue(fail)
+                    self.assertEqual(str(error), "stopped")
+                self.assertEqual(old.read_bytes(), b"3.11" if fail else b"3.12")
+                self.assertEqual((env / "old-package").exists(), fail)
+                self.assertEqual(json.loads(ready.read_text()), previous if fail else {**previous, "createdAt": 1})
+                for file in ("model/weight", "voice-design/peer", "notes"):
+                    self.assertEqual((root / file).read_bytes(), b"keep")
+
+    def test_interrupted_repair_recovers_only_its_own_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            env, backup = root / "env", root / ".openstudio-qwen-repair"
+            env.mkdir()
+            (env / "notes").write_bytes(b"keep")
+            with self.assertRaisesRegex(worker.ProtocolError, "Unrecognized cloning environment"), \
+                    worker.fresh_runtime(root, worker.manifest()):
+                self.fail("unexpected adoption")
+            backup.mkdir()
+            with self.assertRaisesRegex(worker.ProtocolError, "Unrecognized cloning backup"):
+                worker.recover_runtime(root, backup)
+            env.rename(backup / "env")
+            (backup / "ready.json").write_bytes(b"original")
+            (backup / worker.RUNTIME_OWNER).write_bytes(b"a" * 32)
+            env.mkdir()
+            (env / worker.RUNTIME_OWNER).write_bytes(b"a" * 32)
+            (env / "incomplete").touch()
+            worker.recover_runtime(root, backup)
+            self.assertFalse((env / "incomplete").exists())
+            self.assertEqual((env / "notes").read_bytes(), b"keep")
+            self.assertEqual((root / "ready.json").read_bytes(), b"original")
+            self.assertFalse(backup.exists())
+
+    def test_low_space_first_install_leaves_no_environment_or_ready_record(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(worker, "runtime_requirements"), \
+                patch.object(worker.shutil, "disk_usage", return_value=types.SimpleNamespace(free=1)), \
+                patch.object(worker.subprocess, "run") as run:
+            root = Path(directory).resolve()
+            (root / "notes").write_bytes(b"keep")
+            with self.assertRaisesRegex(worker.ProtocolError, "12 GiB"):
+                worker.setup(root)
+            self.assertEqual(list(root.iterdir()), [root / "notes"])
+            run.assert_not_called()
+
+    def test_generation_rejects_a_different_platform_lock_before_imports(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(worker, "runtime_requirements", return_value=Path(__file__).with_name(
+                    "voice-clone-requirements-macos-cpu.txt")), \
+                patch.object(worker, "verify_for_inference") as load:
+            root = Path(directory).resolve()
+            manifest = worker.manifest()
+            worker.write_json(root / "ready.json", {
+                "id": manifest["id"], "revision": manifest["revision"],
+                "requirementsSha256": worker.digest(Path(__file__).with_name("voice-clone-requirements-linux-cpu.txt"))
+            })
+            with self.assertRaisesRegex(worker.ProtocolError, "runtime identity"):
+                worker.generate(root, {"language": "English"}, None, None)
+            load.assert_not_called()
+
+
+class PrivateReferenceTests(unittest.TestCase):
+    @staticmethod
+    def frame(payload):
+        return str(len(payload)).encode("ascii") + b"\n" + payload
+
+    def test_unicode_byte_count_and_consecutive_records_preserve_next_id(self):
+        records = [{"label": "মীরা", "transcript": {"text": "You’re here!"}},
+                   {"label": "Zoë", "transcript": {"text": "OpenStudio 🎧"}}]
+        stream = io.BytesIO(b"".join(
+            key + b"\n" + self.frame(json.dumps(record, ensure_ascii=False).encode("utf-8"))
+            for key, record in zip((b"a" * 32, b"b" * 32), records)))
+        for key, expected in zip((b"a" * 32, b"b" * 32), records):
+            self.assertEqual(stream.readline(), key + b"\n")
+            self.assertEqual(worker.read_private_reference(stream), expected)
+        self.assertEqual(stream.read(), b"")
+
+    def test_invalid_sizes_fail_without_reading_payload(self):
+        for header in (b"", b"0\n", b"+2\n", b"-1\n", b"02\n", b"2 \n", b"3.5\n",
+                       b"2", b"2\r\n", b"8388609\n", b"10000000\n"):
+            with self.subTest(header=header), self.assertRaisesRegex(worker.ProtocolError, "record size"):
+                worker.read_private_reference(io.BytesIO(header))
+        stream = io.BytesIO(b"8388609\nsecret")
+        with self.assertRaises(worker.ProtocolError):
+            worker.read_private_reference(stream)
+        self.assertEqual(stream.read(), b"secret")
+
+    def test_incomplete_record_is_rejected_even_if_partial_json_parses(self):
+        with self.assertRaisesRegex(worker.ProtocolError, "Incomplete"):
+            worker.read_private_reference(io.BytesIO(b"3\n{}"))
+
+    def test_malformed_or_non_object_records_use_a_fixed_error(self):
+        for payload in (b'{"private"', b'{"text":"\xff"}', b'null', b'[]', b'"private"', b'{}{}'):
+            with self.subTest(payload=payload), self.assertRaisesRegex(
+                    worker.ProtocolError, r"^Invalid private voice record\.$"):
+                worker.read_private_reference(io.BytesIO(self.frame(payload)))
 
 
 class PermissionTests(unittest.TestCase):

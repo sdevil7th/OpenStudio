@@ -5,7 +5,7 @@ import type { SpeechResult, SpeechVoice } from "./speechSynthesis";
 import { parseStockWordCues, prepareSpeech, type SpeechPreparation, type StockWordCue } from "./speechPreparation";
 
 export const speechCapabilities = {
-  "windows-local": { name: "Installed Windows voices", rate: [.75, 1.5], pitch: [.8, 1.2], languages: "Installed voice languages", referenceTranscript: false, voiceDesign: false, expression: false },
+  "windows-local": { name: "Offline stock voices", rate: [.75, 1.5], pitch: [.8, 1.2], languages: "Installed voice languages", referenceTranscript: false, voiceDesign: false, expression: false },
   "qwen3-local": { name: "Experimental local Qwen cloning", rate: [1, 1], pitch: [1, 1], languages: "10 explicit output languages; native-speaker audition pending", referenceTranscript: true, voiceDesign: false, expression: false },
   "indicf5-local": { name:"IndicF5", rate:[1,1],pitch:[1,1],languages:"Hindi, Bengali", referenceTranscript:true, voiceDesign:false,expression:false },
   "banglabox-local": { name:"BanglaBox",rate:[1,1],pitch:[1,1],languages:"Bengali", referenceTranscript:false,voiceDesign:false,expression:false },

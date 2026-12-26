@@ -1,4 +1,4 @@
-// Plain pronunciation substitutions and a deliberately small Windows SSML set.
+// Plain pronunciation substitutions and a deliberately small stock SSML set.
 // Never accept user-authored XML, URLs, lexicon files or provider instructions.
 // Legacy one-word instructions targeted one unique ASCII word.
 int stockWordIndex(const juce::String& line, const juce::String& word)
@@ -137,7 +137,7 @@ juce::var speechScript(const juce::var& raw,const juce::String& text,const juce:
     auto script=object();put(script,"version",static_cast<int>(version));put(script,"substitutions",substitutions);put(script,"spokenText",spoken);put(script,"emphasis",emphasis);put(script,"pauseMs",raw["pauseMs"]);
     if (version == 2)
     {
-        if (provider != "windows-local" || raw.hasProperty("phoneme")) fail("Word controls require a stock Windows voice.");
+        if (provider != "windows-local" || raw.hasProperty("phoneme")) fail("Word controls require a stock voice.");
         put(script, "wordCues", stockWordCues(raw["wordCues"], spoken));
         return script;
     }

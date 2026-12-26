@@ -48,11 +48,11 @@ juce::var batchLibraryAt(const juce::File& root,const juce::String& action,const
         if(!file.isSymbolicLink() && file.getSize()<2*1024*1024){const auto header=juce::JSON::parse(file);for(const auto* key:{"groupId","groupIndex","groupCount"})if(header.hasProperty(key))put(item,key,header[key]);}batches.add(item);}put(result,"batches",batches);return result;
     }
     const auto file=batchFile(root,options);
-    juce::InterProcessLock lock("OpenStudio-speech-batch-"+identity(options["batchId"]));if(!lock.enter(0))fail("Finish or cancel the running batch before changing or inspecting its journal.");const juce::ScopeGuard unlock{[&]{lock.exit();}};
+    VoiceRuntimeLock lock("OpenStudio-speech-batch-"+identity(options["batchId"]));if(!lock.enter(0))fail("Finish or cancel the running batch before changing or inspecting its journal.");const juce::ScopeGuard unlock{[&]{lock.exit();}};
     if(action=="speechBatchCreate")
     {
         if(file.exists())fail("This speech batch already exists.");
-        juce::InterProcessLock admission("OpenStudio-speech-batches-"+identity(options["projectId"]));if(!admission.enter(0))fail("Another app is preparing a speech batch.");const juce::ScopeGuard releaseAdmission{[&]{admission.exit();}};
+        VoiceRuntimeLock admission("OpenStudio-speech-batches-"+identity(options["projectId"]));if(!admission.enter(0))fail("Another app is preparing a speech batch.");const juce::ScopeGuard releaseAdmission{[&]{admission.exit();}};
         if(file.getParentDirectory().findChildFiles(juce::File::findFiles,false,"*.json").size()>=32)fail("This project has 32 speech batches; forget a completed journal first.");
         if(!options["entries"].isArray()||options["entries"].size()<1||options["entries"].size()>16)fail(juce::String::fromUTF8("Choose 1–16 saved cues for a batch."));
         auto batch=object();put(batch,"version",1);put(batch,"batchId",identity(options["batchId"]));put(batch,"projectId",identity(options["projectId"]));put(batch,"createdAt",juce::Time::currentTimeMillis());juce::Array<juce::var> entries;
@@ -97,7 +97,7 @@ juce::var batchLibraryAt(const juce::File& root,const juce::String& action,const
 }
 juce::var runBatchAt(const juce::File& root,const juce::var& options,const std::atomic<bool>& cancelled)
 {
-    const auto file=batchFile(root,options);juce::InterProcessLock lock("OpenStudio-speech-batch-"+identity(options["batchId"]));
+    const auto file=batchFile(root,options);VoiceRuntimeLock lock("OpenStudio-speech-batch-"+identity(options["batchId"]));
     if(!lock.enter(0))fail("This speech batch is running in another app instance.");const juce::ScopeGuard unlock{[&]{lock.exit();}};
     auto batch=readBatch(root,options);
     // Require the reviewed complete snapshot again. No hidden resume into changed cues.

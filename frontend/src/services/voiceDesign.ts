@@ -1,3 +1,4 @@
+import {voiceTextDigest as textHash} from "./voiceTextDigest";
 import {cloneLanguage,type CloneLanguageTag} from "../utils/cloneLanguages";
 import {useDAWStore} from "../store/useDAWStore";
 import {getProjectActivation} from "../utils/projectLifetime";
@@ -20,10 +21,6 @@ export async function setupVoiceDesign(){await runProductionTask("speechDesignSe
 export async function listVoiceDesigns(){const r=await productionLibrary("speechDesignList",{});if(!Array.isArray(r.samples)||r.samples.length>16)throw Error("Invalid original voice sample catalogue.");return r.samples.map(parseVoiceDesignSample);}
 export async function voiceDesignIssues(){const r=await productionLibrary("speechDesignList",{});if(!Array.isArray(r.issues)||r.issues.length>16)throw Error("Invalid voice design storage status.");return r.issues.map(i=>{if(!object(i)||typeof i.id!=="string"||!/^([a-f0-9]{32})$/.test(i.id)||typeof i.error!=="string"||i.error.length>1000)throw Error("Invalid voice design sample issue.");return {id:i.id,error:i.error};});}
 export async function loadVoiceDesign(designId:string){const r=await productionLibrary("speechDesignReadDescription",{designId}),sample=parseVoiceDesignSample(r.sample);if(sample.id!==designId||typeof r.description!=="string"||!r.description.trim()||r.description.length>600||typeof r.text!=="string"||!r.text.trim()||r.text.length>160)throw Error("The saved voice design changed.");return {sample,description:r.description,text:r.text};}
-async function textHash(value:string) {
- const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value));
- return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,"0")).join("");
-}
 export async function generateVoiceDesign(description:string,text:string,label:string,tag:CloneLanguageTag="en"){
  const language=cloneLanguage(tag);if(!language)throw Error("Choose a supported original voice language.");
  const normalized=description.replace(/\r\n?/g,"\n").trim(),words=text.trim(),name=label.trim();if(!normalized||normalized.length>600||!words||words.length>160||!name||name.length>200)throw Error("Enter a voice name, description and short sample script.");
@@ -41,7 +38,7 @@ export async function deleteVoiceDesign(designId:string){await productionLibrary
 export async function loadReferenceDesign(reference:CloneReference){
  if(!reference.origin)throw Error("This reference has no original voice design.");const r=await productionLibrary("speechDesignReferenceDescription",{referenceId:reference.id,referenceHash:reference.sha256});
  if(r.referenceId!==reference.id||r.descriptionHash!==reference.origin.descriptionHash||typeof r.description!=="string"||!r.description.trim()||r.description.length>600)throw Error("The protected voice design changed.");
- const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(r.description)));if(Array.from(digest,b=>b.toString(16).padStart(2,"0")).join("")!==reference.origin.descriptionHash)throw Error("The protected voice description fingerprint changed.");return r.description;
+ if(await textHash(r.description)!==reference.origin.descriptionHash)throw Error("The protected voice description fingerprint changed.");return r.description;
 }
 
 export function directedCueLanguage(cue:LyricCue|null|undefined) {

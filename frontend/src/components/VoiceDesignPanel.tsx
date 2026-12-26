@@ -24,11 +24,19 @@ export function VoiceDesignPanel({visible,blocked,run,onReference,reference,cue,
  useEffect(()=>{if(!visible){void player.current?.stop();return;}if(preview.state!=="playing"&&preview.state!=="loading")return;const timer=setInterval(()=>void player.current?.poll(),250);return()=>clearInterval(timer);},[visible,preview.state,player]);
  useEffect(()=>{void player.current?.stop();},[sample?.id,player]);
  useEffect(()=>{if(!visible||!setupBusy)return;let retired=false,pending=false;const update=async()=>{if(pending)return;pending=true;try{const next=await voiceDesignStatus();if(!retired&&alive.current)setStatus(next);}catch{}finally{pending=false;}};void update();const timer=setInterval(()=>void update(),1000);return()=>{retired=true;clearInterval(timer);};},[visible,setupBusy]);
- const refresh=async()=>{const next=await voiceDesignStatus(),catalog=await listVoiceDesigns(),problems=await voiceDesignIssues();if(alive.current){setStatus(next);setSamples(catalog);setIssues(problems);}};
+ const refresh=async()=>{
+   const next=await voiceDesignStatus();
+   if(!alive.current)return;
+   setStatus(next);
+   if(!next.available)return;
+   const catalog=await listVoiceDesigns(),problems=await voiceDesignIssues();
+   if(alive.current){setSamples(catalog);setIssues(problems);}
+ };
  const choose=(value:VoiceDesignSample)=>{setSample(value);setSampleId(value.id);setStart(0);setDuration(Math.floor(Math.min(15,value.duration)*1000)/1000);setReviewed(false);};
  const invalidate=()=>{setSample(null);setReviewed(false);};
  const interval=!!sample&&Number.isFinite(start)&&start>=0&&Number.isFinite(duration)&&duration>=3&&duration<=15&&start+duration<=sample.duration+1/24000;
  const display=sample&&preview.path!==sample.filePath?{...preview,path:sample.filePath,state:"stopped" as const,position:0,duration:sample.duration}:preview;
+ if(status&&!status.available)return <p role="status" className="text-xs">Voice design needs a supported local Qwen3-TTS runtime. Open the voice setup panel to check requirements.</p>;
  return <section aria-label="Original voice design" className="space-y-3 rounded border border-daw-border p-3">
   <div className="flex items-center justify-between gap-2"><h4 className="font-medium">Design an original voice</h4><span className="text-xs text-daw-text-secondary">Optional · experimental</span></div>
   <Button size="sm" disabled={blocked} onClick={()=>run(refresh)}>Check voice design setup</Button>
@@ -59,6 +67,6 @@ export function VoiceDesignPanel({visible,blocked,run,onReference,reference,cue,
    {saved && cue && canDirectVoiceCue(cue) && directedCueLanguage(cue)?.tag===(sample.language??"en") && script.trim()===cue.text.trim() && <Button disabled={blocked||!reviewed} onClick={()=>run(async()=>{await player.current?.stop();await retainDesignedCue(cue.id,sample);setReviewed(false);})}>Retain performance as cue take</Button>}
    <Button size="sm" disabled={blocked} onClick={()=>run(async()=>{await player.current?.stop();await deleteVoiceDesign(sample.id);if(alive.current){setSample(null);setSampleId("");const catalog=await listVoiceDesigns();if(alive.current)setSamples(catalog);}})}>Delete design preview sample</Button>
   </div>}
-  <WorkflowHelp title="Original voice design">Describe the delivery, such as a measured whisper or excited announcement, and use the saved cue as the script. Its saved language is selected automatically. Written direction can request mood and pacing. Timed emotion curves, breaths and laughs have no dedicated controls. Retain a reviewed performance for the cue before deleting its preview. Descriptions create new synthetic voice samples; they do not edit a person's recording. Sample descriptions are protected for this Windows user. Saving a reviewed 3–15 second interval creates an encrypted reference with its design/model fingerprints. Select it in Voice reference and save it for a character to reuse the same source audio across cues. Its final speech uses the existing ten-language cloning adapter. Voice quality, attribute matching and likeness require audition. Generated preview WAVs remain separate local samples until deleted; deleting a preview preserves saved references and accepted speech. No automatic generation, character rebinding or output acceptance occurs.</WorkflowHelp>
+  <WorkflowHelp title="Original voice design">Describe the delivery, such as a measured whisper or excited announcement, and use the saved cue as the script. Its saved language is selected automatically. Written direction can request mood and pacing. Timed emotion curves, breaths and laughs have no dedicated controls. Retain a reviewed performance for the cue before deleting its preview. Descriptions create new synthetic voice samples; they do not edit a person's recording. OpenStudio protects sample descriptions with your local account. Saving a reviewed 3–15 second interval creates an encrypted reference with its design/model fingerprints. Select it in Voice reference and save it for a character to reuse the same source audio across cues. Its final speech uses the existing ten-language cloning adapter. Voice quality, attribute matching and likeness require audition. Generated preview WAVs remain separate local samples until deleted; deleting a preview preserves saved references and accepted speech. No automatic generation, character rebinding or output acceptance occurs.</WorkflowHelp>
  </section>;
 }

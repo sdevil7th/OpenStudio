@@ -12,7 +12,7 @@ class BatchSession
 public:
     explicit BatchSession(const juce::File& project, const juce::String& provider = "qwen3-local", bool ownsRuntimeLock = true);
     ~BatchSession();
-    juce::var render(const juce::File& folder, const std::atomic<bool>& cancelled);
+    juce::var render(const juce::File& folder, const std::atomic<bool>& cancelled, const juce::var& reference);
     void finish();
 private:
     struct Impl;
@@ -35,5 +35,6 @@ juce::var design(const juce::String& mode, const juce::var& options,
 // Called by the existing speech journal/publication owner, never an audio thread.
 juce::MemoryBlock generate(const juce::var& options, juce::var& job,
                            const juce::File& folder, const std::atomic<bool>& cancelled, BatchSession* batch = nullptr);
-juce::var regression(const juce::File& directory);
+juce::var regression(const juce::File& directory, const juce::String& modelParent = {},
+                     const juce::String& banglaSnapshot = {});
 }

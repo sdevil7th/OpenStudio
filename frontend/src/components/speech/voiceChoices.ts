@@ -88,6 +88,7 @@ export function resolveChoice(
   return { tag, providers, provider, voice, ref, status, required, limit, ready, list, compatible };
 }
 export function useVoiceChoices() {
+  const [stockCatalog, setStockCatalog] = useState<Awaited<ReturnType<typeof installedSpeechVoices>>>();
   const [voices, setVoices] = useState<SpeechVoice[]>([]),
     [refs, setRefs] = useState<CloneReference[]>([]);
   const [statuses, setStatuses] = useState<Partial<Record<CloneEngine, CloningStatus>>>({});
@@ -99,7 +100,7 @@ export function useVoiceChoices() {
     setWarning("");
     void installedSpeechVoices()
       .then((v) => {
-        if (live) setVoices(v.voices);
+        if (live) { setStockCatalog(v); setVoices(v.voices); }
       })
       .catch((e) => {
         if (live) setWarning(String(e));
@@ -136,5 +137,5 @@ export function useVoiceChoices() {
       ...engines.flatMap((p) => cloneEngines[p].languages.map((l) => l.tag)),
     ]),
   ].filter(Boolean);
-  return { voices, refs, issues, statuses, tags, warning, refresh: async () => reload((v) => v + 1) };
+  return { stockCatalog, voices, refs, issues, statuses, tags, warning, refresh: async () => reload((v) => v + 1) };
 }

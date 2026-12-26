@@ -102,7 +102,10 @@ export function VoiceCloningPanel({cue,saved,blocked,run,onResult,deliveryReques
         <p ref={status.available?undefined:deliveryTarget} tabIndex={-1} role="status" className="text-xs leading-5 break-words">{status.ready?"Local cloning ready":status.available?"Local cloning needs setup":status.reason}</p>
         <Button size="sm" variant="ghost" disabled={blocked} onClick={()=>run(refresh)}>Refresh voices</Button>
       </div>
-      <WorkflowHelp title="Local setup">{status.reason}</WorkflowHelp>
+      {status.available&&(status.ready||provider!=="qwen3-local")&&<WorkflowHelp title="Local setup">
+        {status.reason}
+        {provider==="qwen3-local"&&status.installPath&&<span className="block break-all">Install folder: {status.installPath}</span>}
+      </WorkflowHelp>}
       {status.available&&(!status.ready||provider!=="qwen3-local")&&<CloneEngineSetup key={provider+String(status.installed)+String(status.ready)} provider={provider} blocked={blocked} status={status} run={run} onSetup={refresh}/>}
       {status.available&&<>
         {references.length>0&&<NativeSelect ref={el=>{savedSelect.current=el;deliveryTarget?.(el);}} label="Saved voice" value={id} options={[{value:"",label:"Choose a saved voice"},...references.map(v=>({value:v.id,label:v.label+" · "+Number(v.duration.toFixed(2))+" s"}))]} onChange={v=>{setId(String(v));setRemove("");}} disabled={blocked||enrolling} fullWidth/>}
@@ -126,7 +129,7 @@ export function VoiceCloningPanel({cue,saved,blocked,run,onResult,deliveryReques
         </div>}
         {issues.map(issue=><div key={issue.id} className="text-xs"><p role="alert">{issue.error} ({issue.id.slice(0,8)})</p><Button disabled={blocked} onClick={()=>setRemove(issue.id)}>Delete unreadable reference</Button></div>)}
         {remove&&<div className="space-y-2 rounded border border-daw-border p-2 text-xs"><p>Delete this encrypted owned copy permanently? Original recordings and accepted speech files are preserved. You must register a new permitted reference to generate with it again.</p><Button disabled={blocked} onClick={()=>run(async()=>{await deleteCloningReference(remove);if(alive.current){setRemove("");await refresh();}})}>Confirm reference deletion</Button><Button disabled={blocked} onClick={()=>setRemove("")}>Keep reference</Button></div>}
-        <WorkflowHelp title="Reference storage">The owned mono copy and permission record are encrypted for this Windows user. No speaker embeddings are retained. Reference audio stays outside project collection/archives; accepted speech carries its reference hash, label and permission/scope attribution. Deleting a reference prevents new generation with it, while existing results remain usable.</WorkflowHelp>
+        <WorkflowHelp title="Reference storage">OpenStudio protects the mono recording and permission record for your local user account. It keeps the reference audio outside project archives and saves no speaker embeddings. Accepted speech includes the reference hash, label and permitted use. Deleting the reference blocks new readings and keeps existing takes.</WorkflowHelp>
       </>}
     </>}
   </section>;

@@ -89,8 +89,8 @@ function buildHelpTexts(): Record<string, HelpEntry> {
       description: "If storage fails, affected takes stop accepting audio while other tracks and monitoring continue. Stop recording to finalize available samples, then check free space and the recording destination before starting another take. Recovery can only use audio that reached disk.",
     },
     "fx.isolation": {
-      title: "Separate Plugin Process (Windows)",
-      description: "Eligible external plugins offer Separate process (crash protection) in the Plugin Browser on Windows. This per-plugin preference applies on next load, adds the displayed latency, supports up to 32 active audio channels, and disables ARA integration. Existing instances are unchanged; reload after bus-layout changes. For an isolated Audio fault, open the editor and choose Restart worker or remove/reload the plugin. Compatibility still depends on the plugin.",
+      title: "Separate Plugin Process",
+      description: "In the Plugin Browser, enable Separate process (crash protection) for an external plugin. The change applies the next time you load that plugin. It adds the displayed latency, supports up to 32 active audio channels and disables ARA integration. Reload after bus layout changes. If the worker fails, open the editor and choose Restart worker to restore the last acknowledged state.",
     },
     "fx.tone3000Login": {
       title: "Connect NAM Rack to TONE3000",

@@ -297,21 +297,33 @@ if ($EnforceLeanBundle) {
     }
 }
 
-if ($Platform -eq "windows") {
-    if (([version](Get-Content -LiteralPath (Join-Path $runtimeRoot 'OpenStudio.version') -Raw).Trim()) -ge [version]'0.1.10') {
-        foreach ($name in @('voice_clone.py','voice-clone-model.json','voice-clone-requirements-windows-cpu.txt',
-                'voice-clone-licenses.md','voice-clone-Apache-2.0.txt','voice_design.py','voice-design-model.json',
-                'voice-design-licenses.md','reference_asr.py','reference-asr-model.json','reference-asr-MIT.txt',
-                'indic_speech.py','indic_speech_engines.py','indic_speech_install.py','indic-speech-models.json',
-                'picture_dialogue.py','dialogue_alignment.py','dialogue_alignment_review.py','alignment-multilingual-model.json','cue_translation.py','translation-m2m100-MIT.txt')) {
-            $file=Join-Path $runtimeRoot "scripts/$name"
-            Assert-Exists -Path $file -Description "optional speech/translation worker, model manifest or licence"
-            $source=Join-Path $repoRoot "tools/$name"
-            if ((Test-Path -LiteralPath $source -PathType Leaf) -and (Get-NormalizedTextSha256 $source) -ne (Get-NormalizedTextSha256 $file)) {
-                throw "The Windows bundle contains an outdated speech or translation asset: $name"
-            }
+if ($Platform -eq 'macos') {
+    $bundleVersion = Get-PlistStringValue -PlistPath $plistPath -Key "CFBundleShortVersionString"
+} elseif ($Platform -eq 'windows') {
+    $bundleVersion = (Get-Content -LiteralPath (Join-Path $runtimeRoot 'OpenStudio.version') -Raw).Trim()
+}
+if ([version]$bundleVersion -ge [version]'0.1.10') {
+    $workers = @(
+        'voice_clone.py','voice-clone-model.json',"voice-clone-requirements-$Platform-cpu.txt",
+        'voice-clone-licenses.md','voice-clone-Apache-2.0.txt','voice_design.py','voice-design-model.json',
+        'voice-design-licenses.md','reference_asr.py','reference-asr-model.json','reference-asr-MIT.txt',
+        'indic_speech.py','indic_speech_engines.py','indic_speech_install.py','indic-speech-models.json',
+        'picture_dialogue.py','dialogue_alignment.py','dialogue_alignment_review.py','alignment-multilingual-model.json',
+        'cue_translation.py','translation-m2m100-MIT.txt','stock_speech.py','stock-speech-licenses.md',
+        'desktop_protection.py','collaboration_server.py','collaboration_client.py','collaboration_private.py'
+    )
+    if ($Platform -eq 'windows') { $workers += 'collaboration-certificate.ps1' }
+    foreach ($name in $workers) {
+        $file = Join-Path $runtimeRoot "scripts/$name"
+        Assert-Exists -Path $file -Description "desktop worker, model manifest or licence"
+        $source = Join-Path $repoRoot "tools/$name"
+        if ((Test-Path -LiteralPath $source -PathType Leaf) -and (Get-NormalizedTextSha256 $source) -ne (Get-NormalizedTextSha256 $file)) {
+            throw "The $Platform bundle contains an outdated desktop worker asset: $name"
         }
     }
+}
+
+if ($Platform -eq "windows") {
     $ffmpegPath = Join-Path $runtimeRoot "ffmpeg.exe"
     $ffmpegProvenancePath = Join-Path $runtimeRoot "licenses/FFmpeg-PROVENANCE.json"
     $ffmpegManifestPath = Join-Path $runtimeRoot "licenses/FFmpeg-RUNTIME-MANIFEST.json"
