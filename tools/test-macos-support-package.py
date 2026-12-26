@@ -21,18 +21,23 @@ def main():
         stage = work / 'stage'; stage.mkdir()
         helper = stage / 'OpenStudio.app/Contents/Helpers/OpenStudioSupport.app'
         shutil.copytree(args.bundle / 'OpenStudioSupport.app', helper, symlinks=True)
-        shortcut = stage / 'OpenStudio Support.app'
+        # Test the isolated layout macOS can present for a quarantined app.
+        shortcut = stage / 'isolated' / 'OpenStudio Support.app'
         shutil.copytree(args.bundle / shortcut.name, shortcut, symlinks=True)
         for arch in ('arm64', 'x86_64'):
-            subprocess.run(['lipo', str(helper / 'Contents/MacOS/OpenStudioSupport'), '-verify_arch', arch], check=True)
-        subprocess.run(['codesign', '--verify', '--deep', '--strict', str(helper)], check=True)
+            for app in (helper, shortcut):
+                subprocess.run(['lipo', str(app / 'Contents/MacOS/OpenStudioSupport'), '-verify_arch', arch], check=True)
+        for app in (helper, shortcut):
+            subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], check=True)
+            subprocess.run([sys.executable, str(ROOT / 'tools/validate-support-tool.py'),
+                            '--bundle', str(app), '--version', args.version], check=True)
         image = work / 'support-qualification.dmg'
         subprocess.run(['hdiutil', 'create', '-srcfolder', str(stage), '-format', 'UDZO', str(image)], check=True)
         with mounted_qa_dmg(image) as mount:
             subprocess.run([sys.executable, str(ROOT / 'tools/test-packaged-support.py'), '--bundle',
                             str(mount / 'OpenStudio.app/Contents/Helpers/OpenStudioSupport.app')], check=True)
             report = work / 'finder-launch.json'
-            test_finder_support(mount / 'OpenStudio Support.app', report)
+            test_finder_support(mount / 'isolated/OpenStudio Support.app', report)
     print('PASS universal support, mounted DMG, Finder launcher, native diagnostics; main DAW not launched.')
 
 

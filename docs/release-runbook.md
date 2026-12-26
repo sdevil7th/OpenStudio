@@ -964,9 +964,11 @@ The release-notes gate applies before preparing an actual release.
   XML before signing a release; missing/untrusted helper signatures fail closed.
 - macOS: release CI assembles Apple Silicon and Intel runtimes inside the helper's
   universal `.app`, stored in `OpenStudio.app/Contents/Helpers`. The DMG also contains
-  **OpenStudio Support.app**, a small Finder launcher. Install both top-level apps
-  together. Sign nested helper code inside out before the main app, then notarize
-  through the existing release path. A local native-only support build does not
+  **OpenStudio Support.app** with its own sealed runtimes. Test this app alone
+  in a separate directory to catch failures under App Translocation. An in-app
+  upgrade replaces the main bundle only. Refresh standalone Support from the
+  matching DMG. Sign both apps from the inside out and notarize when configured.
+  A local native-only support build does not
   satisfy the universal DMG gate; assemble both native artifacts first.
 - Linux x86-64: DEB/RPM install a separate desktop entry and private runtime.
   AppImage distributions offer a `with-support.tar.gz` containing two independently

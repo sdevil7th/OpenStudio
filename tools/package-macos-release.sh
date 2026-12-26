@@ -115,10 +115,13 @@ if [[ ! -d "$SUPPORT_SHORTCUT" ]]; then
   exit 1
 fi
 ditto "$SUPPORT_SHORTCUT" "$STAGING_DIR/OpenStudio Support.app"
+python3 "$SCRIPT_DIR/validate-support-tool.py" --bundle "$STAGING_DIR/OpenStudio Support.app" --version "$VERSION"
 # Some lipo versions parse a second architecture as another input file.
 for arch in arm64 x86_64; do
   lipo "$STAGED_APP/Contents/MacOS/OpenStudio" -verify_arch "$arch"
   lipo "$STAGED_APP/Contents/Helpers/OpenStudioSupport.app/Contents/MacOS/OpenStudioSupport" -verify_arch "$arch"
+  lipo "$STAGING_DIR/OpenStudio Support.app/Contents/MacOS/OpenStudioSupport" -verify_arch "$arch"
+  lipo "$STAGING_DIR/OpenStudio Support.app/Contents/Helpers/$arch/OpenStudioSupport.app/Contents/MacOS/OpenStudioSupport" -verify_arch "$arch"
 done
 ln -s /Applications "$STAGING_DIR/Applications"
 if [[ "$NOTARY_CREDENTIAL_COUNT" -eq 0 ]]; then

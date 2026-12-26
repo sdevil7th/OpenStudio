@@ -18,7 +18,9 @@ OpenStudio for Mac
 
 4. OpenStudio Support is optional. Open it separately after quitting OpenStudio.
    If prompted, verify that the warning names OpenStudio Support before following
-   the same steps. An update may require another approval.
+   the same steps. An update may require another approval. To update Support,
+   copy it from the DMG for the new version. The in-app updater replaces only
+   the main app.
 
 Microphone and file permissions are separate. Allow microphone access for
 recording and monitoring. A folder or external drive prompt applies to the app

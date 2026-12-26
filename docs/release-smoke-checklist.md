@@ -187,6 +187,7 @@ Linux Xvfb/Openbox evidence as X11/XWayland, not native Wayland qualification.
 - Confirm the startup log reports the packaged frontend and shell-critical startup assets as present.
 - Starting with a freshly browser-downloaded DMG, record `xattr -p com.apple.quarantine <dmg>` and the exact Gatekeeper result before changing the artifact.
 - For an unnotarized build, check the DMG includes **Start Here.txt**. After verifying the checksum, install both apps together in Finder and eject the DMG. Test OpenStudio and, after quitting it, Support. Check each first launch, per-app approval if needed (**Privacy & Security > Open Anyway**) and relaunch. Preserve quarantine. Stop on malware or damage warnings.
+- Install Support alone into a new folder with no adjacent OpenStudio.app. Confirm it opens after approval, runs diagnostics and can save the report. Verify that declining access fails cleanly and leaves earlier reports intact.
 - Run the native-window lifecycle smoke test against the packaged app and require `boot-ready` from main, Mixer, MIDI, and built-in editor views across close/reopen cycles.
 - If signing/notarization credentials are enabled, require `codesign --verify --deep --strict`, `spctl` acceptance, and a successful first launch with quarantine intact.
 - If startup is forced to fail, confirm the startup doctor/fallback identifies the failure branch and shows the log/safe-mode recovery path.

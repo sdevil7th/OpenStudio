@@ -18,12 +18,9 @@ guard shortcut.lastPathComponent == "OpenStudio Support.app",
     fail("Expected the OpenStudio Support shortcut and a new report.")
 }
 let workspace = NSWorkspace.shared
-// Each launcher uses execv, preserving the PID. When LaunchServices calls
-// back the process may already be running either nested helper.
-let helper = shortcut.deletingLastPathComponent().appendingPathComponent(
-    "OpenStudio.app/Contents/Helpers/OpenStudioSupport.app", isDirectory: true)
-let expectedBundles = [shortcut, helper] + ["arm64", "x86_64"].map {
-    helper.appendingPathComponent("Contents/Helpers/\($0)/OpenStudioSupport.app", isDirectory: true)
+// execv preserves the PID. Only accept the launcher or its own native child.
+let expectedBundles = [shortcut] + ["arm64", "x86_64"].map {
+    shortcut.appendingPathComponent("Contents/Helpers/\($0)/OpenStudioSupport.app", isDirectory: true)
 }
 let previous = Set(workspace.runningApplications.map(\.processIdentifier))
 let options = NSWorkspace.OpenConfiguration()

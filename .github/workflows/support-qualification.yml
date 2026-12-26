@@ -96,6 +96,7 @@ jobs:
           tar -xzf output/native/support-macos-x86_64/support-macos-x86_64.tgz -C output/x86_64
           python3 tools/assemble-macos-support.py --arm64 output/arm64/OpenStudioSupport.app --x86-64 output/x86_64/OpenStudioSupport.app --version '${{ inputs.version || '0.0.0' }}' --output output/universal
           python3 tools/sign-macos-support.py output/universal/OpenStudioSupport.app --identity - --no-timestamp
+          python3 tools/sign-macos-support.py 'output/universal/OpenStudio Support.app' --identity - --no-timestamp
           python3 tools/test-macos-support-package.py --bundle output/universal --version '${{ inputs.version || '0.0.0' }}'
           tar -czf support-macos-universal.tgz -C output/universal .
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

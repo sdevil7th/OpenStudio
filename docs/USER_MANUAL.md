@@ -5198,6 +5198,8 @@ Stop if the checksum differs or macOS reports
 malware or damage. See [Apple's guidance](https://support.apple.com/en-us/102445).
 
 After quitting OpenStudio, the optional Support app may need its own approval.
+It contains its own diagnostics. The in-app updater replaces OpenStudio only.
+To update Support, copy it from the matching version's DMG.
 Microphone, folder and external drive access are separate decisions for the app
 named in the prompt. A new version may require approval again. The updater
 preserves quarantine and normal macOS security checks.

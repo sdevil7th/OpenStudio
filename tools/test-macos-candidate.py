@@ -43,11 +43,14 @@ def main():
             work = Path(directory)
             with mounted_qa_dmg(args.dmg) as mount:
                 install = work / 'installed'; install.mkdir()
-                for name in ('OpenStudio.app', 'OpenStudio Support.app'):
-                    subprocess.run(['ditto', str(mount / name), str(install / name)], check=True)
-            app = install / 'OpenStudio.app'
+                # Gatekeeper can translocate a single app without its siblings.
+                # Require the Finder companion to run in a directory of its own.
+                app = install / 'OpenStudio.app'
+                shortcut = work / 'isolated' / 'OpenStudio Support.app'
+                shortcut.parent.mkdir()
+                for bundle in (app, shortcut):
+                    subprocess.run(['ditto', str(mount / bundle.name), str(bundle)], check=True)
             helper = app / 'Contents/Helpers/OpenStudioSupport.app'
-            shortcut = install / 'OpenStudio Support.app'
             for bundle in (app, shortcut):
                 subprocess.run(['codesign', '--verify', '--deep', '--strict', str(bundle)], check=True)
                 if args.require_notarization:
@@ -62,6 +65,8 @@ def main():
             for tool in ('release_build_policy.py', 'validate-support-tool.py'):
                 subprocess.run([sys.executable, str(ROOT / 'tools' / tool), '--bundle',
                                 str(app), '--version', args.version], check=True)
+            subprocess.run([sys.executable, str(ROOT / 'tools/validate-support-tool.py'),
+                            '--bundle', str(shortcut), '--version', args.version], check=True)
             lifecycle = args.output.resolve() / 'window-lifecycle.json'
             subprocess.run(['pwsh', '-NoProfile', '-File', str(ROOT / 'tools/run-window-lifecycle-smoke.ps1'),
                             '-AppPath', str(app / 'Contents/MacOS/OpenStudio'), '-ReportPath',
