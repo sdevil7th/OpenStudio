@@ -16,7 +16,8 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
 
-from voice_clone import read_private_reference, verify_reference_fields, ProtocolError, check_warm_batch_memory, plain, reference_prompt, spoken_text, unprotect, worker_error, write_json
+from voice_clone import (read_private_reference, verify_reference_fields, ProtocolError, check_warm_batch_memory,
+                         disable_hub_login, plain, reference_prompt, spoken_text, unprotect, worker_error, write_json)
 from indic_speech_install import setup, spec_for, verify
 import indic_speech_engines as engines
 
@@ -26,6 +27,7 @@ UUID = re.compile(r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 def private_process():
     """Fail closed on network access from imported third-party inference code."""
+    disable_hub_login(os.environ)
     import socket
     def audit(event, args):
         if event == "socket.getaddrinfo" or (event in ("socket.connect", "socket.sendto")

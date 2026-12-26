@@ -129,6 +129,18 @@ export async function cloningReferences(){
     return{id:v.id,error:"This saved voice cannot be verified. Check the original account and recording.",damagedHash};
   });return{references:refs,issues};
 }
+/** A locked vault must not be mistaken for a failed model installation. */
+export async function loadCloningPanel(provider:CloneEngine){
+  const status=await cloningStatus(provider);
+  const empty={references:[] as CloneReference[],issues:[] as VoiceReferenceIssue[]};
+  if(!status.available)return {status,...empty,referenceError:""};
+  try {
+    return {status,...await cloningReferences(),referenceError:""};
+  } catch(error) {
+    const detail=error instanceof Error?error.message:String(error);
+    return {status,...empty,referenceError:"Saved voices are unavailable. "+detail};
+  }
+}
 export async function addCloningReference(options:{filePath:string;start:number;duration:number;label:string;rights:CloneReference["rights"];scope:string;evidence:string;confirmed:boolean}){
   unlocked();if(options.rights!=="self"&&options.rights!=="permission")throw Error("Save original designed samples through the voice design workflow.");if(!options.confirmed)throw new Error("Explicit synthetic-voice permission is required.");
   return parseCloneReference((await productionLibrary("speechCloneAdd",options)).reference);

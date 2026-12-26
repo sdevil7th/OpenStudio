@@ -62,6 +62,48 @@ class PackTests(unittest.TestCase):
             login.assert_not_called()
             self.assertFalse(opener.return_value.open.call_args.args[0].has_header("Authorization"))
 
+    def test_only_downloader_keeps_login_during_install_and_probe(self):
+        credentials = {key: "test-only" for key in (
+            "HF_TOKEN", "HF_TOKEN_PATH", "HF_STORED_TOKENS_PATH", "HUGGING_FACE_HUB_TOKEN",
+            "HUGGINGFACE_HUB_TOKEN", "HF_HUB_TOKEN", "HUGGINGFACE_TOKEN", "HUGGINGFACEHUB_API_TOKEN")}
+        inherited = dict(credentials, HF_HUB_DISABLE_IMPLICIT_TOKEN="0", HF_HOME="external-cache",
+                         HF_HUB_CACHE="external-hub", HUGGINGFACE_HUB_CACHE="old-hub")
+        with patch.dict(install.os.environ, inherited), \
+             patch.object(install, "python_command", return_value=[sys.executable]), \
+             patch.object(install.subprocess, "run") as run, \
+             patch.object(install.subprocess, "check_output", return_value=b"[]") as listing:
+            python, _ = install.install_env(self.root / "env", {**self.spec, "sources": {}}, "cpu")
+            steps = [*run.call_args_list, listing.call_args]
+            def probe(*args, **kwargs):
+                install.write_json(self.root / "probe.json", {"success": True})
+                return SimpleNamespace(returncode=0)
+            run.side_effect = probe
+            install.probe_installation(python, self.root, "indicf5-local")
+            self.assertNotIn("stdin", run.call_args.kwargs)  # the private inventory socket
+            for step in [*steps, run.call_args]:
+                env = step.kwargs["env"]
+                self.assertFalse(credentials.keys() & env.keys())
+                self.assertEqual(env["HF_HUB_DISABLE_IMPLICIT_TOKEN"], "1")
+                self.assertEqual(Path(env["HF_HOME"]), self.root / "pip-work/hf")
+                for key in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+                    self.assertEqual(Path(env[key]), Path(env["HF_HOME"]) / "hub")
+            self.assertEqual(install.hub_read_token(), "test-only")
+            for name, value in inherited.items():
+                self.assertEqual(install.os.environ[name], value)
+
+    def test_generation_removes_hub_login_before_entering_offline_mode(self):
+        inherited = {"HF_TOKEN": "fixture", "HF_TOKEN_PATH": "fixture-file", "HUGGING_FACE_HUB_TOKEN": "old",
+                     "HF_HUB_DISABLE_IMPLICIT_TOKEN": "0", "TMPDIR": str(self.root), "HF_HOME": "external-cache"}
+        def offline():
+            self.assertFalse({"HF_TOKEN", "HF_TOKEN_PATH", "HUGGING_FACE_HUB_TOKEN"} & worker.os.environ.keys())
+            self.assertEqual(worker.os.environ["HF_HUB_DISABLE_IMPLICIT_TOKEN"], "1")
+            self.assertEqual(worker.os.environ["TMPDIR"], str(self.root))
+            self.assertEqual(worker.os.environ["HF_HOME"], "external-cache")
+        with patch.dict(worker.os.environ, inherited), patch.object(worker.sys, "addaudithook"), \
+             patch.object(worker.engines, "offline", side_effect=offline) as enter_offline:
+            worker.private_process()
+            enter_offline.assert_called_once()
+
     @unittest.skipIf(sys.platform == "win32", "POSIX interpreter links")
     def test_setup_resolves_python_link_before_venv_copies(self):
         link = self.root / "python3.11"

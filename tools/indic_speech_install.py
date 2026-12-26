@@ -13,7 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from voice_clone import ProtocolError, digest, file_identity, plain, stream_digest, unprotect, write_json
+from voice_clone import ProtocolError, digest, disable_hub_login, file_identity, plain, stream_digest, unprotect, write_json
 
 MANIFEST = Path(__file__).with_name("indic-speech-models.json")
 # datasets has an open-ended Arrow dependency. Its newer Windows wheels
@@ -323,6 +323,7 @@ def python_command():
         return [interpreter(sys.executable)]
     launcher = shutil.which("py") if os.name == "nt" else None
     probe_env = dict(os.environ, PYTHON_MANAGER_AUTOMATIC_INSTALL="false")
+    disable_hub_login(probe_env)
     probe_env.pop("PYLAUNCHER_ALLOW_INSTALL", None)
     probe_env.pop("PYLAUNCHER_ALWAYS_INSTALL", None)
     for minor in (11, 10):
@@ -352,6 +353,7 @@ def install_env(env, spec, device):
     child_env = dict(os.environ, PIP_CONFIG_FILE=os.devnull, PIP_NO_INPUT="1",
                      TEMP=str(scratch), TMP=str(scratch), TMPDIR=str(scratch),
                      PIP_CACHE_DIR=str(scratch / "cache"), PIP_NO_CACHE_DIR="1")
+    disable_hub_login(child_env, scratch=scratch)
     # Never pass the installer's private receipt socket to package tools or
     # their build scripts. Only the unpublished offline probe needs it.
     quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -397,9 +399,11 @@ def probe_installation(python, root, provider):
     """Load the candidate through the offline worker before publishing its directory."""
     result = root / "probe.json"
     result.unlink(missing_ok=True)
+    probe_env = os.environ.copy()
+    disable_hub_login(probe_env, scratch=root / "pip-work")
     process = subprocess.run([str(python), "-I", str(Path(__file__).with_name("indic_speech.py")), "--probe",
                               "--provider", provider, "--root", str(root), "--result", str(result)],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                             env=probe_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         reply = json.loads(result.read_bytes()) if result.is_file() and result.stat().st_size <= 4096 else None
     except (OSError, ValueError):

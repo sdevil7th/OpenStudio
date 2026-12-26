@@ -994,9 +994,11 @@ endif()
 # ==============================================================================
 if(APPLE)
     set_target_properties(OpenStudio PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED YES)
+    set_source_files_properties(Source/VoiceReferenceProtection.cpp PROPERTIES LANGUAGE OBJCXX)
     target_sources(OpenStudio PRIVATE Source/MicrophoneAccess.mm)
     find_library(AVFOUNDATION_FRAMEWORK AVFoundation REQUIRED)
     find_library(SECURITY_FRAMEWORK Security REQUIRED)
+    find_library(LOCAL_AUTHENTICATION_FRAMEWORK LocalAuthentication REQUIRED)
     find_library(WEBKIT_FRAMEWORK WebKit)
     find_library(COREAUDIO_FRAMEWORK CoreAudio)
     find_library(COREMIDI_FRAMEWORK CoreMIDI)
@@ -1004,6 +1006,7 @@ if(APPLE)
     target_link_libraries(OpenStudio PRIVATE
         ${AVFOUNDATION_FRAMEWORK}
         ${SECURITY_FRAMEWORK}
+        ${LOCAL_AUTHENTICATION_FRAMEWORK}
         ${WEBKIT_FRAMEWORK}
         ${COREAUDIO_FRAMEWORK}
         ${COREMIDI_FRAMEWORK}

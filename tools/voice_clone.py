@@ -31,6 +31,21 @@ class ProtocolError(ValueError):
     """Only these fixed messages may leave the private worker."""
 
 
+def disable_hub_login(environment, *, scratch=None):
+    """Apply only to a worker or a child environment, never the Hub downloader."""
+    for name in ("HF_TOKEN", "HF_TOKEN_PATH", "HF_STORED_TOKENS_PATH", "HF_HUB_TOKEN",
+                 "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN", "HUGGINGFACE_TOKEN",
+                 "HUGGINGFACEHUB_API_TOKEN"):
+        environment.pop(name, None)
+    environment["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"
+    if scratch is not None:
+        # Package builds and the unpublished probe must not use the active
+        # login directory. These paths are scoped to the child, not its venv.
+        home = Path(scratch) / "hf"
+        environment.update(HF_HOME=str(home), HF_HUB_CACHE=str(home / "hub"),
+                           HUGGINGFACE_HUB_CACHE=str(home / "hub"))
+
+
 def digest(path):
     with Path(path).open("rb") as f:
         return stream_digest(f)
@@ -112,6 +127,7 @@ def verify_model(root, spec, previous=None):
 
 
 def import_offline_runtime():
+    disable_hub_login(os.environ)
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1",
                       DO_NOT_TRACK="1", TOKENIZERS_PARALLELISM="false")
     import torch
@@ -291,8 +307,10 @@ def install_runtime(root, requirements, scratch_parent):
     with tempfile.TemporaryDirectory(dir=scratch_parent, prefix=".pip-") as scratch:
         child_env = dict(os.environ, PIP_CONFIG_FILE=os.devnull, PIP_CACHE_DIR=scratch,
                          TMPDIR=scratch, TEMP=scratch, TMP=scratch, XDG_CACHE_HOME=scratch,
-                         HF_HOME=scratch, NUMBA_CACHE_DIR=scratch)
-        quiet = dict(env=child_env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                         NUMBA_CACHE_DIR=scratch)
+        disable_hub_login(child_env, scratch=scratch)
+        quiet = dict(env=child_env, check=True, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             subprocess.run([launcher, "-I", "-m", "venv", "--copies", str(env)], **quiet)
         except subprocess.CalledProcessError:

@@ -100,9 +100,23 @@ void plain(const juce::File& path)
         const auto parent=current.getParentDirectory();if(parent==current)break;current=parent;
     }
 }
+bool validReferenceId(const juce::String& id)
+{
+    return id.length()==32 && id.containsOnly("0123456789abcdef");
+}
 juce::String identity(const juce::var& value)
 {
-    const auto id=value.toString();if(id.length()!=32||!id.containsOnly("0123456789abcdef"))fail("Invalid voice reference identity.");return id;
+    const auto id=value.toString();
+    if (!validReferenceId(id)) fail("Invalid voice reference identity.");
+    return id;
+}
+juce::Array<juce::File> referenceRecords(const juce::File& root)
+{
+    auto records=root.findChildFiles(juce::File::findFiles,false,"*.voice");
+    // Copies renamed by a file manager aren't addressable voice IDs. Neither
+    // count them against the vault limit nor offer to delete them.
+    records.removeIf([](const juce::File& file) { return !validReferenceId(file.getFileNameWithoutExtension()); });
+    return records;
 }
 double number(const juce::var& value,double min,double max)
 {
@@ -306,7 +320,7 @@ juce::var addReference(const juce::File& root,const juce::var& options,const juc
     if(rights=="designed"){put(ref,"origin",validatedDesignOrigin(verifiedOrigin));put(ref,"designPrompt",designPrompt);}
     VoiceRuntimeLock admission("OpenStudio-voice-references");if(!admission.enter(0))fail("Another reference operation is running.");const juce::ScopeGuard unlock{[&]{admission.exit();}};
     if(root.createDirectory().failed())fail("Protected reference folder could not be created.");
-    if(root.findChildFiles(juce::File::findFiles,false,"*.voice").size()>=32)fail("The local reference vault is full (32 references). Delete one explicitly.");
+    if(referenceRecords(root).size()>=32)fail("The local reference vault is full (32 references). Delete one explicitly.");
     saveReference(root,ref);
     return publicReference(ref);
 }
@@ -571,7 +585,7 @@ juce::var libraryAt(const juce::File& root,const juce::String& action,const juce
     }
     if(action=="speechCloneList")
     {
-        plain(root);juce::Array<juce::var> refs;const auto files=root.findChildFiles(juce::File::findFiles,false,"*.voice");if(files.size()>32)fail("The reference vault exceeds 32 entries.");
+        plain(root);juce::Array<juce::var> refs;const auto files=referenceRecords(root);if(files.size()>32)fail("The reference vault exceeds 32 entries.");
         juce::Array<juce::var> issues;
         for(const auto& file:files)
         {
@@ -1464,6 +1478,11 @@ juce::var VoiceCloning::regression(const juce::File& directory, const juce::Stri
         check("clone_confirmed_damaged_record_can_be_removed",!file.exists());
         file.replaceWithData(encrypted.getData(),encrypted.getSize());
         check("clone_recovered_record_rejects_damage_deletion",rejects([&]{libraryAt(root,"speechCloneDelete",damaged);})&&file.existsAsFile());
+        const auto renamedCopy=root.getChildFile(ref["id"].toString()+" - Copy.voice");
+        check("clone_unmanaged_copy_does_not_hide_or_replace_healthy_records",
+              file.copyFileTo(renamedCopy) && libraryAt(root,"speechCloneList",{})["references"].size()==1
+              && referenceRecords(root).size()==1 && renamedCopy.existsAsFile());
+        renamedCopy.deleteFile();
         const auto other=root.getChildFile("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.voice");file.copyFileTo(other);check("clone_copied_reference_identity_rejected",rejects([&]{readReference(root,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");}));other.deleteFile();
         const auto remove=confirmDeletion(readReference(root,ref["id"]));
         for (const auto* field:{"confirmed","referenceHash","previousLabel","transcriptRevision"})
@@ -1512,11 +1531,32 @@ if crypt(crypt(b'new inventory',True))!=b'new inventory': sys.exit(2)
                   && child.waitForProcessToFinish(30000,running) && child.getExitCode()==0);
         }
        #endif
-        python.addArray({"-I","-c","import time; time.sleep(60)"});
-        const auto began=juce::Time::getMillisecondCounterHiRes();std::thread cancel([&]{juce::Thread::sleep(150);cancelled.store(true);});
-        const bool stopped=rejects([&]{worker(python,directory.getChildFile("none.json"),cancelled,5000);});cancel.join();
-        check("clone_cancel_retires_worker_promptly",stopped&&!retirementFault.load()&&juce::Time::getMillisecondCounterHiRes()-began<6000);
-        cancelled.store(false);check("clone_worker_timeout_retires_process",rejects([&]{worker(python,directory.getChildFile("none.json"),cancelled,150);})&&!retirementFault.load());
+        const auto started=directory.getNonexistentChildFile("worker-started",".txt");
+        python.addArray({"-I","-c","import sys,time; open(sys.argv[1],'xb').close(); time.sleep(60)",started.getFullPathName()});
+        const auto stoppedAsExpected=[&](int limitMs,const char* reason)
+        {
+            try { worker(python,directory.getChildFile("none.json"),cancelled,limitMs); }
+            catch (const std::runtime_error& failure)
+            {
+                return juce::String::fromUTF8(failure.what()).startsWith(reason)
+                    && started.existsAsFile() && !retirementFault.load();
+            }
+            return false;
+        };
+        const auto began=juce::Time::getMillisecondCounterHiRes();
+        std::thread cancel([&]{
+            while (!started.existsAsFile() && juce::Time::getMillisecondCounterHiRes()-began<4000)
+                juce::Thread::sleep(10);
+            cancelled.store(true);
+        });
+        const juce::ScopeGuard joinCancel{[&]{ if (cancel.joinable()) cancel.join(); }};
+        const bool stopped=stoppedAsExpected(5000,"Local cloning task cancelled.");
+        cancel.join();
+        check("clone_cancel_retires_worker_promptly",stopped&&juce::Time::getMillisecondCounterHiRes()-began<6000);
+        cancelled.store(false);
+        check("clone_worker_timeout_retires_process",started.deleteFile() &&
+              stoppedAsExpected(2000,"Local cloning exceeded its time bound."));
+        started.deleteFile();
         put(result,"quality","not_asserted");put(result,"deadlineQualification","pending");
         if (modelParent.isNotEmpty())
         {

@@ -9,6 +9,7 @@
 
 #if JUCE_MAC
  #include <Security/Security.h>
+ #import <LocalAuthentication/LocalAuthentication.h>
 #else
  #include <gio/gio.h>
  #include <dlfcn.h>
@@ -66,7 +67,19 @@ void loadKey(Key& key, bool allowCreation)
     const bool review = OpenStudioProductionData::useReviewCredentials;
     CFDictionarySetValue(query, kSecAttrService, review ? CFSTR("com.openstudio.OpenStudio.VoiceReferences.Review")
                                                       : CFSTR("com.openstudio.OpenStudio.VoiceReferences"));
-    if (review) CFDictionarySetValue(query, kSecUseAuthenticationUI, kSecUseAuthenticationUIFail);
+    if (review)
+    {
+        @autoreleasepool
+        {
+            LAContext* context = [[LAContext alloc] init];
+            if (!context) throw std::runtime_error("Cannot prepare a noninteractive Keychain check.");
+            context.interactionNotAllowed = YES;
+            CFDictionarySetValue(query, kSecUseAuthenticationContext, (__bridge CFTypeRef) context);
+           #if !__has_feature(objc_arc)
+            [context release];
+           #endif
+        }
+    }
     CFDictionarySetValue(query, kSecAttrAccount, CFSTR("local-v1"));
     CFDictionarySetValue(query, kSecReturnData, kCFBooleanTrue);
     CFDictionarySetValue(query, kSecMatchLimit, kSecMatchLimitOne);

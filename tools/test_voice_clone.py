@@ -19,6 +19,19 @@ spec.loader.exec_module(worker)
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_offline_runtime_import_cannot_use_a_hub_login(self):
+        environment = {"HF_TOKEN": "fixture", "HF_TOKEN_PATH": "fixture-path",
+                       "HUGGING_FACE_HUB_TOKEN": "old-fixture", "HF_HUB_DISABLE_IMPLICIT_TOKEN": "0",
+                       "HF_HOME": "custom-cache", "TMPDIR": "custom-temp"}
+        with patch.dict(os.environ, environment), patch.dict(worker.sys.modules, {
+                "torch": types.ModuleType("torch"), "qwen_tts": types.SimpleNamespace(Qwen3TTSModel=object)}):
+            worker.import_offline_runtime()
+            for key in ("HF_TOKEN", "HF_TOKEN_PATH", "HUGGING_FACE_HUB_TOKEN"):
+                self.assertNotIn(key, os.environ)
+            self.assertEqual(os.environ["HF_HUB_DISABLE_IMPLICIT_TOKEN"], "1")
+            self.assertEqual(os.environ["HF_HOME"], "custom-cache")
+            self.assertEqual(os.environ["TMPDIR"], "custom-temp")
+
     def test_cpu_wheel_lock_selection(self):
         for system, arch, minors, target in (
                 ("win32", "AMD64", (13,), "windows"),
@@ -66,6 +79,8 @@ class RuntimeTests(unittest.TestCase):
 
     def test_setup_uses_only_isolated_wheels_and_checks_them_before_model_download(self):
         with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(os.environ, {"HF_TOKEN": "fixture", "HF_TOKEN_PATH": "fixture-path",
+                                         "HUGGING_FACE_HUB_TOKEN": "old-fixture"}), \
                 patch.object(worker.subprocess, "run") as run, \
                 patch.object(worker, "install_model") as install, \
                 patch.object(worker.shutil, "disk_usage", return_value=types.SimpleNamespace(free=20 * 1024**3)), \
@@ -76,6 +91,13 @@ class RuntimeTests(unittest.TestCase):
             create, wheels, check, probe = run.call_args_list
             self.assertIn("--copies", create.args[0])
             self.assertEqual(create.args[0][-1], str(root / "env"))
+            self.assertEqual(os.environ["HF_TOKEN"], "fixture")
+            for step in (create, wheels, check, probe):
+                env = step.kwargs["env"]
+                self.assertEqual(step.kwargs["stdin"], worker.subprocess.DEVNULL)
+                self.assertFalse({"HF_TOKEN", "HF_TOKEN_PATH", "HUGGING_FACE_HUB_TOKEN"}.intersection(env))
+                self.assertEqual(env["HF_HUB_DISABLE_IMPLICIT_TOKEN"], "1")
+                self.assertEqual(Path(env["HF_HOME"]).parent, Path(env["TMPDIR"]))
             for step in (wheels, check, probe):
                 self.assertEqual(Path(step.args[0][0]).parent.parent, root / "env")
                 self.assertIn("-I", step.args[0])

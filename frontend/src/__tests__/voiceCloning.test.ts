@@ -3,7 +3,7 @@ import {useDAWStore,createFreshProjectDocumentState} from "../store/useDAWStore"
 import {commandManager} from "../store/commands";
 import {nativeBridge} from "../services/NativeBridge";
 import * as jobs from "../services/productionJobs";
-import {generateClonedSpeech,adoptSpeechResult,cloningReferences,cloningStatus,addCloningReference,deleteCloningReference,setupCloningRuntime,uninstallCloningRuntime,generateClonedNarration} from "../services/speechSynthesis";
+import {generateClonedSpeech,adoptSpeechResult,cloningReferences,cloningStatus,loadCloningPanel,addCloningReference,deleteCloningReference,setupCloningRuntime,uninstallCloningRuntime,generateClonedNarration} from "../services/speechSynthesis";
 import {parseCloneReference,parseSpeechResult,type CloneReference,type SpeechResult} from "../utils/speechSynthesis";
 import {emptyProductionDocument,parseProductionDocument} from "../utils/productionDocument";
 import {projectMediaInventory} from "../utils/projectMedia";
@@ -31,6 +31,27 @@ const indicResult=(provider:IndicEngine,language="Bengali"):SpeechResult=>{
     generationPolicy:provider==="indicf5-local"?"indicf5-reference-text-v1":"banglabox-reference-audio-v1"};
 };
 describe("Indic speech engines",()=>{
+  it.each([false,true])("keeps pack status separate from locked voice data (installed %s)",async installed=>{
+    const status={available:true,ready:installed,installed,reason:"Local CPU",installPath:"/packs/indicf5-local"};
+    const lookup=vi.mocked(jobs.productionLibrary);
+    const pack={success:true,...status,modelRevision:cloneEngines["indicf5-local"].revision};
+    lookup.mockResolvedValueOnce(pack).mockRejectedValueOnce(new Error("Unlock the default desktop keyring."));
+    const locked=await loadCloningPanel("indicf5-local");
+    expect(locked.status).toEqual(status);
+    expect(locked.references).toEqual([]);
+    expect(locked.issues).toEqual([]);
+    expect(locked.referenceError).toContain("keyring");
+    expect(jobs.runProductionTask).not.toHaveBeenCalled();
+    lookup.mockResolvedValueOnce(pack).mockResolvedValueOnce({success:true,references:[permitted()],issues:[]});
+    expect(await loadCloningPanel("indicf5-local")).toEqual({status,references:[permitted()],issues:[],referenceError:""});
+    expect(lookup).not.toHaveBeenCalledWith("speechCloneDelete",expect.anything());
+  });
+  it("does not offer model management or deletion when the protected pack status cannot be read",async()=>{
+    const lookup=vi.mocked(jobs.productionLibrary).mockRejectedValueOnce(new Error("Keyring unavailable"));
+    await expect(loadCloningPanel("banglabox-local")).rejects.toThrow("Keyring unavailable");
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(jobs.runProductionTask).not.toHaveBeenCalled();
+  });
   it("reopens both BanglaBox boundary policies only on the Bengali engine", () => {
     const legacy = indicResult("banglabox-local");
     const generationPolicy = "banglabox-reference-audio-v2";

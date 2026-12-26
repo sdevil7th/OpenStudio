@@ -6,7 +6,7 @@ import {useDAWStore} from "../store/useDAWStore";
 import {prepareSpeech} from "../utils/speechPreparation";
 import type {LyricCue} from "../utils/productionDocument";
 import type {CloneReference,SpeechResult} from "../utils/speechSynthesis";
-import {cloningStatus,cloningReferences,deleteCloningReference,generateClonedSpeech,type CloningStatus,type VoiceReferenceIssue,type VoiceDeletionTarget} from "../services/speechSynthesis";
+import {loadCloningPanel,deleteCloningReference,generateClonedSpeech,type CloningStatus,type VoiceReferenceIssue,type VoiceDeletionTarget} from "../services/speechSynthesis";
 import {saveCloneCharacterVoice} from "../services/characterVoice";
 import {ReferenceTranscriptEditor} from "./ReferenceTranscriptEditor";
 import {VoiceDesignPanel} from "./VoiceDesignPanel";
@@ -55,6 +55,7 @@ export function VoiceCloningPanel({cue,saved,blocked,run,onResult,deliveryReques
   const [showDesign,setShowDesign]=useState(false),[designMounted,setDesignMounted]=useState(false);
   const preparation=useDAWStore(useShallow(s=>s.productionDocument.speechPreparation));
   const [status,setStatus]=useState<CloningStatus|null>(null);
+  const [referenceError,setReferenceError]=useState("");
   const statusRevision=useRef(0);
   const [references,setReferences]=useState<CloneReference[]>([]),[issues,setIssues]=useState<VoiceReferenceIssue[]>([]),[id,setId]=useState("");
   const [enrolling,setEnrolling]=useState(false),[remove,setRemove]=useState<VoiceDeletionTarget>();
@@ -64,23 +65,26 @@ export function VoiceCloningPanel({cue,saved,blocked,run,onResult,deliveryReques
   const alive=useRef(true);useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   const refresh=async()=>{
     const ticket=++statusRevision.current;
+    setRemove(undefined);
     try {
-      const next=await cloningStatus(provider);
+      const catalog=await loadCloningPanel(provider);
       if(!alive.current||ticket!==statusRevision.current)return;
-      setStatus(next);
-      if(next.available){
-        const catalog=await cloningReferences();
-        if(!alive.current||ticket!==statusRevision.current)return;
-        setReferences(catalog.references);setIssues(catalog.issues);
-        setId(current=>{
-          if(catalog.references.some(v=>v.id===current))return current;
-          const only=catalog.references.length===1?catalog.references[0]:undefined;
-          return onNarrator&&only?.rights==="self"?only.id:"";
-        });
+      setStatus(catalog.status);
+      setReferenceError(catalog.referenceError);
+      setReferences(catalog.references);setIssues(catalog.issues);
+      if(catalog.referenceError||!catalog.status.available){
+        setRemove(undefined);setEnrolling(false);setId("");
+        return;
       }
+      setId(current=>{
+        if(catalog.references.some(v=>v.id===current))return current;
+        const only=catalog.references.length===1?catalog.references[0]:undefined;
+        return onNarrator&&only?.rights==="self"?only.id:"";
+      });
     } catch(error) {
       if(alive.current&&ticket===statusRevision.current){
         setReferences([]);setIssues([]);setRemove(undefined);
+        setReferenceError("");setEnrolling(false);setId("");
         setStatus({available:false,ready:false,reason:error instanceof Error?error.message:String(error)});
       }
     }
@@ -110,7 +114,8 @@ export function VoiceCloningPanel({cue,saved,blocked,run,onResult,deliveryReques
         {provider==="qwen3-local"&&status.installPath&&<span className="block break-all">Install folder: {status.installPath}</span>}
       </WorkflowHelp>}
       {status.available&&(!status.ready||provider!=="qwen3-local")&&<CloneEngineSetup key={provider+String(status.installed)+String(status.ready)} provider={provider} blocked={blocked} status={status} run={run} onSetup={refresh}/>}
-      {status.available&&<>
+      {referenceError&&<p role="alert" className="text-xs text-amber-300">{referenceError} Use Refresh voices to try again.</p>}
+      {status.available&&!referenceError&&<>
         {references.length>0&&<NativeSelect ref={el=>{savedSelect.current=el;deliveryTarget?.(el);}} label="Saved voice" value={id} options={[{value:"",label:"Choose a saved voice"},...references.map(v=>({value:v.id,label:v.label+" · "+Number(v.duration.toFixed(2))+" s"}))]} onChange={v=>{setId(String(v));setRemove(undefined);}} disabled={blocked||enrolling} fullWidth/>}
         <Button ref={references.length?undefined:deliveryTarget} size="sm" variant={references.length?"default":"primary"} icon={<Mic size={14} aria-hidden/>} aria-expanded={enrolling} disabled={blocked} onClick={()=>setEnrolling(!enrolling)}>{enrolling?"Cancel adding voice":"Record or import a voice"}</Button>
         {enrolling&&<VoiceReferenceEnrollment key={currentProject+":"+provider} language={language} blocked={blocked} run={run} onSaved={added=>{
