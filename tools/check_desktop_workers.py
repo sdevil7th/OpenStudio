@@ -43,6 +43,11 @@ def check(app, root, name, *flags):
     print(f"{name} passed {len(checks)} checks", flush=True)
 
 
+def packaged_bytecode(app):
+    assets = app.parent.parent / "Resources" if sys.platform == "darwin" else app.parent
+    return {path: path.stat().st_mtime_ns for path in (assets / "scripts").rglob("*.pyc")}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", required=True, type=Path, help="Path to the built OpenStudio executable")
@@ -54,8 +59,11 @@ def main():
         # Resolve macOS /var aliases before the app validates the fixture paths.
         with tempfile.TemporaryDirectory(prefix="osw-") as directory:
             root = Path(directory).resolve()
+            before = packaged_bytecode(app)
             for case in CASES:
                 check(app, root, *case)
+                if packaged_bytecode(app) != before:
+                    raise RuntimeError(f"{case[0]} changed Python bytecode in the application bundle")
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"Desktop worker qualification failed: {error}", file=sys.stderr)
         return 1

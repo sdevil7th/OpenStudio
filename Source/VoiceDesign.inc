@@ -123,7 +123,7 @@ juce::var runVoiceDesign(const juce::String& mode,const juce::var& options,const
     if(mode=="speechDesignSetup")
     {
         if(!options["confirmed"].isBool()||!static_cast<bool>(options["confirmed"]))fail("Confirm the optional voice design model download explicitly.");
-        const auto report=workspace.getChildFile("design-setup.json");return worker({python,"-I",script,"--setup","--root",runtime().getFullPathName(),"--result",report.getFullPathName()},report,cancelled,30*60*1000);
+        const auto report=workspace.getChildFile("design-setup.json");return worker({python,"-I", "-B",script,"--setup","--root",runtime().getFullPathName(),"--result",report.getFullPathName()},report,cancelled,30*60*1000);
     }
     if(mode!="speechVoiceDesign"||!designReady())fail("Set up the pinned optional VoiceDesign checkpoint first.");
     // VoiceDesign expands a second checkpoint to FP32. Release the idle
@@ -140,9 +140,9 @@ juce::var runVoiceDesign(const juce::String& mode,const juce::var& options,const
     auto request=object();put(request,"description",description);put(request,"text",sampleText);put(request,"language",language);put(request,"seed",42);
    #if JUCE_WINDOWS
     saveDesignRecord(input,request);
-    const auto completed=worker({python,"-I",script,"--root",runtime().getFullPathName(),"--request",input.getFullPathName(),"--output",audio.getFullPathName(),"--result",report.getFullPathName()},report,cancelled,15*60*1000);
+    const auto completed=worker({python,"-I", "-B",script,"--root",runtime().getFullPathName(),"--request",input.getFullPathName(),"--output",audio.getFullPathName(),"--result",report.getFullPathName()},report,cancelled,15*60*1000);
    #else
-    const auto completed=privateSpeechWorker({python,"-I",script,"--root",runtime().getFullPathName(),
+    const auto completed=privateSpeechWorker({python,"-I", "-B",script,"--root",runtime().getFullPathName(),
         "--output",audio.getFullPathName(),"--result",report.getFullPathName()},report,request,cancelled,15*60*1000);
    #endif
     if(completed["modelRevision"].toString()!=designRevision||completed["policy"].toString()!=designPolicy||!completed["endOfSpeech"].isBool()||!static_cast<bool>(completed["endOfSpeech"])||completed["language"].toString()!=language||static_cast<int>(completed["seed"])!=42)fail("The design worker did not confirm its captured model and complete sample.");

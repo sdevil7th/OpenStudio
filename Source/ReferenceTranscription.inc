@@ -132,7 +132,7 @@ juce::var alignDialogueWords(const juce::var& options, const juce::File& workspa
     if (allowPartial) put(input, "allowPartial", true);
     const auto request=workspace.getChildFile("alignment-input.json"), report=workspace.getChildFile("alignment-result.json");
     if (!ProjectFileStore::saveJsonDocument(request, juce::JSON::toString(input))) fail("Could not prepare the local alignment request.");
-    const juce::StringArray args { runtime().getChildFile(environmentPython).getFullPathName(), "-I",
+    const juce::StringArray args { runtime().getChildFile(environmentPython).getFullPathName(), "-I", "-B",
         assets().getChildFile("dialogue_alignment.py").getFullPathName(), "--root",runtime().getFullPathName(),
         "--request",request.getFullPathName(),"--result",report.getFullPathName() };
     const auto result = worker(args,report,cancelled,120000,65536);
@@ -185,7 +185,7 @@ juce::var draftPictureDialogue(const juce::var& options, const juce::File& works
     put(input,"duration",duration); put(input,"language",language); put(input,"channelMode",mode);
     const auto request = workspace.getChildFile("picture-input.json"), reply = workspace.getChildFile("picture-result.json");
     if (!ProjectFileStore::saveJsonDocument(request,juce::JSON::toString(input))) fail("Could not prepare transcription.");
-    const juce::StringArray args {runtime().getChildFile(environmentPython).getFullPathName(), "-I",
+    const juce::StringArray args {runtime().getChildFile(environmentPython).getFullPathName(), "-I", "-B",
         assets().getChildFile("picture_dialogue.py").getFullPathName(), "--root",runtime().getFullPathName(),
         "--request",request.getFullPathName(),"--result",reply.getFullPathName()};
     auto response = worker(args,reply,cancelled,10*60*1000,2*1024*1024);
@@ -213,7 +213,7 @@ juce::var runTranscription(const juce::String& mode, const juce::var& options,
     const juce::ScopeGuard releaseRuntime { [&] { runtimeLock.exit(); } };
     if(mode=="pictureDialogueDraft") return draftPictureDialogue(options,workspace,cancelled);
     if(mode=="dialogueAlignWords") return alignDialogueWords(options,workspace,cancelled);
-    auto args = juce::StringArray { runtime().getChildFile(environmentPython).getFullPathName(), "-I",
+    auto args = juce::StringArray { runtime().getChildFile(environmentPython).getFullPathName(), "-I", "-B",
         assets().getChildFile("reference_asr.py").getFullPathName(), "--root", runtime().getFullPathName(),
         "--result", workspace.getChildFile("asr-result.json").getFullPathName() };
     const auto report = workspace.getChildFile("asr-result.json");

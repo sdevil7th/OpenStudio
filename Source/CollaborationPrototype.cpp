@@ -176,14 +176,14 @@ public:
                 if(folder.getParentDirectory().createDirectory().failed() || ::mkdir(folder.getFullPathName().toRawUTF8(),0700)!=0)
                     fail("Cannot create the private collaboration host directory.");
                 createdHere=true;
-                run({python().getFullPathName(),"-I",assets().getChildFile("collaboration_private.py").getFullPathName(),folder.getFullPathName()},20000);
+                run({python().getFullPathName(),"-I", "-B",assets().getChildFile("collaboration_private.py").getFullPathName(),folder.getFullPathName()},20000);
                 if(lastExit!=0)fail("Cannot create localhost credentials. Check the account keyring and /usr/bin/openssl.");
 #endif
             }
             else if(!folder.getChildFile("host.secret").existsAsFile())fail("The retained host identity is missing.");
             folder.getChildFile("ready.json").deleteFile();folder.getChildFile("startup-error.json").deleteFile();folder.getChildFile("startup-key.pem").deleteFile();
             auto service=std::make_unique<ProtectedWorkerChannel>(ProtectedWorkerChannel::Purpose::collaboration);
-            auto child=std::make_unique<OwnedChildProcess>();if(!service->start(*child,{python().getFullPathName(),"-I",assets().getChildFile("collaboration_server.py").getFullPathName(),"--root",folder.getFullPathName()},0))fail("The local TLS service could not start.");
+            auto child=std::make_unique<OwnedChildProcess>();if(!service->start(*child,{python().getFullPathName(),"-I", "-B",assets().getChildFile("collaboration_server.py").getFullPathName(),"--root",folder.getFullPathName()},0))fail("The local TLS service could not start.");
             const auto began=juce::Time::getMillisecondCounterHiRes();while(child->isRunning()&&!folder.getChildFile("ready.json").existsAsFile()&&!stopping.load()&&juce::Time::getMillisecondCounterHiRes()-began<8000)juce::Thread::sleep(20);
             if(!child->isRunning()||!folder.getChildFile("ready.json").existsAsFile()||stopping.load())
             {
@@ -237,7 +237,7 @@ private:
         const auto folder=root.getChildFile("control").getChildFile(juce::Uuid().toString().removeCharacters("-"));plain(folder);if(folder.createDirectory().failed())fail("Collaboration control storage is unavailable.");
         const juce::ScopeGuard cleanup{[&]{folder.deleteRecursively();}};auto input=options.clone();put(input,"action",action);const auto json=juce::JSON::toString(input);
         if(json.getNumBytesAsUTF8()>262144||!ProjectFileStore::saveJsonDocument(folder.getChildFile("request.json"),json))fail("The collaboration request exceeds its storage bound.");
-        run({python().getFullPathName(),"-I",assets().getChildFile("collaboration_client.py").getFullPathName(),"--root",root.getFullPathName(),"--request",folder.getChildFile("request.json").getFullPathName(),"--result",folder.getChildFile("result.json").getFullPathName()},25000);
+        run({python().getFullPathName(),"-I", "-B",assets().getChildFile("collaboration_client.py").getFullPathName(),"--root",root.getFullPathName(),"--request",folder.getChildFile("request.json").getFullPathName(),"--result",folder.getChildFile("result.json").getFullPathName()},25000);
         const auto output=folder.getChildFile("result.json");if(!output.existsAsFile()||output.getSize()>262144)fail("The collaboration helper returned no bounded result. Recheck the retained connection.");
         const auto result=juce::JSON::parse(output);if(lastExit!=0||!static_cast<bool>(result["success"]))fail(result["error"].toString().isNotEmpty()?result["error"].toString():"The collaboration request failed.");return result;
     }

@@ -75,6 +75,8 @@ jobs:
             -DOPENSTUDIO_ENABLE_EXTERNAL_PYTHON_AI_FALLBACK=OFF `
             -DFETCHCONTENT_UPDATES_DISCONNECTED=ON
       - name: Build OpenStudio Debug
+        env:
+          CL: /MP2
         run: cmake --build $env:BUILD_DIR --config Debug --target OpenStudio --parallel 2
 
       - name: Check the built app and run native voice, collaboration, speech and isolation tests

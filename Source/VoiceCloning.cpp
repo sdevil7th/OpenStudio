@@ -501,7 +501,7 @@ juce::StringArray generateCommand(const juce::String& provider)
 {
     const auto root = providerRuntime(provider);
     const bool isIndic = SpeechCloneProvider::indic(provider) != nullptr;
-    juce::StringArray command { root.getChildFile(environmentPython).getFullPathName(), "-I",
+    juce::StringArray command { root.getChildFile(environmentPython).getFullPathName(), "-I", "-B",
         assets().getChildFile(isIndic ? "indic_speech.py" : "voice_clone.py").getFullPathName(), "--root", root.getFullPathName() };
     if (isIndic) command.addArray({ "--provider", provider });
    #if JUCE_WINDOWS
@@ -788,7 +788,7 @@ juce::var VoiceCloning::setup(const juce::var& options,const juce::File& workspa
             rememberSetupLocation(provider, requested);
         }
         const auto report = workspace.getChildFile("setup.json");
-        args.addArray({"-I", assets().getChildFile("indic_speech.py").getFullPathName(),
+        args.addArray({"-I", "-B", assets().getChildFile("indic_speech.py").getFullPathName(),
             "--setup", "--provider", provider, "--root", destination.getFullPathName(), "--device", device, "--result", report.getFullPathName()});
         if (source.isNotEmpty()) args.addArray({"--source", source});
         const auto result = worker(args, report, cancelled, 60 * 60 * 1000);
@@ -819,7 +819,7 @@ juce::var VoiceCloning::setup(const juce::var& options,const juce::File& workspa
         if (previous != juce::File() && readyAt(previous)) fail("An active Qwen installation already exists. Its location has been preserved.");
         rememberSetupLocation(provider, requested);
     }
-    args.addArray({"-I",assets().getChildFile("voice_clone.py").getFullPathName(),"--setup","--root",destination.getFullPathName(),"--result",report.getFullPathName()});
+    args.addArray({"-I", "-B",assets().getChildFile("voice_clone.py").getFullPathName(),"--setup","--root",destination.getFullPathName(),"--result",report.getFullPathName()});
     const auto result = worker(args,report,cancelled,30*60*1000);
     if (!readyAt(destination)) fail("Qwen setup did not produce a verified installation. Check the drive and retry.");
     return result;
@@ -840,7 +840,7 @@ juce::var VoiceCloning::translateCue(const juce::String& mode, const juce::var& 
     const auto model = runtime().getChildFile(provider == "m2m100" ? "translation-m2m100" : "translation-en-es");
     plain(model);
     const auto result = workspace.getChildFile("translation-result.json");
-    juce::StringArray args { runtime().getChildFile(environmentPython).getFullPathName(), "-I",
+    juce::StringArray args { runtime().getChildFile(environmentPython).getFullPathName(), "-I", "-B",
         assets().getChildFile("cue_translation.py").getFullPathName(), "--model-dir", model.getFullPathName(),
         "--result", result.getFullPathName(), "--provider", provider };
     if (mode == "cueTranslationSetup")
