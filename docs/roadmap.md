@@ -6,9 +6,34 @@ live in [Implemented features](implemented_features.md); release qualification
 lives in [Testing](testing.md) and the
 [Release smoke checklist](release-smoke-checklist.md).
 
+## December 28 desktop candidate review
+
+[PR #42](https://github.com/sdevil7th/OpenStudio/pull/42) is the candidate for
+integration into develop. The [release runbook](release-runbook.md) still
+requires verification on the merged source before tagging. Treat the December
+21 review below as the earlier decision.
+
+- The candidate preserved all 12 project copies through two saves, retained
+  unavailable plug-in state and NAM asset information, and recovered a pending
+  export after relaunch. All signed 16-bit recording values passed the repair
+  regression on Mac, Linux and Windows.
+- The Mac mini and EVO X2 ran the installed Qwen3-TTS model with cold and warm
+  prompts. The Mac repeated the previously failing sentence through the native
+  app. The [Windows run](https://github.com/sdevil7th/OpenStudio/actions/runs/52149336514)
+  checked worker contracts, installation, upgrade, repair, uninstall and MSIX
+  payloads. It did not download speech model weights.
+- Four NAM Racks at 4× ran for 30 minutes on an Audient iD14 at 44.1 kHz
+  and 512 samples without an engine or worker deadline miss. The four dry
+  recordings passed sample checks. The test used synthetic inputs and silent
+  outputs. Keep the 16- and 64-sample work deferred.
+- Use the [installation checklist](release-smoke-checklist.md) for final
+  packages, signing, device permissions, physical MIDI, hardware playback
+  and platform-specific coverage. Check the distribution artifacts separately
+  from the private candidate builds.
+
 ## December 21 release review
 
-**Hold 0.1.10.** The [second review of PR #42](pr-42-release-plan.md#11-second-review-and-release-decision)
+**Decision on December 21 was to hold 0.1.10.** The [second review of PR #42](pr-42-release-plan.md#11-second-review-and-release-decision)
 found risks to saved projects, source recordings and queued exports after
 the original CI failures cleared. Verify the new safeguards on the final
 revision and reopen copies of 0.1.09 sessions with real plug-ins. Check
