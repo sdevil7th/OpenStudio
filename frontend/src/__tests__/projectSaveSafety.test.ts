@@ -813,6 +813,68 @@ describe("project save concurrency and recovery", () => {
     expect(loaded.automationLanes[1].param).toBe("plugin_track_0_0");
     expect(loaded.automationSafeParams).toEqual(["plugin_track_0_0"]);
   });
+  it("keeps two instances and their automation distinct when Safe Mode reuses an offline FX index", async () => {
+    const state = useDAWStore.getState, path = "C:/session.osproj", pluginPath = "vendor.vst3";
+    const lane = (id: string, index: number, value: number) => ({
+      id, param: `plugin_track_${index}_0` as const, points: [{ id: id + "-point", time: 0, value }],
+      visible: true, readEnabled: true, mode: "read" as const, armed: false,
+    });
+    // The preceding processor was removed while this second slot was offline.
+    const key = "track:1:vendor.vst3", original = lane("original", 1, .2);
+    const load = vi.spyOn(nativeBridge, "loadProjectFromFile").mockResolvedValue(JSON.stringify({
+      tracks: [{ ...state().tracks[0],
+        unavailableFX: [{ key, chain: "track", pluginPath, originalIndex: 1, state: "original-patch" }],
+        automationLanes: [{ ...original, param: `unavailable:${original.param}:${pluginPath}`,
+          unavailableParameter: { param: original.param, pluginPath, fxKey: key } }],
+      }],
+    }));
+    const add = vi.spyOn(nativeBridge, "addTrackFX").mockResolvedValue(false);
+    const restore = vi.spyOn(nativeBridge, "setPluginState").mockResolvedValue(true);
+    vi.spyOn(nativeBridge, "getPluginParameters").mockResolvedValue([{ index: 0, name: "Gain", min: 0, max: 1, value: .5, text: "" }]);
+    const save = async () => {
+      expect(await state().saveProject()).toBe(true);
+      load.mockResolvedValue(vi.mocked(nativeBridge.saveProjectToFile).mock.calls.slice(-1)[0][1]);
+    };
+    expect(await state().loadProject(path)).toBe(true);
+    expect(state().tracks[0].unavailableFX).toMatchObject([{ originalIndex: 0, state: "original-patch" }]);
+
+    // A fresh instance now occupies the live chain. The old patch is still offline.
+    vi.mocked(nativeBridge.getTrackFX).mockResolvedValue([{ index: 0, name: "Vendor", pluginPath, type: "plugin" }]);
+    vi.spyOn(nativeBridge, "getPluginState").mockResolvedValue("fresh-patch");
+    state().updateTrack("track", { trackFxCount: 1, automationLanes: [...state().tracks[0].automationLanes, lane("fresh", 0, .8)] });
+    await save();
+    vi.mocked(nativeBridge.getTrackFX).mockResolvedValue([]);
+    expect(await state().loadProject(path, { bypassFX: true })).toBe(true);
+    const { unavailableFX: slots, automationLanes } = state().tracks[0];
+    expect(slots).toMatchObject([{ state: "original-patch" }, { state: "fresh-patch" }]);
+    expect(slots![0].key).not.toBe(slots![1].key);
+    expect(automationLanes).toMatchObject([
+      { id: "original", unavailableParameter: { fxKey: slots![0].key } },
+      { id: "fresh", unavailableParameter: { fxKey: slots![1].key } },
+    ]);
+
+    await save();
+    add.mockResolvedValue(true);
+    expect(await state().loadProject(path)).toBe(true);
+    expect(restore).toHaveBeenCalledWith("track", 0, false, "original-patch");
+    expect(restore).toHaveBeenCalledWith("track", 1, false, "fresh-patch");
+    expect(state().tracks[0].automationLanes).toMatchObject([
+      { id: "original", param: "plugin_track_0_0", points: [{ value: .2 }] },
+      { id: "fresh", param: "plugin_track_1_0", points: [{ value: .8 }] },
+    ]);
+  });
+  it("refuses to overwrite a project or recovery copy with duplicate offline FX keys", async () => {
+    const state = useDAWStore.getState;
+    const slot = { key: "track:1:vendor.vst3", chain: "track" as const, pluginPath: "vendor.vst3", pluginType: "plugin" };
+    useDAWStore.setState({ tracks: [{ ...state().tracks[0], unavailableFX: [
+      { ...slot, originalIndex: 0, state: "original-patch" },
+      { ...slot, originalIndex: 1, state: "fresh-patch" },
+    ] }] });
+    expect(await state().saveProject()).toBe(false);
+    expect(await state().saveProject(false, true)).toBe(false);
+    expect(nativeBridge.saveProjectToFile).not.toHaveBeenCalled();
+    expect(state().isModified).toBe(true);
+  });
   it("saves JSFX host types and restores scripts through their script loader", async () => {
     vi.mocked(nativeBridge.getTrackFX).mockResolvedValue([{index:0,name:"Script",type:"jsfx",pluginPath:"C:/script.jsfx"}] as any);
     vi.spyOn(nativeBridge, "getPluginState").mockResolvedValue("script-state");

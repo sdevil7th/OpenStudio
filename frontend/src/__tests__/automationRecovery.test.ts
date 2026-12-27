@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDefaultTrack, useDAWStore, type AutomationLane } from "../store/useDAWStore";
 import { nativeBridge } from "../services/NativeBridge";
 import { commandManager } from "../store/commands";
-import { compatibleAutomationMetadata, normalizeSavedSafeParameters, normalizeUnavailableFXSlots, resolveSavedSafeParameter, prepareUnavailableFXForLoad, type UnavailableFXSlot } from "../utils/automationRecovery";
+import { compatibleAutomationMetadata, normalizeSavedSafeParameters, normalizeUnavailableFXSlots, resolveSavedSafeParameter, prepareUnavailableFXForLoad, reserveUnavailableFXKey, type UnavailableFXSlot } from "../utils/automationRecovery";
 import { advanceProjectEpoch } from "../utils/projectLifetime";
 import type { MIDILearnMappingInfo } from "../services/NativeBridge";
 import { normalizeSavedMIDILearnMappings, resolveSavedMIDILearnParameter } from "../utils/midiLearnRecovery";
@@ -167,6 +167,25 @@ describe("unavailable FX load plans", () => {
     const plan = prepareUnavailableFXForLoad({ trackFXPaths: ["Delay"], unavailableFX: [{ ...slot, key: "a", originalIndex: 0 }, { ...slot, key: "b", originalIndex: 0 }] });
     expect(plan.trackFXPaths).toHaveLength(3);
     expect([...plan.recoveryKeys.track]).toEqual([[1, "a"], [0, "b"]]);
+  });
+  it.each(["input", "track"] as const)("reserves earlier identities before allocating a new %s FX slot", chain => {
+    const path = "/A:B.vst3";
+    const base = `${chain}:1:%2FA%3AB.vst3`;
+    const used = new Set([base, `${base}:2`, `${base}:4`]);
+    expect(reserveUnavailableFXKey(used, chain, 1, path)).toBe(`${base}:3`);
+    expect(reserveUnavailableFXKey(used, chain, 1, path)).toBe(`${base}:5`);
+  });
+  it("groups legacy lanes by saved position and path even when the original key moved", () => {
+    const oldKey = "track:1:A.vst3";
+    const plan = prepareUnavailableFXForLoad({
+      unavailableFX: [{ ...slot, key: oldKey, pluginPath: "A.vst3", originalIndex: 0 }],
+      automationLanes: ["0_gain", "1_gain", "1_mix"].map((part): AutomationLane => ({
+        ...lane, id: part, unavailableParameter: { param: `plugin_track_${part}`, pluginPath: "A.vst3" },
+      })),
+    });
+    expect(plan.trackFXStates).toEqual(["saved", ""]);
+    expect(plan.automationLanes?.map(l => l.unavailableParameter?.fxKey)).toEqual([oldKey, oldKey + ":2", oldKey + ":2"]);
+    expect(plan.automationLanes?.map(l => l.param)).toEqual(["plugin_track_0_gain", "plugin_track_1_gain", "plugin_track_1_mix"]);
   });
   it("retains every slot in two full-sized offline chains", () => {
     const unavailableFX = (["input", "track"] as const).flatMap(chain => Array.from({ length: 256 }, (_, originalIndex) => ({

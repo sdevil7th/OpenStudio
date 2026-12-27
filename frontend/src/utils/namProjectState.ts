@@ -1,5 +1,9 @@
 import { normalizeNAMCaptureType } from "./namCaptureType";
 
+export function isNAMRackPluginPath(pluginPath: string | undefined): boolean {
+  return pluginPath === "OpenStudio NAM Rack";
+}
+
 export type NAMProjectAssetSlot = "pedal" | "amp" | "cab";
 
 export interface NAMProjectAssetReference {

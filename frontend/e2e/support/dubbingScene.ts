@@ -30,7 +30,9 @@ export async function loadDubbingScene(page: Page, showEditor: boolean) {
       window.__dubbingEditorBridge = Object.values(bridge).find(v => typeof v?.productionLibrary === "function");
     ` });
   } else {
-    const code = await (await page.request.get("/src/App.tsx")).text();
+    // WebKit on Windows can lose a reused Vite connection during bootstrap.
+    // Retry only the idempotent module read on ECONNRESET.
+    const code = await (await page.request.get("/src/App.tsx", { maxRetries: 1, failOnStatusCode: true })).text();
     const url = code.match(/from "([^"]*useDAWStore\.ts[^"]*)"/)?.[1];
     if (!url) throw Error("Missing store module.");
     await page.addScriptTag({ type: "module", content: `

@@ -3,6 +3,7 @@ import { productionLibrary, runProductionTask } from "./productionJobs";
 import { mediaPathKey, projectMediaInventory, type ProjectMediaItem } from "../utils/projectMedia";
 import type { LinkedVideo } from "../utils/linkedVideo";
 import type { DAWState } from "../store/useDAWStore";
+import { collectNAMProjectAssetReferences, isNAMRackPluginPath } from "../utils/namProjectState";
 
 export interface LinkedFileIdentity { filePath: string; sourceSha256: string; sourceBytes: number; sourceModified: number; }
 
@@ -61,6 +62,30 @@ export async function missingProjectAsset(item: ProjectMediaItem, strict=false):
     ...(changed?{affectedPictureChanged:true}:{}),clipIds:[...new Set(item.uses.flatMap(use=>use.clipId?[use.clipId]:[]))]};
 }
 
+// A loaded rack can still play after its drive is disconnected. Restoring
+// that graph requires the original files, including both comparison snapshots.
+async function requireRackFiles(state: DAWState) {
+  const checked = new Set<string>();
+  async function check(trackId: string, chain: "input" | "track" | "master",
+    effects: { pluginPath?: string; name?: string; instanceId?: string }[]) {
+    for (const [fxIndex, effect] of effects.entries()) {
+      if (!isNAMRackPluginPath(effect.pluginPath || (chain === "master" ? effect.name : undefined))) continue;
+      const rack = await nativeBridge.getBuiltInPluginState({ trackId, chain, fxIndex, instanceId: effect.instanceId });
+      if (!rack || typeof rack !== "object") throw new Error("Could not verify NAM Rack files in the active project.");
+      for (const { path } of collectNAMProjectAssetReferences(rack, {})) {
+        if (checked.has(path)) continue;
+        if (!await nativeBridge.fileExists(path)) throw new Error(`Relink the missing NAM Rack file in the active project first: ${path}`);
+        checked.add(path);
+      }
+    }
+  }
+  for (const track of state.tracks) {
+    if (track.inputFxCount) await check(track.id, "input", await nativeBridge.getTrackInputFX(track.id));
+    if (track.trackFxCount) await check(track.id, "track", await nativeBridge.getTrackFX(track.id));
+  }
+  if (state.masterFxCount) await check("", "master", await nativeBridge.getMasterFX());
+}
+
 // Restoring a tab or a queued render is strict. A normal project may already
 // be open with offline assets that cannot pass that stricter restore. Check
 // before replacing the live graph, including files disconnected since Open.
@@ -68,6 +93,7 @@ export async function requireRestorableProject(state: DAWState): Promise<void> {
   if (state.tracks.some(track => track.unavailableInstrument || track.unavailableFX?.length)
     || state.unavailableFXStages?.master?.length || state.unavailableFXStages?.monitor?.length)
     throw new Error("The active project has unavailable plug-ins. Restore them or save your work and open a different project first.");
+  await requireRackFiles(state);
   const media = projectMediaInventory(state);
   for (let index = 0; index < media.length; index += 8) {
     const batch = await Promise.all(media.slice(index, index + 8).map(item => missingProjectAsset(item, true)));

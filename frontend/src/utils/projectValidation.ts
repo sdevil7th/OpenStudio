@@ -69,6 +69,20 @@ function optionalText(owner: RecordValue, key: string, maximum = 32768) {
   if (owner[key] != null && (typeof owner[key] !== "string" || owner[key].length > maximum))
     throw new Error(`Invalid ${key}`);
 }
+export function validateUnavailableFXSlots(track: RecordValue) {
+  const pendingKeys = new Set<string>();
+  for (const value of list(track, "unavailableFX", 512)) {
+    const slot = object(value, "Unavailable FX slot");
+    if ((slot.chain !== "input" && slot.chain !== "track") || typeof slot.key !== "string" || !slot.key
+      || pendingKeys.has(slot.key) || !Number.isInteger(slot.originalIndex) || (slot.originalIndex as number) < 0
+      || (slot.originalIndex as number) >= 512 || typeof slot.pluginPath !== "string" || !slot.pluginPath)
+      throw new Error("Invalid unavailable FX slot");
+    pendingKeys.add(slot.key);
+    optionalText(slot, "pluginPath");
+    optionalText(slot, "state", 89_478_496);
+  }
+}
+
 function bounded(owner: RecordValue, key: string, fallback: number, minimum: number, maximum: number) {
   const value = owner[key];
   owner[key] = typeof value === "number" && Number.isFinite(value)
@@ -347,17 +361,7 @@ export function parseValidatedProject(json: string): RecordValue & { tracks: Rec
       if (typeof track[key] !== "boolean") throw new Error(`Invalid track ${key}`);
     }
     optionalText(track, "notes");
-    const pendingKeys = new Set<string>();
-    for (const value of list(track, "unavailableFX", 512)) {
-      const slot = object(value, "Unavailable FX slot");
-      if ((slot.chain !== "input" && slot.chain !== "track") || typeof slot.key !== "string" || !slot.key
-        || pendingKeys.has(slot.key) || !Number.isInteger(slot.originalIndex) || (slot.originalIndex as number) < 0
-        || (slot.originalIndex as number) >= 512 || typeof slot.pluginPath !== "string" || !slot.pluginPath)
-        throw new Error("Invalid unavailable FX slot");
-      pendingKeys.add(slot.key);
-      optionalText(slot, "pluginPath");
-      optionalText(slot, "state", 89_478_496);
-    }
+    validateUnavailableFXSlots(track);
     pluginFields(track);
   }
   const problem = graphProblem(tracks as unknown as GraphTrack[]);

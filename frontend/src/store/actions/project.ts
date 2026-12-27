@@ -46,14 +46,15 @@ import {
 } from "../../utils/namAssetIdentity";
 import {
   collectNAMProjectAssetReferences,
+  isNAMRackPluginPath,
   summarizeNAMProjectStateIssues,
   type NAMProjectStateIssue,
 } from "../../utils/namProjectState";
 import { isRetiredNAMRackAutomationParamId } from "../../utils/namPortableState";
 import { migrateLegacyChorusRateAutomationValue } from "../../utils/builtInParamValue";
-import { parseValidatedProject } from "../../utils/projectValidation";
+import { parseValidatedProject, validateUnavailableFXSlots } from "../../utils/projectValidation";
 import { restoreMetronomeProjectSounds } from "../../utils/metronomeProjectSounds";
-import { compatibleAutomationMetadata, normalizeSavedSafeParameters, savedAutomationAddress, prepareUnavailableFXForLoad, recoveredAutomationLabel, resolveSavedPluginParameter, resolveSavedSafeParameter, unavailableFXKey } from "../../utils/automationRecovery";
+import { compatibleAutomationMetadata, normalizeSavedSafeParameters, savedAutomationAddress, prepareUnavailableFXForLoad, recoveredAutomationLabel, resolveSavedPluginParameter, resolveSavedSafeParameter, reserveUnavailableFXKey } from "../../utils/automationRecovery";
 import { automationParameterMetadata } from "../automationParams";
 import { normalizeSavedMIDILearnMappings, resolveSavedMIDILearnParameter, savedMIDILearnMapping } from "../../utils/midiLearnRecovery";
 import { registerPluginParameterManifest, validatePluginAutomationLane } from "../../utils/pluginParameterManifest";
@@ -95,10 +96,6 @@ function isBuiltInInstrumentPluginPath(pluginPath: string | undefined): boolean 
     pluginPath === "OpenStudio Drums" ||
     pluginPath === "OpenStudio Basic Synth" ||
     pluginPath === "OpenStudio Clean Guitar";
-}
-
-function isNAMRackPluginPath(pluginPath: string | undefined): boolean {
-  return pluginPath === "OpenStudio NAM Rack";
 }
 
 function pathKey(path: unknown): string {
@@ -1070,6 +1067,7 @@ export async function captureSerializedProject(state: any, strict = false) {
             suspendedAutomationState: null,
           };
 
+          validateUnavailableFXSlots(serializedTrack);
           delete serializedTrack.previewMonitorActive;
           delete serializedTrack.unavailableInstrument;
           return { track: serializedTrack, namAssets: trackNAMAssets };
@@ -1502,6 +1500,8 @@ export async function applyProjectDocument(json: string, path: string, options: 
               .map(mapping => ({ ...mapping, pluginIndex: index })));
           }
           const unavailableFX = [];
+          // Reserve both chains up front, including slots later in the load order.
+          const usedFXKeys = new Set((trackData.unavailableFX ?? []).map(slot => slot.key));
           const restoredParameters = { input: new Map(), track: new Map() };
           const verifyParameters = async (chain, originalIndex, index) => {
             const candidates = (trackData.automationLanes ?? []).filter(lane => new RegExp(`^(builtin|plugin)_${chain}_${originalIndex}_`).test(lane.param));
@@ -1519,7 +1519,7 @@ export async function applyProjectDocument(json: string, path: string, options: 
           };
           const retainUnavailableFX = (chain, index, pluginPath) => {
             const input = chain === "input";
-            const key = trackData.recoveryKeys[chain].get(index) ?? unavailableFXKey(chain, index, pluginPath);
+            const key = trackData.recoveryKeys[chain].get(index) ?? reserveUnavailableFXKey(usedFXKeys, chain, index, pluginPath);
             const existing = trackData.unavailableFX?.find(slot => slot.key === key);
             unavailableFX.push({ key, chain, pluginPath, originalIndex: index,
               pluginType: (input ? trackData.inputFXTypes : trackData.trackFXTypes)?.[index] || (isBuiltInPluginPath(pluginPath) ? "builtin" : /\.jsfx$/i.test(pluginPath) ? "jsfx" : "plugin"),

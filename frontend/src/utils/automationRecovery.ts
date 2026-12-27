@@ -37,8 +37,14 @@ export interface UnavailableFXSlot {
   midiLearnMappings?: SavedMIDILearnMapping[];
 }
 
-export function unavailableFXKey(chain: "input" | "track", index: number, path: string) {
-  return `${chain}:${index}:${encodeURIComponent(path)}`;
+// A retained processor keeps its identity when the chain moves. Its former
+// position can subsequently hold another instance of the very same plug-in.
+export function reserveUnavailableFXKey(used: Set<string>, chain: "input" | "track", index: number, path: string) {
+  const base = `${chain}:${index}:${encodeURIComponent(path)}`;
+  let key = base;
+  for (let suffix = 2; used.has(key); ++suffix) key = `${base}:${suffix}`;
+  used.add(key);
+  return key;
 }
 
 export function normalizeUnavailableFXSlots(value: unknown): UnavailableFXSlot[] {
@@ -95,13 +101,15 @@ export function prepareUnavailableFXForLoad<T extends RecoverableFXTrack>(track:
 } {
   const lanes = (Array.isArray(track.automationLanes) ? track.automationLanes : []).map(lane => ({ ...lane }));
   const pendingSlots = normalizeUnavailableFXSlots(track.unavailableFX);
+  const usedKeys = new Set(pendingSlots.map(slot => slot.key));
   for (const lane of lanes) {
     const pending = lane.unavailableParameter;
     const match = pending && /^(builtin|plugin)_(input|track)_(\d+)_(.+)$/.exec(pending.param);
     if (!pending?.pluginPath || !match || pending.fxKey || pending.parameterOnly) continue;
     const chain = match[2] as "input" | "track", index = Number(match[3]);
-    const key = unavailableFXKey(chain, index, pending.pluginPath);
-    if (!pendingSlots.some(slot => slot.key === key)) pendingSlots.push({ key, chain, originalIndex: index,
+    const existing = pendingSlots.find(slot => slot.chain === chain && slot.originalIndex === index && slot.pluginPath === pending.pluginPath);
+    const key = existing?.key ?? reserveUnavailableFXKey(usedKeys, chain, index, pending.pluginPath);
+    if (!existing) pendingSlots.push({ key, chain, originalIndex: index,
       pluginPath: pending.pluginPath, pluginType: match[1] === "builtin" ? "builtin" : /\.jsfx$/i.test(pending.pluginPath) ? "jsfx" : "plugin", state: "" });
     lane.unavailableParameter = { ...pending, fxKey: key };
   }

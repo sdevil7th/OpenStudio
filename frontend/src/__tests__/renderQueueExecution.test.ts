@@ -1,6 +1,6 @@
 import {beforeEach,afterEach,describe,it,expect,vi} from "vitest";
 import {nativeBridge} from "../services/NativeBridge";
-import {createDefaultRenderDialogOptions,useDAWStore,type RenderJob} from "../store/useDAWStore";
+import {createDefaultRenderDialogOptions,createDefaultTrack,useDAWStore,type RenderJob} from "../store/useDAWStore";
 import {planDurableRender} from "../utils/durableRenderPlan";
 import {advanceProjectEpoch} from "../utils/projectLifetime";
 import {parseDurableRenderJobs} from "../store/actions/renderQueue";
@@ -73,6 +73,30 @@ describe("durable render queue",()=>{
   });
   it("rejects corrupt and legacy native queue summaries",()=>{
     expect(()=>parseDurableRenderJobs([{id:"legacy",options:{},status:"pending"}])).toThrow();expect(()=>parseDurableRenderJobs(Array(9).fill({}))).toThrow();
+  });
+  it.each(["input","track","master"] as const)("keeps jobs pending when a loaded %s rack loses a file", async chain => {
+    expect(await s().addToRenderQueue(options())).toBe(true);
+    const track=createDefaultTrack("guitar","Guitar");
+    track.inputFxCount=Number(chain==="input");
+    track.trackFxCount=Number(chain==="track");
+    useDAWStore.setState({tracks:[track],masterFxCount:Number(chain==="master")});
+    const rack={index:0,name:"OpenStudio NAM Rack",pluginPath:"OpenStudio NAM Rack",instanceId:"rack"};
+    vi.spyOn(nativeBridge,"getTrackInputFX").mockResolvedValue([rack]);
+    vi.spyOn(nativeBridge,"getTrackFX").mockResolvedValue([rack]);
+    vi.spyOn(nativeBridge,"getMasterFX").mockResolvedValue([rack]);
+    const read=vi.spyOn(nativeBridge,"getBuiltInPluginState").mockResolvedValue({
+      modelState:{ampModelPath:"/amps/active.nam"},
+      uiState:{namRackCompare:{snapshots:{B:{modelState:{cabIRPath:"/external/room.wav"}}}}},
+    });
+    const exists=vi.spyOn(nativeBridge,"fileExists").mockImplementation(async p=>p!=="/external/room.wav");
+    await s().executeRenderQueue();
+    expect(read).toHaveBeenCalledWith({trackId:chain==="master"?"":"guitar",chain,fxIndex:0,instanceId:"rack"});
+    expect(calls.some(c=>c.action==="prepare"||c.action==="fail")).toBe(false);
+    expect(retained[0].status).toBe("pending");
+    expect(s().renderQueueError).toContain("/external/room.wav");
+    exists.mockResolvedValue(true);
+    await s().executeRenderQueue();
+    expect(retained[0].status).toBe("done");
   });
   it("leaves saved jobs pending when the active project could not be restored after rendering", async () => {
     expect(await s().addToRenderQueue(options())).toBe(true);
