@@ -1,0 +1,262 @@
+name: Windows 0.1.10 private candidate checks
+
+on:
+  push:
+    branches: ['codex/qa-windows-0110-final-20261227']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 55
+    env:
+      VERSION: '0.1.10'
+      BUILD_DIR: build-win
+      ASIO_SDK_DIR: thirdparty/asio
+      PYTHONUTF8: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548
+        with:
+          python-version: '3.13'
+          architecture: x64
+
+      - name: Validate candidate notes and identify this checkout
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'A disposable GitHub-hosted runner is required.' }
+          python -B tools/validate-release-notes.py --version $env:VERSION
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid release notes.' }
+          $proof = Join-Path $env:RUNNER_TEMP 'win-proof'
+          $bundle = Join-Path $env:GITHUB_WORKSPACE "$env:BUILD_DIR/OpenStudio_artefacts/Release"
+          $root = Join-Path $env:RUNNER_TEMP 'OpenStudio-installed-candidate'
+          if (Test-Path -LiteralPath $root) { throw 'Installation directory must be fresh.' }
+          New-Item -ItemType Directory -Path $proof | Out-Null
+          "PROOF=$proof", "BUNDLE=$bundle", "ROOT=$root" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "commit=$env:GITHUB_SHA", "version=$env:VERSION", "run=$env:GITHUB_RUN_ID", "image=$env:ImageVersion" | Set-Content "$proof/source.txt"
+
+      - name: Test Qwen retry, Windows DPAPI, Hub adapters and Flash without model weights
+        timeout-minutes: 3
+        run: |
+          $env:PYTHONPATH = Join-Path $env:GITHUB_WORKSPACE 'tools'
+          $tests = @(
+            'tools.test_voice_clone'
+            'tools.test_reference_asr.ReferenceASRTests.test_private_draft_roundtrip_is_ciphertext'
+            'tools.test_indic_speech.PackTests.test_receipt_warm_verification_and_unlisted_code'
+            'tests.test_smoke_indic_speech.SmokeTests.test_dpapi_fixture_is_readable_by_production_and_removed_on_error'
+            'tools.test_qwen4_adapter'
+            'tools.test_yue2_adapter'
+            'tools.test_deformer_adapter.AdapterTests'
+            'tools.test_hub_models'
+            'tests.test_ace_music_flash'
+          )
+          python -B -m unittest -v @tests
+          if ($LASTEXITCODE -ne 0) { throw 'Worker regression failed.' }
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version-file: frontend/.nvmrc
+          package-manager-cache: false
+
+      - name: Check project recovery, dubbing and AI setup, then build packaged UI
+        working-directory: frontend
+        timeout-minutes: 6
+        run: |
+          npm ci --no-fund --no-audit
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci failed.' }
+          npm test -- automationRecovery.test.ts workRecovery.test.ts projectMonitoringRestore.test.ts projectSaveSafety.test.ts projectTabs.test.ts projectValidation.test.ts dubbingPreparation.test.ts dubbingScene.test.ts aiSetupResume.test.ts
+          if ($LASTEXITCODE -ne 0) { throw 'Frontend regression failed.' }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw 'Frontend build failed.' }
+
+      - name: Prepare Inno Setup, pinned ASIO, ONNX Runtime and FFmpeg
+        timeout-minutes: 7
+        run: |
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (!(Test-Path -LiteralPath $compiler) -and !(Get-Command ISCC.exe -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed.' }
+          }
+          ./tools/setup-asio-sdk.ps1 -Destination $env:ASIO_SDK_DIR
+          ./tools/setup-onnxruntime.ps1 -Version 1.24.4 -ExpectedSha256 d2319fddfb6ea4db99ccc4b60c85c517bcd855721f5daa6a06d40d7cb2ee2357
+          ./tools/setup-ffmpeg.ps1
+
+      - name: Prepare Microsoft-signed WebView2 and Visual C++ installers
+        timeout-minutes: 6
+        run: |
+          ./tools/setup-windows-prereqs.ps1
+          $dir = Join-Path $env:GITHUB_WORKSPACE 'thirdparty/windows-prereqs'
+          foreach ($item in @(
+            @{ File = 'vc_redist.x64.exe'; Args = @('/install', '/quiet', '/norestart') }
+            @{ File = 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe'; Args = @('/silent', '/install') }
+          )) {
+            $path = Join-Path $dir $item.File
+            Get-FileHash -LiteralPath $path -Algorithm SHA256 | Select-Object Hash,Path | Export-Csv "$env:PROOF/prereqs.csv" -Append -NoTypeInformation
+            $process = Start-Process -FilePath $path -ArgumentList $item.Args -Wait -PassThru
+            if ($process.ExitCode -notin @(0, 3010, 1638)) {
+              # Match Verify on already-provisioned runners. Installed startup and lifecycle tests are mandatory.
+              Write-Warning "$($item.File) exited with $($process.ExitCode). Checking the application directly."
+            }
+          }
+
+      - name: Build one x64 Release application
+        timeout-minutes: 38
+        env:
+          CL: /MP2
+        run: |
+          $configure = @(
+            '-S', '.', '-B', $env:BUILD_DIR, '-A', 'x64',
+            "-DOPENSTUDIO_APP_VERSION=$env:VERSION",
+            "-DJUCE_ASIOSDK_PATH=$env:GITHUB_WORKSPACE/$env:ASIO_SDK_DIR",
+            '-DOPENSTUDIO_REQUIRE_ASIO=ON',
+            '-DOPENSTUDIO_ENABLE_EXTERNAL_PYTHON_AI_FALLBACK=OFF',
+            '-DFETCHCONTENT_UPDATES_DISCONNECTED=ON'
+          )
+          cmake @configure
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed.' }
+          cmake --build $env:BUILD_DIR --config Release --target OpenStudio --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
+
+      - name: Stage offline Support and verify production runtime inventory
+        id: staged
+        timeout-minutes: 6
+        run: |
+          python -B tools/build-support-tool.py --version $env:VERSION --stage $env:BUNDLE
+          if ($LASTEXITCODE -ne 0) { throw 'Support build failed.' }
+          ./tools/validate-runtime-bundle.ps1 -Platform windows -BundlePath $env:BUNDLE -ExpectedVersion $env:VERSION -EnforceLeanBundle
+          Get-FileHash "$env:BUNDLE/OpenStudio.exe" -Algorithm SHA256 | Select-Object Hash,Path | Export-Csv "$env:PROOF/executable.csv" -NoTypeInformation
+
+      - name: Exercise native project recovery, interrupted recordings and short RF64 files
+        timeout-minutes: 3
+        run: |
+          ./tools/run-runtime-safety-regression.ps1 -AppPath "$env:BUNDLE/OpenStudio.exe" -Configuration Release -SkipBuild -SkipCrashTests
+          $files = @(Get-ChildItem -Path 'output/review/runtime-Release-*/contracts/result.json' -File)
+          if ($files.Count -ne 1) { throw 'Expected one new runtime safety report.' }
+          $result = Get-Content -LiteralPath $files[0].FullName -Raw | ConvertFrom-Json
+          $result.checks | Select-Object name,status | Export-Csv "$env:PROOF/runtime.csv" -NoTypeInformation
+          foreach ($key in @('interrupted_untitled_recovery_discovered', 'recovery_falls_back_when_newest_generation_is_invalid_json', 'recording_failed_final_checkpoint_remains_discoverable_after_shutdown', 'short_rf64_ds64_decodes_four_stereo_frames')) {
+            if (!($result.checks | Where-Object { $_.name -eq $key -and $_.status -eq 'pass' })) { throw "Missing or failed recovery/decoder check $key" }
+          }
+
+      - name: Build the private unsigned installer
+        id: package
+        if: ${{ !cancelled() && steps.staged.outcome == 'success' }}
+        timeout-minutes: 6
+        run: |
+          ./tools/package-windows-release.ps1 -Version $env:VERSION -SourceDir $env:BUNDLE -OutputDir dist/windows
+          Get-FileHash 'dist/windows/OpenStudio-Setup-x64.exe' -Algorithm SHA256 | Select-Object Hash,Path | Export-Csv "$env:PROOF/installer.csv" -NoTypeInformation
+
+      - name: Install into a fresh folder and verify startup, payload and Support
+        id: install
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        timeout-minutes: 6
+        run: |
+          $installer = (Resolve-Path 'dist/windows/OpenStudio-Setup-x64.exe').Path
+          if (Test-Path -LiteralPath $env:ROOT) { throw 'Refusing an existing installation.' }
+          $flags = @('/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', ('/DIR="{0}"' -f $env:ROOT))
+          $process = Start-Process -FilePath $installer -WindowStyle Hidden -PassThru -Wait -ArgumentList $flags
+          if ($process.ExitCode -ne 0) { throw "Install failed with $($process.ExitCode)." }
+          $exe = Join-Path $env:ROOT 'OpenStudio.exe'
+          if ((Get-FileHash $exe).Hash -ne (Get-FileHash "$env:BUNDLE/OpenStudio.exe").Hash) { throw 'Wrong installed binary.' }
+          ./tools/validate-runtime-bundle.ps1 -Platform windows -BundlePath $env:ROOT -ExpectedVersion $env:VERSION -EnforceLeanBundle
+          $report = Join-Path $env:PROOF 'startup.txt'
+          $process = Start-Process -FilePath $exe -PassThru -Wait -WindowStyle Hidden -ArgumentList @('--startup-self-test', '--report', ('"{0}"' -f $report))
+          if ($process.ExitCode -ne 0 -or !(Select-String -LiteralPath $report -Pattern '^shellReady=true$' -Quiet)) { throw 'Startup self-test failed.' }
+          python -B tools/test-packaged-support.py --bundle $env:ROOT
+          if ($LASTEXITCODE -ne 0) { throw 'Installed Support failed.' }
+
+      - name: Check installed normal and safe window lifecycles
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 8
+        run: |
+          foreach ($mode in @('normal','safe')) {
+            ./tools/run-window-lifecycle-smoke.ps1 -AppPath "$env:ROOT/OpenStudio.exe" -StartupMode $mode -ReportPath "$env:PROOF/lifecycle-$mode.json" -TimeoutSeconds 210
+          }
+
+      - name: Verify production workflows, linked video and AAF round trip
+        if: ${{ !cancelled() && steps.staged.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          INSTALLED: ${{ steps.install.outcome }}
+        run: |
+          $base = if ($env:INSTALLED -eq 'success') { $env:ROOT } else { $env:BUNDLE }
+          Write-Host "Running production and interchange on $base"
+          Import-Module ./tools/OwnedDesktopProcess.psm1 -Force
+          foreach ($suite in @('production','interchange')) {
+            $report = Join-Path $env:RUNNER_TEMP "$suite.json"
+            $process = Start-OwnedDesktopProcess -FilePath "$base/OpenStudio.exe" -ArgumentList @("--$suite-regression-headless", '--report', $report)
+            try {
+              if (!$process.WaitForExit(150000)) { throw "$suite timed out." }
+              $code = $process.ExitCode
+            } finally { $process.Dispose() }
+            $result = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+            if ($code -ne 0 -or $result.overallPass -ne $true -or !$result.checks) { throw "$suite failed with exit code $code." }
+            "$suite passed $($result.checks.Count) checks on $base" | Tee-Object "$env:PROOF/$suite.txt"
+          }
+
+      - name: Verify native cloning, local speech, collaboration and isolated plug-ins
+        if: ${{ !cancelled() && steps.staged.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          INSTALLED: ${{ steps.install.outcome }}
+        run: |
+          # This uses synthetic fixtures and the checksum-pinned eSpeak pack, without ML weights.
+          $base = if ($env:INSTALLED -eq 'success') { $env:ROOT } else { $env:BUNDLE }
+          Write-Host "Running desktop workers on $base"
+          python -B tools/check_desktop_workers.py --app "$base/OpenStudio.exe" | Tee-Object "$env:PROOF/workers.txt"
+          if ($LASTEXITCODE -ne 0) { throw 'Native desktop worker checks failed.' }
+
+      - name: Verify offline rendering and exported file metadata
+        if: ${{ !cancelled() && steps.staged.outcome == 'success' }}
+        timeout-minutes: 5
+        env:
+          INSTALLED: ${{ steps.install.outcome }}
+        run: |
+          $base = if ($env:INSTALLED -eq 'success') { $env:ROOT } else { $env:BUNDLE }
+          Write-Host "Running render and export on $base"
+          ./tools/run-render-export-headless-regression.ps1 -AppPath "$base/OpenStudio.exe" -OutputRoot "$env:RUNNER_TEMP/export" -Label win-release -Configuration Release -TimeoutSeconds 200 -SkipBuild
+          if ($LASTEXITCODE -ne 0) { throw 'Export checks failed.' }
+          Copy-Item "$env:RUNNER_TEMP/export/*/render_export_regression_result.json" "$env:PROOF/render.json"
+
+      - name: Remove the clean install
+        id: cleanup
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        timeout-minutes: 3
+        run: |
+          $uninstaller = Join-Path $env:ROOT 'unins000.exe'
+          if (Test-Path -LiteralPath $uninstaller) {
+            $process = Start-Process -FilePath $uninstaller -PassThru -Wait -WindowStyle Hidden -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'
+            if ($process.ExitCode -ne 0) { throw "Uninstall failed with $($process.ExitCode)." }
+          } else { throw 'Missing candidate uninstaller.' }
+          if (Test-Path "$env:ROOT/OpenStudio.exe") { throw 'Uninstall left the app installed.' }
+
+      - name: Upgrade the pinned 0.1.09, repair missing UI and uninstall
+        if: ${{ !cancelled() && steps.cleanup.outcome == 'success' && steps.install.outcome == 'success' }}
+        timeout-minutes: 8
+        run: |
+          python -B tools/test-desktop-upgrade.py --candidate dist/windows/OpenStudio-Setup-x64.exe --version $env:VERSION
+
+      - name: Package and verify unsigned Store archive without registration or submission
+        if: ${{ !cancelled() && steps.staged.outcome == 'success' }}
+        timeout-minutes: 7
+        run: |
+          ./tools/package-windows-store.ps1 -Version "$env:VERSION.0" -SourceDir $env:BUNDLE -OutputDir dist/store
+          Copy-Item dist/store/package-report.json $env:PROOF
+
+      - name: Retain only candidate checks and hashes
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-checks-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/win-proof
+          retention-days: 3
+          if-no-files-found: error

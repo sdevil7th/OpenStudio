@@ -15,13 +15,13 @@ const unreviewedId = "b".repeat(32);
 const script = "আজ সকালে আমি একটি চিঠি লিখেছি।";
 
 /** The renderer, Zustand document, job polling and validators are real. Only native devices, models and disk are substituted. */
-async function openSpeech(page: Page, installed = true, emptyVault = false, workspace=false) {
+async function openSpeech(page: Page, installed = true, emptyVault = false, workspace: boolean | {selectedWavs: 1 | 2} = false, supportsCuda=true) {
   await loadDubbingScene(page, false);
-  await page.evaluate(async ({ reviewedId, unreviewedId, engines, installed, emptyVault }) => {
+  await page.evaluate(async ({ reviewedId, unreviewedId, engines, installed, emptyVault, supportsCuda }) => {
     const store = window.__dubbingEditorStore;
     const bridge = window.__dubbingEditorBridge;
     const calls = window.__indicCalls = [] as typeof window.__indicCalls;
-    const ready = new Set(installed ? ["indicf5-local", "banglabox-local"] : []);
+    const ready = new Set(installed ? Object.keys(engines) : []);
     const savedWords = "আমি বাংলায় কথা বলি।";
     const fingerprint = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(savedWords));
     const reviewed: CloneReference = {
@@ -52,8 +52,9 @@ async function openSpeech(page: Page, installed = true, emptyVault = false, work
     bridge.productionLibrary = async (action, raw) => {
       const options = raw as Record<string, unknown>;
       calls.push({ action, options });
-      const provider = options.provider as keyof typeof engines;
-      if (action === "speechCloneStatus") return { success: true, available: true, ready: ready.has(provider), reason: "Local fixture", installPath:options.installParent?String(options.installParent)+"/OpenStudio/VoicePacks/"+provider:undefined,freeDiskBytes:20e9, modelRevision: engines[provider]?.revision };
+      // The default Qwen status request omits the provider.
+      const provider = (options.provider ?? "qwen3-local") as keyof typeof engines;
+      if (action === "speechCloneStatus") return { success: true, available: true, ready: ready.has(provider), reason: "Local fixture", supportsCuda, installPath:options.installParent?String(options.installParent)+"/OpenStudio/VoicePacks/"+provider:undefined,freeDiskBytes:20e9, modelRevision: engines[provider]?.revision };
       if (action === "speechCloneRelease") return {success:true};
       if (action === "voiceMicAudition") return {success:true};
       if (action === "speechCloneRename") {
@@ -63,6 +64,15 @@ async function openSpeech(page: Page, installed = true, emptyVault = false, work
         return {success:true,reference};
       }
       if (action === "speechCloneList") return { success: true, references: refs, issues: [] };
+      if (action === "speechCloneDelete") {
+        const index = refs.findIndex(ref => ref.id === options.referenceId);
+        const ref = refs[index];
+        if (!ref || options.confirmed !== true || options.referenceHash !== ref.sha256 ||
+            options.previousLabel !== ref.label || options.transcriptRevision !== (ref.transcript?.revision ?? 0))
+          return { success: false, error: "The reviewed voice changed." };
+        refs.splice(index, 1);
+        return { success: true };
+      }
       if (action === "speechCloneTranscript" || action === "speechCloneSaveTranscript") {
         const index = refs.findIndex(ref => ref.id === options.referenceId);
         const reference = refs[index];
@@ -112,14 +122,21 @@ async function openSpeech(page: Page, installed = true, emptyVault = false, work
           jobs.set(req.requestId,{...req,version:1,provider:"windows-local",voiceName:"Installed speaker",duration:2,createdAt:1,
             filePath:"C:/fixture/"+req.requestId+".wav",state:"done",sampleRate:24000,sha256:"2".repeat(64)});
         }
-        if (req.mode === "speechSynthesize" && (req.provider === "indicf5-local" || req.provider === "banglabox-local")) {
+        if (req.mode === "speechSynthesize" && (req.provider === "qwen3-local" || req.provider === "indicf5-local" || req.provider === "banglabox-local")) {
           const reference = refs.find(ref => ref.id === req.voiceId)!;
           const proof = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(reference.evidence));
           const evidence = "sha256:" + Array.from(new Uint8Array(proof), b => b.toString(16).padStart(2, "0")).join("");
           jobs.set(req.requestId, {
-            ...req, seed:req.seed??(100+jobs.size),version: 1, clone: {...reference, evidence}, voiceName: reference.label, duration: 2, createdAt: jobs.size + 1,
-            filePath: "C:/fixture/" + req.requestId + ".wav", state: "done", sampleRate: 24000, completed: true,
-            generationPolicy: req.provider === "indicf5-local" ? "indicf5-reference-text-v1" : "banglabox-reference-audio-v1", sha256: "1".repeat(64),
+            ...req, version: 1, clone: {...reference, evidence}, voiceName: reference.label, duration: 2, createdAt: jobs.size + 1,
+            filePath: "C:/fixture/" + req.requestId + ".wav", state: "done", sampleRate: 24000, sha256: "1".repeat(64),
+            ...(req.provider === "qwen3-local" ? {
+              modelRevision: engines[req.provider].revision, endOfSpeech: true,
+              generationPolicy: reference.transcript?.language === "en" && reference.transcript.sha256
+                ? "qwen-reference-text-seed42-max250-v1" : "qwen-default-seed42-max250-v1",
+            } : {
+              seed: req.seed ?? (100 + jobs.size), completed: true,
+              generationPolicy: req.provider === "indicf5-local" ? "indicf5-reference-text-v1" : "banglabox-reference-audio-v1",
+            }),
           });
         }
         return { requestId: req.requestId, started: true };
@@ -127,14 +144,26 @@ async function openSpeech(page: Page, installed = true, emptyVault = false, work
       return { requestId: req.requestId, state: "done", result: { success: true, job: jobs.get(req.requestId) } };
     };
     store.setState({ productionPanel: "legacyNarration" });
-  }, { reviewedId, unreviewedId, engines: cloneEngines, installed, emptyVault });
+  }, { reviewedId, unreviewedId, engines: cloneEngines, installed, emptyVault, supportsCuda });
   const dialog = page.getByRole("dialog", { name: "Speech & Voices" });
   if(workspace){
-    await page.evaluate(()=>{
-      window.__dubbingEditorStore.setState({productionPanel:null});
+    await page.evaluate(selectedWavs=>{
+      const store = window.__dubbingEditorStore;
+      store.setState({productionPanel:null});
+      if (selectedWavs) {
+        const state = store.getState(), track = state.tracks[0];
+        const clip = {id:"recording",name:"Recorded voice",filePath:"C:/fixture/recording.wav",
+          duration:12,startTime:20,offset:6.5,sampleRate:48000,volumeDB:0,color:"#5588ff",fadeIn:0,fadeOut:0};
+        const other = {...clip,id:"other",name:"Other voice",filePath:"C:/fixture/other.wav",startTime:0};
+        store.setState({
+          tracks:[{...track, clips:[other,clip]}], selectedTrackId:track.id,selectedTrackIds:[track.id],
+          selectedClipId:clip.id,selectedClipIds:selectedWavs === 1 ? [clip.id] : [other.id,clip.id],
+          timeSelection:{start:21.5,end:26.25}, transport:{...state.transport,currentTime:35},
+        });
+      }
       window.__dubbingEditorBridge.probeMediaFile=async filePath=>({filePath,duration:4,sampleRate:48000,numChannels:1,format:"wav"});
       window.__dubbingEditorBridge.importMediaFile=async filePath=>({filePath,duration:2,sampleRate:24000,numChannels:1,format:"wav"});
-    });
+    },typeof workspace === "object" ? workspace.selectedWavs : 0);
     await page.getByText("Insert",{exact:true}).first().click();
     await page.getByText("Text to Speech…",{exact:true}).click();
     await expect(dialog.getByRole("button",{name:"Narrate",exact:true})).toBeVisible();
@@ -193,10 +222,26 @@ test("Indic narration generates both Bengali readings and auditions the matching
   await expect(compare.getByRole("button", { name: /^Play A/ })).toHaveCount(0);
 });
 
+test("Indic pack setup keeps CPU on a host without CUDA support", async ({ page }) => {
+  const speech = await openSpeech(page, false, false, false, false);
+  await speech.getByLabel("Voice engine").selectOption("banglabox-local");
+  await expect(speech.getByRole("checkbox", {name: /^Download the pinned model/})).toHaveCount(0);
+  await speech.getByRole("button", {name:"Set up BanglaBox", exact:true}).click();
+  const dialog = page.getByRole("dialog", {name:"AI Tools Setup", exact:true});
+  await expect(dialog.getByText(/This computer uses CPU generation/)).toBeVisible();
+  await expect(dialog.getByLabel("Inference device")).toHaveCount(0);
+  await dialog.getByRole("checkbox", {name: /^Download the pinned model/}).check();
+  await dialog.getByRole("button", {name: "Install BanglaBox", exact: true}).click();
+  await expect.poll(() => page.evaluate(() => window.__indicCalls.find(c => c.action === "speechCloneSetup")?.options.device)).toEqual("cpu");
+});
+
 test("Indic pack setup reconfirms device and local folder", async ({ page }) => {
-  const dialog = await openSpeech(page, false);
+  const speech = await openSpeech(page, false);
   await page.setViewportSize({width: 480, height: 850});
-  await dialog.getByLabel("Voice engine").selectOption("banglabox-local");
+  await speech.getByLabel("Voice engine").selectOption("banglabox-local");
+  await expect(speech.getByRole("checkbox", {name: /^Download the pinned model/})).toHaveCount(0);
+  await speech.getByRole("button", {name:"Set up BanglaBox", exact:true}).click();
+  const dialog = page.getByRole("dialog", {name:"AI Tools Setup", exact:true});
   const install = dialog.getByRole("button", {name: "Install BanglaBox", exact: true});
   const download = dialog.getByRole("checkbox", {name: /^Download the pinned model/});
   await expect(install).toBeDisabled();
@@ -496,8 +541,11 @@ test("Speech workspace records, reviews permission and exact Hindi words before 
 test("Speech workspace separates install drive from source, and requires confirmation after changing device",async({page})=>{
   const panel=await openSpeech(page,false,false,true);
   await panel.getByLabel("Output language").selectOption("bn");
-  await panel.getByRole("button",{name:"Local models",exact:true}).click();
-  const setup=page.getByRole("dialog",{name:"Local models"});
+  const draft = panel.getByLabel("Paragraph 1", {exact:true});
+  await draft.fill("আমার কণ্ঠে একটি নতুন বাক্য।");
+  await panel.getByRole("button",{name:"AI Tools Setup",exact:true}).click();
+  const setup=page.getByRole("dialog",{name:"AI Tools Setup"});
+  await expect(setup.getByText("hf auth login",{exact:true})).toBeVisible();
   await setup.getByRole("button",{name:"Install to…"}).click();
   await expect(setup.getByText(/OpenStudio\/VoicePacks/)).toBeVisible();
   await setup.getByRole("checkbox").check();
@@ -509,6 +557,149 @@ test("Speech workspace separates install drive from source, and requires confirm
   const call=await page.evaluate(()=>window.__indicCalls.find(v=>v.action==="speechCloneSetup"));
   expect(call?.options).toMatchObject({installParent:"C:/model-snapshot",device:"cuda"});
   expect(call?.options).not.toHaveProperty("sourcePath");
+  await expect(setup.getByText("IndicF5 · Ready", {exact:true})).toBeVisible();
+  await setup.getByRole("button", {name:"Close", exact:true}).click();
+  await expect(draft).toHaveValue("আমার কণ্ঠে একটি নতুন বাক্য।");
+  await expect(panel.getByLabel("Output language")).toHaveValue("bn");
+});
+
+for (const mode of ["narrate", "dialogue"] as const) {
+  test(`Qwen setup in ${mode} uses the checked drive with unavailable optional packs`, async ({page}) => {
+    await loadDubbingScene(page, false);
+    await page.evaluate(mode => {
+      const bridge = window.__dubbingEditorBridge;
+      const calls = window.__indicCalls = [] as typeof window.__indicCalls;
+      const folders = ["/Volumes/Offline", "/Volumes/Small", "/Volumes/External SSD/Models"];
+      let installed = "";
+      bridge.browseForFolder = async () => folders.shift() || "";
+      bridge.productionLibrary = async (action, raw) => {
+        const options = raw as Record<string, unknown>;
+        calls.push({action, options});
+        if (action === "speechCloneStatus") {
+          if (options.provider && options.provider !== "qwen3-local")
+            return {success:true, available:false, ready:false, reason:"Optional pack unavailable"};
+          const parent = String(options.installParent || installed || "/Users/Fixture");
+          return {success:true, available:true, ready:!!installed, installed:!!installed, reason:"CPU with Python 3.12",
+            installPath:parent+"/OpenStudio/Qwen", freeDiskBytes:parent.endsWith("Offline") ? undefined :
+              parent.endsWith("Small") ? 12*1024**3-1 : 12*1024**3};
+        }
+        if (action === "speechVoices") return {success:true, available:false, voices:[], reason:"Optional pack unavailable"};
+        if (action === "speechCloneList") return {success:true, references:[], issues:[]};
+        if (action === "speechHistory") return {success:true, jobs:[]};
+        if (action === "speechDesignStatus") return {success:true, available:false, runtimeReady:false, ready:false,
+          downloadBytes:4520159099, presentBytes:0};
+        throw Error("Unexpected action "+action);
+      };
+      bridge.sessionInterchange = async (action, raw) => {
+        const options = raw as Record<string, unknown>;
+        if (action === "start") {
+          if (options.mode !== "speechCloneSetup") throw Error("Unexpected setup job");
+          calls.push({action:"speechCloneSetup", options});
+          installed = String(options.installParent);
+          return {started:true, requestId:options.requestId};
+        }
+        return {state:"done", requestId:options.requestId, result:{success:true}};
+      };
+      window.__dubbingEditorStore.setState({productionPanel:mode});
+    }, mode);
+    if (mode === "narrate") {
+      await expect(page.getByLabel("Speech model")).toHaveValue("qwen3-local");
+      await page.getByRole("button", {name:"AI Tools Setup", exact:true}).click();
+    } else {
+      await page.getByRole("button", {name:"Generate takes for this line"}).click();
+      await expect(page.getByLabel("Voice engine")).toHaveValue("qwen3-local");
+      await page.getByText("Design an original voice (optional)").click();
+      await page.getByRole("button", {name:"Check voice design setup"}).click();
+      await expect(page.getByText(/Voice design needs a supported local Qwen3-TTS runtime/)).toBeVisible();
+      await page.getByRole("button", {name:"Set up Qwen3-TTS", exact:true}).click();
+    }
+    const setup = page.getByRole("dialog",{name:"AI Tools Setup", exact:true});
+    await expect(setup.getByText("CPU with Python 3.12")).toBeVisible();
+    await expect(setup.getByLabel("Inference device")).toHaveCount(0);
+    await expect(setup.getByRole("button",{name:"Choose local model folder"})).toHaveCount(0);
+    const choose=setup.getByRole("button",{name:"Install to…"});
+    const consent=setup.getByRole("checkbox",{name:/^Download the pinned model/});
+    const install=setup.getByRole("button",{name:"Set up local cloning",exact:true});
+    await consent.check();
+    await choose.click();
+    await expect(consent).not.toBeChecked();
+    await expect(consent).toBeDisabled();
+    await expect(install).toBeDisabled();
+    await choose.click();
+    await expect(setup.getByText(/Free up space on this drive/)).toBeVisible();
+    await expect(install).toBeDisabled();
+    await choose.click();
+    await expect(setup.getByText(/External SSD\/Models\/OpenStudio\/Qwen/)).toBeVisible();
+    await expect(install).toBeDisabled();
+    await consent.check();
+    await install.click();
+    await expect(setup.getByText("Qwen3-TTS · Ready", {exact:true})).toBeVisible();
+    await expect(setup.getByRole("button",{name:/Remove Qwen/})).toHaveCount(0);
+    const jobs=await page.evaluate(()=>window.__indicCalls.filter(c=>c.action==="speechCloneSetup"));
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].options).toMatchObject({installParent:"/Volumes/External SSD/Models",provider:"qwen3-local",confirmed:true});
+    expect(jobs[0].options).not.toHaveProperty("sourcePath");
+    expect(jobs[0].options).not.toHaveProperty("device");
+    await setup.getByRole("button", {name:"Close", exact:true}).click();
+    if(mode === "dialogue") await expect(page.getByText("Local cloning ready")).toBeVisible();
+    else await expect(page.getByLabel("Speech model")).toHaveValue("qwen3-local");
+  });
+}
+
+test("VoiceDesign uses AI Tools Setup, requires fresh consent after failure and keeps the description", async ({page}) => {
+  await loadDubbingScene(page, false);
+  await page.evaluate(() => {
+    const bridge = window.__dubbingEditorBridge;
+    const calls = window.__indicCalls = [] as typeof window.__indicCalls;
+    let ready = false;
+    bridge.productionLibrary = async action => {
+      if (action === "speechCloneStatus") return {success:true, available:true, ready:true, reason:"Installed"};
+      if (action === "speechVoices") return {success:true, available:false, voices:[], reason:"Unavailable"};
+      if (action === "speechCloneList") return {success:true, references:[], issues:[]};
+      if (action === "speechHistory") return {success:true, jobs:[]};
+      if (action === "speechDesignStatus") return {success:true, available:true, runtimeReady:true, ready,
+        downloadBytes:4520159099, presentBytes:ready ? 4520159099 : 0};
+      if (action === "speechDesignList") return {success:true, samples:[], issues:[]};
+      throw Error("Unexpected action " + action);
+    };
+    bridge.sessionInterchange = async (action, raw) => {
+      const options = raw as Record<string, unknown>;
+      if (action === "start") {
+        calls.push({action, options});
+        if (calls.length === 1) return {started:false, error:"Test download interrupted."};
+        ready = true;
+        return {started:true, requestId:options.requestId};
+      }
+      return {state:"done", requestId:options.requestId, result:{success:true}};
+    };
+    window.__dubbingEditorStore.setState({productionPanel:"dialogue"});
+  });
+  await page.getByRole("button", {name:"Generate takes for this line"}).click();
+  await page.getByText("Design an original voice (optional)").click();
+  await page.getByRole("button", {name:"Check voice design setup"}).click();
+  const description = page.getByLabel("Voice description", {exact:true});
+  await description.fill("An enthusiastic, measured delivery");
+  await expect(page.getByRole("checkbox", {name:/Download the optional pinned VoiceDesign/})).toHaveCount(0);
+  await page.getByRole("button", {name:"Set up VoiceDesign", exact:true}).click();
+  const setup = page.getByRole("dialog", {name:"AI Tools Setup", exact:true});
+  const consent = setup.getByRole("checkbox", {name:/Download the optional pinned VoiceDesign/});
+  const install = setup.getByRole("button", {name:"Set up optional voice design", exact:true});
+  await expect(install).toBeDisabled();
+  expect(await page.evaluate(() => window.__indicCalls)).toHaveLength(0);
+  await consent.check();
+  await install.click();
+  await expect(setup.getByText("Test download interrupted.", {exact:true}).first()).toBeVisible();
+  await expect(install).toBeDisabled();
+  await expect(consent).not.toBeChecked();
+  await consent.check();
+  await install.click();
+  await expect(setup.getByText("Voice design ready", {exact:true})).toBeVisible();
+  const jobs = await page.evaluate(() => window.__indicCalls);
+  expect(jobs).toHaveLength(2);
+  for (const job of jobs) expect(job.options).toMatchObject({mode:"speechDesignSetup", confirmed:true});
+  await setup.getByRole("button", {name:"Close", exact:true}).click();
+  await expect(description).toHaveValue("An enthusiastic, measured delivery");
+  await expect(page.getByRole("button", {name:"Generate original voice sample"})).toBeEnabled();
 });
 
 test("Speech workspace keeps long native scripts and stale completions separate",async({page})=>{
@@ -605,6 +796,116 @@ test("Speech workspace captures only the selected dry timeline range",async({pag
   await sheet.getByLabel("Reference duration (seconds)").fill("6");
   await expect(sheet.getByRole("button",{name:"Review excerpt"})).toBeDisabled();
   expect(await page.evaluate(()=>window.__indicCalls.some(c=>c.action==="voiceMicStart"||c.action==="speechCloneAdd"))).toBe(false);
+});
+
+test("Narrate > Add my voice uses the selected WAV and places new English speech on a separate track", async ({page}) => {
+  const panel = await openSpeech(page, true, true, {selectedWavs:1});
+  const add = page.getByRole("dialog", {name:"Add my voice"});
+  // Opening Narrate from Insert must leave the editor available until the user opts in.
+  await expect(add).toBeHidden();
+  const before = await page.evaluate(() => {
+    const s = window.__dubbingEditorStore.getState();
+    return {projectId:s.projectPersistentId, clips:s.tracks[0].clips, intent:s.speechClip};
+  });
+  expect(before.intent).toBeNull();
+  const words = "Here is my short recording for the demo.";
+  const scriptText = "Let's begin by adding a track.";
+  await panel.getByRole("button", {name:"Add my voice", exact:true}).first().click();
+  await expect(add.getByRole("button", {name:"Timeline selection"})).toHaveAttribute("aria-pressed","true");
+  await expect(add.getByText("Using the recording on Actor")).toBeVisible();
+  // The source window starts at clip offset 6.5 plus the selection's 1.5 seconds.
+  await expect(add.getByLabel("Reference start (seconds)")).toHaveValue("8");
+  await expect(add.getByLabel("Reference duration (seconds)")).toHaveValue("4.75");
+  await add.getByRole("button", {name:"Play preview"}).click();
+  await add.getByRole("button", {name:"Stop preview"}).click();
+  const preview = await page.evaluate(() => window.__indicCalls.find(c => c.action === "preview"));
+  expect(preview?.options).toMatchObject({path:"C:/fixture/recording.wav", range:{start:8,end:12.75}});
+
+  await add.getByRole("button", {name:"Review excerpt"}).click();
+  await expect(add.getByLabel("Language spoken in reference")).toHaveValue("en");
+  await add.getByLabel("Reference interval transcript").fill(words);
+  const proceed = add.getByRole("button", {name:"Continue to save"});
+  await expect(proceed).toBeDisabled();
+  await add.getByRole("checkbox", {name:/I checked these words/}).check();
+  await proceed.click();
+  await add.getByLabel("Voice name", {exact:true}).fill("Demo voice");
+  await add.getByLabel("Allowed use", {exact:true}).fill("Demo narration");
+  const save = add.getByRole("button", {name:"Save voice", exact:true});
+  await expect(save).toBeDisabled();
+  await add.getByRole("checkbox", {name:/This is my voice/}).check();
+  await save.click();
+  await expect(add).toBeHidden();
+  await expect(panel.getByLabel("Speech model")).toHaveValue("qwen3-local");
+  await expect(panel.locator(".voicepick")).toContainText("Demo voice");
+  await panel.getByLabel("Paragraph 1", {exact:true}).fill(scriptText);
+  await panel.getByRole("button", {name:"Generate speech", exact:true}).click();
+  await panel.getByRole("button", {name:"Stop preview"}).click();
+  await expect(panel.getByLabel("Destination track")).toHaveValue("");
+  await panel.getByRole("button", {name:"Insert at playhead"}).click();
+  await expect(panel.getByRole("button", {name:"View timeline"})).toBeVisible();
+
+  const after = await page.evaluate(() => {
+    const s = window.__dubbingEditorStore.getState();
+    return {projectId:s.projectPersistentId, clips:s.tracks.map(t => t.clips), calls:window.__indicCalls};
+  });
+  expect(after.projectId).toBe(before.projectId);
+  expect(after.clips).toHaveLength(2);
+  expect(after.clips[0]).toEqual(before.clips);
+  const actions = after.calls.filter(c => ["speechCloneAdd","speechCloneSaveTranscript","speechSynthesize","voiceMicStart","voiceMicSave"].includes(c.action));
+  expect(actions.map(c => c.action)).toEqual(["speechCloneAdd","speechCloneSaveTranscript","speechSynthesize"]);
+  const [enroll, transcript, generate] = actions.map(c => c.options);
+  expect(enroll).toMatchObject({filePath:"C:/fixture/recording.wav",start:8,duration:4.75,rights:"self",confirmed:true,scope:"Demo narration"});
+  expect(transcript).toMatchObject({transcriptText:words,language:"en",confirmed:true,transcriptRevision:0});
+  expect(generate).toMatchObject({provider:"qwen3-local",language:"English",projectId:before.projectId,text:scriptText,
+    referenceId:transcript.referenceId,referenceHash:transcript.referenceHash,transcriptRevision:1});
+  expect(JSON.stringify(generate)).not.toContain(words);
+  expect(after.clips[1]).toHaveLength(1);
+  expect(after.clips[1][0]).toMatchObject({filePath:"C:/fixture/"+generate.requestId+".wav",startTime:35,duration:2,
+    speechSynthesis:{provider:"qwen3-local",text:scriptText,clone:{id:transcript.referenceId,start:8,duration:4.75},
+      generationPolicy:"qwen-reference-text-seed42-max250-v1"}});
+});
+
+test("Narrate > Add my voice can preview a later sentence without a time selection", async ({page}, info) => {
+  const panel = await openSpeech(page, true, true, {selectedWavs:1});
+  await page.evaluate(() => {
+    const store = window.__dubbingEditorStore, track = store.getState().tracks[0];
+    const clip = {...track.clips[1], startTime:0, offset:0, duration:30, sampleRate:44100};
+    store.setState({timeSelection:null, tracks:[{...track, name:"Narration mic", clips:[clip]}]});
+  });
+  await panel.getByRole("button", {name:"Add my voice", exact:true}).first().click();
+  const add = page.getByRole("dialog", {name:"Add my voice"});
+  const start = add.getByLabel("Reference start (seconds)");
+  const duration = add.getByLabel("Reference duration (seconds)");
+  await expect(duration).toHaveValue("15");
+  await start.fill("17.08");
+  await duration.fill("4.46");
+  const review = add.getByRole("button", {name:"Review excerpt"});
+  await expect(review).toBeEnabled();
+  for (const width of [1280, 600]) {
+    await page.setViewportSize({width,height:800});
+    await expect(add.getByText("Using the recording on Narration mic")).toBeVisible();
+    await expect.poll(() => add.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await add.screenshot({path:info.outputPath("timeline-voice-" + width + ".png")});
+  }
+  await add.getByRole("button", {name:"Play preview"}).click();
+  const preview = await page.evaluate(() => window.__indicCalls.find(c => c.action === "preview"));
+  expect(preview?.options).toMatchObject({
+    path:"C:/fixture/recording.wav", range:{start:expect.closeTo(17.08, 6),end:expect.closeTo(21.54, 6)},
+  });
+  await start.fill("27");
+  await expect(review).toBeDisabled();
+  await duration.fill("3");
+  await expect(review).toBeEnabled();
+});
+
+test("Narrate > Add my voice does not choose a primary WAV from a multiple selection", async ({page}) => {
+  const panel = await openSpeech(page, true, true, {selectedWavs:2});
+  await panel.getByRole("button", {name:"Add my voice", exact:true}).first().click();
+  const add = page.getByRole("dialog", {name:"Add my voice"});
+  await expect(add.getByRole("button", {name:"Microphone", exact:true})).toHaveAttribute("aria-pressed","true");
+  await expect(add.getByRole("button", {name:"Timeline selection"})).toHaveCount(0);
+  expect(await page.evaluate(() => window.__indicCalls.some(c =>
+    ["preview","speechCloneAdd","voiceMicStart","speechSynthesize"].includes(c.action)))).toBe(false);
 });
 
 test("Speech workspace replaces a marked sentence and restores the entire old paragraph with Undo",async({page},info)=>{
@@ -723,6 +1024,44 @@ test("Speech workspace private library auditions stop and renaming keeps the sam
   expect(listen?.options).toMatchObject({referenceId:reviewedId,referenceHash:"c".repeat(64)});
   expect(calls.some(c=>c.action==="voiceMicDiscard"&&c.options.session===listen?.options.session)).toBe(true);
   expect(calls.filter(c=>c.action==="speechSynthesize"||c.action==="voiceMicStart")).toHaveLength(0);
+});
+
+test("Speech workspace requires confirmation before deleting exactly the reviewed voice",async({page})=>{
+  const panel=await openSpeech(page,true,false,true);
+  await panel.getByLabel("Output language").selectOption("bn");
+  await panel.getByRole("button",{name:"Voice library"}).click();
+  const library=page.getByRole("dialog",{name:"Voice library"});
+  const remove=library.getByRole("button",{name:"Delete Reviewed reference"});
+  const deletions=()=>page.evaluate(()=>window.__indicCalls.filter(c=>c.action==="speechCloneDelete"));
+  await remove.click();
+  await expect(library.getByRole("alert")).toContainText("Reviewed reference (aaaaaaaa)");
+  await library.getByRole("button",{name:"Keep voice"}).click();
+  expect(await deletions()).toEqual([]);
+  await remove.click();
+  await library.getByRole("button",{name:"Delete permanently"}).click();
+  await expect(remove).toHaveCount(0);
+  await expect(library.getByRole("button",{name:"Delete Reference without words"})).toBeVisible();
+  expect(await deletions()).toEqual([{action:"speechCloneDelete",options:{
+    referenceId:reviewedId,referenceHash:"c".repeat(64),previousLabel:"Reviewed reference",transcriptRevision:1,confirmed:true,
+  }}]);
+});
+
+test("Speech workspace hides deletion when opening a locked voice vault",async({page})=>{
+  const panel=await openSpeech(page,true,false,true);
+  await page.evaluate(()=>{
+    const bridge=window.__dubbingEditorBridge;
+    const previous=bridge.productionLibrary.bind(bridge);
+    bridge.productionLibrary=async(action,options)=>action==="speechCloneList"
+      ? {success:false,error:"Unlock the desktop keyring."} : previous(action,options);
+    window.__dubbingEditorStore.setState({productionPanel:null});
+  });
+  await expect(panel).toHaveCount(0);
+  await page.getByText("Insert",{exact:true}).first().click();
+  await page.getByText("Text to Speech…",{exact:true}).click();
+  await panel.getByRole("button",{name:"Voice library"}).click();
+  const library=page.getByRole("dialog",{name:"Voice library"});
+  await expect(library.getByText(/Unlock the desktop keyring/)).toBeVisible();
+  await expect(library.getByRole("button",{name:/Delete/})).toHaveCount(0);
 });
 
 test("Speech workspace flags a take, recalls it, and guards unsaved reference dismissal",async({page})=>{
@@ -1116,6 +1455,47 @@ test("Direct line rejects pending and stale cues and keeps Hindi direction out o
   } });
   expect(JSON.stringify(calls)).not.toContain(instruction);
   expect(JSON.stringify(calls)).not.toContain("Private note");
+});
+
+test("Direct line opens the Qwen prerequisite in AI Tools Setup without changing the cue or carrying over consent", async ({page}) => {
+  const panel = await openSpeech(page, false, false, true);
+  await page.evaluate(() => {
+    const bridge = window.__dubbingEditorBridge;
+    const previous = bridge.productionLibrary.bind(bridge);
+    bridge.productionLibrary = async (action, options) => action === "speechDesignStatus" ? {
+      success:true, available:true, ready:false, runtimeReady:false, downloadBytes:4520159099, presentBytes:0,
+    } : previous(action, options);
+  });
+  const before = await page.evaluate(() => window.__dubbingEditorStore.getState().productionDocument);
+  await panel.getByRole("button", {name:"Dub to picture", exact:true}).click();
+  await panel.getByRole("button", {name:"Direct line", exact:true}).click();
+  const performance = page.getByRole("dialog", {name:"Line performance", exact:true});
+  await performance.getByRole("button", {name:"Afraid", exact:true}).click();
+  const direction = await performance.getByLabel(/Acting direction/).inputValue();
+  await performance.getByRole("button", {name:"Design a new voice", exact:true}).click();
+  await performance.getByLabel("Original voice description").fill("Young adult voice");
+  await performance.getByRole("button", {name:"Set up VoiceDesign", exact:true}).click();
+  const setup = page.getByRole("dialog", {name:"AI Tools Setup", exact:true});
+  const models = setup.getByRole("complementary", {name:"AI models"});
+  const qwen = models.getByRole("button", {name:/^Qwen3-TTS · /});
+  const bangla = models.getByRole("button", {name:/^BanglaBox · /});
+  await setup.getByRole("button", {name:"Set up Qwen3-TTS", exact:true}).click();
+  await expect(qwen).toHaveAttribute("aria-pressed", "true");
+  const consent = setup.getByRole("checkbox", {name:/^Download the pinned model/});
+  await consent.check();
+  await bangla.click();
+  await expect(bangla).toHaveAttribute("aria-pressed", "true");
+  await expect(setup.getByText("BanglaBox · Needs setup", {exact:true})).toBeVisible();
+  await expect(consent).not.toBeChecked();
+  await qwen.click();
+  await expect(qwen).toHaveAttribute("aria-pressed", "true");
+  await expect(setup.getByText("Qwen3-TTS · Needs setup", {exact:true})).toBeVisible();
+  await expect(consent).not.toBeChecked();
+  await setup.getByRole("button", {name:"Close", exact:true}).click();
+  await expect(performance.getByLabel("Original voice description")).toHaveValue("Young adult voice");
+  await expect(performance.getByLabel(/Acting direction/)).toHaveValue(direction);
+  expect(await page.evaluate(() => window.__dubbingEditorStore.getState().productionDocument)).toEqual(before);
+  expect(await page.evaluate(() => window.__indicCalls.filter(c => c.action.endsWith("Setup")))).toHaveLength(0);
 });
 
 test("Direct line requires playing and reviewing VoiceDesign before adding one take without changing approval", async ({ page }, info) => {

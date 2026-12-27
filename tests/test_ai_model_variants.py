@@ -111,6 +111,24 @@ class ModelVariantTests(unittest.TestCase):
             (source / "config.json").write_text('{"changed":true}')
             self.assertIsNone(variants.prepared_minimax_transformer(root))
 
+    def test_overlapped_upload_reuses_both_slots_and_rejects_truncation(self):
+        import io
+        import torch
+        from ai_model_variants import _UploadQueue
+        if not torch.cuda.is_available() or torch.version.hip:
+            self.skipTest("requires CUDA")
+        queue = _UploadQueue("cuda:0", chunk_bytes=1024)
+        data = torch.arange(3501, dtype=torch.int16)
+        target = torch.empty_like(data, device="cuda:0")
+        file = io.BytesIO(b"header" + data.numpy().tobytes())
+        try:
+            queue.upload(file, 6, target)
+            self.assertTrue(torch.equal(target.cpu(), data))
+            with self.assertRaisesRegex(OSError, "truncated"):
+                queue.upload(file, 7, target)
+        finally:
+            queue.finish()
+
     def test_unknown_selection_never_falls_back(self):
         self.assertEqual(requested_variant({}), "original")
         self.assertEqual(requested_variant({"modelVariant": "int8"}), "int8")

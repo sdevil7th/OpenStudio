@@ -1,9 +1,11 @@
+import { useModelSetupRevision } from "../../services/aiSetup";
 import { useEffect, useState } from "react";
 import {
   cloningReferences,
   cloningStatus,
   installedSpeechVoices,
   type CloningStatus,
+  type VoiceReferenceIssue,
 } from "../../services/speechSynthesis";
 import {
   cloneEngines,
@@ -88,28 +90,21 @@ export function resolveChoice(
   return { tag, providers, provider, voice, ref, status, required, limit, ready, list, compatible };
 }
 export function useVoiceChoices() {
+  const [stockCatalog, setStockCatalog] = useState<Awaited<ReturnType<typeof installedSpeechVoices>>>();
   const [voices, setVoices] = useState<SpeechVoice[]>([]),
     [refs, setRefs] = useState<CloneReference[]>([]);
   const [statuses, setStatuses] = useState<Partial<Record<CloneEngine, CloningStatus>>>({});
-  const [issues, setIssues] = useState<{ id: string; error: string }[]>([]);
+  const [issues, setIssues] = useState<VoiceReferenceIssue[]>([]);
+  const setupRevision = useModelSetupRevision();
   const [warning, setWarning] = useState("");
+  const [refWarning, setRefWarning] = useState("");
   const [revision, reload] = useState(0);
   useEffect(() => {
     let live = true;
     setWarning("");
     void installedSpeechVoices()
       .then((v) => {
-        if (live) setVoices(v.voices);
-      })
-      .catch((e) => {
-        if (live) setWarning(String(e));
-      });
-    void cloningReferences()
-      .then((v) => {
-        if (live) {
-          setRefs(v.references);
-          setIssues(v.issues);
-        }
+        if (live) { setStockCatalog(v); setVoices(v.voices); }
       })
       .catch((e) => {
         if (live) setWarning(String(e));
@@ -129,6 +124,26 @@ export function useVoiceChoices() {
     return () => {
       live = false;
     };
+  }, [revision, setupRevision]);
+  // Model changes never require reading the protected voice library again.
+  useEffect(() => {
+    let live = true;
+    setRefWarning("");
+    void cloningReferences()
+      .then((v) => {
+        if (live) {
+          setRefs(v.references);
+          setIssues(v.issues);
+        }
+      })
+      .catch((e) => {
+        if (live) {
+          setRefs([]);
+          setIssues([]);
+          setRefWarning(String(e));
+        }
+      });
+    return () => { live = false; };
   }, [revision]);
   const tags = [
     ...new Set([
@@ -136,5 +151,5 @@ export function useVoiceChoices() {
       ...engines.flatMap((p) => cloneEngines[p].languages.map((l) => l.tag)),
     ]),
   ].filter(Boolean);
-  return { voices, refs, issues, statuses, tags, warning, refresh: async () => reload((v) => v + 1) };
+  return { stockCatalog, voices, refs, issues, statuses, tags, warning: refWarning || warning, refresh: async () => reload((v) => v + 1) };
 }

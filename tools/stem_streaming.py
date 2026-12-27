@@ -15,6 +15,8 @@ import subprocess
 import tempfile
 import uuid
 
+from stem_chunking import merged_wave_format
+
 
 def normalization_gain(peak, maximum, minimum):
     import numpy as np
@@ -192,9 +194,10 @@ def separate_streaming(separator, input_path, output_dir, requested_stems, telem
                 after = np.float32(peaks[index] * output_gain)
                 second_gain = normalization_gain(after, engine.normalization_threshold, engine.amplification_threshold)
                 near_silent = after < 1e-6
+                output_type = "PCM_16" if near_silent else subtype
                 with measure("writeOutput"), sf.SoundFile(str(raw_paths[index])) as raw, sf.SoundFile(str(target), "w",
-                        samplerate=engine.sample_rate, channels=2, subtype="PCM_16" if near_silent else subtype,
-                        format="WAV" if frames * 2 * 4 < 2**32 - 4096 else "RF64") as output:
+                        samplerate=engine.sample_rate, channels=2, subtype=output_type,
+                        format=merged_wave_format(frames, 2, output_type)) as output:
                     for block in raw.blocks(blocksize=65536, dtype="float32", always_2d=True):
                         block *= output_gain
                         if not near_silent:

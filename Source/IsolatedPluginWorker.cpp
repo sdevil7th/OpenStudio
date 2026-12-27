@@ -10,13 +10,19 @@
 #if JUCE_WINDOWS
 #include <windows.h>
 #include <avrt.h>
+#else
+#include "IsolatedPluginPosix.h"
+#include <csignal>
+#if JUCE_MAC
+#include <pthread/qos.h>
+#endif
 #endif
 
 namespace
 {
 using namespace IsolatedPluginProtocol;
 // Built into the helper only as an explicitly named regression processor; this
-// exercises real child access violations/hangs, not a host-thread approximation.
+// exercises abrupt child exits and hangs outside the audio host.
 class IsolationProbe final : public juce::AudioPluginInstance
 {
 public:
@@ -49,9 +55,11 @@ public:
     };
     void fail(int crashMode, int hangMode)
     {
-        juce::ignoreUnused(crashMode);
 #if JUCE_WINDOWS
         if (mode.load() == crashMode) RaiseException(EXCEPTION_ACCESS_VIOLATION, EXCEPTION_NONCONTINUABLE, 0, nullptr);
+#else
+        // Terminate the disposable probe without producing OS crash dialogs.
+        if (mode.load() == crashMode) std::raise(SIGKILL);
 #endif
         if (mode.load() == hangMode) for (;;) juce::Thread::sleep(1000);
     }
@@ -105,6 +113,7 @@ public:
 };
 
 #if JUCE_WINDOWS
+using WakeHandle = HANDLE;
 thread_local bool currentKeyRepeat = false;
 LRESULT CALLBACK observeRemoteKey(int code, WPARAM key, LPARAM flags)
 {
@@ -112,6 +121,9 @@ LRESULT CALLBACK observeRemoteKey(int code, WPARAM key, LPARAM flags)
         currentKeyRepeat = (flags & (static_cast<LPARAM>(1) << 30)) != 0;
     return CallNextHookEx(nullptr, code, key, flags);
 }
+#else
+using WakeHandle = PosixWake&;
+#endif
 juce::var layoutMetadata(juce::AudioProcessor& processor, bool input)
 {
     juce::Array<juce::var> buses;
@@ -153,7 +165,21 @@ public:
         clearContentComponent();
     }
     void closeButtonPressed() override { setVisible(false); state.editorVisible.store(0); state.editorFocused.store(0); }
-    void activeWindowStatusChanged() override { state.focusGeneration.fetch_add(1); state.editorFocused.store(isActiveWindow() ? 1u : 0u); }
+    void activeWindowStatusChanged() override
+    {
+        state.focusGeneration.fetch_add(1);
+        state.editorFocused.store(isActiveWindow() ? 1u : 0u);
+       #if !JUCE_WINDOWS
+        lastKey = 0;
+       #endif
+    }
+   #if !JUCE_WINDOWS
+    bool keyStateChanged(bool down) override
+    {
+        if (!down && lastKey != 0 && !juce::KeyPress::isKeyCurrentlyDown(lastKey)) lastKey = 0;
+        return DocumentWindow::keyStateChanged(down);
+    }
+   #endif
     bool keyPressed(const juce::KeyPress& key) override
     {
         // The remote editor gets first refusal. Never forward its local history
@@ -161,30 +187,41 @@ public:
         const auto mods = key.getModifiers();
         if ((mods.isCtrlDown() || mods.isCommandDown()) && (key.getKeyCode() == 'Z' || key.getKeyCode() == 'Y')) return true;
         if (DocumentWindow::keyPressed(key)) return true;
+       #if !JUCE_WINDOWS
+        const bool currentKeyRepeat = lastKey == key.getKeyCode();
+        lastKey = key.getKeyCode();
+       #endif
         const auto write = state.keyWrite.load(), read = state.keyRead.load(std::memory_order_acquire);
         if (write - read >= 16) return true; // Bounded queue; never block the plugin UI.
         state.keys[write % 16] = { key.getKeyCode(), mods.getRawFlags(), static_cast<uint32_t>(key.getTextCharacter()),
-            state.focusGeneration.load(), GetTickCount64(), currentKeyRepeat };
+            state.focusGeneration.load(), keyTimestampMs(), currentKeyRepeat };
         state.keyWrite.store(write + 1, std::memory_order_release);
         return true;
     }
 private:
     Shared& state;
+   #if !JUCE_WINDOWS
+    int lastKey = 0;
+   #endif
 };
 
 class Worker final : private juce::AudioProcessorParameter::Listener, private juce::AudioProcessorListener
 {
 public:
-    Worker(Shared& sharedState, HANDLE signal) : shared(sharedState), wake(signal)
+    Worker(Shared& sharedState, WakeHandle signal) : shared(sharedState), wake(signal)
     {
         midi.ensureSize(16384);
+       #if JUCE_WINDOWS
         keyboardHook = SetWindowsHookExW(WH_KEYBOARD, observeRemoteKey, nullptr, GetCurrentThreadId());
+       #endif
     }
     ~Worker()
     {
+       #if JUCE_WINDOWS
         if (keyboardHook) UnhookWindowsHookEx(keyboardHook);
+       #endif
         quitting.store(true);
-        SetEvent(wake);
+        signalAudio();
         if (audioThread.joinable()) audioThread.join(); // Parent enforces child deadline if native DSP is stuck.
         window.reset();
         if (plugin) { plugin->removeListener(this); for (auto* parameter : plugin->getParameters()) parameter->removeListener(this); }
@@ -208,14 +245,24 @@ public:
             if (metadataPending.load(std::memory_order_acquire)) {
                 const std::lock_guard<std::mutex> lock(processorMutex);
                 validateParameterContract();
-                SetEvent(wake);
+                signalAudio();
             }
         }
     }
 private:
     Shared& shared;
-    HANDLE wake;
+    WakeHandle wake;
+   #if JUCE_WINDOWS
     HHOOK keyboardHook = nullptr;
+   #endif
+    void signalAudio() noexcept
+    {
+       #if JUCE_WINDOWS
+        SetEvent(wake);
+       #else
+        wake.signal(shared);
+       #endif
+    }
     juce::AudioPluginFormatManager formats;
     std::unique_ptr<juce::AudioPluginInstance> plugin;
     std::unique_ptr<RemoteWindow> window;
@@ -325,8 +372,6 @@ private:
         shared.textBytes = static_cast<uint32_t>(bytes);
         return true;
     }
-    juce::String requestText() const
-    { return shared.textBytes < metadataBytes ? juce::String::fromUTF8(shared.text, static_cast<int>(shared.textBytes)) : juce::String(); }
     // Both callers hold processorMutex; state snapshots must include writes
     // even when no audio packet is scheduled (bypass or closed device).
     bool applyPendingParameters()
@@ -359,7 +404,7 @@ private:
         if (command == stop) { quitting.store(true); return true; }
         if (command == initialise)
         {
-            const auto text = requestText();
+            const auto text = shared.controlText();
             if (!hasBoundedJsonEnvelope(text, metadataBytes)) return false;
             const auto request = juce::JSON::parse(text);
             const auto statePath = request.getProperty("stateFile", "").toString();
@@ -560,6 +605,7 @@ private:
             if (!window) window = std::make_unique<RemoteWindow>(*plugin, shared);
             if (!window->getContentComponent()) return false;
             window->setVisible(true);
+           #if JUCE_WINDOWS
             // JUCE toFront uses BringWindowToTop, which can leave activation in
             // the other process on reopen. Only transfer within this host pair.
             DWORD foreground = 0;
@@ -570,6 +616,10 @@ private:
                 SetForegroundWindow(static_cast<HWND>(window->getWindowHandle()));
                 AllowSetForegroundWindow(shared.commandArgument);
             }
+           #else
+            window->toFront(true);
+            shared.editorFocused.store(window->isActiveWindow() ? 1u : 0u);
+           #endif
             shared.editorVisible.store(1);
             return true;
         }
@@ -579,12 +629,20 @@ private:
     void process()
     {
         juce::Thread::setCurrentThreadName("Isolated plugin DSP");
+       #if JUCE_WINDOWS
         DWORD taskIndex = 0;
         const auto scheduling = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
+       #elif JUCE_MAC
+        ::pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+       #endif
         const juce::ScopedNoDenormals noDenormals;
         while (!quitting.load())
         {
+           #if JUCE_WINDOWS
             WaitForSingleObject(wake, 10);
+           #else
+            if (!wake.wait(shared)) break;
+           #endif
             for (;;)
             {
                 const std::lock_guard<std::mutex> lock(processorMutex);
@@ -644,10 +702,11 @@ private:
                 next->state.store(3, std::memory_order_release);
             }
         }
+       #if JUCE_WINDOWS
         if (scheduling) AvRevertMmThreadCharacteristics(scheduling);
+       #endif
     }
 };
-#endif
 }
 
 int runIsolatedPluginWorker(const juce::String& mappingName)
@@ -664,6 +723,22 @@ int runIsolatedPluginWorker(const juce::String& mappingName)
     UnmapViewOfFile(shared); CloseHandle(mapping); CloseHandle(wake);
     return 0;
 #else
-    juce::ignoreUnused(mappingName); return 2;
+    PosixMapping mapping;
+    auto* shared = mapping.attach();
+    if (!shared) return 3;
+    PosixWake wake;
+    if (!wake.attach(mappingName)) return 4;
+    // Remain owned even if the host exits while a vendor editor or DSP call
+    // is hung. This monitor never touches the audio queue or waits on a plugin.
+    const auto parent = static_cast<pid_t>(shared->parentPid);
+    juce::WaitableEvent finished;
+    std::thread monitor([&] {
+        while (!finished.wait(250))
+            if (::getppid() != parent) ::_exit(5);
+    });
+    const juce::ScopeGuard stopMonitor{[&] { finished.signal(); monitor.join(); }};
+    Worker worker(*shared, wake);
+    worker.run();
+    return 0;
 #endif
 }

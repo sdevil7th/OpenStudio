@@ -286,9 +286,12 @@ model-specific controls, cancellation, and recovery.
 
 - Horizontal mixer with channel strips, master strip, detached mixer window, metering, snapshots, routing controls, sends, buses, phase invert, stereo width, sidechain routing, and monitoring FX.
 - Built-in effects and third-party plugins can be used on input FX, track FX, master FX, and monitoring FX chains.
-- On Windows, eligible plugins offer **Separate process (crash protection)** in
-  the Plugin Browser. This per-plugin setting applies on next load and adds
-  latency; ARA is unavailable in this mode. See [plugin hosting](docs/USER_MANUAL.md#94-plugin-hosting).
+- In the development checkout, Windows, macOS and Linux share VST3, CLAP and
+  LV2 hosting. **Separate process (crash protection)** applies on the next
+  load, adds latency and disables ARA for that plugin. Version 0.1.09 offers
+  this option on Windows only. Mac users with older Audio Unit projects
+  should see [plugin hosting and migration](docs/USER_MANUAL.md#94-plugin-hosting)
+  before switching builds.
 
 ### Tune
 

@@ -1,3 +1,4 @@
+import { openModelSetup } from "../../services/aiSetup";
 import { forSpeechLine, indicPhrases } from "../../utils/speechPreparation";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useShallow } from "zustand/shallow";
@@ -91,7 +92,7 @@ interface Draft {
 type Panel = ReturnType<typeof useDAWStore.getState>["productionPanel"];
 const state = useDAWStore.getState;
 const number = (i: number) => String(i + 1).padStart(2, "0");
-const modelName = (p: Provider) => (p === stock ? "System voice" : cloneEngines[p].name);
+const modelName = (p: Provider) => (p === stock ? "Stock voice" : cloneEngines[p].name);
 // Only unsaved text and selections survive changing tools. Audio and catalogue data stay with the active workspace.
 interface Session {
   drafts: Map<string, Draft>;
@@ -117,25 +118,33 @@ function sessionForDocument() {
   if (sessions.size > 16) sessions.delete(sessions.keys().next().value!);
   return session;
 }
-function captureClip(): ClipIntent | undefined {
-  const s = state(),
-    intent = s.speechClip;
-  if (!intent) return;
-  const find = () =>
-    state()
-      .tracks.find((t) => t.id === intent.trackId)
-      ?.clips.find((c) => c.id === intent.clipId);
-  const clip = find(),
-    activation = getProjectActivation();
-  if (!clip || intent.projectId !== s.projectPersistentId)
-    return { problem: "That clip is no longer available. Choose a WAV or record an excerpt." };
+function captureClip(fromSelection = false): ClipIntent | undefined {
+  const s = state();
+  // A right-click names the target even if a different clip is selected. In
+  // Add my voice, only offer an unambiguous selection from the current project.
+  const intent = fromSelection ? null : s.speechClip;
+  if (!intent && !fromSelection) return;
+  if (!intent && s.selectedClipIds.length !== 1) return;
+  const clipId = intent?.clipId ?? s.selectedClipIds[0];
+  const track = intent
+    ? s.tracks.find((t) => t.id === intent.trackId)
+    : s.tracks.find((t) => t.clips.some((c) => c.id === clipId));
+  const clip = track?.clips.find((c) => c.id === clipId);
+  if (!track || !clip || (intent && intent.projectId !== s.projectPersistentId))
+    return intent ? { problem: "That recording is no longer available. Select it again on the timeline." } : undefined;
+  const activation = getProjectActivation();
+  const trackId = track.id;
   try {
     return {
-      audio: clipExcerpt(clip, intent.range === undefined ? s.timeSelection : intent.range),
-      valid: () => activation === getProjectActivation() && clip === find(),
+      audio: {
+        ...clipExcerpt(clip, intent?.range === undefined ? s.timeSelection : intent.range),
+        trackName: track.name,
+      },
+      valid: () => activation === getProjectActivation() &&
+        state().tracks.find((t) => t.id === trackId)?.clips.find((c) => c.id === clipId) === clip,
     };
   } catch (e) {
-    return { problem: String(e) };
+    return { problem: e instanceof Error ? e.message : String(e) };
   }
 }
 
@@ -155,7 +164,7 @@ export function SpeechWorkspace({ dub, blocked, run, replay, canReplay, onKeyDow
   );
   const job = useProductionJob(useShallow((j) => ({ busy: j.busy, phase: j.phase })));
   const [session] = useState(sessionForDocument),
-    [clip] = useState(captureClip);
+    [clip, setClip] = useState(() => captureClip());
   const playPosition = useRef(0);
   const [repair, setRepair] = useState<SpeechResult>();
   const [inspector, setInspector] = useState(false);
@@ -269,7 +278,7 @@ export function SpeechWorkspace({ dub, blocked, run, replay, canReplay, onKeyDow
       ? "Unsaved choice"
       : ref
         ? ref.transcript?.sha256 ? languageName(ref.transcript.language) + " reference" : "My voices"
-        : voice ? "System voice" : "Voice library";
+        : voice ? "Stock voice" : "Voice library";
   const validTranslation =
     !cue?.translation ||
     revisionMatches(
@@ -375,8 +384,13 @@ export function SpeechWorkspace({ dub, blocked, run, replay, canReplay, onKeyDow
     clearError();
     warn("");
     setInspector(false);
+    setClip(next === "add" ? captureClip(true) : undefined);
     setSheet(next);
     stopScript();
+  }
+  function setupModel() {
+    show(null);
+    openModelSetup(provider === stock ? "stock" : provider);
   }
   function select(next: string) {
     endMix();
@@ -1529,7 +1543,7 @@ export function SpeechWorkspace({ dub, blocked, run, replay, canReplay, onKeyDow
                           {status.device ? "Ready · " + status.device.toUpperCase() : "Ready on this device"}
                         </small>
                       ) : (
-                        <button className="link" disabled={dub && !!cue && castBlocked} onClick={() => show("models")}>
+                        <button className="link" disabled={disabled || (dub && !!cue && castBlocked)} onClick={setupModel}>
                           {unavailable ? "Check availability" : "Set up " + modelName(provider)}
                         </button>
                       ))}
@@ -1596,13 +1610,11 @@ export function SpeechWorkspace({ dub, blocked, run, replay, canReplay, onKeyDow
                       )}
                     </div>
                   )}
-                  {!!compatible.length && (
-                    <button className="railrow plain" onClick={() => show("models")}>
-                      Local models
-                      <span className="fill" />
-                      <ChevronRight />
-                    </button>
-                  )}
+                  <button className="railrow plain" disabled={disabled} onClick={setupModel}>
+                    AI Tools Setup
+                    <span className="fill" />
+                    <ChevronRight />
+                  </button>
                   {!dub && (
                     <button
                       className="railrow plain"
@@ -1771,17 +1783,12 @@ export function SpeechWorkspace({ dub, blocked, run, replay, canReplay, onKeyDow
                 <button
                   className="primary cta"
                   disabled={disabled}
-                  onClick={() =>
-                    show(
-                      unavailable || provider === stock
-                        ? "voices"
-                        : !ref
-                          ? "add"
-                          : required
-                            ? "words"
-                            : "models",
-                    )
-                  }
+                  onClick={() => {
+                    if (unavailable || provider === stock) show("voices");
+                    else if (!ref) show("add");
+                    else if (required) show("words");
+                    else setupModel();
+                  }}
                 >
                   {need}
                 </button>
@@ -1897,10 +1904,6 @@ export function SpeechWorkspace({ dub, blocked, run, replay, canReplay, onKeyDow
           cue={cue}
           blocked={disabled || !!draft || s.cueDrafts.has(id) || !validTranslation}
           onClose={() => setDirecting(false)}
-          onSetup={() => {
-            setDirecting(false);
-            open("lyrics");
-          }}
           onSaved={(takeId) => {
             setDirecting(false);
             if (takeId) {

@@ -59,8 +59,8 @@ def verify_donor(ffmpeg, root, fixture):
         english = name == 'english'
         route = (job['language'] == ('English' if english else 'Hindi') and job['text'] == text
                  and job['provider'] == ('qwen3-local' if english else 'indicf5-local')
-                 and job['generationPolicy'] == ('qwen-reference-text-seed42-max250-v1' if english
-                                                  else 'indicf5-reference-text-hi-v2')
+                 and job['generationPolicy'] in (('qwen-reference-text-seed42-max250-v1', 'qwen-reference-text-seed43-max250-v1')
+                                                  if english else ('indicf5-reference-text-hi-v2',))
                  and job['endOfSpeech' if english else 'completed'] is True)
         if name in ('english', 'hindi'):
             saved = any(p.get('requestId') == job['requestId'] and p['text'] == text

@@ -143,7 +143,7 @@ class SupervisorTests(unittest.TestCase):
         self.root = Path(temp.name) / "Music models"
         self.marker = Path(temp.name) / "stop"
         self.install = Mock()
-        self.install.service_environment.return_value = {"ACEMUSIC_DECODER_HALF": "0"}
+        self.install.service_config.return_value = ({"ACEMUSIC_DECODER_HALF": "0"}, ())
         exe = self.root / "bin" / "acemusic.exe"
         exe.parent.mkdir(parents=True)
         exe.touch()
@@ -212,6 +212,21 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(self.events[-1][0], "stopped")
         subprocess.Popen.assert_not_called()
 
+    def test_stop_during_device_probe_cannot_start_a_service(self):
+        for fails in (False, True):
+            def probe(root):
+                self.marker.touch()
+                if fails:
+                    raise RuntimeError("GPU is busy")
+                return {}, ()
+
+            self.install.service_config.side_effect = probe
+            self.start()
+            self.assertEqual(self.events[-1][0], "stopped")
+            self.marker.unlink()
+            subprocess.Popen.assert_not_called()
+            svc.request_stop.assert_not_called()
+
     def test_stop_while_starting_retires_only_own_process(self):
         self.child.stderr = io.BytesIO(b"loading\n")
         subprocess.Popen.side_effect = lambda *args, **kwargs: (self.marker.touch(), self.child)[1]
@@ -225,6 +240,17 @@ class SupervisorTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Verify first"):
             self.start()
         subprocess.Popen.assert_not_called()
+
+    def test_private_rocm_worker_flags_and_interpreter_reach_the_service(self):
+        from tools.ace_music_rocm import SERVE_ARGS
+        env = {"ACEMUSIC_PYTHON": "/managed/bin/python"}
+        with patch.object(sys, "platform", "linux"):
+            svc.launch(self.install, self.root, 23784, env, SERVE_ARGS)
+        (args,), options = subprocess.Popen.call_args
+        self.assertEqual(args[-11:], ["--precision", "bf16", "--staged", "--backend", "pytorch",
+                                      "--lm-backend", "transformers", "--lm-device", "cuda",
+                                      "--audio-device", "cuda"])
+        self.assertEqual(options["env"]["ACEMUSIC_PYTHON"], "/managed/bin/python")
 
     def test_foreground_launch_and_graceful_stop(self):
         svc.flash.LocalService.return_value.check.side_effect = lambda **kwargs: self.marker.touch()

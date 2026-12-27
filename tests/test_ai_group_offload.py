@@ -38,6 +38,36 @@ class GroupOffloadTests(unittest.TestCase):
             torch.manual_seed(seed)
             return Network().eval()
 
+    def test_mapped_groups_reuse_only_the_budgeted_prefix_inside_a_request(self):
+        from ai_group_offload import GroupPlacement
+        model = self.model(2)
+        value = self.torch.ones(2, 8)
+        expected = model(value).detach()
+        owner = GroupPlacement({"transformer": model}, "cpu", disk=True, identity="b"*64,
+                               root=self.root, disk_backend="mapped")
+        try:
+            groups = owner.mapped_groups[0]
+            original = [p.data_ptr() for p in model.parameters()]
+            # One root buffer (32 B), three 288 B layers, one staging slot.
+            with self.torch.inference_mode():
+                groups.begin_request(1024 + 32 + 288 + 320, 1024)
+                with self.assertRaisesRegex(RuntimeError, "cancelled"), owner.lease():
+                    for _ in range(2):
+                        self.assertTrue(self.torch.equal(model(value), expected))
+                    self.assertEqual(groups.upload_bytes, 320 + 4*288)
+                    self.assertEqual(groups.cached_bytes, 320)
+                    raise RuntimeError("cancelled")
+                self.assertFalse(groups.cached)
+                self.assertEqual([p.data_ptr() for p in model.parameters()], original)
+                groups.begin_request(None, 1024)
+                with owner.lease():
+                    model(value)
+                    model(value)
+                    self.assertEqual(groups.upload_bytes, 2*(32 + 3*288))
+                    self.assertFalse(groups.cached)
+        finally:
+            owner.close()
+
     def test_equal_shapes_and_components_keep_their_own_weights(self):
         from ai_group_offload import GroupPlacement
         models = {"first": self.model(7), "second": self.model(8)}

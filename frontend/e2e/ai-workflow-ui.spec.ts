@@ -1,3 +1,4 @@
+import type { AiToolsStatus } from "../src/services/NativeBridge";
 import { expect, test } from "@playwright/test";
 
 declare global {
@@ -154,6 +155,10 @@ test("Flash setup chooses local storage, cancels and retries once, then manages 
   await install.click();
   await expect(panel.getByRole("progressbar", { name: "Flash setup progress" })).toHaveAttribute("value", "0.25");
   await expect(catalogEntry).toHaveAttribute("title", "Installing 25%");
+  await page.getByRole("dialog", { name: "AI Tools Setup" }).getByRole("button", { name: "Close", exact: true }).last().click();
+  await page.getByRole("button", { name: "AI Tools", exact: true }).click();
+  await expect(catalogEntry).toHaveAttribute("aria-pressed", "true");
+  await expect(panel.getByRole("progressbar", { name: "Flash setup progress" })).toHaveAttribute("value", "0.25");
   await panel.getByRole("button", { name: "Cancel setup" }).click();
   await expect(catalogEntry).toHaveAttribute("title", "Incomplete");
   await panel.getByRole("button", { name: "Retry setup" }).click();
@@ -188,6 +193,60 @@ test("Flash setup chooses local storage, cancels and retries once, then manages 
   ]);
 });
 
+test("a late Flash status never overrides a manual choice or changes the idle default", async ({ page }) => {
+  await page.evaluate(() => {
+    const { nativeBridge } = window.__aiWorkflow;
+    nativeBridge.manageAceMusic = () => new Promise(resolve => {
+      (window as any).__releaseFlashStatus = () => resolve({ state: "installing", progress: 0.5, owned: false,
+        installed: false, busy: false, root: "E:/ACE-Music", message: "" });
+    });
+  });
+  await page.getByRole("button", { name: "AI Tools", exact: true }).click();
+  const nav = page.getByRole("dialog", { name: "AI Tools Setup" }).locator("aside");
+  await expect(nav.locator("[aria-pressed=true]")).toHaveAttribute("data-ai-model", "stemSeparation");
+  await nav.locator('[data-ai-model="qwen4"]').click();
+  await page.evaluate(() => (window as any).__releaseFlashStatus());
+  await expect(nav.locator('[data-ai-model="ace-music-v1-flash"]')).toHaveAttribute("title", "Installing 50%");
+  await expect(nav.locator("[aria-pressed=true]")).toHaveAttribute("data-ai-model", "qwen4");
+});
+
+test("AI Tools reopens on the running installer, respects explicit routes and resets once idle", async ({ page }) => {
+  await page.addScriptTag({ type: "module", content: `
+    import { useProductionJob } from "/src/services/productionJobs.ts";
+    window.__setJob = useProductionJob.setState;
+  ` });
+  await page.waitForFunction(() => Boolean((window as any).__setJob));
+  const toolbar = page.getByRole("button", { name: "AI Tools", exact: true });
+  const dialog = page.getByRole("dialog", { name: "AI Tools Setup" });
+  const active = dialog.locator("aside [aria-pressed=true]");
+  const close = dialog.getByRole("button", { name: "Close", exact: true }).last();
+  for (const [mode, setupTarget] of [["hubModelSetup", "deformer"], ["speechCloneSetup", "indicf5-local"]]) {
+    await page.evaluate(({ mode, setupTarget }) => {
+      (window as any).__setJob({ mode, setupTarget, busy: true, phase: "Downloading" });
+      window.__aiWorkflow.useDAWStore.getState().openAiToolsSetup("yue2");
+    }, { mode, setupTarget });
+    await expect(active).toHaveAttribute("data-ai-model", "yue2");
+    await close.click();
+    await toolbar.click();
+    await expect(active).toHaveAttribute("data-ai-model", setupTarget);
+    await page.evaluate(() => (window as any).__setJob({ busy: false, setupTarget: undefined }));
+    await expect(active).toHaveAttribute("data-ai-model", setupTarget);
+    await close.click();
+  }
+  await toolbar.click();
+  await expect(active).toHaveAttribute("data-ai-model", "stemSeparation");
+  await close.click();
+  await page.evaluate(() => {
+    const { useDAWStore } = window.__aiWorkflow;
+    useDAWStore.setState(s => ({ aiToolsStatus: { ...s.aiToolsStatus, installInProgress: true,
+      requestedFeature: "audioGeneration", requestedModelId: "minimax-music-3", requestedModelVariant: "int8" },
+      refreshAiToolsStatus: async () => useDAWStore.getState().aiToolsStatus }));
+  });
+  await toolbar.click();
+  await expect(active).toHaveAttribute("data-ai-model", "minimax-music-3");
+  await expect(dialog.locator("select").filter({ has: page.locator('option[value="int8"]') })).toHaveValue("int8");
+});
+
 test("Flash catalog follows setup across model changes without starting a background identity probe", async ({ page }) => {
   await page.evaluate(() => {
     const { nativeBridge, useDAWStore } = window.__aiWorkflow;
@@ -215,7 +274,7 @@ test("Flash catalog follows setup across model changes without starting a backgr
   await panel.getByText(/I’ve read and accepted the ACE Music/).click();
   await panel.getByRole("button", { name: "Start Flash" }).click();
   await expect(flash).toHaveAttribute("title", "Starting");
-  await catalog.getByRole("button", { name: /Stem Separation/ }).click();
+  await catalog.getByRole("button", { name: /BS-RoFormer SW/ }).click();
   await expect(panel).toHaveCount(0);
   await page.evaluate(() => { (window as any).__flashCatalog.state = "ready"; });
   await expect(flash).toHaveAttribute("title", "Ready");
@@ -427,3 +486,106 @@ for (const [modelId, title, button] of [
       .getByRole("heading", { name: title, exact: true })).toBeVisible();
   });
 }
+
+test("a missing Flash model opens the shared installer and returns to the generation editor", async ({ page }) => {
+  await page.evaluate(() => {
+    const { nativeBridge } = window.__aiWorkflow;
+    (window as any).__flashActions = [];
+    nativeBridge.manageAceMusic = async (action: string) => {
+      (window as any).__flashActions.push(action);
+      return { state: "missing", root: "D:/models/Flash", installed: false, message: "" };
+    };
+    nativeBridge.getAIGenerationPreflight = async () => ({ status: "unavailable", offline: true, notes: [], memory: [] });
+  });
+  await page.locator('[data-qa="ai-track-header"]').getByRole("button", { name: "Open AI generation parameters" }).click();
+  const editor = page.getByRole("dialog", { name: "AI Generation", exact: true });
+  const model = editor.getByLabel("Model", { exact: true });
+  await model.selectOption("ace-music-v1-flash");
+  const flash = editor.getByRole("region", { name: "Flash connection" });
+  await expect(flash.getByRole("button", { name: "Install and start" })).toHaveCount(0);
+  await flash.getByRole("button", { name: "Open AI Tools Setup" }).click();
+  const setup = page.getByRole("dialog", { name: "AI Tools Setup" });
+  await expect(setup.locator("aside [aria-pressed=true]")).toContainText("ACE Music V1 Flash");
+  await expect(setup.getByRole("button", { name: "Install and start" })).toBeDisabled();
+  await setup.getByRole("button", { name: "Close", exact: true }).last().click();
+  await expect(model).toHaveValue("ace-music-v1-flash");
+  expect(await page.evaluate(() => (window as any).__flashActions)).not.toContain("install");
+});
+
+test("the Python download prompt clears once a compatible interpreter is detected", async ({ page }) => {
+  await page.evaluate(() => {
+    const { useDAWStore, nativeBridge } = window.__aiWorkflow;
+    const status = { ...useDAWStore.getState().aiToolsStatus, state: "pythonMissing" as const,
+      features: {}, requiresExternalPython: true, pythonDetected: false };
+    nativeBridge.getAiToolsStatus = async () => status;
+    nativeBridge.refreshAiToolsStatus = async () => status;
+    useDAWStore.setState({ aiToolsStatus: status });
+  });
+  await page.getByRole("button", { name: "AI Tools", exact: true }).click();
+  const setup = page.getByRole("dialog", { name: "AI Tools Setup" });
+  const download = setup.getByRole("button", { name: "Download Python" });
+  await expect(download).toBeVisible();
+  await expect(setup.getByRole("button", { name: "Install BS-RoFormer SW" })).toBeDisabled();
+  await page.evaluate(() => {
+    const { useDAWStore } = window.__aiWorkflow;
+    useDAWStore.setState(state => ({ aiToolsStatus: { ...state.aiToolsStatus, state: "runtimeMissing", pythonDetected: true } }));
+  });
+  await expect(download).toHaveCount(0);
+  await expect(setup.getByRole("button", { name: "Install BS-RoFormer SW" })).toBeEnabled();
+});
+
+test("ACE-Step Original uses unified memory on supported Metal hosts and INT8 stays disabled", async ({ page }) => {
+  await page.evaluate(() => {
+    const { useDAWStore, nativeBridge } = window.__aiWorkflow;
+    const status = { ...useDAWStore.getState().aiToolsStatus, state: "checking" as const, features: {}, installerAvailable: true,
+      hardware: { platform: "darwin", gpuBackend: "mps", systemRamMb: 16384, audioGenerationGpuSupported: true } };
+    nativeBridge.getAiToolsStatus = async () => status;
+    nativeBridge.refreshAiToolsStatus = async () => status;
+    useDAWStore.setState({ aiToolsStatus: status });
+  });
+  await page.getByRole("button", { name: "AI Tools", exact: true }).click();
+  const setup = page.getByRole("dialog", { name: "AI Tools Setup" });
+  await setup.locator("aside").getByRole("button", { name: /ACE-Step/ }).click();
+  const install = setup.getByRole("button", { name: "Install ACE-Step" });
+  await expect(setup.getByRole("button", { name: /Checking local AI/ }).last()).toBeDisabled();
+  await expect(install).toHaveCount(0);
+  await page.evaluate(() => {
+    const { useDAWStore } = window.__aiWorkflow;
+    useDAWStore.setState(({ aiToolsStatus }) => ({ aiToolsStatus: { ...aiToolsStatus, state: "modelMissing" } }));
+  });
+  await expect(install).toBeEnabled();
+  await expect(setup.getByRole("option", { name: /INT8/ })).toBeDisabled();
+  await page.evaluate(() => {
+    const { useDAWStore } = window.__aiWorkflow;
+    useDAWStore.setState(({ aiToolsStatus }) => ({
+      aiToolsStatus: { ...aiToolsStatus, hardware: { ...aiToolsStatus.hardware, systemRamMb: 8192 } },
+    }));
+  });
+  await expect(install).toBeDisabled();
+});
+
+test("the toolbar shows the full model catalog and prevents incompatible installs", async ({ page }) => {
+  await page.evaluate(() => {
+    const { useDAWStore, nativeBridge } = window.__aiWorkflow;
+    const status = { ...useDAWStore.getState().aiToolsStatus, available: false,
+      features: { stemSeparation: { ready: false, compatible: false, blockReason: "Test system lacks RAM" } } };
+    nativeBridge.getAiToolsStatus = async () => status;
+    nativeBridge.refreshAiToolsStatus = async () => status;
+    useDAWStore.setState({ aiToolsStatus: status as AiToolsStatus });
+  });
+  await page.getByRole("button", { name: "AI Tools", exact: true }).click();
+  const setup = page.getByRole("dialog", { name: "AI Tools Setup" });
+  const nav = setup.locator("aside");
+  for (const text of ["BS-RoFormer SW", "ACE-Step", "Stable Audio", "Flash", "MiniMax", "Qwen3-TTS",
+    "IndicF5", "BanglaBox", "VoiceDesign", "Stock voices", "Whisper", "OPUS", "M2M100"]) {
+    await expect(nav).toContainText(text);
+  }
+  await expect(nav.getByRole("button", { name: /BS-RoFormer SW/ })).toHaveAttribute("title", "Test system lacks RAM");
+  await expect(setup.getByText("Hardware not supported")).toBeVisible();
+  await expect(setup.getByRole("button", { name: "Install BS-RoFormer SW" })).toBeDisabled();
+  await expect(nav).not.toContainText("TONE3000");
+  await expect(nav).not.toContainText("NAM Rack");
+  await nav.getByRole("button", { name: "Qwen3-TTS" }).click();
+  await expect(setup.getByRole("heading", { name: "Qwen3-TTS" })).toBeVisible();
+  await expect(setup.getByRole("button", { name: "Install BS-RoFormer SW" })).toHaveCount(0);
+});

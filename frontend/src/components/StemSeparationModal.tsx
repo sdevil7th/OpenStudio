@@ -8,6 +8,7 @@ import { insertStemSet } from "../services/stemInsertion";
 import { MediaPreviewController, emptyMediaPreview } from "../services/mediaPreview";
 import { STEM_NAMES, STEM_COLORS, type StemName } from "../utils/stemWorkflow";
 import { commandManager } from "../store/commands";
+import DeformerPanel from "./DeformerPanel";
 import {
   Button,
   Checkbox,
@@ -27,8 +28,6 @@ export default function StemSeparationModal() {
     stemSepClipDuration,
     closeStemSeparation,
     aiToolsStatus,
-    installAiTools,
-    cancelAiToolsInstall,
     openAiToolsSetup, stemSeparations, tracks, historyBusy, globalLocked, lockSettings, canUndo, canRedo, historyError,
   } = useDAWStore(
     useShallow((s) => ({
@@ -39,13 +38,12 @@ export default function StemSeparationModal() {
       stemSepClipDuration: s.stemSepClipDuration,
       closeStemSeparation: s.closeStemSeparation,
       aiToolsStatus: s.aiToolsStatus,
-      installAiTools: s.installAiTools,
-      cancelAiToolsInstall: s.cancelAiToolsInstall,
       openAiToolsSetup: s.openAiToolsSetup, stemSeparations: s.stemSeparations, tracks: s.tracks, historyBusy: s.historyBusy, globalLocked: s.globalLocked, lockSettings: s.lockSettings,
       canUndo: s.canUndo, canRedo: s.canRedo, historyError: s.historyError,
     })),
   );
 
+  const [model, setModel] = useState<"bs-roformer" | "deformer">("bs-roformer");
   const [selectedStems, setSelectedStems] = useState<StemName[]>([...ALL_STEMS]);
   const runtime = useStemJob(useShallow(s => ({ phase: s.phase, id: s.id, progress: s.progress, error: s.error })));
   const separating = runtime.phase !== "idle";
@@ -135,22 +133,9 @@ export default function StemSeparationModal() {
     });
   };
 
-  const handleInstallAiTools = async () => {
-    if (aiToolsStatus.installInProgress || isStemSeparationReady || !isStemSeparationCompatible) return;
-
-    await installAiTools({ requestedFeature: "stemSeparation", selectedFeatures: ["stemSeparation"] });
-  };
-
-  const handleCancelInstall = async () => {
-    if (!aiToolsStatus.installInProgress) {
-      return;
-    }
-
-    await cancelAiToolsInstall();
-  };
-
   if (!showStemSeparation) return null;
   const hasSource = Boolean(stemSepTrackId && stemSepClipId);
+  const deformer = hasSource && model === "deformer" && !separating;
 
   return (
     <Modal isOpen={showStemSeparation} title={hasSource ? "Separate Stems" : "Stem Results & History"}
@@ -168,83 +153,38 @@ export default function StemSeparationModal() {
             </div>
           </div>}
 
+          {hasSource && (
+            <label className="block text-sm text-daw-text-secondary">
+              Separation model
+              <select className="mt-1 block w-full rounded border border-neutral-700 bg-daw-dark p-2 text-daw-text"
+                disabled={busy || separating} value={deformer ? "deformer" : "bs-roformer"}
+                onChange={event => {
+                  void preview.current?.stop();
+                  setModel(event.target.value === "deformer" ? "deformer" : "bs-roformer");
+                }}>
+                <option value="bs-roformer">BS-RoFormer SW · 6 stems</option>
+                <option value="deformer">DeFormer · 12 stems · Noncommercial use only</option>
+              </select>
+            </label>
+          )}
+
+          {deformer && stemSepTrackId && stemSepClipId ? (
+            <DeformerPanel key={JSON.stringify([stemSepTrackId, stemSepClipId])} trackId={stemSepTrackId} clipId={stemSepClipId} />
+          ) : <>
           {hasSource && (!isStemSeparationReady ? (
             <div className="space-y-3 rounded border border-neutral-700 bg-daw-dark p-4">
-              <div>
-                <p className="text-sm font-medium text-daw-text">Stem Separation Required</p>
-                <p className="mt-1 text-xs text-daw-text-secondary">
-                  Stem separation is optional and installs on demand so the main app stays smaller.
-                </p>
-              </div>
-
-              <div className="rounded bg-neutral-900/80 p-3 text-xs text-daw-text-secondary">
+              <p className="font-medium text-daw-text">Stem Separation needs BS-RoFormer SW</p>
+              <p className="text-sm text-daw-text-secondary">
                 {isStemSeparationCompatible
-                  ? aiToolsStatus.message || "Install Stem Separation to enable this workflow."
+                  ? "Open AI Tools Setup to install the model. Your clip stays selected while you set it up."
                   : stemSeparationBlockMessage}
-                {aiToolsStatus.error ? (
-                  <p className="mt-2 text-daw-record">{aiToolsStatus.error}</p>
-                ) : null}
-                {aiToolsStatus.lastPhase ? (
-                  <p className="mt-2">Last phase: <span className="text-daw-text">{aiToolsStatus.lastPhase}</span></p>
-                ) : null}
-                {aiToolsStatus.installSessionId ? (
-                  <p className="mt-1 break-all">
-                    Session: <span className="text-daw-text">{aiToolsStatus.installSessionId}</span>
-                  </p>
-                ) : null}
-                {aiToolsStatus.detailLogPath ? (
-                  <p className="mt-1 break-all">
-                    Install log: <span className="text-daw-text">{aiToolsStatus.detailLogPath}</span>
-                  </p>
-                ) : null}
-              </div>
-
-              {aiToolsStatus.installInProgress && (
-                <div className="space-y-2">
-                  <div className="w-full bg-neutral-900 rounded-full h-2">
-                    <progress aria-label="Stem setup progress" className="h-2 w-full accent-daw-accent" max={1} value={aiToolsStatus.progress} />
-                  </div>
-                  <p className="text-xs text-daw-text-secondary text-center">
-                    {aiToolsStatus.message || "Installing Stem Separation..."}
-                  </p>
-                </div>
-              )}
-
-              <div className="flex gap-2">
-                  <Button
-                    variant="primary"
-                    onClick={() => void handleInstallAiTools()}
-                    disabled={aiToolsStatus.installInProgress || !isStemSeparationCompatible}
-                  >
-                    {aiToolsStatus.buildRuntimeMode === "downloaded-runtime"
-                      ? aiToolsStatus.state === "modelMissing"
-                        ? "Finish Stem Separation Setup"
-                        : "Download Stem Separation"
-                      : aiToolsStatus.requiresExternalPython
-                      ? aiToolsStatus.state === "pythonMissing"
-                        ? "Get Python"
-                        : "Install Stem Separation"
-                      : "Install Stem Separation"}
-                  </Button>
-                  {(aiToolsStatus.state === "pythonMissing"
-                    || aiToolsStatus.state === "error"
-                    || aiToolsStatus.state === "cancelled"
-                    || !isStemSeparationCompatible) && (
-                    <Button variant="ghost" onClick={() => void openAiToolsSetup("stemSeparation")}>
-                      Open Setup Guide
-                    </Button>
-                  )}
-                </div>
+              </p>
+              <Button variant="primary" onClick={() => openAiToolsSetup("stemSeparation")}>
+                Open AI Tools Setup
+              </Button>
             </div>
           ) : (
             <>
-              <div>
-                <label className="text-sm text-daw-text-secondary block mb-1">Model</label>
-                <div className="bg-daw-dark rounded p-2 text-sm">
-                  BS-RoFormer SW - 6 Stems (Vocals / Drums / Bass / Guitar / Piano / Other)
-                </div>
-              </div>
-
               <div className="space-y-2">
                 <label className="block text-sm text-daw-text-secondary">
                   Processing device
@@ -400,6 +340,7 @@ export default function StemSeparationModal() {
               </>}
             </>}
           </section>
+          </>}
 
         </div>
       </ModalContent>
@@ -409,12 +350,7 @@ export default function StemSeparationModal() {
         <Button variant="ghost" onClick={() => void handleClose()}>
           Close
         </Button>
-        {!separating && aiToolsStatus.installInProgress && (
-          <Button variant="secondary" onClick={() => void handleCancelInstall()}>
-            Cancel Install
-          </Button>
-        )}
-        {hasSource && !separating && isStemSeparationReady && (
+        {hasSource && !deformer && !separating && isStemSeparationReady && (
           <Button
             variant="primary"
             onClick={() => void handleSeparate()}

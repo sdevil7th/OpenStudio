@@ -144,14 +144,13 @@ def request_stop(child, port):
         conn.close()
 
 
-def launch(installation, root, port):
+def launch(installation, root, port, env, worker_args):
     program = installation.executable(root)
     if not program.is_absolute() or not program.is_file():
         raise ServiceError("The verified ACE Music program is missing. Repair the installation.")
     precision = ["--bits", "16"] if sys.platform == "darwin" else ["--precision", "bf16"]
     args = [str(program), "serve", "--model", "flash", "--models", str(root / "models"),
-            "--out", str(root / "songs"), "--port", str(port), *precision, "--staged"]
-    env = installation.service_environment(root)
+            "--out", str(root / "songs"), "--port", str(port), *precision, "--staged", *worker_args]
     env["ACEMUSIC_HOST"] = f"http://{LOOPBACK}:{port}"
     # The native owner controls the process tree. No shell, detached process,
     # user-selected executable, project-supplied flags or redirected machine.
@@ -200,8 +199,20 @@ def supervise(installation, root, marker):
     if marker.exists():
         emit("stopped", "Flash startup cancelled.")
         return
+    # The cold-start GPU probe may take several seconds. Honour Stop even
+    # when it arrives while the driver is initialising.
+    try:
+        env, worker_args = installation.service_config(root)
+    except (RuntimeError, OSError, ValueError):
+        if not marker.exists():
+            raise
+        emit("stopped", "Flash startup cancelled.")
+        return
+    if marker.exists():
+        emit("stopped", "Flash startup cancelled.")
+        return
     service = flash.LocalService(port)
-    child = launch(installation, root, port)
+    child = launch(installation, root, port, env, worker_args)
     announced = threading.Event()
     reader = threading.Thread(target=watch_listener, args=(child.stderr, port, announced), daemon=True)
     reader.start()

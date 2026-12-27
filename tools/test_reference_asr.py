@@ -4,8 +4,10 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import socket
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("reference_asr", Path(__file__).with_name("reference_asr.py"))
 worker = importlib.util.module_from_spec(spec)
@@ -13,6 +15,46 @@ spec.loader.exec_module(worker)
 
 
 class ReferenceASRTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "Native POSIX socket channel")
+    def test_private_draft_uses_stdin_socket_and_returns_only_a_byte_count(self):
+        private = {"reference": {"id": "a" * 32}, "record": {"audio": "private audio"}}
+        payload = json.dumps(private).encode("utf-8")
+        words = "Wait, you’re here!"
+        native, worker_end = socket.socketpair()
+        with native, worker_end, worker_end.makefile("rb") as stream, \
+                patch.object(worker, "transcribe", return_value=words) as transcribe, \
+                patch.object(worker.common, "unprotect") as decrypt:
+            native.settimeout(1)
+            native.sendall(str(len(payload)).encode("ascii") + b"\n" + payload)
+            native.shutdown(socket.SHUT_WR)
+            report = worker.transcribe_private(None, stream)
+            self.assertEqual(report, {"success": True, "draftBytes": len(words.encode())})
+            self.assertEqual(native.recv(4001), words.encode())
+            transcribe.assert_called_once_with(None, private, None, private_record=private["record"])
+            decrypt.assert_not_called()
+
+    def test_private_request_requires_a_record_before_transcription(self):
+        import io
+        for data in (b"2\n{}", b"9\n{}", b"8388609\n"):
+            with self.subTest(data=data), patch.object(worker, "transcribe") as transcribe, \
+                    self.assertRaises(worker.ProtocolError):
+                worker.transcribe_private(None, io.BytesIO(data))
+            transcribe.assert_not_called()
+
+    def test_runtime_follows_shared_platform_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            runtime = root / "selected-lock.txt"
+            runtime.write_bytes(b"QA")
+            marker = worker.common.manifest()
+            marker["requirementsSha256"] = worker.common.digest(runtime)
+            worker.common.write_json(root / "ready.json", marker)
+            with patch.object(worker.common, "runtime_requirements", return_value=runtime):
+                worker.check_runtime(root)
+                runtime.write_bytes(b"different lock")
+                with self.assertRaises(worker.ProtocolError):
+                    worker.check_runtime(root)
+
     def test_draft_normalization_never_silently_truncates(self):
         self.assertEqual(worker.draft_text(" First\r\nsecond. "), "First\nsecond.")
         for value in ("", "a"*1001, "\0hello", "\U0001f600"*501, None):

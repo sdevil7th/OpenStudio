@@ -26,6 +26,11 @@ const bundle = await rolldown({
         }`;
       if (/[\\/]services[\\/]NativeBridge\.ts$/.test(id))
         return 'export const nativeBridge = { setTrackMIDIClips() { throw new Error("Native bridge unavailable offline"); } };';
+      // Project validation shares voice metadata types with the editor. Its
+      // live fingerprint service would pull the job store and React into
+      // QuickJS, which has neither a desktop bridge nor a Node environment.
+      if (/[\\/]services[\\/]voiceTextDigest\.ts$/.test(id))
+        return 'export function voiceTextDigest() { throw new Error("Voice lookup unavailable offline"); }';
     },
     generateBundle() {
       for (const id of this.getModuleIds()) if (!id.startsWith('\0') && fs.existsSync(id))

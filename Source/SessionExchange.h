@@ -17,6 +17,7 @@ public:
     ~SessionExchange();
     juce::var request(const juce::String& action, const juce::var& options, const ProductionTools::AudioRender& render = {});
     static juce::var regression();
+    static juce::File stockInterpreter(const std::atomic<bool>& cancelled);
 private:
     AudioEngine* const audio;
     std::mutex mutex;

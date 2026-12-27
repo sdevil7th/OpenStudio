@@ -27,6 +27,11 @@ export function launcherAudioSnapshot(source: AudioClip): AudioClip {
 export function parseLauncherDocument(value: unknown, tracks: Array<Pick<Track, "id">> = []): LauncherDocument {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid clip launcher.");
   const d = value as Record<string, unknown>;
+  // Some 1.1.0 files used an empty disabled placeholder instead of a grid.
+  // Only migrate this exact empty shape. Never discard a saved scene or slot.
+  if (d.enabled === false && Array.isArray(d.scenes) && d.scenes.length === 0
+    && d.slots && typeof d.slots === "object" && !Array.isArray(d.slots)
+    && Object.keys(d.slots).length === 0 && Object.keys(d).length === 3) return createLauncherDocument();
   if (!integer(d.numTracks, 0, 32) || !integer(d.numSlots, 1, 32) || !LAUNCH_QUANTIZE.includes(d.quantize as LaunchQuantize) || !Array.isArray(d.slots)) throw new Error("Launcher supports 0–32 lanes and 1–32 scenes.");
   if (d.slots.length > d.numTracks) throw new Error("Launcher rows exceed its lane count.");
   const trackIds = d.trackIds === undefined ? Array.from({ length: d.numTracks }, (_, i) => tracks[i]?.id ?? null) : d.trackIds;

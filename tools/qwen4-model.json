@@ -1,0 +1,33 @@
+{
+  "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+  "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+  "assets": {
+    "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf": [
+      "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+      "d37d19099ff3c2eebc58c0bea9e0919fb4a1a4697d61e6081660762489b5f433",
+      23664328800
+    ],
+    "Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf": [
+      "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+      "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+      11520258240
+    ]
+  },
+  "runtime": {
+    "macos-arm64": [
+      "https://github.com/ggml-org/llama.cpp/releases/download/b13729/llama-b13729-bin-macos-arm64.tar.gz",
+      "3b8458cfc42f940fd9d13c442674900f20f5c143701e153ab706698689225bbf",
+      17924220
+    ],
+    "ubuntu-x64": [
+      "https://github.com/ggml-org/llama.cpp/releases/download/b13729/llama-b13729-bin-ubuntu-x64.tar.gz",
+      "13beb4f4e63e957da0488131eaf19358097f2870ecb690e42eac845575c65d9e",
+      24831894
+    ],
+    "win-cpu-x64": [
+      "https://github.com/ggml-org/llama.cpp/releases/download/b13729/llama-b13729-bin-win-cpu-x64.zip",
+      "3b6294cce190079e62d8d331557991d0ce88108451f1d34b4b187679eb6e1f4a",
+      27791543
+    ]
+  }
+}

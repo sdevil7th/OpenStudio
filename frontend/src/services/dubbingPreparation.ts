@@ -77,7 +77,9 @@ export function createReviewedTranslation(cueId:string,sourceText:string,transla
  if(languageOf(cue)===language.toLowerCase())throw Error("Choose a different target language.");
  const selected=!document.cues.some(c=>c.translation?.source.id===cue.id&&languageOf(c)===language.toLowerCase()&&c.translation.selected);
  const translated={...cue,voiceOverride:undefined,translation:{source:sourceRevision(cue),selected,...(model?{model}:{})},id:crypto.randomUUID(),text:translatedText.trim(),voiceId:"",dialogue:{...emptyDialogue(),characterId:cue.dialogue?.characterId??"",language,notes:`Reviewed translation of cue ${cue.id}.${provenance} Source: ${cue.text}`.slice(0,4000)}};
- editProductionDocument({...document,cues:[...document.cues,translated]},"Create reviewed translated speech cue");return translated.id;
+ editProductionDocument({...document,cues:[...document.cues,translated]},"Create reviewed translated speech cue",
+   undefined, { from: cue.id, to: translated.id });
+ return translated.id;
 }
 export function reviewTranslation(cueId:string,unlink=false,sourceId?:string) {
  const document=state().productionDocument, cue=document.cues.find(c=>c.id===cueId);

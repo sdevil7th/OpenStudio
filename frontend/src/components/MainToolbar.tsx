@@ -1,5 +1,6 @@
 import { createStateFieldSelector } from "../utils/stateFieldSelector";
 import { appDialogs } from "../services/appDialogs";
+import { useProductionJob, type ProductionJobState } from "../services/productionJobs";
 import { placePopup } from "../utils/popupPlacement";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
@@ -50,6 +51,12 @@ interface MainToolbarProps {
   onOpenSettings: () => void;
   onToggleMixer?: () => void;
   showMixer?: boolean;
+}
+
+// A single pack being available or unavailable says nothing about the other tools.
+export function aiSetupActivity(job: Pick<ProductionJobState, "mode" | "busy" | "phase" | "error">) {
+  if (!job.busy || !(job.mode.endsWith("Setup") || job.mode === "speechCloneUninstall")) return "";
+  return job.error ? "Recheck the current task" : job.phase || "Preparing model files…";
 }
 
 export function MainToolbar({
@@ -351,29 +358,11 @@ export function MainToolbar({
     openAiToolsSetup();
   };
 
-  const aiToolsTitle = aiToolsStatus.available
-    ? "AI Tools Ready"
-    : aiToolsStatus.installInProgress
-      ? aiToolsStatus.message || "Installing AI Tools..."
-      : aiToolsStatus.buildRuntimeMode === "downloaded-runtime"
-        ? aiToolsStatus.state === "error"
-          ? "Repair AI Tools runtime download"
-          : aiToolsStatus.state === "modelMissing"
-            ? "Download the AI model to finish setup"
-            : "Download AI Tools runtime"
-      : aiToolsStatus.requiresExternalPython
-        ? aiToolsStatus.state === "pythonMissing"
-          ? "Install Python 3.10 to 3.13, then retry AI Tools"
-          : "Install AI Tools with Python"
-        : "Prepare AI Tools";
-
+  const modelActivity = useProductionJob(aiSetupActivity);
+  const aiSetupBusy = aiToolsStatus.installInProgress || !!modelActivity;
+  const aiActivity = modelActivity || (aiToolsStatus.installInProgress ? aiToolsStatus.message || "Installing AI tools…" : "");
+  const aiToolsTitle = "AI Tools Setup · " + (aiActivity || "Manage models for music, stems, speech and language");
   const aiButtonProgress = Math.max(0, Math.min(1, aiToolsStatus.progress || 0));
-  const aiButtonHaloStyle = aiToolsStatus.installInProgress
-    ? {
-        boxShadow: `0 0 0 2px rgba(34, 197, 94, ${0.35 + aiButtonProgress * 0.3}), inset 0 0 0 1px rgba(255,255,255,0.08)`,
-        borderColor: "rgba(74, 222, 128, 0.95)",
-      }
-    : undefined;
 
   return (
     <div
@@ -668,15 +657,21 @@ export function MainToolbar({
           )}
         </span>
         <Button
-          variant={aiToolsStatus.available ? "success" : aiToolsStatus.installInProgress ? "primary" : "default"}
+          variant={aiSetupBusy ? "primary" : "default"}
           size="icon-lg"
-          active={aiToolsStatus.available || aiToolsStatus.installInProgress}
+          active={aiSetupBusy}
           onClick={() => void handleAiToolsClick()}
           title={aiToolsTitle}
           aria-label="AI Tools"
-          style={aiButtonHaloStyle}
+          aria-busy={aiSetupBusy}
+          aria-description={aiActivity || undefined}
+          className="relative"
         >
           <span className="text-[10px] font-black leading-none tracking-normal">AI</span>
+          {aiSetupBusy && <span aria-hidden className="absolute inset-x-1 bottom-1 h-0.5 overflow-hidden rounded bg-white/20">
+            <span className={"block h-full bg-white " + (modelActivity || !aiButtonProgress ? "motion-safe:animate-pulse" : "")}
+              style={{ width: modelActivity || !aiButtonProgress ? "100%" : `${aiButtonProgress * 100}%` }} />
+          </span>}
         </Button>
         <Button
           variant="default"

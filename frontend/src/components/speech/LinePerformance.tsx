@@ -1,3 +1,4 @@
+import { openModelSetup, useModelSetupRevision } from "../../services/aiSetup";
 import { useCallback, useEffect, useState } from "react";
 import { Clapperboard, Mic, Sparkles } from "lucide-react";
 import { Modal } from "../ui";
@@ -35,11 +36,11 @@ interface Props {
   cue: LyricCue;
   blocked: boolean;
   onClose: () => void;
-  onSetup: () => void;
   onSaved: (takeId?: string) => void;
 }
 
-export function LinePerformance({ cue, blocked, onClose, onSetup, onSaved }: Props) {
+export function LinePerformance({ cue, blocked, onClose, onSaved }: Props) {
+  const setupRevision = useModelSetupRevision();
   const [original] = useState(cue);
   const [activation] = useState(getProjectActivation);
   const [direction, setDirection] = useState(original.dialogue?.direction || "");
@@ -81,7 +82,7 @@ export function LinePerformance({ cue, blocked, onClose, onSetup, onSaved }: Pro
     return () => {
       active = false;
     };
-  }, [design]);
+  }, [design, setupRevision]);
 
   function ensureCurrent() {
     const state = useDAWStore.getState();
@@ -258,20 +259,12 @@ export function LinePerformance({ cue, blocked, onClose, onSetup, onSaved }: Pro
               <div>
                 <p>
                   {status.available
-                    ? "In the detailed editor, choose Voice reference, then Qwen3-TTS and Design an original voice."
+                    ? "Set up VoiceDesign to preview this line."
                     : "Local VoiceDesign is unavailable on this system."}
                 </p>
                 {status.available && (
-                  <button
-                    disabled={disabled}
-                    onClick={() =>
-                      void perform("Opening setup", async () => {
-                        if (dirty) saveLineDirection(original, activation, direction);
-                        onSetup();
-                      })
-                    }
-                  >
-                    {dirty ? "Save direction and open setup" : "Open detailed speech editor"}
+                  <button disabled={disabled} onClick={() => openModelSetup("voice-design")}>
+                    Set up VoiceDesign
                   </button>
                 )}
               </div>

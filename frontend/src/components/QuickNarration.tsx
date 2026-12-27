@@ -1,3 +1,4 @@
+import { openModelSetup, useModelSetupRevision } from "../services/aiSetup";
 import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { useDAWStore } from "../store/useDAWStore";
@@ -19,6 +20,7 @@ export function QuickNarration({blocked,run}:{blocked:boolean;run:(f:()=>Promise
   const {doc,projectId,tracks}=useDAWStore(useShallow(s=>({doc:s.productionDocument,projectId:s.projectPersistentId,tracks:s.tracks})));
   const [paste,setPaste]=useState(""),[voices,setVoices]=useState<SpeechVoice[]>([]),[voiceId,setVoiceId]=useState(""),[destination,setDestination]=useState("");
   const [source,setSource]=useState<"stock"|"reference">("stock");
+  const setupRevision=useModelSetupRevision();
   const [expanded,setExpanded]=useState(false),[catalogRequest,setCatalogRequest]=useState(0);
   const [narrator,setNarrator]=useState<NarratorSelection|null>(null);
   const [alternatives,setAlternatives]=useState<SpeechResult[]>([]);
@@ -41,7 +43,7 @@ export function QuickNarration({blocked,run}:{blocked:boolean;run:(f:()=>Promise
       setStatus(catalog.reason);
     }).catch(error=>{if(active){setVoices([]);setVoiceId("");setStatus(String(error));}});
     return ()=>{active=false;};
-  },[expanded,source,catalogRequest]);
+  },[expanded,source,catalogRequest,setupRevision]);
   useEffect(()=>{
     setPaste("");setDestination("");setStatus("");setEdit(null);setAlternatives([]);
     const controller=new MediaPreviewController(nativeBridge,s=>setStatus(s.error||s.state));player.current=controller;
@@ -88,7 +90,10 @@ export function QuickNarration({blocked,run}:{blocked:boolean;run:(f:()=>Promise
     {expanded&&<div className="mt-3 space-y-3 border-t border-daw-border pt-3">
     {source==="reference" ? <VoiceCloningPanel cue={null} saved={false} blocked={blocked} run={run} onResult={async()=>{}} onNarrator={setNarrator}/> : <>
     <NativeSelect label="Narration voice" value={voiceId} disabled={blocked||!voices.length} options={voices.map(v=>({value:v.id,label:v.name+" ("+v.language+")"}))} onChange={v=>setVoiceId(String(v))}/>
-    {!voices.length&&<Button disabled={blocked} onClick={()=>setCatalogRequest(v=>v+1)}>Refresh installed voices</Button>}</>}
+    {!voices.length&&<>
+      <Button disabled={blocked} onClick={()=>openModelSetup("stock")}>Set up stock voices</Button>
+      <Button disabled={blocked} onClick={()=>setCatalogRequest(v=>v+1)}>Refresh installed voices</Button>
+    </>}</>}
     <Textarea label="Narration script" value={paste} onChange={e=>setPaste(e.target.value)} placeholder="Type the words you want to hear. Separate paragraphs with a blank line." disabled={blocked} fullWidth/>
     <div className="flex flex-wrap gap-2">
       {pastedParagraphs.length===1&&!needsSplit&&<Button variant="primary" icon={<Play size={14} aria-hidden/>} disabled={blocked||!canGenerate} onClick={()=>run(async()=>{const [paragraph]=addParagraphs();await generate(paragraph);})}>Generate narration</Button>}

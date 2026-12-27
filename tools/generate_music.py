@@ -1198,6 +1198,13 @@ class DiffusersAcePipelineManager:
                         component.to(device)
             self._placement = mode
             self._streaming, self._low_cpu_memory = stream, low_cpu_memory
+        if (mode == "group-offload-disk" and self._group_owner and self._audio_checkpoint
+                and not self.conservative and not self.compilation):
+            # Retain groups only across denoising steps in this request.
+            # Recheck the budget even on a warm worker.
+            free_after_placement = device_budget(torch, device)
+            reserve = int((3 + max(0, duration - 30) / 60) * GIB)
+            self._group_owner.mapped_groups[0].begin_request(free_after_placement, reserve)
         physical = getattr(self, "physical_device", self.backend)
         self.execution_details = {"physicalDevice": physical, "executionDevice": device,
             "device": self.backend, "offload": mode, "weightsBytes": weights,
@@ -1371,6 +1378,10 @@ class DiffusersAcePipelineManager:
                                   if self._staged_metal and reference_audio is not None else nullcontext())
                     with torch.inference_mode(), compilation_proof(self._compilation_details), source_rng:
                         result = pipe(**kwargs)
+                    if self._placement == "group-offload-disk" and self._group_owner and self._audio_checkpoint:
+                        groups = self._group_owner.mapped_groups[0]
+                        self.execution_details.update(reusedWeightBytes=groups.cached_bytes,
+                                                      weightUploadBytes=groups.upload_bytes)
                 break
             except torch.OutOfMemoryError as exc:
                 if attempt or self.conservative or self.quantization != "none":
@@ -1384,6 +1395,9 @@ class DiffusersAcePipelineManager:
                 pipe = self.load(reporter)
                 self.configure_memory(spec.duration, reporter)
                 kwargs["generator"].set_state(initial_rng)
+        if getattr(self._audio_checkpoint, "pipeline_uploads", False):
+            self.execution_details["pipelinedUploadBytes"] = self._audio_checkpoint.queued_bytes
+            self._audio_checkpoint.queued_bytes = 0
         self.execution_details.update(memory_snapshot(self.device))
         self.execution_details["phaseSeconds"] = timings
         rendered = result.audios

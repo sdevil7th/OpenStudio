@@ -927,6 +927,18 @@ StemSeparator::HardwareStatus StemSeparator::probeHardwareStatus() const
     HardwareStatus hardware;
     hardware.systemRamMb = static_cast<juce::int64>(juce::SystemStats::getMemorySizeInMegabytes());
 
+#if JUCE_MAC
+    // Apple Silicon has a single memory pool. Check the host before setup,
+    // then verify real MPS execution in the installed Python environment.
+    if (MacDiffusersRuntime::canProvision())
+    {
+        hardware.gpuBackend = "mps";
+        hardware.gpuName = "Apple Metal (unified memory)";
+        hardware.gpuMemoryMb = hardware.systemRamMb;
+        hardware.gpuMemoryDetected = hardware.systemRamMb > 0;
+        hardware.audioGenerationGpuSupported = true;
+    }
+#else
     auto probeNvidia = [] (HardwareStatus& target)
     {
         juce::ChildProcess probe;
@@ -961,6 +973,7 @@ StemSeparator::HardwareStatus StemSeparator::probeHardwareStatus() const
     };
 
     probeNvidia(hardware);
+#endif
 
 #if JUCE_LINUX
     if (hardware.gpuBackend == "none")
@@ -998,6 +1011,10 @@ StemSeparator::HardwareStatus StemSeparator::probeHardwareStatus() const
         hardware.audioGenerationBlockReason = "system memory could not be detected";
     else if (hardware.systemRamMb < kMinAudioSystemRamMb)
         hardware.audioGenerationBlockReason = "at least 16 GB system RAM is required";
+   #if JUCE_MAC
+    else if (! hardware.audioGenerationGpuSupported)
+        hardware.audioGenerationBlockReason = "Apple Silicon running macOS 14 or later is required";
+   #endif
     else if (! hardware.audioGenerationGpuSupported || hardware.gpuMemoryMb < kMinAudioGpuMemoryMb)
         hardware.audioGenerationBlockReason = "supported GPU with at least 8 GB memory was not detected";
 
@@ -1018,11 +1035,17 @@ juce::var StemSeparator::hardwareStatusToVar (const HardwareStatus& hardware)
     juce::Array<juce::var> supportedGpuBackends;
     supportedGpuBackends.add("cuda");
     supportedGpuBackends.add("rocm");
+    supportedGpuBackends.add("mps");
     audioRequirements->setProperty("supportedGpuBackends", supportedGpuBackends);
     requirements->setProperty(kFeatureAudioGeneration, juce::var(audioRequirements.release()));
 
     auto obj = std::make_unique<juce::DynamicObject>();
     obj->setProperty("schemaVersion", 1);
+   #if JUCE_ARM && JUCE_64BIT
+    obj->setProperty("architecture", "arm64");
+   #elif JUCE_INTEL && JUCE_64BIT
+    obj->setProperty("architecture", "x64");
+   #endif
    #if JUCE_WINDOWS
     obj->setProperty("platform", "windows");
    #elif JUCE_LINUX
@@ -1608,6 +1631,21 @@ void StemSeparator::scheduleStatusRefresh()
     });
 }
 
+juce::String StemSeparator::diffusersFailureDetail (const juce::String& output)
+{
+    // The dialog has room for a short message. Earlier Hub progress and
+    // converter warnings must not displace the final worker diagnostic.
+    const auto lines = juce::StringArray::fromLines(output);
+    for (int i = lines.size(); --i >= 0;)
+    {
+        const auto line = lines[i].trim();
+        for (const auto* marker : { "Setup failed:", "ERROR:" })
+            if (line.startsWith(marker) && line.fromFirstOccurrenceOf(marker, false, false).trim().isNotEmpty())
+                return line.fromFirstOccurrenceOf(marker, false, false).trim().substring(0, 900);
+    }
+    return output.getLastCharacters(900);
+}
+
 bool StemSeparator::applyDiffusersSetupProgress (const juce::String& line, AiToolsStatus& status)
 {
     if (! line.startsWith("OPENSTUDIO_SETUP_PROGRESS ")) return false;
@@ -2019,10 +2057,14 @@ juce::var StemSeparator::aiToolsStatusToVar(const AiToolsStatus& status) const
     aceModel->setProperty("installed", status.musicGenerationReady && status.musicGenerationLayoutValid);
     aceModel->setProperty("ready", aceReady);
     aceModel->setProperty("modelReady", status.musicGenerationReady && status.musicGenerationLayoutValid);
-    aceModel->setProperty("runtimeReady", hasNativeMusicProfile(status));
-    aceModel->setProperty("compatible", true);
+    const auto generation = status.features.getProperty(kFeatureAudioGeneration, {});
+    const auto compatible = aceReady || static_cast<bool>(generation.getProperty("compatible", false));
+    aceModel->setProperty("runtimeReady", aceReady || (status.runtimeInstalled && hasNativeMusicProfile(status)
+        && status.musicGenerationFailureCode == "music_generation_model_missing"));
+    aceModel->setProperty("compatible", compatible);
     aceModel->setProperty("blocked", ! aceReady);
-    aceModel->setProperty("blockReason", aceReady ? juce::String() : status.musicGenerationStatusMessage);
+    aceModel->setProperty("blockReason", aceReady ? juce::String()
+        : compatible ? status.musicGenerationStatusMessage : generation.getProperty("blockReason", "").toString());
     aceModel->setProperty("message", aceReady ? "ACE-Step is ready." : status.musicGenerationStatusMessage);
     aceModel->setProperty("modelPath", status.musicGenerationCheckpointRoot);
     musicModels->setProperty(kPinnedMusicGenerationModelId, juce::var(aceModel.release()));
@@ -2826,7 +2868,7 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                 {
                     error = label + " failed.";
                     if (output.isNotEmpty())
-                        error += " " + output.getLastCharacters(900);
+                        error += " " + diffusersFailureDetail(output);
                     appendAiToolsLogLine(makeAiLogEvent("host",
                                                         "stable_audio_runtime",
                                                         "stable_audio_command_failed",
@@ -3033,9 +3075,14 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                    #elif JUCE_LINUX
                     command.add("--force-reinstall");
                     command.add("--index-url");
-                    command.add(isLikelyNvidiaLinuxMachine() ? "https://download.pytorch.org/whl/cu128"
-                        : isLikelyRocmLinuxMachine() ? "https://download.pytorch.org/whl/rocm7.1"
-                                                   : "https://download.pytorch.org/whl/cpu");
+                    const auto nvidia = isLikelyNvidiaLinuxMachine();
+                    const auto rocm = !nvidia && isLikelyRocmLinuxMachine();
+                    juce::String rocminfo;
+                    if (rocm && !OpenStudioAI::readCommandOutput({ "rocminfo" }, rocminfo, {}, 8000.0,
+                                                                  childInput, &aiToolsCancelRequested))
+                        rocminfo.clear();
+                    command.add("https://download.pytorch.org/whl/"
+                                + OpenStudioAI::linuxDiffusersTorchBackend(nvidia, rocm, rocminfo));
                    #endif
                    #if JUCE_WINDOWS
                     command.add("torch==2.10.0+" + backend);
@@ -3044,7 +3091,9 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                     command.add("torch==2.10.0");
                     command.add("torchaudio==2.10.0");
                    #endif
-                    success = runCommand(command, "Installing Diffusers audio PyTorch runtime for this machine...", 60 * 60 * 1000);
+                    // The ROCm wheel alone is over 5 GB. A healthy 1 MB/s
+                    // connection needs 90 minutes before unpacking begins.
+                    success = runCommand(command, "Installing Diffusers audio PyTorch runtime for this machine...", 4 * 60 * 60 * 1000);
                     if (! success)
                         error = "Could not install the Diffusers audio PyTorch runtime. " + error;
                 }
@@ -3650,7 +3699,9 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
             launcherPython = systemPython;
             launchArguments = { "--bootstrap-with", systemPython.getFullPathName() };
             selectedRuntimeCandidate = "external-python";
-            selectedBackendRequested.clear();
+           #if JUCE_LINUX
+            if (cpuOnly) selectedBackendRequested = "cpu";
+           #endif
             updateStep("checking", 0.05f, "Using the system Python fallback for this dev build", kInstallSourceExternalPython);
         }
         else

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { aiFailureGuidance, aiModelReadiness, audioRuntimeSetup, normalizeAIPreflight } from "../utils/aiReadiness";
+import { aiFailureGuidance, aiSetupFailureGuidance, aiModelReadiness, audioRuntimeSetup, normalizeAIPreflight } from "../utils/aiReadiness";
 import { createAIStatusRefresher } from "../utils/aiStatusRefresh";
 import { nativeBridge, type AiToolsStatus } from "../services/NativeBridge";
 import { useDAWStore } from "../store/useDAWStore";
@@ -13,6 +13,15 @@ const status = (): AiToolsStatus => ({ ...initial.aiToolsStatus, state: "ready",
     [STABLE_AUDIO_3_MODEL_ID]: { id: STABLE_AUDIO_3_MODEL_ID, ready: true, installed: true, modelReady: true, runtimeReady: true, variants: { int8: { installed: true, ready: true, runtimeReady: true } } },
   } });
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); useDAWStore.setState(initial); });
+
+it("keeps installer retries in setup, separate from generation history", () => {
+  const guidance = aiSetupFailureGuidance("Verifying the AI tools runtime failed: No module named 'audio_separator'");
+  expect(guidance).toContain("install log");
+  expect(guidance).not.toMatch(/history|generation checkpoint/);
+  expect(aiSetupFailureGuidance("timed out")).toContain("internet connection");
+  expect(aiSetupFailureGuidance("out of disk space")).toContain("installation drive");
+  expect(aiSetupFailureGuidance("failed", "diffusers_runtime_integrity")).toContain("verification");
+});
 
 describe("model and version readiness", () => {
   it("does not borrow ACE or stem readiness for an uninstalled model", () => {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { SpeechPlayer, type Excerpt } from "./speech/SpeechPlayer";
+import { SpeechPlayer } from "./speech/SpeechPlayer";
+import type { TimelineExcerpt } from "./speech/narration";
 import { Mic, FolderOpen } from "lucide-react";
 import { nativeBridge } from "../services/NativeBridge";
 import { productionLibrary } from "../services/productionJobs";
@@ -13,6 +14,7 @@ import {
   type MicrophoneTake,
 } from "./VoiceReferenceMicrophone";
 import { Button, Checkbox, Input, NativeSelect, Textarea } from "./ui";
+import { hostPlatform } from "../utils/windowEnvironment";
 
 const selfConsent =
   "This is my voice. I authorise synthetic speech from this excerpt for the use stated above.";
@@ -42,7 +44,7 @@ export function VoiceReferenceEnrollment({
 }: {
   onDirty?: (dirty: boolean) => void;
   wordPolicy?: WordPolicy;
-  excerpt?: Excerpt;
+  excerpt?: TimelineExcerpt;
   guided?: boolean;
   validateExcerpt?: () => boolean;
   blocked: boolean;
@@ -93,7 +95,7 @@ export function VoiceReferenceEnrollment({
     +duration <= 15 &&
     (source !== "wav" || +start + +duration <= length + 1e-6) &&
     (source !== "clip" ||
-      (!!excerpt && +start >= excerpt.start && +start + +duration <= excerpt.start + excerpt.duration + 1e-6));
+      (!!excerpt && +start >= excerpt.start && +start + +duration <= excerpt.sourceEnd + 1e-9));
   const hasAudio =
     source === "mic"
       ? take?.phase === "stopped" && microphoneIntervalFits(take.seconds, +start, +duration)
@@ -185,9 +187,16 @@ export function VoiceReferenceEnrollment({
           <li className="ml-auto text-xs">Local reference · 3–15 s</li>
         </ol>
       )}
-      {guided && !review && (
+      {guided && !review && source !== "clip" && (
         <p className="text-xs text-daw-text-secondary">
           OpenStudio uses a private recording as a reference. It won’t train a new model.
+        </p>
+      )}
+      {(hostPlatform === "macos" || hostPlatform === "linux") && (
+        <p className="text-xs text-daw-text-secondary">
+          {hostPlatform === "macos"
+            ? "Keep your login keychain unlocked to save or use a voice on this Mac."
+            : "Saving and using voices requires libsecret and an unlocked Secret Service keyring."}
         </p>
       )}
       <div hidden={review}>
@@ -215,6 +224,7 @@ export function VoiceReferenceEnrollment({
           {excerpt && (
             <Button
               size="sm"
+              aria-pressed={source === "clip"}
               variant={source === "clip" ? "primary" : "default"}
               disabled={blocked || busyRecording}
               onClick={() => chooseSource("clip")}
@@ -248,22 +258,27 @@ export function VoiceReferenceEnrollment({
           />
         ) : (
           <div className="space-y-2">
-            <p className="text-xs text-daw-text-secondary">
-              Choose a clean recording of one speaker. Use a mono or stereo WAV at 8–48 kHz, up to 256 MiB.
-            </p>
-            {source === "clip" ? (
-              <p className="text-sm">
-                Dry source · {excerpt?.start.toFixed(2)} s to{" "}
-                {((excerpt?.start || 0) + (excerpt?.duration || 0)).toFixed(2)} s · no track effects
-              </p>
+            {source === "clip" && excerpt ? (
+              <div className="space-y-1 break-words text-sm">
+                <p>Using the recording on <strong>{excerpt.trackName || "your selected track"}</strong></p>
+                <p className="text-xs text-daw-text-secondary">
+                  Choose one clear sentence between {excerpt.start.toFixed(3)} and {excerpt.sourceEnd.toFixed(3)} seconds
+                  in the original recording. OpenStudio uses the audio before track effects and leaves the clip unchanged.
+                </p>
+              </div>
             ) : (
               !review && (
-                <Button disabled={blocked} onClick={() => run(chooseFile)}>
-                  Choose reference WAV
-                </Button>
+                <>
+                  <p className="text-xs text-daw-text-secondary">
+                    Choose a clean recording of one speaker. Use a mono or stereo WAV at 8–48 kHz, up to 256 MiB.
+                  </p>
+                  <Button disabled={blocked} onClick={() => run(chooseFile)}>
+                    Choose reference WAV
+                  </Button>
+                </>
               )
             )}
-            {path && <p className="break-all text-xs">{path}</p>}
+            {path && source === "wav" && <p className="break-all text-xs">{path}</p>}
           </div>
         )}
         {(take?.phase === "stopped" || take?.phase === "preview" || path) && (
@@ -306,7 +321,7 @@ export function VoiceReferenceEnrollment({
                 <SpeechPlayer audio={{ path, start: +start, duration: +duration, sampleRate, bounded: true }} />
               </div>
             )}
-            {guided && (
+            {guided && source !== "clip" && (
               <p className="text-xs text-daw-text-secondary">
                 Listen for one clear voice. Trim silence, music and other speakers. A new reference leaves saved
                 voices unchanged.
@@ -329,7 +344,7 @@ export function VoiceReferenceEnrollment({
                     <p className="text-xs text-daw-text-secondary">
                       {wordPolicy === "required"
                         ? "IndicF5 needs the exact words in this excerpt, in the language you hear."
-                        : "Qwen3-TTS can use the exact English words you hear. Leave this blank to use just the audio."}
+                        : "Type the exact English words you hear, or leave this blank to use just the recording. You’ll write the new narration after saving your voice."}
                       {" "}Don’t translate. The words stay encrypted with this voice on this computer.
                     </p>
                     <NativeSelect

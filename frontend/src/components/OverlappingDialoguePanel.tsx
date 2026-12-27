@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { applyOverlapReview, overlappingCharacterCues, OverlapModelNeeded, prepareOverlapReview, timingSpeakerName, type OverlapReview } from "../services/overlappingDialogue";
-import { setupReferenceTranscription } from "../services/referenceTranscript";
+import { openModelSetup } from "../services/aiSetup";
+import { whisperTarget } from "../services/languageSetup";
 import type { LyricCue, ProductionDocument } from "../utils/productionDocument";
-import type { AlignmentLanguage } from "../utils/speechWordTiming";
 import { Button, NativeSelect } from "./ui";
 import { displayedStart, takeStart, SpeakerWords, type WordEdits } from "./DialogueTimingReview";
 import { StereoDialogueTakesPanel } from "./StereoDialogueTakesPanel";
@@ -21,10 +21,9 @@ function PairEditor({cue, document, others, disabled, spottingAllowed, run}: Pro
   const [reviewedSuggestions, setReviewedSuggestions] = useState(false);
   const [edits, setEdits] = useState<PairedEdits>([{}, {}]);
   const [notice, setNotice] = useState<{document: ProductionDocument; text: string}>();
-  const [missingModel, setMissingModel] = useState<AlignmentLanguage>();
   const generation = useRef(0);
   useEffect(() => {
-    setReview(undefined); setEdits([{}, {}]); setConfirmed(false); setMissingModel(undefined);
+    setReview(undefined); setEdits([{}, {}]); setConfirmed(false);
     setNotice(last => last?.document === document ? last : undefined);
     return () => { generation.current++; };
   }, [document]);
@@ -37,7 +36,7 @@ function PairEditor({cue, document, others, disabled, spottingAllowed, run}: Pro
     return takes.find(t => t.id === selection[i])?.id ?? c.dialogue?.accepted?.takeId ?? (takes.length === 1 ? takes[0].id : "");
   });
   const reset = () => {
-    generation.current++; setConfirmed(false); setReview(undefined); setEdits([{}, {}]); setNotice(undefined); setMissingModel(undefined);
+    generation.current++; setConfirmed(false); setReview(undefined); setEdits([{}, {}]); setNotice(undefined);
   };
   const currentReview = review?.[0].target.doc === document ? review : undefined;
   const requiresConfirmation = currentReview?.some(s => s.newSuggestions && s.starts.every(at => at !== undefined));
@@ -51,7 +50,7 @@ function PairEditor({cue, document, others, disabled, spottingAllowed, run}: Pro
       if (active()) setReview(result);
     } catch (error) {
       if (!active()) return;
-      if (error instanceof OverlapModelNeeded) setMissingModel(error.language);
+      if (error instanceof OverlapModelNeeded) openModelSetup(whisperTarget(error.language));
       else throw error;
     }
   });
@@ -83,12 +82,7 @@ function PairEditor({cue, document, others, disabled, spottingAllowed, run}: Pro
     <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={confirmed} disabled={disabled}
       onChange={e => { reset(); setConfirmed(e.target.checked); }} />Each take contains only its assigned speaker</label>
     </>}
-    {missingModel ? <Button size="sm" disabled={disabled} onClick={() => run(async () => {
-      const owner = generation.current;
-      const status = await setupReferenceTranscription(true, missingModel);
-      if (owner === generation.current && status.ready) setMissingModel(undefined);
-    })}>{missingModel === "en" ? "Download English alignment model (155 MB)" : "Download Spanish and German alignment model (155 MB)"}</Button>
-      : !currentReview && <Button size="sm" disabled={disabled || !confirmed || !chosen.every(Boolean)} onClick={() => prepare("estimate")}>Review speaker timings</Button>}
+    {!currentReview && <Button size="sm" disabled={disabled || !confirmed || !chosen.every(Boolean)} onClick={() => prepare("estimate")}>Review speaker timings</Button>}
     {!currentReview && <Button size="sm" disabled={disabled || !confirmed || !chosen.every(Boolean)} onClick={() => prepare("manual")}>Mark words manually</Button>}
     {currentReview && <>
       <div className="grid gap-2 sm:grid-cols-2">{currentReview.map((speaker, i) => <SpeakerWords key={speaker.target.take.id}

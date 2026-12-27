@@ -1,10 +1,9 @@
 import {useEffect,useRef,useState} from "react";
-import {useShallow} from "zustand/shallow";
-import {useProductionJob} from "../services/productionJobs";
+import { openModelSetup, useModelSetupRevision } from "../services/aiSetup";
 import type {CloneReference} from "../utils/speechSynthesis";
 import type {LyricCue} from "../utils/productionDocument";
 import {cloneLanguages,type CloneLanguageTag} from "../utils/cloneLanguages";
-import {directedCueLanguage,canDirectVoiceCue,retainDesignedCue,voiceDesignStatus,setupVoiceDesign,listVoiceDesigns,voiceDesignIssues,loadVoiceDesign,loadReferenceDesign,generateVoiceDesign,saveDesignedReference,deleteVoiceDesign,type VoiceDesignSample} from "../services/voiceDesign";
+import {directedCueLanguage,canDirectVoiceCue,retainDesignedCue,voiceDesignStatus,listVoiceDesigns,voiceDesignIssues,loadVoiceDesign,loadReferenceDesign,generateVoiceDesign,saveDesignedReference,deleteVoiceDesign,type VoiceDesignSample} from "../services/voiceDesign";
 import {MediaPreviewController,emptyMediaPreview} from "../services/mediaPreview";
 import {nativeBridge} from "../services/NativeBridge";
 import {MediaPreviewControls} from "./MediaPreviewControls";
@@ -12,8 +11,8 @@ import {WorkflowHelp} from "./WorkflowHelp";
 import {Button,Checkbox,Input,NativeSelect,Textarea} from "./ui";
 
 export function VoiceDesignPanel({visible,blocked,run,onReference,reference,cue,saved}:{cue:LyricCue|null;saved:boolean;visible:boolean;blocked:boolean;run:(fn:()=>Promise<unknown>|unknown)=>void;onReference:(reference:CloneReference)=>void;reference?:CloneReference}) {
- const setupBusy=useProductionJob(useShallow(s=>s.busy&&s.mode==="speechDesignSetup"));
- const [status,setStatus]=useState<Awaited<ReturnType<typeof voiceDesignStatus>>|null>(null),[download,setDownload]=useState(false);
+ const setupRevision=useModelSetupRevision();
+ const [status,setStatus]=useState<Awaited<ReturnType<typeof voiceDesignStatus>>|null>(null);
  const [label,setLabel]=useState("Original voice"),[description,setDescription]=useState(""),[script,setScript]=useState("This original voice is being designed for my project. I can listen to this sample and decide how it should sound.");
  const [language,setLanguage]=useState<CloneLanguageTag>("en");
  const [samples,setSamples]=useState<VoiceDesignSample[]>([]),[sampleId,setSampleId]=useState(""),[sample,setSample]=useState<VoiceDesignSample|null>(null);
@@ -23,22 +22,35 @@ export function VoiceDesignPanel({visible,blocked,run,onReference,reference,cue,
  useEffect(()=>{alive.current=true;const controller=new MediaPreviewController(nativeBridge,setPreview);player.current=controller;return()=>{alive.current=false;controller.dispose();player.current=null;};},[]);
  useEffect(()=>{if(!visible){void player.current?.stop();return;}if(preview.state!=="playing"&&preview.state!=="loading")return;const timer=setInterval(()=>void player.current?.poll(),250);return()=>clearInterval(timer);},[visible,preview.state,player]);
  useEffect(()=>{void player.current?.stop();},[sample?.id,player]);
- useEffect(()=>{if(!visible||!setupBusy)return;let retired=false,pending=false;const update=async()=>{if(pending)return;pending=true;try{const next=await voiceDesignStatus();if(!retired&&alive.current)setStatus(next);}catch{}finally{pending=false;}};void update();const timer=setInterval(()=>void update(),1000);return()=>{retired=true;clearInterval(timer);};},[visible,setupBusy]);
- const refresh=async()=>{const next=await voiceDesignStatus(),catalog=await listVoiceDesigns(),problems=await voiceDesignIssues();if(alive.current){setStatus(next);setSamples(catalog);setIssues(problems);}};
+ const previousSetup=useRef(setupRevision);
+ useEffect(()=>{
+   if(previousSetup.current===setupRevision)return;
+   previousSetup.current=setupRevision;
+   if(!status)return;
+   let active=true;
+   void voiceDesignStatus().then(next=>{if(active)setStatus(next);}).catch(()=>{if(active)setStatus(null);});
+   return()=>{active=false;};
+ },[setupRevision]);
+ const refresh=async()=>{
+   const next=await voiceDesignStatus();
+   if(!alive.current)return;
+   setStatus(next);
+   if(!next.available)return;
+   const catalog=await listVoiceDesigns(),problems=await voiceDesignIssues();
+   if(alive.current){setSamples(catalog);setIssues(problems);}
+ };
  const choose=(value:VoiceDesignSample)=>{setSample(value);setSampleId(value.id);setStart(0);setDuration(Math.floor(Math.min(15,value.duration)*1000)/1000);setReviewed(false);};
  const invalidate=()=>{setSample(null);setReviewed(false);};
  const interval=!!sample&&Number.isFinite(start)&&start>=0&&Number.isFinite(duration)&&duration>=3&&duration<=15&&start+duration<=sample.duration+1/24000;
  const display=sample&&preview.path!==sample.filePath?{...preview,path:sample.filePath,state:"stopped" as const,position:0,duration:sample.duration}:preview;
+ if(status&&!status.available)return <p role="status" className="text-xs">Voice design needs a supported local Qwen3-TTS runtime. Check requirements in AI Tools Setup.</p>;
  return <section aria-label="Original voice design" className="space-y-3 rounded border border-daw-border p-3">
   <div className="flex items-center justify-between gap-2"><h4 className="font-medium">Design an original voice</h4><span className="text-xs text-daw-text-secondary">Optional · experimental</span></div>
   <Button size="sm" disabled={blocked} onClick={()=>run(refresh)}>Check voice design setup</Button>
-  {status&&<p role="status" className="text-xs">{status.ready?"Voice design ready":!status.runtimeReady?"Set up local voice reference first":"Optional voice design model needs setup"}</p>}
-  {setupBusy&&status&&<div className="space-y-1 text-xs"><progress aria-label="Voice design model download" max={status.downloadBytes} value={status.presentBytes} className="h-2 w-full accent-daw-accent"/><p>Downloading and verifying · {(status.presentBytes/1e9).toFixed(2)} / 4.52 GB</p></div>}
-  {status?.available&&status.runtimeReady&&<details className="space-y-2"><summary className="cursor-pointer text-xs text-daw-text-secondary">{status.ready?"Repair voice design setup":"Set up voice design"}</summary>
-   <p className="text-xs leading-relaxed">Qwen3-TTS 1.7B VoiceDesign · 4.52 GB download · CPU · 24 GiB RAM recommended · 12 GiB free disk for setup. Reuses the installed local speech environment. Ten languages, under 20 seconds per sample. Download only; your description and audio stay on this computer.</p>
-   <Checkbox label="Download the optional pinned VoiceDesign model (Apache 2.0)" checked={download} disabled={blocked} onChange={e=>setDownload(e.target.checked)}/>
-   <Button disabled={blocked||!download} onClick={()=>run(async()=>{const next=await setupVoiceDesign();if(alive.current){setStatus(next);setDownload(false);}})}>Set up optional voice design</Button>
-  </details>}
+  {status&&<p role="status" className="text-xs">{status.ready?"Voice design ready":!status.runtimeReady?"Set up Qwen3-TTS first":"Optional voice design model needs setup"}</p>}
+  {status?.available&&<Button size="sm" disabled={blocked} onClick={()=>openModelSetup("voice-design")}>
+    {status.ready?"Manage VoiceDesign":"Set up VoiceDesign"}
+  </Button>}
   {saved && cue && canDirectVoiceCue(cue) && <Button size="sm" disabled={blocked} onClick={()=>{setScript(cue.text.trim());setLanguage(directedCueLanguage(cue)!.tag);invalidate();}}>Use saved cue as script</Button>}
   <Input label="Original voice name" value={label} maxLength={200} disabled={blocked} onChange={e=>{setLabel(e.target.value);invalidate();}} fullWidth/>
   {reference?.origin&&<Button size="sm" disabled={blocked} onClick={()=>run(async()=>{const words=await loadReferenceDesign(reference);if(alive.current){setDescription(words);setLabel(reference.label);invalidate();}})}>Load protected reference design</Button>}
@@ -59,6 +71,6 @@ export function VoiceDesignPanel({visible,blocked,run,onReference,reference,cue,
    {saved && cue && canDirectVoiceCue(cue) && directedCueLanguage(cue)?.tag===(sample.language??"en") && script.trim()===cue.text.trim() && <Button disabled={blocked||!reviewed} onClick={()=>run(async()=>{await player.current?.stop();await retainDesignedCue(cue.id,sample);setReviewed(false);})}>Retain performance as cue take</Button>}
    <Button size="sm" disabled={blocked} onClick={()=>run(async()=>{await player.current?.stop();await deleteVoiceDesign(sample.id);if(alive.current){setSample(null);setSampleId("");const catalog=await listVoiceDesigns();if(alive.current)setSamples(catalog);}})}>Delete design preview sample</Button>
   </div>}
-  <WorkflowHelp title="Original voice design">Describe the delivery, such as a measured whisper or excited announcement, and use the saved cue as the script. Its saved language is selected automatically. Written direction can request mood and pacing. Timed emotion curves, breaths and laughs have no dedicated controls. Retain a reviewed performance for the cue before deleting its preview. Descriptions create new synthetic voice samples; they do not edit a person's recording. Sample descriptions are protected for this Windows user. Saving a reviewed 3–15 second interval creates an encrypted reference with its design/model fingerprints. Select it in Voice reference and save it for a character to reuse the same source audio across cues. Its final speech uses the existing ten-language cloning adapter. Voice quality, attribute matching and likeness require audition. Generated preview WAVs remain separate local samples until deleted; deleting a preview preserves saved references and accepted speech. No automatic generation, character rebinding or output acceptance occurs.</WorkflowHelp>
+  <WorkflowHelp title="Original voice design">Describe the delivery, such as a measured whisper or excited announcement, and use the saved cue as the script. Its saved language is selected automatically. Written direction can request mood and pacing. Timed emotion curves, breaths and laughs have no dedicated controls. Retain a reviewed performance for the cue before deleting its preview. Descriptions create new synthetic voice samples; they do not edit a person's recording. OpenStudio protects sample descriptions with your local account. Saving a reviewed 3–15 second interval creates an encrypted reference with its design/model fingerprints. Select it in Voice reference and save it for a character to reuse the same source audio across cues. Its final speech uses the existing ten-language cloning adapter. Voice quality, attribute matching and likeness require audition. Generated preview WAVs remain separate local samples until deleted; deleting a preview preserves saved references and accepted speech. No automatic generation, character rebinding or output acceptance occurs.</WorkflowHelp>
  </section>;
 }

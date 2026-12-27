@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { alignDialogueWords, locateEstimatedWord, setDialogueWordStart, setEstimatedWordStart, verifyDialogueWordSource } from "../services/dialogue";
-import { referenceTranscriptionStatus, setupReferenceTranscription, type ReferenceTranscriptionStatus } from "../services/referenceTranscript";
+import { openModelSetup } from "../services/aiSetup";
+import { whisperTarget } from "../services/languageSetup";
+import { referenceTranscriptionStatus } from "../services/referenceTranscript";
 import { useDAWStore } from "../store/useDAWStore";
 import type { DialogueTake } from "../utils/dialogue";
 import { alignmentLanguage, alignmentWords } from "../utils/speechWordTiming";
@@ -64,7 +66,6 @@ export function DialogueWordTiming({cue, take, voice, disabled, spottingAllowed,
   const [open, setOpen] = useState(false);
   const [index, setIndex] = useState(0);
   const [draft, setDraft] = useState<string | null>(null);
-  const [setup, setSetup] = useState<ReferenceTranscriptionStatus | null>(null);
   const [verification, setVerification] = useState<"checking" | "ready" | "error">("checking");
   const [issue, setIssue] = useState("");
   const [retry, setRetry] = useState(0);
@@ -74,7 +75,7 @@ export function DialogueWordTiming({cue, take, voice, disabled, spottingAllowed,
   const language=alignmentLanguage(cue.dialogue?.language);
   const stale = !!sourceTiming && (sourceTiming.text !== cue.text.trim() || language !== sourceTiming.language
     || (!!manual && manual.characterId !== cue.dialogue?.characterId));
-  useEffect(()=>{setSetup(null);setDraft(null);setIndex(0);},[language,take.id]);
+  useEffect(()=>{setDraft(null);setIndex(0);},[language,take.id]);
   const filePath = voice?.filePath;
   useEffect(() => {
     if (!open || !hash || stale) return;
@@ -106,7 +107,8 @@ export function DialogueWordTiming({cue, take, voice, disabled, spottingAllowed,
   const ready = async () => {
     if(!language)return false;
     const status=await referenceTranscriptionStatus(language);
-    setSetup(status);
+    if (!status.available) throw new Error("Local word alignment is unavailable on this system.");
+    if (!status.ready) openModelSetup(whisperTarget(language));
     return status.ready;
   };
   const align = () => run(async () => {
@@ -125,12 +127,6 @@ export function DialogueWordTiming({cue, take, voice, disabled, spottingAllowed,
       {!measured && eligible && (!sourceTiming || stale || verification==="error") &&
         <RecordingAlignment cueId={cue.id} takeId={take.id} disabled={disabled} spottingAllowed={spottingAllowed}
           run={run} ready={ready} align={align} />}
-      {eligible && setup && !setup.ready && <div className="space-y-1">
-        {!setup.available ? <p>Local word alignment is unavailable on this platform.</p>
-          : !setup.runtimeReady ? <p>Set up the local speech runtime in Speech &amp; Voices → Voice reference.</p>
-          : <Button size="sm" disabled={disabled} onClick={()=>run(async()=>setSetup(await setupReferenceTranscription(true,language)))}>
-            {language==="en"?"Download English alignment model (155 MB)":"Download Spanish and German alignment model (155 MB)"}</Button>}
-      </div>}
       {visible && words && word && <>
         {manual && <p className="text-daw-text-secondary">{manual.suggestions?.words.length
           ? manual.suggestions.words.some(w => w.index === chosen && w.at === start)

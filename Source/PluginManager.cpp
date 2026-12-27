@@ -778,7 +778,7 @@ juce::var PluginManager::runDiscoveryIdentityRegression()
 
 PluginManager::PluginManager()
 {
-    // Add default formats (VST3, LV2, AU, etc.)
+    // Only the shared VST3 and LV2 hosts are enabled in JUCE.
     juce::addDefaultFormatsToManager(formatManager);
 
     // Add CLAP hosting (not built into JUCE — custom format)
@@ -1216,7 +1216,10 @@ juce::Array<juce::PluginDescription> PluginManager::getAvailablePlugins() const
     
     for (const auto& type : knownPluginList.getTypes())
     {
-        plugins.add(type);
+        // An older Mac catalog may retain AU descriptions. Keep the catalog
+        // intact for recall, but offer only formats this build actually hosts.
+        if (type.pluginFormatName != "AudioUnit")
+            plugins.add(type);
     }
     
     return plugins;
@@ -1264,10 +1267,8 @@ bool PluginManager::setIsolatedHosting(const juce::String& identifier, bool enab
 {
     if (!ensureSettingsLoaded()) return false;
     const juce::ScopedLock lock(pluginManagerLock);
-#if ! JUCE_WINDOWS
-    if (enabled) return false;
-#endif
-    if (!knownPluginList.getTypeForIdentifierString(identifier)) return false;
+    const auto type = knownPluginList.getTypeForIdentifierString(identifier);
+    if (!type || (enabled && type->pluginFormatName == "AudioUnit")) return false;
     auto updated = isolatedPluginIds;
     if (enabled) updated.addIfNotAlreadyThere(identifier); else updated.removeString(identifier);
     juce::Array<juce::var> values;
@@ -1291,6 +1292,8 @@ std::unique_ptr<juce::AudioProcessor> PluginManager::loadPlugin(const juce::Plug
     if (!ensureSettingsLoaded()) return nullptr;
     const juce::ScopedLock managerLock(pluginManagerLock);
 
+    // Preserve the project's normal missing-plugin path for prior AU tracks.
+    if (description.pluginFormatName == "AudioUnit") return nullptr;
     // Refuse to load blacklisted plugins (previously crashed)
     if (isPluginBlacklisted(description.fileOrIdentifier))
     {
@@ -1548,9 +1551,7 @@ juce::var PluginManager::getPluginScanConfiguration() const
     unsupportedFormats.add("AAX");
     unsupportedFormats.add("32-bit plug-ins in this 64-bit build");
     unsupportedFormats.add("Standalone applications");
-   #if !JUCE_MAC
     unsupportedFormats.add("Audio Unit (AU/AUv3)");
-   #endif
 
     auto* configuration = new juce::DynamicObject();
     configuration->setProperty("settingsError", settingsError);
@@ -1754,11 +1755,11 @@ juce::StringArray PluginManager::getBlacklistedPlugins() const
 
 bool PluginManager::isARAPlugin(const juce::PluginDescription& description) const
 {
-    // ARA plugins are VST3 or AU plugins that expose an ARA factory.
+    // ARA plugins are VST3 plugins that expose an ARA factory.
     // We detect this by loading the plugin and checking for ARA support.
     // For efficiency, we check the description's hasARAExtension flag
     // (available since JUCE 7 for scanned plugins).
-    return description.hasARAExtension;
+    return description.pluginFormatName != "AudioUnit" && description.hasARAExtension;
 }
 
 juce::Array<juce::PluginDescription> PluginManager::getARAPlugins() const
@@ -1768,7 +1769,7 @@ juce::Array<juce::PluginDescription> PluginManager::getARAPlugins() const
     juce::Array<juce::PluginDescription> araPlugins;
     for (const auto& desc : knownPluginList.getTypes())
     {
-        if (desc.hasARAExtension)
+        if (isARAPlugin(desc))
             araPlugins.add(desc);
     }
     return araPlugins;

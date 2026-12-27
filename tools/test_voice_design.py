@@ -1,7 +1,12 @@
 import importlib.util
+import io
+import json
+import os
 from pathlib import Path
+import sys
+import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location("voice_design", Path(__file__).with_name("voice_design.py"))
 worker = importlib.util.module_from_spec(spec)
@@ -9,10 +14,50 @@ spec.loader.exec_module(worker)
 
 
 class VoiceDesignProtocolTests(unittest.TestCase):
+    def test_install_marker_matches_juce_file_timestamp_resolution(self):
+        path = Mock()
+        path.stat.return_value.st_mtime_ns = 1_798_123_456_789_123_456
+        for host, target in (("linux", 1_798_123_456_000), ("win32", 1_798_123_456_789),
+                             ("darwin", 1_798_123_456_789)):
+            with self.subTest(host=host), patch.object(sys, "platform", host):
+                self.assertEqual(worker.marker_mtime(path), target)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX private worker transport")
+    def test_voice_design_uses_private_controls_and_keeps_report_public(self):
+        controls = dict(description="A measured delivery", text="Hello, Zoë.", language="English", seed=42)
+        payload = json.dumps(controls, ensure_ascii=False).encode()
+        stream = io.BytesIO(str(len(payload)).encode() + b"\n" + payload)
+        with tempfile.TemporaryDirectory() as directory, patch.object(worker, "generate") as generate, \
+                patch.object(worker.common, "unprotect") as decrypt:
+            root = Path(directory).resolve()
+            report, output = root / "report.json", root / "qa.wav"
+            generate.return_value = {"success": True, "frames": 24000}
+            with patch.object(sys, "stdin", Mock(buffer=stream)), patch.object(sys, "argv", [
+                    "voice_design.py", "--root", str(root), "--private-stdin", "--output", str(output),
+                    "--result", str(report)]):
+                self.assertEqual(worker.main(), 0)
+            generate.assert_called_once_with(root, None, output, private_request=controls)
+            decrypt.assert_not_called()
+            self.assertEqual(json.loads(report.read_bytes()), generate.return_value)
+            self.assertEqual(list(root.iterdir()), [report])
+
+    def test_runtime_requires_platform_specific_shared_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            selected = root / "lock.txt"
+            selected.write_bytes(b"QA")
+            record = worker.common.manifest()
+            record["requirementsSha256"] = worker.common.digest(selected)
+            worker.common.write_json(root / "ready.json", record)
+            with patch.object(worker.common, "runtime_requirements", return_value=selected):
+                worker.runtime(root)
+                selected.write_bytes(b"wrong")
+                with self.assertRaises(worker.ProtocolError):
+                    worker.runtime(root)
+
     @unittest.skipUnless(importlib.util.find_spec("torch") and importlib.util.find_spec("safetensors"),
                          "Run with the pinned speech environment")
     def test_design_weights_keep_float32_values_and_read_largest_first(self):
-        import tempfile
         import torch
         from safetensors import safe_open
         from safetensors.torch import save_file
@@ -60,10 +105,9 @@ class VoiceDesignProtocolTests(unittest.TestCase):
                 worker.controls({**request, **patch})
 
     def test_runtime_requires_existing_locked_environment_without_installing_packages(self):
-        import tempfile
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaises(FileNotFoundError):
-                worker.runtime(Path(directory))
+                worker.runtime(Path(directory).resolve())
 
 
 if __name__ == "__main__":

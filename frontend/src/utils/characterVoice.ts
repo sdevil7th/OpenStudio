@@ -1,4 +1,5 @@
 import { cloneEngines, engineLanguage, isCloneEngine, type CloneEngine, type OutputLanguageTag } from "./cloneLanguages";
+import { voiceTextDigest } from "../services/voiceTextDigest";
 import { isDialogueLanguage } from "./dialogue";
 import type { CloneReference } from "./speechSynthesis";
 
@@ -56,16 +57,11 @@ export async function cloneReferenceSignature(r: CloneReference): Promise<string
   const canonical = JSON.stringify([r.id, r.sha256, r.label, r.rights, r.scope, r.evidence, r.createdAt, r.start, r.duration, r.sampleRate,
     ...(r.transcript ? [[r.transcript.version,r.transcript.revision,r.transcript.language,r.transcript.sha256]] : []),
     ...(r.origin ? [["design",r.origin.version,r.origin.provider,r.origin.modelRevision,r.origin.descriptionHash,r.origin.sampleSha256,r.origin.designId,r.origin.seed,...(r.origin.scriptHash?[r.origin.sampleLanguage,r.origin.scriptHash]:[])]] : [])]);
-  return sha256(canonical);
-}
-
-async function sha256(text: string) {
-  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
-  return Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+  return voiceTextDigest(canonical);
 }
 
 // Mirrors VoiceCloning.cpp requestReference(). Call only on the vault row.
 // Even a proof which literally begins with "sha256:" is private input.
 export async function cloneRequestSignature(reference: CloneReference): Promise<string> {
-  return cloneReferenceSignature({ ...reference, evidence: "sha256:" + await sha256(reference.evidence) });
+  return cloneReferenceSignature({ ...reference, evidence: "sha256:" + await voiceTextDigest(reference.evidence) });
 }

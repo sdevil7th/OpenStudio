@@ -17,6 +17,9 @@ int allocationHook(int type, void*, size_t, int, long, const unsigned char*, int
 { if (checkingAllocation && (type == _HOOK_ALLOC || type == _HOOK_REALLOC)) ++callbackAllocations; return TRUE; }
 }
 #endif
+#else
+#include "OwnedChildProcess.h"
+#include "RuntimeLocation.h"
 #endif
 
 int runIsolatedPluginRegression(const juce::File& directory, bool exerciseEditors)
@@ -29,6 +32,34 @@ int runIsolatedPluginRegression(const juce::File& directory, bool exerciseEditor
         item->setProperty("name", name); item->setProperty("pass", success); item->setProperty("detail", detail);
         checks.add(juce::var(item.release())); passed &= success;
     };
+    {
+        IsolatedPluginProtocol::MidiPacket packet;
+        const uint8_t note[] = { 0x90, 60, 100 };
+        const bool valid = packet.add(note, 3, 0) && packet.add(note, 3, 1) && packet.valid(128);
+        packet.events[1].offset = 0;
+        const bool rejectsOverlap = !packet.valid(128);
+        packet.events[1].offset = 3;
+        ++packet.bytes;
+        check("midi_requires_exact_bounded_payload", valid && rejectsOverlap && !packet.valid(128));
+        auto shared = std::make_unique<IsolatedPluginProtocol::Shared>();
+        shared->text[0] = '{';
+        shared->text[1] = '}';
+        shared->textBytes = 2;
+        const bool readsPayload = shared->controlText() == "{}";
+        shared->textBytes = UINT32_MAX;
+        check("oversized_control_payload_rejected", readsPayload && shared->controlText().isEmpty());
+    }
+   #if !JUCE_WINDOWS
+    {
+        // A command-line token alone must not be enough to open a transport.
+        OwnedChildProcess unrelated;
+        const std::atomic<bool> wait { true };
+        check("worker_rejects_missing_inherited_transport",
+              unrelated.start({ OpenStudioRuntime::executableFile().getFullPathName(),
+                                "--isolated-plugin-worker", juce::Uuid().toString().substring(0, 24) }, 0)
+              && unrelated.waitForProcessToFinish(10000, wait) && unrelated.getExitCode() == 3);
+    }
+   #endif
     juce::PluginDescription description;
     description.name = "Isolation regression probe"; description.pluginFormatName = "OpenStudioIsolationProbe";
     description.fileOrIdentifier = "openstudio-isolation-regression"; description.numInputChannels = description.numOutputChannels = 2;
@@ -134,7 +165,7 @@ int runIsolatedPluginRegression(const juce::File& directory, bool exerciseEditor
             for (int i = 0; i < 12 && plugin->isHealthy(); ++i)
             { buffer.clear(); midi.clear(); plugin->processBlock(buffer, midi); }
             const auto elapsed = juce::Time::getMillisecondCounterHiRes() - started;
-            check(mode == 1 ? "child_nan_quarantined" : mode == 2 ? "child_access_violation_contained" : "child_dsp_hang_bounded",
+            check(mode == 1 ? "child_nan_quarantined" : mode == 2 ? "child_abrupt_exit_contained" : "child_dsp_hang_bounded",
                 armed && !plugin->isHealthy() && ProcessorSafety::isFinite(buffer) && elapsed < 3500);
             bool survived = survivor != nullptr;
             for (int i = 0; i < 4 && survivor; ++i)
@@ -256,6 +287,21 @@ int runIsolatedPluginRegression(const juce::File& directory, bool exerciseEditor
         check("proxy_realtime_callback_performs_no_crt_allocations", callbackAllocations == 0, juce::String(callbackAllocations));
 #endif
         check("paced_realtime_variable_callbacks_survive", realtimePass);
+        {
+            // An unresponsive child may never turn a live callback into the
+            // two-second offline wait. Exercise a full ring and recovery.
+            const bool armed = plugin->setTestFailure(3);
+            const auto started = juce::Time::getMillisecondCounterHiRes();
+            for (int i = 0; i < 32 && plugin->isHealthy(); ++i)
+            {
+                buffer.clear(); midi.clear();
+                plugin->processBlock(buffer, midi);
+            }
+            check("live_proxy_quarantines_stalled_worker_without_waiting", armed && !plugin->isHealthy()
+                && buffer.getMagnitude(0, 512) == 0 && midi.isEmpty()
+                && juce::Time::getMillisecondCounterHiRes() - started < 500);
+            check("live_proxy_restarts_after_stalled_worker", plugin->restart());
+        }
         auto diagnostic = std::make_unique<juce::DynamicObject>();
         diagnostic->setProperty("status", "diagnostic_only"); diagnostic->setProperty("maximumCallbackMs", maxCallbackMs);
         diagnostic->setProperty("sharedBytesPerInstance", static_cast<juce::int64>(sizeof(IsolatedPluginProtocol::Shared)));

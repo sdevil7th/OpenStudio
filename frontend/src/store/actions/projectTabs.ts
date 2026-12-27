@@ -134,7 +134,14 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
     const unchanged = watchProjectEdits(get);
     let before:DocumentOwner|undefined;
     try{
-      await begin();before=await capture();
+      await begin();
+      // After a confirmed Close the departing tab is no longer retained.
+      // Users must still be able to save and close an offline project.
+      if (removeId !== get().activeTabId) {
+        const {requireRestorableProject}=await import("../../services/linkedMediaRecovery");
+        await requireRestorableProject(get());
+      }
+      before=await capture();
       const list=replacementOwners??get().projectTabs.map(tab=>tab.id===target.snapshot.id?target:owners.get(tab.id)!).filter(Boolean);
       if(!list.some(owner=>owner===target))list.push(target);
       const retained=list.filter(owner=>owner.snapshot.id!==removeId);
@@ -246,7 +253,10 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
       const unchanged = watchProjectEdits(get);
       const batch=beginRenderBatch(get);let before:DocumentOwner|undefined;
       try {
-        await begin();before=await capture();
+        await begin();
+        const {requireRestorableProject}=await import("../../services/linkedMediaRecovery");
+        await requireRestorableProject(get());
+        before=await capture();
         const captured=JSON.stringify(before.snapshot.data,projectJsonReplacer);
         if(json!==null){
           if(!await nativeBridge.saveProjectToFile(before.snapshot.projectPath||"",captured,true,get().autoSaveMaxVersions,before.lifetime.recoveryDocumentId))

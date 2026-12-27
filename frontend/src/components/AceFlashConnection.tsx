@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { CheckCircle2, CircleAlert, Download, ExternalLink, FolderOpen, LoaderCircle, Play, RefreshCw, Square } from "lucide-react";
 import { ACE_MUSIC_FLASH_MODEL_ID } from "../data/aiWorkflows";
+import { useModelSetupRevision } from "../services/aiSetup";
 import { flashAccepted, setFlashAccepted, subscribeFlashConsent } from "../services/aceFlashConsent";
 import {
   aceMusicPending, flashConnection, type AceMusicAction, type AceMusicStatus, type FlashReadiness,
 } from "../services/aceFlashService";
 import { nativeBridge, type AIGenerationPreflight } from "../services/NativeBridge";
+import { placementLabel } from "../utils/aiReadiness";
 import { Button, Checkbox } from "./ui";
 
 const releases = "https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/latest";
@@ -34,6 +36,7 @@ type Snapshot = {
 // Write actions only run on a click. Polling a native operation never retransmits
 // it. A newer action retires an outstanding poll, including its external probe.
 export function useFlashManager(selected: boolean) {
+  const revision = useModelSetupRevision();
   const [snapshot, setSnapshot] = useState<Snapshot>({});
   const version = useRef(0);
   const timer = useRef<number | undefined>(undefined);
@@ -99,7 +102,7 @@ export function useFlashManager(selected: boolean) {
       setSnapshot(current => ({ status: current.status, pending: "status" }));
       void send("status");
     }
-  }, [selected, send]);
+  }, [selected, send, revision]);
   useEffect(() => {
     if (!inspecting.current) void send("status");
     return () => { ++version.current; window.clearTimeout(timer.current); };
@@ -109,6 +112,7 @@ export function useFlashManager(selected: boolean) {
 
 type ConnectionProps = {
   compact?: boolean;
+  onOpenSetup?: () => void;
   setupBusy?: boolean;
   onReadyChange?: (status: FlashReadiness) => void;
 };
@@ -118,7 +122,7 @@ export function AceFlashConnection(props: ConnectionProps) {
   return <AceFlashPanel {...props} manager={manager} />;
 }
 
-export function AceFlashPanel({ manager, compact = false, onReadyChange, setupBusy = false }:
+export function AceFlashPanel({ manager, compact = false, onOpenSetup, onReadyChange, setupBusy = false }:
   ConnectionProps & { manager: ReturnType<typeof useFlashManager> }) {
   const accepted = useSyncExternalStore(subscribeFlashConsent, flashAccepted);
   const { status, report, pending, error, send } = manager;
@@ -158,7 +162,7 @@ export function AceFlashPanel({ manager, compact = false, onReadyChange, setupBu
         <div className="min-w-0 break-words">
           <p className="text-sm font-medium text-daw-text">{heading}</p>
           {error && <p>{error}</p>}
-          {ready && report && <p>{[report.deviceName, report.placement, report.precision,
+          {ready && report && <p>{[report.deviceName, placementLabel(report), report.precision,
             !status?.owned && "External service"].filter(Boolean).join(" · ")}</p>}
           {!ready && !pending && !error && status?.message &&
             (report?.status !== "blocked" || !report.notes.length || state === "error") && <p>{status.message}</p>}
@@ -181,7 +185,9 @@ export function AceFlashPanel({ manager, compact = false, onReadyChange, setupBu
       <progress aria-label="Flash setup progress" value={progress} max={1} className="h-2 min-w-0 flex-1 accent-daw-accent" />
       {progress !== undefined && <span className="tabular-nums">{Math.round(progress * 100)}%</span>}
     </div>}
-    {(canInstall || state === "installing" || (!compact && status?.installed)) && <div className="space-y-1 rounded-md border border-daw-border bg-daw-panel p-3">
+    {compact && (canInstall || external || state === "installing") &&
+      <Button size="sm" variant="primary" onClick={onOpenSetup}>Open AI Tools Setup</Button>}
+    {!compact && (canInstall || state === "installing" || status?.installed) && <div className="space-y-1 rounded-md border border-daw-border bg-daw-panel p-3">
       <div className="flex flex-wrap items-center gap-2">
         <span className="min-w-0 flex-1 basis-40">Flash storage
           <bdi className="block select-text break-all text-daw-text">{status?.root || "Choose a folder"}</bdi>
@@ -190,7 +196,7 @@ export function AceFlashPanel({ manager, compact = false, onReadyChange, setupBu
           onClick={() => void send("choose")}>Choose folder</Button>}
       </div>
       {canInstall && <p>{state === "available" ? "Verify the existing files and start Flash."
-        : "Allow 25 GB for setup, or 34 GB with Linux ROCm. Setup verifies local files and starts Flash when ready."}</p>}
+        : "Allow 25 GB for setup. On Linux with AMD ROCm, allow 34 GB, or 39 GB for a shared-memory Radeon 8060S (gfx1151). Setup verifies local files and starts Flash when ready."}</p>}
     </div>}
     {!compact && ready && <p>Choose <strong>Insert → New AI Track</strong>, open AI generation parameters and select Flash.</p>}
     {!compact && status && state !== "unsupported" && <p>Flash started by OpenStudio stops after 10 idle minutes or when OpenStudio closes. A separate ACE Music app stays open.</p>}
@@ -205,9 +211,9 @@ export function AceFlashPanel({ manager, compact = false, onReadyChange, setupBu
         </label>
       </div>
     </details>
-    {canInstall && <Button variant={canStart ? "secondary" : "primary"} icon={<Download size={14} />}
+    {!compact && canInstall && <Button variant={canStart ? "secondary" : "primary"} icon={<Download size={14} />}
       disabled={disabled || !accepted || !status?.root} onClick={() => void send("install")}>{installLabel}</Button>}
-    {(external || (canInstall && !status?.installed)) && <details open={external || undefined}>
+    {!compact && (external || (canInstall && !status?.installed)) && <details open={external || undefined}>
       <summary className="cursor-pointer text-daw-text">Use the separate ACE Music app</summary>
       <p className="mt-1"><External href={releases}>Get ACE Music</External> and select V1 Flash.
         Keep it open on this computer, wait for Flash to load, then choose Recheck.</p>

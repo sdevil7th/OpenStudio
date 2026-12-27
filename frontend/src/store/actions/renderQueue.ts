@@ -65,8 +65,12 @@ export const renderQueueActions=(set:SetFn,get:()=>State)=>{
       const warnings=[...new Set(jobs.flatMap(job=>job.warnings??[]))];
       if(warnings.length&&!await appDialogs.confirm(`Review external dependencies before rendering:\n\n${warnings.join("\n\n")}\n\nContinue with these unchanged resources?`))return;
       cancelRequested=false;
+      const {requireRestorableProject}=await import("../../services/linkedMediaRecovery");
       for(const job of jobs){
         if(cancelRequested||get().projectRestoreError)break;
+        // Prepare changes a durable job to rendering. Do not consume a saved
+        // job when the active project cannot be put back afterwards.
+        await requireRestorableProject(get());
         try{
           const prepared=await nativeBridge.durableRenderQueue("prepare",{id:job.id});
           if(typeof prepared.json!=="string")throw new Error("The captured project could not be read.");

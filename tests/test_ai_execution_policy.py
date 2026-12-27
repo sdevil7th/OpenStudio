@@ -319,6 +319,20 @@ class PolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             select_device(torch, "xpu:0")
 
+    def test_gfx1151_avoids_only_the_faulting_rocm_build(self):
+        api = NS(is_available=lambda: True, device_count=lambda: 1,
+                 get_device_properties=lambda i: NS(gcnArchName="gfx1151:sramecc-:xnack-"),
+                 mem_get_info=lambda i: (96*GIB, 96*GIB), get_device_name=lambda i: "AMD")
+        torch = NS(cuda=api, version=NS(hip="7.1.25424"), __version__="2.10.0+rocm7.1")
+        self.assertEqual(select_device(torch).device, "cpu")
+        with self.assertRaises(ValueError):
+            select_device(torch, "cuda:0")
+        api.device_count = lambda: 2
+        api.get_device_properties = lambda i: NS(gcnArchName="gfx1151" if i == 0 else "gfx1100")
+        self.assertEqual(select_device(torch).device, "cuda:1")
+        torch.__version__ = "2.9.1+rocm7.2.0.lw.git7e1940d4"
+        self.assertEqual(select_device(torch, "cuda:0").family, "rocm")
+
     def test_thread_budget_leaves_room_for_audio(self):
         self.assertEqual(worker_threads(2), 1)
         self.assertEqual(worker_threads(64), 4)

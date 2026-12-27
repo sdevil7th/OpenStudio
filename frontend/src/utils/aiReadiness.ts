@@ -1,6 +1,15 @@
 import type { AIGenerationPreflight, AiToolsStatus } from "../services/NativeBridge";
 import { ACE_STEP_MODEL_ID, getAiMusicModel, isDiffusersImportModel, type AiMusicModelId } from "../data/aiWorkflows";
 
+// PyTorch also calls ROCm devices "cuda". Preserve the native identifier in
+// the report and only translate it for display on a known AMD GPU.
+export function placementLabel({ placement, deviceName }: Pick<AIGenerationPreflight, "placement" | "deviceName">) {
+  if (placement && /^cuda(?::\d+)?$/i.test(placement) && /\b(?:AMD|Radeon)\b/i.test(deviceName ?? "")) {
+    return placement.replace(/^cuda/i, "ROCm");
+  }
+  return placement;
+}
+
 export function canUpdateAudioRuntime(status: AiToolsStatus, modelId?: string, variant: "original" | "int8" = "original") {
   if (variant !== "original" || !isDiffusersImportModel(modelId)) return false;
   const model = status.musicModels?.[modelId as AiMusicModelId];
@@ -37,6 +46,9 @@ export function aiModelReadiness(status: AiToolsStatus, modelId: string, variant
   const files = variant === "int8" ? model?.variants?.int8?.installed : model?.modelReady;
   const installed = variant === "int8" ? model?.variants?.int8?.ready : model?.ready ?? legacy;
   const device = variant === "int8" ? cuda : setup ? !setup.unsupported : model?.compatible !== false;
+  const unverified = setup?.checking || (!installed && variant === "original" && !setup && model?.compatible === undefined)
+    || (variant === "int8" && !cuda && (!status.hardware?.gpuBackend || status.hardware.gpuBackend === "none"))
+    || (!device && !setup?.unsupported && /(?:could not be|was not) detected|web preview|in the desktop app/i.test(model?.blockReason ?? ""));
   const ready = !!installed && runtime !== false && files !== false && device;
   const message = status.installInProgress ? "Setup is running. Wait for its final verification before generating."
     : setup?.checking ? "Checking audio runtime…"
@@ -44,6 +56,7 @@ export function aiModelReadiness(status: AiToolsStatus, modelId: string, variant
     : setup && !setup.healthy ? setup.message || (setup.repair
       ? "Your model files are installed. Repair the shared audio generation runtime to use them."
       : "Setup will prepare the shared audio generation runtime before installing this model.")
+    : !device && unverified ? "Recheck local AI to confirm the device and driver for this model."
     : !device ? variant === "int8" ? "INT8 requires an NVIDIA CUDA GPU. Choose Original on this device."
       : model?.blockReason || "This device does not support the selected model."
     : runtime === false ? `${label} runtime dependencies are missing. Open setup and recheck or install them.`
@@ -52,12 +65,22 @@ export function aiModelReadiness(status: AiToolsStatus, modelId: string, variant
     : `${label} files and runtime are ready. Generation still checks available memory.`;
   return { ready: ready && !status.installInProgress, installed: ready, message,
     checks: [
-      { label: "Device", value: device ? "Compatible" : "Unsupported" },
+      { label: "Device", value: unverified ? "Not verified" : device ? "Setup supported" : "Unsupported" },
       { label: "Runtime", value: setup && !setup.healthy
         ? setup.state === "ready" ? "Needs attention" : setup.state[0].toUpperCase() + setup.state.slice(1)
         : runtime === undefined ? ready ? "Verified with model" : "Not verified" : runtime ? "Ready" : "Missing" },
       { label: "Model files", value: files === undefined ? ready ? "Verified with runtime" : "Not verified" : files ? "Ready" : "Missing / incomplete" },
     ], missingFiles: variant === "original" ? (model?.missingFiles ?? []).slice(0, 8) : [] };
+}
+
+export function aiSetupFailureGuidance(message: string, code = ""): string {
+  if (code.startsWith("diffusers_runtime_")) return aiFailureGuidance(message, code);
+  const text = `${code} ${message}`.toLowerCase();
+  if (/cancel/.test(text)) return "Retry setup when you’re ready. OpenStudio will check which completed downloads it can reuse.";
+  if (/no space|disk space|disk_space|enospc/.test(text)) return "Free space on the installation drive, then retry setup.";
+  if (/401|403|gated|license|access token/.test(text)) return "Check the model’s access requirements and sign in with an approved account before retrying setup.";
+  if (/network|timed? ?out|connection/.test(text)) return "Check your internet connection, then retry setup.";
+  return "Retry setup here. If it fails again, open the install log to see which step failed.";
 }
 
 export function aiFailureGuidance(message: string, phase = ""): string {

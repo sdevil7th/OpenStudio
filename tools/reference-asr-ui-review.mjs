@@ -1,3 +1,4 @@
+import { deleteVoiceFixture } from "./voice-fixture-cleanup.mjs";
 // Real protected vault, packaged editor, and one bounded Qwen ICL request.
 
 // Uses a permitted artificial formant fixture, never a person's voice.
@@ -20,7 +21,7 @@ await mkdir(output,{recursive:true});
 
 const bridgeFile=(await readdir(path.join(path.dirname(app),'webui/assets'))).find(n=>/^NativeBridge-.*\.js$/.test(n));
 
-let browser,page,ownedReference;const checks=[],errors=[],check=(name,pass)=>{checks.push({name,pass});if(!pass)throw Error(name);};
+let browser,page,ownedReference,fixtureHash;const checks=[],errors=[],check=(name,pass)=>{checks.push({name,pass});if(!pass)throw Error(name);};
 
 const dialog=()=>page.getByRole('dialog',{name:/^(Dialogue & Dubbing|Speech & Voices|Video & Export|Project Versions & Review|Score Exchange)$/}),btn=n=>dialog().getByRole('button',{name:n,exact:true}),field=n=>dialog().getByLabel(n,{exact:true});
 
@@ -79,7 +80,7 @@ try{
 
  const registered=await library('speechCloneAdd',{filePath:fixture.filePath,start:0,duration:fixture.duration,label:'ASR QA artificial reference',rights:'permission',scope:'Private software QA; no human likeness claim.',evidence:fixture.permission,confirmed:true});
 
- check('real protected reference registered',registered.success&&!!registered.reference.id);ownedReference=registered.reference.id;
+ check('real protected reference registered',registered.success&&!!registered.reference.id);ownedReference=registered.reference.id;fixtureHash=registered.reference.sha256;
 
  await writeFile(path.join(output,'owned-reference.json'),JSON.stringify(registered.reference,null,2));
 
@@ -139,4 +140,10 @@ try{
 
 }catch(error){if(page){await page.screenshot({path:path.join(output,'failure.png')}).catch(()=>{});await writeFile(path.join(output,'body.txt'),await page.locator('body').innerText()).catch(()=>{});}await writeFile(path.join(output,'failure.json'),JSON.stringify({checks,errors,error:String(error),ownedReference},null,2));throw error;}
 
-finally{if(page&&ownedReference)await library('speechCloneDelete',{referenceId:ownedReference}).catch(()=>{});if(browser)await browser.close().catch(()=>{});}
+finally{
+ if(page&&ownedReference){
+  const row=await metadata(ownedReference).catch(()=>null);
+  if(row?.sha256===fixtureHash && row?.label==='ASR QA artificial reference')await deleteVoiceFixture(library,row).catch(()=>{});
+ }
+ if(browser)await browser.close().catch(()=>{});
+}

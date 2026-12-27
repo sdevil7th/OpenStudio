@@ -31,9 +31,50 @@ def can_map_minimax_int8(root):
             "3445f253ac645b32c01c62578dd11ca0c4d0fa8f021897711b2ddedaf7283bc0")
 
 
+def _read_exact(file, view):
+    while view:
+        count = file.readinto(view)
+        if not count:
+            raise OSError("Checkpoint truncated during transfer.")
+        view = view[count:]
+
+
+class _UploadQueue:
+    """Overlap file reads and DMA on the worker's current CUDA stream."""
+
+    def __init__(self, device, chunk_bytes=16 * 1024**2):
+        import torch
+        self.stream = torch.cuda.current_stream(device)
+        self.slots = [torch.empty(chunk_bytes, dtype=torch.uint8, pin_memory=True) for _ in range(2)]
+        self.views = [memoryview(slot.numpy()) for slot in self.slots]
+        self.events = [None, None]
+        self.index = 0
+
+    def upload(self, file, offset, target):
+        raw = target.view(-1).view(self.slots[0].dtype)
+        file.seek(offset)
+        chunk = self.slots[0].numel()
+        for pos in range(0, raw.numel(), chunk):
+            i = self.index
+            self.index = 1 - i
+            if self.events[i] is not None:
+                self.events[i].synchronize()
+            part = raw[pos:pos+chunk]
+            _read_exact(file, self.views[i][:part.numel()])
+            part.copy_(self.slots[i][:part.numel()], non_blocking=True)
+            self.events[i] = self.stream.record_event()
+
+    def finish(self):
+        for event in self.events:
+            if event is not None:
+                event.synchronize()
+
+
 class MappedCheckpoint:
     """Keep file identities stable and release the pages touched by each upload."""
-    def __init__(self):
+    def __init__(self, *, pipeline_uploads=False):
+        self.pipeline_uploads = pipeline_uploads
+        self.queued_bytes = 0
         self.files = []
         self.locations = {}
         self.offsets = {}
@@ -60,20 +101,33 @@ class MappedCheckpoint:
             raise ValueError("Invalid mapped checkpoint staging buffer.")
         view = memoryview(destination.detach().view(-1).view(torch.uint8).numpy())
         source.seek(offset)
-        while view:
-            count = source.readinto(view)
-            if not count:
-                raise OSError("Checkpoint truncated during transfer.")
-            view = view[count:]
+        _read_exact(source, view)
 
     def move_module(self, module, device):
-        import mmap
         import torch
         if torch.device(device).type != "cuda":
             raise ValueError("Mapped uploads require a CUDA destination.")
-        # The permanent CPU views are cold references. Read through a second,
-        # short-lived mapping so Windows can immediately reclaim touched pages
-        # instead of retaining the whole 14 GB in this worker's working set.
+        queue = None
+        if self.pipeline_uploads and any(p.nbytes >= 1024**2 and p.data_ptr() in self.locations
+                                         for p in module.parameters()):
+            from ai_execution_policy import GIB, host_available
+            if (host_available() or 0) >= 6 * GIB:
+                try:
+                    queue = _UploadQueue(device)
+                except RuntimeError:
+                    # Page locking may be unavailable. Use synchronous views.
+                    pass
+        try:
+            self._move(module, device, queue)
+        finally:
+            if queue is not None:
+                queue.finish()
+
+    def _move(self, module, device, queue):
+        import mmap
+        import torch
+        # Leave permanent CPU views cold. For small or synchronous uploads,
+        # short-lived mappings let Windows reclaim touched pages immediately.
         for child in module.modules():
             for param in child.parameters(recurse=False):
                 location = self.locations.get(param.data_ptr())
@@ -82,11 +136,17 @@ class MappedCheckpoint:
                 file, offset, size = location
                 if param.nbytes != size or not param.is_contiguous():
                     raise ValueError("Mapped parameter layout changed")
-                base = offset - offset % mmap.ALLOCATIONGRANULARITY
-                with mmap.mmap(file.fileno(), size + offset - base, access=mmap.ACCESS_READ, offset=base) as window:
-                    # Synchronous DMA must finish before closing this view.
-                    param.data = torch.frombuffer(window, dtype=param.dtype, count=param.numel(),
-                                                  offset=offset-base).view(param.shape).to(device)
+                if queue is not None and size >= 1024**2:
+                    target = torch.empty(param.shape, dtype=param.dtype, device=device)
+                    queue.upload(file, offset, target)
+                    param.data = target
+                    self.queued_bytes += size
+                else:
+                    base = offset - offset % mmap.ALLOCATIONGRANULARITY
+                    with mmap.mmap(file.fileno(), size + offset - base, access=mmap.ACCESS_READ, offset=base) as window:
+                        # Synchronous DMA must finish before closing this view.
+                        param.data = torch.frombuffer(window, dtype=param.dtype, count=param.numel(),
+                                                      offset=offset-base).view(param.shape).to(device)
                 if getattr(param, "CB", None) is not None:
                     param.CB = param.data
                 state = getattr(child, "state", None)
@@ -229,7 +289,7 @@ def direct_audio_components(root, model_id):
     from accelerate import init_empty_weights
     if not direct_audio_available(root, model_id):
         return {}, None
-    store = MappedCheckpoint()
+    store = MappedCheckpoint(pipeline_uploads=True)
     components = {}
     try:
         for name, (class_name, _, index) in _DIRECT_AUDIO[model_id].items():

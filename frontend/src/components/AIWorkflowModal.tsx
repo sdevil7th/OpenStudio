@@ -36,6 +36,8 @@ import { AceFlashAttribution, AceFlashConnection, type FlashReadiness } from "./
 import { AceFlashPreview } from "./AceFlashPreview";
 import { AceFlashSongEditor } from "./AceFlashSongEditor";
 import { flashSongProblem } from "../utils/aceFlashSong";
+import { YuE2SongEditor } from "./YuE2SongEditor";
+import { getProjectActivation } from "../utils/projectLifetime";
 
 const flashHints: Record<FlashReadiness, string> = {
   checking: "Checking the local connection…",
@@ -167,6 +169,7 @@ export function AIWorkflowModal({
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [flashStatus, setFlashStatus] = useState<FlashReadiness>("checking");
+  const [showYuE2, setShowYuE2] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
   const wasBusyRef = useRef(false);
   const modelId = resolveAiMusicModelId(track.aiMusicModelId);
@@ -338,6 +341,21 @@ export function AIWorkflowModal({
     </section>
   );
 
+  // The YuE2 editor previews a standalone WAV and adds it on a new audio
+  // track. Selecting it must not rewrite the AI track's saved generation recipe.
+  const modelPicker = (busy: boolean) => (
+    <Select label="Model" disabled={isBusy || busy} value={showYuE2 ? "yue2" : modelId}
+      onChange={value => {
+        setShowYuE2(value === "yue2");
+        if (value !== "yue2" && value !== modelId) onModelChange(resolveAiMusicModelId(String(value)));
+      }}
+      options={[...AI_MUSIC_MODELS.map(entry => ({ value: entry.id, label: entry.label })),
+        { value: "yue2", label: "YuE2 · Songs" }]}
+      size={flash || showYuE2 ? "md" : "sm"} fullWidth/>
+  );
+  if (showYuE2 && isOpen) return <YuE2SongEditor key={getProjectActivation() + "/" + track.id}
+    onClose={onClose} modelPicker={modelPicker}/>;
+
   return (
     <Modal isOpen={isOpen} onClose={onClose} size="xl" title="AI Generation" fullHeight={flash}>
       <ModalContent ref={contentRef}>
@@ -371,18 +389,7 @@ export function AIWorkflowModal({
               </div>}
 
               <div className={flash ? "grid min-w-0 flex-1 basis-[28rem] gap-3 sm:grid-cols-2" : "grid min-w-0 gap-3 sm:grid-cols-2"}>
-                <Select
-                  label="Model"
-                  disabled={isBusy}
-                  value={modelId}
-                  onChange={(value) => onModelChange(resolveAiMusicModelId(String(value)))}
-                  options={AI_MUSIC_MODELS.map((entry) => ({
-                    value: entry.id,
-                    label: entry.label,
-                  }))}
-                  size={flash ? "md" : "sm"}
-                  fullWidth
-                />
+                {modelPicker(false)}
                 <Select
                   label="Workflow"
                   disabled={isBusy}
@@ -413,7 +420,7 @@ export function AIWorkflowModal({
             </div>
           ) : null}
 
-          {flash && !isBusy && isOpen && <AceFlashConnection compact setupBusy={aiToolsStatus.installInProgress} onReadyChange={setFlashStatus} />}
+          {flash && !isBusy && isOpen && <AceFlashConnection compact onOpenSetup={() => onOpenAiToolsSetup("audioGeneration", modelId)} setupBusy={aiToolsStatus.installInProgress} onReadyChange={setFlashStatus} />}
           {!flash && !isMusicGenerationReady ? (
             <div className="rounded border border-yellow-700/40 bg-yellow-950/20 p-4">
               <div className="flex items-start gap-3">

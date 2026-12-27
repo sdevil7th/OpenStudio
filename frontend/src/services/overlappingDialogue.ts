@@ -166,8 +166,7 @@ export async function prepareOverlapReview(first: SpeakerTakeSelection, second: 
     const status = await referenceTranscriptionStatus(language);
     check();
     if (!status.available) throw new Error("Local word alignment is unavailable on this platform.");
-    if (!status.runtimeReady) throw new Error("Set up the local speech runtime in Speech & Voices → Voice reference.");
-    if (!status.ready) throw new OverlapModelNeeded(language);
+    if (!status.runtimeReady || !status.ready) throw new OverlapModelNeeded(language);
   }
   const left = await prepareSpeaker(a, mode === "manual");
   check();

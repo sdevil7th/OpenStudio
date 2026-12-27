@@ -11,6 +11,7 @@ import gc
 from functools import partial
 import runpy
 import shutil
+import subprocess
 import sys
 import time
 import urllib.request
@@ -145,6 +146,27 @@ def download(model_id: str, destination: Path, cache: Path, *, check_access: boo
 
 
 def prepare(source: Path, destination: Path, cache: Path, *, validate_load: bool = True):
+    if not validate_load:
+        _convert(source, destination, cache)
+        return
+    # CPU allocators can retain several GiB after the converter returns. Drop
+    # its entire address space before deciding whether the model fits. This
+    # child inherits the native worker's cancellation process group / Job.
+    env = {k: v for k, v in os.environ.items() if k not in (
+        "HF_TOKEN", "HF_TOKEN_PATH", "HUGGING_FACE_HUB_TOKEN", "HF_STORED_TOKENS_PATH")}
+    converted = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()),
+                                "--stage-stable", str(source), "--destination", str(destination),
+                                "--cache", str(cache)], env=env, stdin=subprocess.DEVNULL)
+    if converted.returncode:
+        # Keep the original diagnostic from the converter on the shared pipe.
+        raise SystemExit(1)
+    os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+    report_progress("Checking model can load")
+    DiffusersAudioSession(destination, STABLE_MODEL).close()
+    print("Converted Diffusers snapshot loaded successfully; source unchanged.", flush=True)
+
+
+def _convert(source: Path, destination: Path, cache: Path):
     report_progress("Converting Stable Audio model")
     source, destination = source.resolve(), destination.resolve()
     if source == destination or source in destination.parents or destination.exists():
@@ -175,16 +197,9 @@ def prepare(source: Path, destination: Path, cache: Path, *, validate_load: bool
         output_dir=str(destination), dtype="bfloat16", skip_sanity_check=True))
     del namespace
     gc.collect()
-    # The upstream sanity check only warns on failure and keeps all conversion
-    # tensors alive. Check after conversion locals have been released. Running
-    # in one worker process also makes cancellation leave no orphan converter.
-    report_progress("Checking model can load")
-    if validate_load:
-        DiffusersAudioSession(destination, STABLE_MODEL)
     for notice in ("LICENSE.md", "LICENSE_GEMMA.md", "NOTICE"):
         if (source / notice).is_file():
             (destination / notice).write_bytes((source / notice).read_bytes())
-    print("Converted Diffusers snapshot loaded successfully; source unchanged.", flush=True)
 
 
 def prepare_variant(model, destination, cache, source=None, check_access=False):
@@ -242,6 +257,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--source", type=Path)
+    mode.add_argument("--stage-stable", type=Path, help=argparse.SUPPRESS)
     mode.add_argument("--prepare-minimax-original", type=Path)
     mode.add_argument("--verify-windows-runtime", choices=["cpu", "cu128"])
     mode.add_argument("--download-model", choices=[*HUB_MODELS, "ace-step-v15-xl-turbo"])
@@ -256,6 +272,8 @@ if __name__ == "__main__":
     try:
         if args.verify_windows_runtime:
             verify_windows_runtime(args.verify_windows_runtime)
+        elif args.stage_stable:
+            _convert(args.stage_stable, args.destination, args.cache)
         elif args.prepare_minimax_original:
             prepare_original_weights(args.prepare_minimax_original)
         elif args.variant == "int8":

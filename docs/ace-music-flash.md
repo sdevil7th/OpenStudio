@@ -54,7 +54,10 @@ and applicable terms again for each distribution channel before publishing.
 
 ### Managed setup and lifetime
 
-1. Select Flash in **AI Tools Setup**. Use **Choose folder** to point to a
+1. Choose **AI** at the top right and select **ACE Music V1 Flash** in
+   **AI Tools Setup**. In the development checkout after `b553971`, the
+   **Open AI Tools Setup** button in the generation window takes you to the
+   same Flash settings. Use **Choose folder** to point to a
    dedicated `ACE-Music` folder or its parent. Discovery also checks siblings
    of the app's existing model and runtime folders. Only a native folder picker
    can change this location. A project cannot select an executable.
@@ -62,8 +65,8 @@ and applicable terms again for each distribution channel before publishing.
    installation** to verify a compatible pack. Setup checks space, the official
    CLI, uv, runtime and GPU, verifies the pinned model hashes, and resumes
    interrupted downloads. Keep this directory private. Use **Retry setup**
-   after cancelling. A clean install needs about 25 GB free or 34 GB for Linux
-   ROCm, plus space for songs.
+   after cancelling. A clean install needs about 25 GB free. On Linux with
+   AMD ROCm, allow 34 GB, or 39 GB for gfx1151. Leave extra room for songs.
 3. The connector uses an existing OpenStudio Python runtime when available.
    On Windows x64, the fallback is the verified [Python 3.14.11 embedded
    package](https://www.python.org/downloads/release/python-31411/) in the app
@@ -91,12 +94,78 @@ to the app profile and is excluded from projects.
 Generation submits the song once. ACE Music retains its own song, prompt,
 lyrics and score. Its local logs can include prompt excerpts. Projects and
 recovery data also retain generation settings. Treat all of these as private.
-The adapter reports stage progress and opportunistically prepares a short
-opening preview. Only validated, complete stereo PCM24 files are published.
+The adapter reports progress for the current stage. On systems that compose
+the song before rendering audio, the first section can finish while the model
+is still writing music. The growing token count shows that work is continuing.
+It cannot predict time remaining. The app offers a short preview when the
+first audio is available. Only validated, complete stereo PCM24 files are published.
 Cancel targets the owned song. The adapter waits up to two minutes for
 confirmation because staged execution may finish loading a model before the
 service can stop. Closing OpenStudio bounds the connector wait separately.
 The external service remains under the user's control.
+
+### Linux shared GPU memory
+
+On the EVO X2, the [Flash 0.3.0 hardware report](https://github.com/ACE-Music/ACE-Music-V1-Flash/blob/v0.3.0/src/crates/acemusic/src/hardware.rs)
+counts 2 GiB of dedicated VRAM. Its [planner](https://github.com/ACE-Music/ACE-Music-V1-Flash/blob/v0.3.0/src/crates/acemusic/src/plan.rs)
+requires 3.5 GiB for its smallest configuration. A single Linux x86-64
+AMD GPU identified as gfx1151 by the kernel can proceed to a real device
+test even if that estimate is low. Other GPU configurations keep the
+official planner.
+
+**Install and start** prepares the official Flash 0.3.0 Python workers,
+PyTorch 2.14 with bundled ROCm 7.2 and Triton in the selected folder.
+OpenStudio uses the CLI's [external Python option](https://github.com/ACE-Music/ACE-Music-V1-Flash/blob/v0.3.0/src/crates/acemusic/src/runtime.rs)
+and runs the Transformers language model and the diffusion transformer
+(DiT) on the GPU in sequence. The machine needs a working AMD kernel driver and
+permission to use the GPU. Setup leaves system libraries alone.
+
+The CLI uses a single device setting for the DiT and the final audio decoder.
+On the EVO X2, MIOpen kernel selection for the decoder caused an AMDGPU
+timeout and reset during warm-up. The gfx1151 worker selects MIOpen's
+[FAST mode](https://rocm.docs.amd.com/_/downloads/MIOpen/en/docs-7.2.1/pdf/#page=83)
+and runs just the final float32 stereo decoder on the CPU. Setup verifies
+the original worker hash, adapts the decoder device in a fresh private
+copy, then checks the resulting hash before use. A previously cached
+package or standalone ACE Music installation stays unchanged.
+
+Before downloading the model and on cold starts, OpenStudio checks free
+HIP memory and available system RAM separately against the audio weights.
+Both refer to the same physical memory. It also runs a BF16 calculation
+on the GPU. Close other jobs and retry if memory is temporarily low.
+Activations and longer songs may need additional memory. When repairing
+an installation, setup tests the replacement before switching to it.
+
+#### EVO X2 verification on 27 December 2026
+
+The Linux Debug build on Ubuntu 26.04 saw a Radeon 8060S with a 97.66 GiB
+HIP pool. The first AI Tools Setup run downloaded all 21 model files
+(10,554,656,117 bytes). The final private runtime used those verified
+files with PyTorch 2.14.0+rocm7.2 and HIP 7.2.53211. The PyTorch download
+also resumed successfully from a partial file. The preliminary lightweight
+wheel used host libraries, so the final installer uses bundled libraries.
+
+Two starts with CPU decoding reached Ready in 268 and 263 seconds after
+setup. The AI Track editor generated a 12-second instrumental with seed
+271226 in 82.3 seconds from **Generate** through insertion. The result was
+576,000 stereo frames of 48 kHz PCM24 at project time 0:03. Undo, Redo,
+save and service shutdown passed. The GPU processes used the private HIP
+library and AMD kernel device. No further GPU resets appeared in the kernel
+log in these runs.
+
+On 27 December 2026, a fresh, isolated profile on this same EVO X2 downloaded
+the runtime and weights through **AI Tools Setup** in 792.1 seconds. Startup
+took another 273.1 seconds. The AI track used English lyrics, automatic score
+generation, 118 BPM, seed 271226 and a 188-second target. The vocal song took
+1,166.4 seconds from **Generate** through insertion and produced 8,979,840
+stereo frames (187.08 seconds, 48 kHz PCM24). Undo, Redo, save, reopening and
+the copied WAV checksum passed. The last line repeated and its final word was
+hard to hear. These are individual observations on one host. Longer songs,
+other drivers and subjective quality remain unqualified.
+
+The later progress display change was checked by replaying the captured events.
+The service omits live progress snapshots from the event log, so a separate
+regression case supplied the completed first-section counter.
 
 ## Windows qualification with a separately started service on 16 December 2026
 

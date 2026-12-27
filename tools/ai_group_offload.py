@@ -145,6 +145,9 @@ class GroupPlacement:
         finally:
             with self.lock:
                 self.active -= 1
+                if self.active == 0:
+                    for groups in self.mapped_groups:
+                        groups.release_cached()
 
     def close(self):
         with self.lock:
@@ -324,7 +327,7 @@ class AceMetalPlacement:
 class MappedGroups:
     """Bounded synchronous transfers from immutable app-owned weight backing.
 
-    The disk file contains authoritative weights. At most the current block and
+    The disk file contains authoritative weights. By default the current block and
     root residual parameters are staged; post-forward restores file references
     without a GPU-to-CPU weight copy. No direct VAE encode/decode adapter exists.
     """
@@ -333,6 +336,10 @@ class MappedGroups:
         from ai_disk_store import DiskWeightStore
         # Archive this component only, in its already-reserved private folder.
         self.handles, self.groups = [], []
+        self.cache_budget = 0
+        self.cached = {}
+        self.cached_bytes = 0
+        self.upload_bytes = 0
         self.store = None
         lists = [child for child in model.children() if isinstance(child, (torch.nn.ModuleList, torch.nn.Sequential))]
         if not lists:
@@ -354,22 +361,52 @@ class MappedGroups:
             self.close()
             raise
 
+    def begin_request(self, available, reserve):
+        # ACE keeps its conditioning components on the GPU. Budget after
+        # placement, preserving headroom for the root and a streaming group.
+        self.release_cached()
+        self.upload_bytes = 0
+        sizes = [sum(source.nbytes for values in group for _, source in values)
+                 for group in self.groups]
+        self.cache_budget = max(0, (available or 0) - reserve - sizes[-1] - max(sizes[:-1], default=0))
+
+    def release_cached(self):
+        for weights, buffers in self.cached.values():
+            for value, source in weights + buffers:
+                value.data = source
+        self.cached.clear()
+        if self.cached_bytes and self.device.type == "cuda":
+            import torch
+            torch.cuda.empty_cache()
+        self.cached_bytes = 0
+        self.cache_budget = 0
+
     def _attach(self, first, last, parameters, buffers):
         import torch
         weights = [(value, value.detach()) for value in parameters]
         other = [(value, value.detach()) for value in buffers]
         group = (weights, other)
+        key = len(self.groups)
+        size = sum(source.nbytes for _, source in weights + other)
         self.groups.append(group)
 
         def before(_module, _args):
+            if key in self.cached:
+                return
             for value, source in weights:
                 staging = torch.empty_like(source, device="cpu")
                 self.store.read_into(value, staging)
                 value.data = staging.to(self.device)
             for value, source in other:
                 value.data = source.to(self.device)
+            self.upload_bytes += size
+            if size and size <= self.cache_budget - self.cached_bytes:
+                self.cached[key] = group
+                self.cached_bytes += size
 
         def after(_module, _args, _output):
+            if key in self.cached:
+                return
             for value, source in weights + other:
                 value.data = source
 
@@ -380,6 +417,7 @@ class MappedGroups:
         for handle in self.handles:
             handle.remove()
         self.handles.clear()
+        self.release_cached()
         for weights, buffers in self.groups:
             for value, source in weights + buffers:
                 value.data = source

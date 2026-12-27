@@ -85,21 +85,33 @@ void checkHdr10EditSpan(const juce::File& probe, const ExportPicture& picture, d
         }
 }
 
+// Query the actual runtime. A bundled minimal FFmpeg and a system build
+// can expose different encoders on the same machine.
+juce::String h264ExportEncoder(const juce::File& ffmpeg,const std::atomic<bool>& cancelled)
+{
+    if (!ffmpeg.existsAsFile()) return {};
+    const auto response=process({ffmpeg.getFullPathName(),"-nostdin","-hide_banner","-encoders"},cancelled,512*1024,10);
+    if (response.exit!=0) return {};
+    juce::StringArray videoEncoders;
+    for (const auto& row : juce::StringArray::fromLines(response.output.toString()))
+    {
+        auto fields = juce::StringArray::fromTokens(row.trim()," \t",{});
+        fields.removeEmptyStrings();
+        if (fields.size()>=2 && fields[0].startsWithChar('V')) videoEncoders.add(fields[1]);
+    }
+    for (const auto* name : {"libx264","libopenh264","h264_mf","h264_videotoolbox"})
+        if (videoEncoders.contains(name)) return name;
+    return {};
+}
 juce::var videoExportCapabilities() {
     auto result=object();put(result,"success",true);
     const auto ffmpeg=OpenStudioFFmpeg::findExecutable();put(result,"ffmpegPath",ffmpeg.getFullPathName());
     juce::File probe;try{probe=videoProbeExecutable(ffmpeg);}catch(const std::exception&){}
     put(result,"probeAvailable",probe.existsAsFile());put(result,"probePath",probe.getFullPathName());
     put(result,"bundledProbe",probe.existsAsFile()&&probe.getParentDirectory()==ffmpeg.getParentDirectory());
-    bool h264=false;
-   #if JUCE_WINDOWS
-    if(ffmpeg.existsAsFile()) {
-        const std::atomic<bool> cancelled{false};
-        const auto response=process({ffmpeg.getFullPathName(),"-hide_banner","-h","encoder=h264_mf"},cancelled,256*1024,10);
-        h264=response.exit==0&&response.output.toString().contains("Encoder h264_mf ");
-    }
-   #endif
-    put(result,"h264Available",h264);put(result,"h264Encoder",h264?"h264_mf":"");return result;
+    const std::atomic<bool> cancelled{false};
+    const auto encoder=h264ExportEncoder(ffmpeg,cancelled);
+    put(result,"h264Available",encoder.isNotEmpty());put(result,"h264Encoder",encoder);return result;
 }
 juce::var exportLinkedVideo(const juce::var& options, const juce::File& workspace, const std::atomic<bool>& cancelled,
                            const ProductionTools::AudioRender& render, const ProductionTools::Progress& progress,
@@ -138,8 +150,10 @@ juce::var exportLinkedVideo(const juce::var& options, const juce::File& workspac
     if(codec!="mpeg4"&&codec!="h264")fail("Unsupported requested video codec.");
     if(format=="mkv"&&options.hasProperty("videoCodec"))fail("Matroska uses FFV1; MP4 codec controls do not apply.");
     if ((format != "mp4" && format != "mkv") || (!copy && options["pictureMode"].toString() != "encode")) fail("Unsupported video delivery format/mode.");
-    if(!copy&&format=="mp4"&&codec=="h264"&&!static_cast<bool>(videoExportCapabilities()["h264Available"]))
-        fail("The selected runtime cannot encode H.264. Repair the Windows video runtime or explicitly choose MPEG-4 Part 2 / Matroska.");
+    const bool encodeH264 = !copy && format=="mp4" && codec=="h264";
+    const auto encoder = encodeH264 ? h264ExportEncoder(ffmpeg,cancelled) : juce::String();
+    if (encodeH264 && encoder.isEmpty())
+        fail("The selected FFmpeg runtime has no supported H.264 encoder. Choose MPEG-4 Part 2 or Matroska.");
     const auto* rawPictures = options["pictures"].getArray();
     if (!rawPictures || rawPictures->isEmpty() || rawPictures->size() > 256) fail(juce::String::fromUTF8("Choose 1–256 enabled linked picture segments."));
     std::vector<ExportPicture> pictures;
@@ -286,7 +300,7 @@ juce::var exportLinkedVideo(const juce::var& options, const juce::File& workspac
         }
         const auto run = [&](juce::StringArray args) {
             check(); const auto r = process(args,storage.cancellation(),1024*1024,1800);
-            if(r.exit!=0&&args.contains("h264_mf"))fail("Windows H.264 encoding failed. Check Windows media components, or explicitly choose MPEG-4 Part 2 / Matroska. Details: "+r.output.toString().substring(0,1200));
+            if(r.exit!=0&&encodeH264&&args.contains(encoder))fail("H.264 encoding failed with "+encoder+". Check FFmpeg or choose MPEG-4 Part 2 or Matroska. "+r.output.toString().substring(0,1200));
             if (r.exit != 0) fail("Video encoding/mux failed: " + r.output.toString().substring(0,1500));
         };
         const auto movie = stage.getChildFile("video." + format);
@@ -353,21 +367,20 @@ juce::var exportLinkedVideo(const juce::var& options, const juce::File& workspac
             const auto pictureTiming = editedHdr10
                 ? "settb=expr="+juce::String(denominator)+"/"+juce::String(numerator)+",setpts=N"
                 : "fps="+rate+",tpad=stop_mode=clone:stop_duration=1,trim=end_frame="+juce::String(frames);
-            args.addArray({"-f","concat","-safe","1","-i",list.getFullPathName(),"-i",audio.getFullPathName(),"-map","0:v:0","-map","1:a:0","-vf",pictureTiming,"-c:v",format=="mp4"?(codec=="h264"?"h264_mf":"mpeg4"):"ffv1"});
+            args.addArray({"-f","concat","-safe","1","-i",list.getFullPathName(),"-i",audio.getFullPathName(),"-map","0:v:0","-map","1:a:0","-vf",pictureTiming,"-c:v",format=="mp4"?(codec=="h264"?encoder:juce::String("mpeg4")):"ffv1"});
             if (editedHdr10) {
                 args.addArray({"-pix_fmt","yuv420p10le","-r:v",rate,"-fps_mode:v","cfr"});
                 addHdr10OutputColor(args);
             }
-            if(format=="mp4"&&codec=="h264") {
-               #if JUCE_WINDOWS
-                // Software Media Foundation keeps this independent of a GPU and
-                // does not bundle an additional H.264 encoder library.
-                const auto bitrate=VideoDeliverySpace::h264Bitrate(width,height,fps);
-                // FFmpeg 8.0.1's MF wrapper accepts the numeric H.264 High profile.
-                args.addArray({"-hw_encoding","0","-b:v",juce::String(bitrate),"-profile:v","100","-pix_fmt","nv12","-bf","0"});
-               #else
-                fail("Edited H.264 export currently requires the Windows Media Foundation runtime. Choose MPEG-4 or Matroska on this platform.");
-               #endif
+            if (encodeH264) {
+                args.addArray({"-b:v",juce::String(VideoDeliverySpace::h264Bitrate(width,height,fps)),"-bf","0"});
+                if (encoder=="h264_mf") args.addArray({"-hw_encoding","0","-profile:v","100","-pix_fmt","nv12"});
+                else
+                {
+                    args.addArray({"-pix_fmt","yuv420p"});
+                    if (encoder=="libx264") args.addArray({"-preset","fast","-threads:v","2"});
+                    if (encoder=="h264_videotoolbox") args.addArray({"-allow_sw","1"});
+                }
             } else if(format=="mp4") args.addArray({"-q:v","2","-bf","0"});
         }
         if (format == "mkv" && !copy)
@@ -470,7 +483,7 @@ juce::var exportLinkedVideo(const juce::var& options, const juce::File& workspac
         }
         for(int i=0;i<stems->size();++i)stemFiles.add("stem-"+juce::String(i+1).paddedLeft('0',2)+".wav");
         put(report,"outputStreams",streams);put(report,"edits",edits);put(report,"stemFiles",stemFiles);
-        put(report,"videoEncoder",copy?"copy":format=="mkv"?"ffv1":codec=="h264"?"h264_mf":"mpeg4");
+        put(report,"videoEncoder",copy?"copy":format=="mkv"?"ffv1":codec=="h264"?encoder:juce::String("mpeg4"));
         put(report,"tailPolicy",editedHdr10?"Continuous HDR10 picture only. Audio ends at the rounded-up output frame boundary. No implicit effect tail."
                                                        :"Black picture in gaps and after picture end; audio ends at the rounded-up output frame boundary. No implicit effect tail.");
         put(report,"audioQuality","not_asserted");put(report,"physicalSync","not_asserted");

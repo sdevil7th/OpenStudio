@@ -1,3 +1,7 @@
+#if defined(__APPLE__)
+ #include <CoreFoundation/CoreFoundation.h>
+ #include <sys/stat.h>
+#endif
 #include "PluginAutomationDelivery.h"
 #include "CLAPPluginFormat.h"
 #include "ProcessorSafety.h"
@@ -63,6 +67,63 @@ static void logClapDiagnostic(const juce::String& message)
     juce::Logger::writeToLog("[CLAP] " + message);
 }
 
+// CLAP's entry.init receives the bundle path on macOS. Only the dynamic
+// loader needs its executable. Keep the outer path for catalog and recall.
+static juce::File clapBinaryFile(const juce::File& module)
+{
+   #if JUCE_MAC
+    if (module.isDirectory())
+    {
+        if (!module.hasFileExtension("clap")) return {};
+        const auto contents = module.getChildFile("Contents");
+        const auto binaries = contents.getChildFile("MacOS");
+        const auto plist = contents.getChildFile("Info.plist");
+        struct stat info {};
+        if (contents.isSymbolicLink() || binaries.isSymbolicLink()
+            || ::lstat(plist.getFullPathName().toRawUTF8(), &info) != 0 || !S_ISREG(info.st_mode)
+            || info.st_size <= 0 || info.st_size > 1024 * 1024) return {};
+
+        // Read metadata without loading executable code or caching CFBundle
+        // objects in the parent. Accept both XML and binary property lists.
+        juce::FileInputStream input(plist);
+        juce::MemoryBlock data;
+        if (!input.openedOk() || input.readIntoMemoryBlock(data, info.st_size) != static_cast<size_t>(info.st_size))
+            return {};
+        auto bytes = CFDataCreateWithBytesNoCopy(nullptr, static_cast<const UInt8*>(data.getData()),
+                                                 static_cast<CFIndex>(data.getSize()), kCFAllocatorNull);
+        if (!bytes) return {};
+        const juce::ScopeGuard releaseBytes{[&] { CFRelease(bytes); }};
+        auto properties = CFPropertyListCreateWithData(nullptr, bytes, kCFPropertyListImmutable, nullptr, nullptr);
+        if (!properties) return {};
+        const juce::ScopeGuard releaseProperties{[&] { CFRelease(properties); }};
+        if (CFGetTypeID(properties) != CFDictionaryGetTypeID()) return {};
+        const auto entry = CFDictionaryGetValue(static_cast<CFDictionaryRef>(properties), CFSTR("CFBundleExecutable"));
+        if (!entry || CFGetTypeID(entry) != CFStringGetTypeID()) return {};
+        const auto name = static_cast<CFStringRef>(entry);
+        UInt8 buffer[1024];
+        CFIndex used = 0;
+        const auto length = CFStringGetLength(name);
+        if (length < 1 || CFStringGetBytes(name, CFRangeMake(0, length), kCFStringEncodingUTF8, 0, false,
+                                         buffer, sizeof(buffer), &used) != length
+            || std::memchr(buffer, 0, static_cast<size_t>(used))) return {};
+        const auto leaf = juce::String::fromUTF8(reinterpret_cast<const char*>(buffer), static_cast<int>(used));
+        if (leaf == "." || leaf == ".." || leaf.containsAnyOf("/\\:")) return {};
+        const auto executable = binaries.getChildFile(leaf);
+        if (executable.getParentDirectory() != binaries
+            || ::lstat(executable.getFullPathName().toRawUTF8(), &info) != 0 || !S_ISREG(info.st_mode)) return {};
+        return executable;
+    }
+   #endif
+    return module.existsAsFile() ? module : juce::File();
+}
+
+static juce::Time clapModificationTime(const juce::File& module, const juce::File& binary)
+{
+    if (module == binary) return module.getLastModificationTime();
+    return juce::jmax(module.getLastModificationTime(), binary.getLastModificationTime(),
+                      module.getChildFile("Contents/Info.plist").getLastModificationTime());
+}
+
 static juce::String getMissingClapPluginCallbacks(const clap_plugin_t* plugin)
 {
     if (plugin == nullptr)
@@ -102,6 +163,7 @@ static juce::String getMissingClapGuiCallbacks(const clap_plugin_gui_t* gui)
 static void populateClapDescription(juce::PluginDescription& result,
                                     const clap_plugin_descriptor_t& clapDescriptor,
                                     const juce::File& moduleFile,
+                                    const juce::File& binaryFile,
                                     bool hasSharedContainer)
 {
     result.name = juce::String::fromUTF8(clapDescriptor.name ? clapDescriptor.name : "Unknown");
@@ -114,7 +176,7 @@ static void populateClapDescription(juce::PluginDescription& result,
     result.category = "";
     result.isInstrument = false;
     result.hasSharedContainer = hasSharedContainer;
-    result.lastFileModTime = moduleFile.getLastModificationTime();
+    result.lastFileModTime = clapModificationTime(moduleFile, binaryFile);
     result.lastInfoUpdateTime = juce::Time::getCurrentTime();
 
     if (clapDescriptor.features == nullptr)
@@ -1417,12 +1479,14 @@ juce::String CLAPPluginFormat::getNameOfPluginFromIdentifier(const juce::String&
 
 bool CLAPPluginFormat::pluginNeedsRescanning(const juce::PluginDescription& desc)
 {
-    return juce::File(desc.fileOrIdentifier).getLastModificationTime() != desc.lastFileModTime;
+    const juce::File module(desc.fileOrIdentifier);
+    const auto binary = clapBinaryFile(module);
+    return binary == juce::File() || clapModificationTime(module, binary) != desc.lastFileModTime;
 }
 
 bool CLAPPluginFormat::doesPluginStillExist(const juce::PluginDescription& desc)
 {
-    return juce::File(desc.fileOrIdentifier).existsAsFile();
+    return clapBinaryFile(juce::File(desc.fileOrIdentifier)) != juce::File();
 }
 
 juce::FileSearchPath CLAPPluginFormat::getDefaultLocationsToSearch()
@@ -1457,11 +1521,28 @@ juce::StringArray CLAPPluginFormat::searchPathsForPlugins(const juce::FileSearch
         auto dir = directoriesToSearch[i];
         if (!dir.isDirectory()) continue;
 
+       #if JUCE_MAC
+        // Stop at a CLAP bundle. Its contents can include helper binaries and
+        // nested resources with the same suffix, all part of one candidate.
+        std::vector<juce::File> pending { dir };
+        while (!pending.empty())
+        {
+            const auto folder = pending.back();
+            pending.pop_back();
+            if (folder.hasFileExtension("clap")) { results.add(folder.getFullPathName()); continue; }
+            for (const auto& child : folder.findChildFiles(juce::File::findFilesAndDirectories, false))
+            {
+                if (child.hasFileExtension("clap")) results.add(child.getFullPathName());
+                else if (recursive && child.isDirectory() && !child.isSymbolicLink()) pending.push_back(child);
+            }
+        }
+       #else
         juce::Array<juce::File> files;
         dir.findChildFiles(files, juce::File::findFiles, recursive, "*.clap");
 
         for (const auto& f : files)
             results.add(f.getFullPathName());
+       #endif
     }
 
     return results;
@@ -1480,16 +1561,17 @@ void CLAPPluginFormat::findAllTypesWithDiagnostics(juce::OwnedArray<juce::Plugin
 {
     error.clear();
     juce::File file(fileOrIdentifier);
-    if (!file.existsAsFile())
+    const auto binary = clapBinaryFile(file);
+    if (binary == juce::File())
     {
-        error = "The CLAP file is missing.";
-        logClapDiagnostic("Scan skipped because the file does not exist: " + fileOrIdentifier);
+        error = "The CLAP module is missing or its bundle executable is invalid.";
+        logClapDiagnostic(error + " " + fileOrIdentifier);
         return;
     }
 
     // Load the shared library
     juce::String loadError;
-    LibHandle lib = loadLib(fileOrIdentifier, loadError);
+    LibHandle lib = loadLib(binary.getFullPathName(), loadError);
     if (!lib)
     {
         error = "Unable to load the CLAP module.";
@@ -1555,7 +1637,7 @@ void CLAPPluginFormat::findAllTypesWithDiagnostics(juce::OwnedArray<juce::Plugin
             if (!desc) continue;
 
             auto* pd = new juce::PluginDescription();
-            populateClapDescription(*pd, *desc, file, count > 1);
+            populateClapDescription(*pd, *desc, file, binary, count > 1);
 
             results.add(pd);
         }
@@ -1573,8 +1655,14 @@ void CLAPPluginFormat::createPluginInstance(const juce::PluginDescription& desc,
 
     juce::String fileOrId = desc.fileOrIdentifier;
 
+    const auto binary = clapBinaryFile(juce::File(fileOrId));
+    if (binary == juce::File())
+    {
+        callback(nullptr, "The CLAP module is missing or its bundle executable is invalid.");
+        return;
+    }
     juce::String loadError;
-    LibHandle lib = loadLib(fileOrId, loadError);
+    LibHandle lib = loadLib(binary.getFullPathName(), loadError);
     if (!lib)
     {
         const auto message = "Failed to load CLAP library '" + fileOrId + "': "
@@ -1747,6 +1835,7 @@ void CLAPPluginFormat::createPluginInstance(const juce::PluginDescription& desc,
     populateClapDescription(instanceDescription,
                             *matchedDescriptor,
                             juce::File(fileOrId),
+                            binary,
                             count > 1);
     instanceDescription.deprecatedUid = desc.deprecatedUid;
     updateClapChannelMetadata(*clapPlugin, instanceDescription);

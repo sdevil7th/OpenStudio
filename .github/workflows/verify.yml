@@ -172,6 +172,10 @@ jobs:
       - name: Verify device budgets and model routing without GPU dependencies
         run: python -m unittest tests.test_ai_execution_policy tests.test_ai_benchmark tests.test_diffusers_memory_policy tests.test_ace_diffusers_generation tests.test_ai_generation_preflight tests.test_ai_memory_manager tests.test_generation_automatic_memory tests.test_ai_compilation tests.test_ai_compiler_setup tests.test_ai_layerwise_storage tests.test_ai_rocm_startup tests.test_stem_acceleration tests.test_stem_worker tests.test_stem_installation_qualification tests.test_ai_runtime_dependency_pins
 
+      - name: Verify offline Hub setup, model adapters and file integrity
+        working-directory: tools
+        run: python -m unittest test_hub_models test_qwen4_adapter test_deformer_adapter test_yue2_adapter
+
       - name: Cache macOS standalone Python and AI wheels
         if: runner.os == 'macOS'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -506,6 +510,11 @@ jobs:
             }
             throw "Windows startup self-test failed."
           }
+
+      - name: Verify desktop workers (Windows Release)
+        shell: pwsh
+        timeout-minutes: 15
+        run: python -B tools/check_desktop_workers.py --app "$env:BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio.exe"
 
       - name: Verify signed updater and restart persistence (Windows Release)
         shell: pwsh
@@ -869,6 +878,15 @@ jobs:
             exit 1
           fi
 
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Verify desktop workers (macOS Release)
+        shell: bash
+        timeout-minutes: 15
+        run: python3 -B tools/check_desktop_workers.py --app "$APP_BUNDLE/Contents/MacOS/OpenStudio"
+
       - name: Verify signed updater and restart persistence (macOS Release)
         shell: bash
         run: |
@@ -1047,7 +1065,7 @@ jobs:
               | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
           fi
           bash ./tools/setup-linux-prereqs.sh
-          sudo apt-get install -y xvfb xauth openbox python3-tk
+          sudo apt-get install -y xvfb xauth openbox python3-tk dbus-daemon gnome-keyring
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
@@ -1114,6 +1132,21 @@ jobs:
             fi
             exit 1
           fi
+
+      - name: Verify desktop workers with a temporary Secret Service keyring (Linux Release)
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          profile=$(mktemp -d "$RUNNER_TEMP/voice-test.XXXXXXXX")
+          trap 'rm -rf -- "$profile"' EXIT
+          export HOME="$profile" XDG_RUNTIME_DIR="$profile/run" XDG_DATA_HOME="$profile/data" XDG_CONFIG_HOME="$profile/config"
+          mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME"
+          export TMPDIR="$profile"
+          dbus-run-session -- bash -euo pipefail -c '
+            printf "%s" "disposable-test-keyring" | gnome-keyring-daemon --unlock --components=secrets
+            xvfb-run -a python3 -B tools/check_desktop_workers.py --app "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio"
+          '
 
       - name: Qualify native Linux automatic AI runtime migration
         shell: bash

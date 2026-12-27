@@ -572,6 +572,9 @@ class PackagedSerializerTests(TemporaryTest):
             self.skipTest('Run in .venv-support for embedded serializer parity')
         from openstudio_support.packaged import prepare_project as prepare_embedded
         subprocess.run(['node', str(Path(__file__).parent / 'build-support-midi.mjs'), str(self.root)], check=True)
+        sources = json.loads((self.root / 'support-midi-sources.json').read_text(encoding='utf-8'))
+        self.assertNotIn('frontend/src/services/productionJobs.ts', sources)
+        self.assertFalse(any('/node_modules/react/' in name for name in sources))
         data = project()
         clip = data['tracks'][0]['midiClips'][0]
         clip.update(startTime=4, duration=6, loopEnabled=True, sourceDuration=1)

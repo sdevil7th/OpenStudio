@@ -12,7 +12,9 @@ import {
   type PictureDraft,
   type PictureDraftLine,
 } from "../services/pictureDialogue";
-import { referenceTranscriptionStatus, setupReferenceTranscription } from "../services/referenceTranscript";
+import { openModelSetup } from "../services/aiSetup";
+import { useLanguageModelStatus, whisperTarget } from "../services/languageSetup";
+import { referenceTranscriptionStatus } from "../services/referenceTranscript";
 import type { AlignmentLanguage } from "../utils/speechWordTiming";
 import { rehearseDialogueRange, stopDialogueRehearsal } from "../services/dialogueRehearsal";
 import { useDialogueRehearsal } from "../store/dialogueRehearsalStore";
@@ -86,7 +88,8 @@ function DraftEditor({
     [end, setEnd] = useState(draft?.end ?? (clip!.startTime + Math.min(300, clip!.duration)));
   const [language, setLanguage] = useState<AlignmentLanguage>(draft?.language ?? "en"),
     [mode, setMode] = useState<"mix" | "microphones">(draft?.channelMode ?? "mix");
-  const [model, setModel] = useState<Awaited<ReturnType<typeof referenceTranscriptionStatus>> | null>(null);
+  const [checkModel, setCheckModel] = useState(false);
+  const { status: model, error: modelError, retry } = useLanguageModelStatus(checkModel ? whisperTarget(language) : undefined);
   const [showFrame, setShowFrame] = useState(false);
   const characters = useDAWStore(
     useShallow((s) => (s.productionDocument.characters ?? []).map((c) => c.name)),
@@ -156,7 +159,7 @@ function DraftEditor({
           disabled={locked}
           onChange={(v) => {
             setLanguage(v as AlignmentLanguage);
-            setModel(null);
+            setCheckModel(false);
           }}
           options={[
             { value: "en", label: "English" },
@@ -180,50 +183,40 @@ function DraftEditor({
         turns. Assign speakers by ear for a mixed soundtrack.
       </p>
       <div className="flex flex-wrap gap-2">
-        <Button
-          disabled={locked}
-          onClick={() =>
-            run(async () => {
-              const r = await referenceTranscriptionStatus(language);
-              if (alive.current) setModel(r);
-            })
-          }
-        >
+        <Button disabled={locked || (checkModel && !model && !modelError)}
+          onClick={() => checkModel ? retry() : setCheckModel(true)}>
           Check transcription model
         </Button>
-        {model && !model.ready && model.runtimeReady && (
-          <Button
-            disabled={locked}
-            onClick={() =>
-              run(async () => {
-                const r = await setupReferenceTranscription(true, language);
-                if (alive.current) setModel(r);
-              })
-            }
-          >
-            Download or verify transcription model
+        {model && !model.ready && model.available && (
+          <Button disabled={locked} onClick={() => openModelSetup(whisperTarget(language))}>
+            Set up transcription in AI Tools
           </Button>
         )}
         <Button
           disabled={locked}
           onClick={() =>
             run(async () => {
-              if (clip) await draftPictureDialogue(clip.id, start, end, language, mode);
+              if (!clip) return;
+              const status = model ?? await referenceTranscriptionStatus(language);
+              if (!alive.current) return;
+              if (!status.available) throw new Error("Local transcription is unavailable on this system.");
+              if (!status.ready) {
+                setCheckModel(true);
+                openModelSetup(whisperTarget(language));
+                return;
+              }
+              await draftPictureDialogue(clip.id, start, end, language, mode);
             })
           }
         >
           Transcribe picture range
         </Button>
       </div>
-      {model && (
-        <p role="status" className="text-xs">
-          {model.ready
-            ? "Transcription model ready."
-            : model.runtimeReady
-              ? "Transcription model requires setup."
-              : "Set up the local speech runtime in Speech & Voices."}
-        </p>
-      )}
+      {modelError && <p role="alert" className="text-xs">{modelError}</p>}
+      {model && <p role="status" className="text-xs">
+        {model.ready ? "Transcription model ready." : model.available
+          ? "Transcription model requires setup." : "Local transcription is unavailable on this system."}
+      </p>}
       {draft && (
         <>
           {!matchesSource && <p role="status">The picture changed or is unavailable. Restore the original clip and timing to import this draft, or copy your edits before discarding it.</p>}

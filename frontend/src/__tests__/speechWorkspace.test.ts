@@ -43,10 +43,21 @@ describe("speech workspace", () => {
       duration: 9,
       sampleRate: 48000,
     });
-    expect(clipExcerpt(clip, null).duration).toBe(15);
-    for (const edit of [{ reversed: true }, { playbackRate: 2 }, { compSessionId: "a" }, { filePath: "x.mp3" }])
+    expect(clipExcerpt(clip, null)).toMatchObject({ start: 9, duration: 15, sourceEnd: 31 });
+    for (const edit of [{ reversed: true }, { playbackRate: 2 }, { compSessionId: "a" }, { filePath: "x.mp3" }, { sampleRate: 96000 }])
       expect(() => clipExcerpt({ ...clip, ...edit }, null)).toThrow();
     expect(() => clipExcerpt(clip, { start: 33, end: 38 })).toThrow();
+  });
+  it("accepts exactly three seconds and keeps a marked sentence within the original recording", () => {
+    const clip = { startTime: 0, duration: 18.65, offset: 0, filePath: "take.wav", sampleRate: 44100 } as AudioClip;
+    expect(clipExcerpt(clip, { start: 1.1, end: 4.1 }).duration).toBe(3);
+    expect(() => clipExcerpt(clip, { start: 1.1, end: 4.1 - 1 / 44100 })).toThrow();
+    expect(clipExcerpt(clip, { start: 8.08, end: 12.54 })).toMatchObject({
+      start: 8.08, duration: 4.46, sourceEnd: 12.54,
+    });
+    expect(clipExcerpt(clip, { start: 15.5, end: 32 })).toMatchObject({
+      start: 15.5, duration: 3.15, sourceEnd: 18.65,
+    });
   });
   it("round trips take selection, preserves legacy jobs and rejects duplicate alternatives", () => {
     const row = { id: "p", text: "Hi", locked: true, requestId: "old" };

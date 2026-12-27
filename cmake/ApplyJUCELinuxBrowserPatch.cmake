@@ -42,6 +42,13 @@ openstudio_replace_browser_context(
     "CommandReceiver::sendCommand (outChannel, \"invokeCallback\", var (s));"
     "CommandReceiver::sendCommand (outChannel, \"invokeCallback\", var (String::fromUTF8 (s)));"
 )
+# The JSON header stores bytes, excluding a terminator. A character count
+# can read past a multilingual catalog or into a following binary payload.
+# Supply the byte range to JUCE's UTF-8 start/end constructor.
+openstudio_replace_browser_context(
+    "lengthsBuffer.getJsonLength() });"
+    "CharPointer_UTF8 { buffer.getData() + lengthsBuffer.getJsonLength() } });"
+)
 if(NOT browser STREQUAL original_browser)
     file(WRITE "${browser_source}" "${browser}")
 endif()

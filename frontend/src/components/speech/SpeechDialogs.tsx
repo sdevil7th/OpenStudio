@@ -9,15 +9,14 @@ import {
 import { Button, Input, Modal } from "../ui";
 import { VoiceReferenceEnrollment } from "../VoiceReferenceEnrollment";
 import { ReferenceTranscriptEditor } from "../ReferenceTranscriptEditor";
-import { CloneEngineSetup } from "../CloneEngineSetup";
+import { openModelSetup } from "../../services/aiSetup";
 import { useDAWStore } from "../../store/useDAWStore";
-import { cloneEngines, needsReferenceWords } from "../../utils/cloneLanguages";
+import { needsReferenceWords } from "../../utils/cloneLanguages";
 import type { CloneReference } from "../../utils/speechSynthesis";
-import { deleteCloningReference } from "../../services/speechSynthesis";
+import { deleteCloningReference, type VoiceDeletionTarget } from "../../services/speechSynthesis";
 import { editProductionDocument } from "../../services/productionWorkflows";
-import { documentNow } from "./narration";
+import { documentNow, type TimelineExcerpt } from "./narration";
 import { languageName, stock, type Choice, type resolveChoice, type useVoiceChoices } from "./voiceChoices";
-import type { Excerpt } from "./SpeechPlayer";
 
 export function Pick({
   label,
@@ -54,13 +53,12 @@ const titles = {
   add: "Add my voice",
   voices: "Voice library",
   words: "Review reference words",
-  models: "Local models",
   pronounce: "Pronunciation",
 };
 export type Sheet = keyof typeof titles;
 export type Run = (action: () => Promise<unknown> | unknown) => void;
 export interface ClipIntent {
-  audio?: Excerpt;
+  audio?: TimelineExcerpt;
   problem?: string;
   valid?: () => boolean;
 }
@@ -91,7 +89,7 @@ export function SpeechDialog({
   clip?: ClipIntent;
   error: string;
 }) {
-  const { tag, provider, ref, status, list, compatible } = choice;
+  const { tag, provider, ref, list, compatible } = choice;
   const phase = useProductionJob((s) => (s.busy ? s.phase || "Working…" : ""));
   const { refs, statuses, issues, refresh, warning } = catalogue;
   const [unsaved, setUnsaved] = useState(false),
@@ -147,7 +145,7 @@ export function SpeechDialog({
     }
   }
   const [query, setQuery] = useState(""),
-    [remove, setRemove] = useState("");
+    [remove, setRemove] = useState<VoiceDeletionTarget>();
   const [scope, setScope] = useState("project"),
     [occurrence, setOccurrence] = useState("1");
   const [from, setFrom] = useState(""),
@@ -162,7 +160,9 @@ export function SpeechDialog({
         : compatible.find((p) => statuses[p]?.ready && !needsReferenceWords(p, r)) || model;
     if (!engine) return;
     choose({ tag, provider: engine, id: r.id });
-    show(needsReferenceWords(engine, r) ? "words" : !statuses[engine]?.ready ? "models" : null);
+    const needsWords = needsReferenceWords(engine, r);
+    show(needsWords ? "words" : null);
+    if (!needsWords && !statuses[engine]?.ready) openModelSetup(engine);
   }
   function update(dictionary: typeof entries) {
     editProductionDocument(
@@ -216,7 +216,13 @@ export function SpeechDialog({
             </Button>
           </div>
         )}
-        {sheet === "add" && (
+        {sheet === "add" && !model && (
+          <p role="alert">
+            Voice cloning isn’t available for {languageName(tag)}. Close this window and choose a supported
+            language, such as English, before adding your voice.
+          </p>
+        )}
+        {sheet === "add" && !!model && (
           <>
             {clip?.problem && (
               <p role="alert" className="text-amber-300">
@@ -243,7 +249,7 @@ export function SpeechDialog({
                 } else if (replacing && model && !needsReferenceWords(model, r)) {
                   void refresh();
                   choose({ tag, provider: model, id: r.id });
-                  setRemove(replacing.id);
+                  setRemove(replacing);
                   show("voices");
                 } else selectReference(r, true);
               }}
@@ -281,37 +287,6 @@ export function SpeechDialog({
           ) : (
             <p>Loading voice reference…</p>
           ))}
-        {sheet === "models" && (
-          <>
-            <p>Local voices for {languageName(tag)}. Setup runs only when you choose to install.</p>
-            {compatible.map((p) => (
-              <Button
-                key={p}
-                disabled={blocked}
-                variant={model === p ? "primary" : "default"}
-                onClick={() => choose({ tag, provider: p, id: ref?.id })}
-              >
-                {cloneEngines[p].name} ·{" "}
-                {statuses[p]?.ready ? "Ready" : statuses[p]?.available === false ? "Unavailable" : "Setup"}
-              </Button>
-            ))}
-            {model && statuses[model] && (
-              <CloneEngineSetup
-                key={model}
-                provider={model}
-                blocked={blocked}
-                status={statuses[model]}
-                run={run}
-                onSetup={refresh}
-              />
-            )}
-            {model === provider && status?.ready && (
-              <Button variant="primary" onClick={() => show(ref ? null : "voices")}>
-                {ref ? "Done" : "Choose voice"}
-              </Button>
-            )}
-          </>
-        )}
         {sheet === "voices" && (
           <>
             <div className="flex items-end gap-3">
@@ -326,7 +301,7 @@ export function SpeechDialog({
                 icon={<Plus size={14} />}
                 onClick={() => {
                   setReplacing(undefined);
-                  setRemove("");
+                  setRemove(undefined);
                   show("add");
                 }}
               >
@@ -395,7 +370,7 @@ export function SpeechDialog({
                       size="sm"
                       onClick={() => {
                         setReplacing(undefined);
-                        setRemove(r.id);
+                        setRemove(r);
                         void stopVoice().catch(() => undefined);
                       }}
                     >
@@ -433,7 +408,7 @@ export function SpeechDialog({
                           size="sm"
                           disabled={blocked}
                           onClick={() => {
-                            setRemove("");
+                            setRemove(undefined);
                             setReplacing(r);
                             show("add");
                           }}
@@ -445,28 +420,31 @@ export function SpeechDialog({
                   </div>
                 ))}
             {issues.map((issue) => (
-              <Button key={issue.id} disabled={blocked} onClick={() => setRemove(issue.id)}>
-                {issue.error}
-              </Button>
+              <div key={issue.id} className="space-y-2 text-xs">
+                <p role="alert">{issue.error} ({issue.id.slice(0, 8)})</p>
+                {issue.damagedHash && <Button disabled={blocked} onClick={() => setRemove(issue)}>
+                  Delete unreadable voice {issue.id.slice(0, 8)}
+                </Button>}
+              </div>
             ))}
-            {remove && (
+            {remove && (refs.some(r => r.id === remove.id) || issues.some(i => i.id === remove.id && i.damagedHash)) && (
               <div
                 role="alert"
                 className="sticky bottom-0 z-10 space-y-2 rounded border border-daw-border bg-daw-panel p-3"
               >
                 <p>
-                  {replacing?.id === remove ? "Replacement saved. " : ""}Delete{" "}
-                  {refs.find((v) => v.id === remove)?.label || "this saved voice"} and its words from this
+                  {replacing?.id === remove.id ? "Replacement saved. " : ""}Delete{" "}
+                  {"label" in remove ? remove.label : "unreadable voice"} ({remove.id.slice(0, 8)}) and its words from this
                   computer? Existing clips stay in the project.
                 </p>
                 <Button
                   disabled={blocked}
                   onClick={() => {
-                    setRemove("");
+                    setRemove(undefined);
                     setReplacing(undefined);
                   }}
                 >
-                  {replacing?.id === remove ? "Keep both" : "Keep voice"}
+                  {replacing?.id === remove.id ? "Keep both" : "Keep voice"}
                 </Button>
                 <Button
                   variant="danger"
@@ -474,9 +452,9 @@ export function SpeechDialog({
                   onClick={() =>
                     run(async () => {
                       await stopVoice();
-                      await deleteCloningReference(remove);
+                      await deleteCloningReference(remove, true);
                       setReplacing(undefined);
-                      setRemove("");
+                      setRemove(undefined);
                       await refresh();
                     })
                   }
@@ -485,7 +463,10 @@ export function SpeechDialog({
                 </Button>
               </div>
             )}
-            {!!list.length && <strong className="block text-xs text-daw-text-secondary">System voices</strong>}
+            {!catalogue.voices.length && catalogue.stockCatalog?.canSetup && (
+              <Button disabled={blocked} onClick={() => openModelSetup("stock")}>Set up stock voices</Button>
+            )}
+            {!!list.length && <strong className="block text-xs text-daw-text-secondary">Stock voices</strong>}
             {list
               .filter((v) => matches(v.name))
               .map((v) => (

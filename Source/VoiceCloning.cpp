@@ -1,4 +1,9 @@
 #include "VoiceCloning.h"
+#include "AppPaths.h"
+#include "LocalSpeech.h"
+#include "VoiceReferenceProtection.h"
+#include "VoiceRuntimeLock.h"
+#include "ProtectedWorkerChannel.h"
 #include "VoiceReferenceRecorder.h"
 #include "VoiceReferenceRecorderRegression.inc"
 #include "SpeechCloneProvider.h"
@@ -7,12 +12,18 @@
 #include "ProductionDataRoot.h"
 #include "RuntimeLocation.h"
 #include <cmath>
+#include <filesystem>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
 #if JUCE_WINDOWS
  #include <windows.h>
  #include <wincrypt.h>
+#else
+ #include <cerrno>
+ #include <fcntl.h>
+ #include <sys/socket.h>
+ #include <unistd.h>
 #endif
 
 namespace
@@ -22,10 +33,33 @@ void put(juce::var& value,const char* key,const juce::var& field){value.getDynam
 [[noreturn]] void fail(const juce::String& error){throw std::runtime_error(error.toStdString());}
 constexpr const char* modelId="qwen3-tts-06b-cpu-v1";
 constexpr const char* revision="5d83992436eae1d760afd27aff78a71d676296fc";
-#if JUCE_WINDOWS
-constexpr bool supported=true;
+#if (JUCE_WINDOWS && JUCE_INTEL && JUCE_64BIT) || (JUCE_LINUX && defined(__x86_64__))
+constexpr bool cloneSupported=true;
+#elif JUCE_MAC && JUCE_ARM && JUCE_64BIT
+const bool cloneSupported=[] {
+    if (__builtin_available(macOS 14.0, *)) return true;
+    return false;
+}();
 #else
-constexpr bool supported=false;
+constexpr bool cloneSupported=false;
+#endif
+#if JUCE_WINDOWS
+constexpr auto environmentPython = "env/Scripts/python.exe";
+constexpr auto requirementsFile = "voice-clone-requirements-windows-cpu.txt";
+constexpr auto setupRequirements = "Windows x64 with Python 3.13";
+#elif JUCE_MAC
+constexpr auto environmentPython = "env/bin/python";
+constexpr auto requirementsFile = "voice-clone-requirements-macos-cpu.txt";
+constexpr auto setupRequirements = "Apple silicon, macOS 14 or later, Python 3.11-3.13 and an unlocked login Keychain";
+#else
+constexpr auto environmentPython = "env/bin/python";
+constexpr auto requirementsFile = "voice-clone-requirements-linux-cpu.txt";
+constexpr auto setupRequirements = "Linux x86-64 with Python 3.11-3.13, libsecret and an unlocked Secret Service keyring";
+#endif
+#if JUCE_WINDOWS || JUCE_LINUX
+constexpr bool indicCudaSupported = true;
+#else
+constexpr bool indicCudaSupported = false;
 #endif
 std::atomic<bool> retirementFault{false};
 // The active job already owns the cross-process runtime lock. Only the idle
@@ -68,9 +102,23 @@ void plain(const juce::File& path)
         const auto parent=current.getParentDirectory();if(parent==current)break;current=parent;
     }
 }
+bool validReferenceId(const juce::String& id)
+{
+    return id.length()==32 && id.containsOnly("0123456789abcdef");
+}
 juce::String identity(const juce::var& value)
 {
-    const auto id=value.toString();if(id.length()!=32||!id.containsOnly("0123456789abcdef"))fail("Invalid voice reference identity.");return id;
+    const auto id=value.toString();
+    if (!validReferenceId(id)) fail("Invalid voice reference identity.");
+    return id;
+}
+juce::Array<juce::File> referenceRecords(const juce::File& root)
+{
+    auto records=root.findChildFiles(juce::File::findFiles,false,"*.voice");
+    // Copies renamed by a file manager aren't addressable voice IDs. Neither
+    // count them against the vault limit nor offer to delete them.
+    records.removeIf([](const juce::File& file) { return !validReferenceId(file.getFileNameWithoutExtension()); });
+    return records;
 }
 double number(const juce::var& value,double min,double max)
 {
@@ -81,7 +129,8 @@ juce::String text(const juce::var& value,int max)
 {
     if(!value.isString())fail("Voice reference permission details are required.");
     const auto s=value.toString().trim();if(s.isEmpty()||s.length()>max)fail("Voice reference permission details are required.");
-    for(auto c:s)if(c<32&&c!='\n'&&c!='\t'&&c!='\r')fail("Invalid permission text.");return s;
+    for(auto c:s)if(c<32&&c!='\n'&&c!='\t'&&c!='\r')fail("Invalid permission text.");
+    return s;
 }
 juce::File referenceFile(const juce::File& root,const juce::var& id)
 {
@@ -93,11 +142,17 @@ juce::MemoryBlock crypt(const juce::MemoryBlock& source,bool protect)
     DATA_BLOB input{static_cast<DWORD>(source.getSize()),static_cast<BYTE*>(const_cast<void*>(source.getData()))},output{};
     const bool ok=protect?CryptProtectData(&input,L"OpenStudio permitted voice reference",nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&output)!=0
                          :CryptUnprotectData(&input,nullptr,nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&output)!=0;
-    if(!ok)fail("Voice reference cannot be protected/read by this Windows user.");
+    if(!ok)
+    {
+        const auto code=GetLastError();
+        if(!protect && (code==ERROR_INVALID_DATA || code==static_cast<DWORD>(NTE_BAD_DATA)))
+            fail("This protected record could not be verified with the current Windows account.");
+        throw VoiceReferenceProtection::AccessError("Windows could not access protected speech data. Check your signed-in account and try again.");
+    }
     const juce::ScopeGuard release{[&]{SecureZeroMemory(output.pbData,output.cbData);LocalFree(output.pbData);}};
     return juce::MemoryBlock(output.pbData,output.cbData);
 #else
-    juce::ignoreUnused(source,protect);fail("Protected voice references currently require Windows.");
+    return VoiceReferenceProtection::crypt(source,protect);
 #endif
 }
 juce::String transcriptText(const juce::var& value)
@@ -173,10 +228,31 @@ void saveReference(const juce::File& root,const juce::var& ref)
     juce::TemporaryFile staged(referenceFile(root,ref["id"]));
     if(!staged.getFile().replaceWithData(encrypted.getData(),encrypted.getSize())||!staged.overwriteTargetFileWithTemporary())fail("Protected reference could not be saved.");
 }
+
+// Recheck the same protected file on confirmation. An unreadable record may
+// be removed only while it is still unreadable and its bytes still match.
+template<class Read>
+juce::var inspectReference(const juce::File& file, juce::String& damagedHash, Read&& read)
+{
+    damagedHash.clear();
+    try { return read(); }
+    catch (const VoiceReferenceProtection::AccessError&) { throw; }
+    catch (const std::runtime_error&)
+    {
+        plain(file);
+        const auto size=file.getSize();
+        juce::MemoryBlock bytes;
+        if (file.existsAsFile() && size >= 0 && size <= 8*1024*1024 && file.loadFileAsData(bytes)
+            && static_cast<juce::int64>(bytes.getSize())==size)
+            damagedHash=juce::SHA256(bytes).toHexString();
+        return {};
+    }
+}
 juce::var editTranscript(const juce::File& root,const juce::String& action,const juce::var& options)
 {
-    const auto id=identity(options["referenceId"]);juce::InterProcessLock lock("OpenStudio-voice-reference-"+id);
-    if(!lock.enter(0))fail("Finish/cancel generation or another edit of this reference first.");const juce::ScopeGuard unlock{[&]{lock.exit();}};
+    const auto id=identity(options["referenceId"]);VoiceRuntimeLock lock("OpenStudio-voice-reference-"+id);
+    if(!lock.enter(0))fail("Finish/cancel generation or another edit of this reference first.");
+    const juce::ScopeGuard unlock{[&]{lock.exit();}};
     auto ref=readReference(root,id);
     if(options["referenceHash"].toString()!=ref["sha256"].toString())fail("The reference audio changed. Select it again.");
     if(action=="speechCloneSaveTranscript")
@@ -195,11 +271,68 @@ juce::var editTranscript(const juce::File& root,const juce::String& action,const
     }
     auto result=object();put(result,"success",true);put(result,"reference",publicReference(ref));put(result,"transcriptText",ref.hasProperty("transcript")?ref["transcript"]["text"]:juce::var(""));return result;
 }
+// AudioEngine records directly in AppPaths::documents()/Audio. A user can move
+// that directory to a media drive. Only this read-only import may follow its
+// directory link. Never take the trusted directory from a project or request.
+struct ReferenceWav
+{
+    juce::File file;
+    juce::uint64 identifier{};
+    juce::int64 size{};
+    juce::Time modified;
+
+    void verify(const ReferenceWav& current) const
+    {
+        if (file.getFullPathName() != current.file.getFullPathName() || identifier != current.identifier
+            || size != current.size || modified != current.modified)
+            fail("The source changed during reference preparation. Select it again.");
+    }
+};
+
+ReferenceWav inspectReferenceWav(const juce::String& path, const juce::File& recordings)
+{
+    if (!juce::File::isAbsolutePath(path)) fail("Choose one local reference WAV.");
+    const juce::File requested(path);
+    auto source = requested;
+    const bool linkedAudio = requested.getParentDirectory().getFullPathName() == recordings.getFullPathName()
+                             && recordings.isSymbolicLink();
+    if (linkedAudio)
+    {
+        plain(recordings.getParentDirectory());
+        if (requested.getFullPathName() != path || requested.getFileName().containsAnyOf("\\/:")
+            || requested.isSymbolicLink())
+            fail("Choose a recording directly inside the OpenStudio Audio folder.");
+        const auto target = recordings.getLinkedTarget();
+        plain(target);
+        if (!target.isDirectory()) fail("Reconnect the OpenStudio recording drive and try again.");
+        source = target.getChildFile(requested.getFileName());
+        if (source.getParentDirectory() != target)
+            fail("Choose a recording directly inside the OpenStudio Audio folder.");
+    }
+    plain(source);
+    if (!source.hasFileExtension("wav") || !source.existsAsFile() || source.getSize() > 256*1024*1024)
+        fail("Choose a readable local WAV of at most 256 MiB.");
+    const auto identifier = source.getFileIdentifier();
+    if (linkedAudio)
+    {
+        const auto native = [](const juce::File& file)
+        {
+           #if JUCE_WINDOWS
+            return std::filesystem::path(file.getFullPathName().toWideCharPointer());
+           #else
+            return std::filesystem::path(file.getFullPathName().toStdString());
+           #endif
+        };
+        std::error_code error;
+        if (identifier == 0 || !std::filesystem::is_regular_file(native(source), error)
+            || !std::filesystem::equivalent(native(requested), native(source), error))
+            fail("The OpenStudio recording could not be verified. Select it again.");
+    }
+    return { source, identifier, source.getSize(), source.getLastModificationTime() };
+}
+
 juce::var addReference(const juce::File& root,const juce::var& options,const juce::var& verifiedOrigin={},const juce::String& designPrompt={},const juce::MemoryBlock* captured=nullptr)
 {
-#if !JUCE_WINDOWS
-    juce::ignoreUnused(root,options);fail("Protected voice references currently require Windows.");
-#endif
     if(!options["confirmed"].isBool()||!static_cast<bool>(options["confirmed"]))fail("Explicit permission to create a synthetic voice is required.");
     const auto label=text(options["label"],200),scope=text(options["scope"],1000),evidence=text(options["evidence"],1000),rights=options["rights"].toString();
     if(rights=="designed")
@@ -210,19 +343,17 @@ juce::var addReference(const juce::File& root,const juce::var& options,const juc
     else if((rights!="self"&&rights!="permission")||!verifiedOrigin.isVoid())fail("Choose your own voice or explicit permission for synthetic voice creation.");
     const auto start=number(options["start"],0,86400),duration=number(options["duration"],3,15);const auto path=options["filePath"].toString();
     plain(root);
-    juce::File source;
-    juce::int64 sourceSize=0;
-    juce::Time sourceTime;
+    ReferenceWav source;
+    juce::File recordings;
     std::unique_ptr<juce::InputStream> input;
     if(captured!=nullptr)
         input=std::make_unique<juce::MemoryInputStream>(*captured,false);
     else
     {
-        if(!juce::File::isAbsolutePath(path))fail("Choose one local reference WAV.");
-        source=juce::File(path);plain(source);
-        if(!source.existsAsFile()||!source.hasFileExtension("wav")||source.getSize()>256*1024*1024)fail("Choose a readable local WAV of at most 256 MiB.");
-        sourceSize=source.getSize();sourceTime=source.getLastModificationTime();
-        input=source.createInputStream();if(!input)fail("Reference WAV cannot be opened.");
+        recordings = AppPaths::documents().getChildFile("Audio");
+        source = inspectReferenceWav(path, recordings);
+        input=source.file.createInputStream();if(!input)fail("Reference WAV cannot be opened.");
+        source.verify(inspectReferenceWav(path, recordings));
     }
     juce::WavAudioFormat wav;std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(input.release(),true));
     if(!reader||reader->numChannels<1||reader->numChannels>2||reader->sampleRate<8000||reader->sampleRate>48000)fail(juce::String::fromUTF8("Reference WAV must be mono/stereo at 8–48 kHz."));
@@ -238,20 +369,23 @@ juce::var addReference(const juce::File& root,const juce::var& options,const juc
     if(peak<.001f||energy/n<.00000001||clipped>n/100)fail("Reference is silent, too quiet or heavily clipped. Select clean spoken audio.");
     juce::MemoryBlock bytes;std::unique_ptr<juce::OutputStream> stream=std::make_unique<juce::MemoryOutputStream>(bytes,false);
     auto writer=wav.createWriterFor(stream,juce::AudioFormatWriterOptions().withSampleRate(reader->sampleRate).withNumChannels(1).withBitsPerSample(16));
-    if(!writer)fail("Reference copy could not be prepared.");if(!writer->writeFromAudioSampleBuffer(audio,0,n))fail("Reference copy could not be written.");writer.reset();
-    if(captured==nullptr && (source.getSize()!=sourceSize||source.getLastModificationTime()!=sourceTime))fail("The source changed during reference preparation. Select it again.");
+    if(!writer)fail("Reference copy could not be prepared.");
+    if(!writer->writeFromAudioSampleBuffer(audio,0,n))fail("Reference copy could not be written.");
+    writer.reset();
+    if(captured==nullptr)source.verify(inspectReferenceWav(path, recordings));
     auto ref=object();put(ref,"version",1);put(ref,"id",juce::Uuid().toString().removeCharacters("-"));put(ref,"sha256",juce::SHA256(bytes).toHexString());
     put(ref,"label",label);put(ref,"scope",scope);put(ref,"evidence",evidence);put(ref,"rights",rights);put(ref,"createdAt",juce::Time::currentTimeMillis());
     put(ref,"start",static_cast<double>(first)/reader->sampleRate);put(ref,"duration",static_cast<double>(n)/reader->sampleRate);put(ref,"sampleRate",reader->sampleRate);
     put(ref,"audio",juce::Base64::toBase64(bytes.getData(),bytes.getSize()));
     if(rights=="designed"){put(ref,"origin",validatedDesignOrigin(verifiedOrigin));put(ref,"designPrompt",designPrompt);}
-    juce::InterProcessLock admission("OpenStudio-voice-references");if(!admission.enter(0))fail("Another reference operation is running.");const juce::ScopeGuard unlock{[&]{admission.exit();}};
+    VoiceRuntimeLock admission("OpenStudio-voice-references");if(!admission.enter(0))fail("Another reference operation is running.");const juce::ScopeGuard unlock{[&]{admission.exit();}};
     if(root.createDirectory().failed())fail("Protected reference folder could not be created.");
-    if(root.findChildFiles(juce::File::findFiles,false,"*.voice").size()>=32)fail("The local reference vault is full (32 references). Delete one explicitly.");
+    if(referenceRecords(root).size()>=32)fail("The local reference vault is full (32 references). Delete one explicitly.");
     saveReference(root,ref);
     return publicReference(ref);
 }
-juce::File runtime(){const auto path=base().getChildFile(modelId);plain(path);return path;}
+juce::File providerRuntime(const juce::String& provider);
+juce::File runtime(){return providerRuntime("qwen3-local");}
 juce::File assets()
 {
     auto folder=OpenStudioRuntime::executableFile().getParentDirectory();
@@ -259,60 +393,152 @@ juce::File assets()
     fail("The packaged cloning worker is missing. Rebuild/reinstall this app.");
 }
 #include "VoicePackManagement.inc"
-bool ready()
+bool readyAt(const juce::File& root)
 {
-    const auto root=runtime(),file=root.getChildFile("ready.json");plain(file);if(!file.existsAsFile()||file.getSize()>4096||!root.getChildFile("env/Scripts/python.exe").existsAsFile())return false;
-    const auto record=juce::JSON::parse(file);return record["id"].toString()==modelId&&record["revision"].toString()==revision
-        &&record["requirementsSha256"].toString()==juce::SHA256(assets().getChildFile("voice-clone-requirements-windows-cpu.txt")).toHexString();
+    const auto file = root.getChildFile("ready.json"), python = root.getChildFile(environmentPython);
+    plain(file);
+    plain(python);
+    if (!file.existsAsFile() || file.getSize() > 4096 || !python.existsAsFile()) return false;
+    const auto scripts = assets();
+    const auto requirements = scripts.getChildFile(requirementsFile);
+    const auto record = juce::JSON::parse(file);
+    if (!requirements.existsAsFile() || record["id"].toString()!=modelId || record["revision"].toString()!=revision
+        || record["requirementsSha256"].toString()!=juce::SHA256(requirements).toHexString()) return false;
+    // Fast availability check only. The worker checks every digest before loading.
+    const auto manifest = juce::JSON::parse(scripts.getChildFile("voice-clone-model.json"));
+    const auto* files = manifest["files"].getArray();
+    if (manifest["revision"].toString()!=revision || !files || files->isEmpty()) return false;
+    for (const auto& entry : *files)
+    {
+        const auto part = root.getChildFile("model").getChildFile(entry["path"].toString());
+        plain(part);
+        if (!part.existsAsFile() || part.getSize()!=static_cast<juce::int64>(entry["size"])) return false;
+    }
+    return true;
 }
+bool ready() { return readyAt(runtime()); }
+
+juce::File translationDirectory(const juce::File& root, const juce::String& provider)
+{
+    if (provider != "opus" && provider != "m2m100") fail("Unknown local translation model.");
+    return root.getChildFile(provider == "m2m100" ? "translation-m2m100" : "translation-en-es");
+}
+
+bool translationInstalled(const juce::File& model, bool multilingual)
+{
+    // cue_translation.py publishes NOTICE last. Check its revision and file sizes
+    // without loading Python or hashing 600 MiB every time a cue is selected.
+    // The worker verifies all digests, including the tokenizer, before inference.
+    const auto notice = model.getChildFile("NOTICE.txt");
+    plain(notice);
+    const auto conversion = multilingual ? "Xenova/m2m100_418M @ 9c374f0b7aca709787cea97b047bfbbd1559d177."
+                                         : "Xenova/opus-mt-en-es @ 4b002a4c7edd54a7ced58877258b87f7efd3f892.";
+    if (!notice.existsAsFile() || notice.getSize() > 4096 || !notice.loadFileAsString().contains(conversion)) return false;
+    const auto present = [&](const char* name, juce::int64 bytes)
+    {
+        const auto file = model.getChildFile(name);
+        plain(file);
+        return file.existsAsFile() && file.getSize() == bytes;
+    };
+    if (!present("encoder_model_quantized.onnx", multilingual ? 287856370 : 52899742)
+        || !present("decoder_model_quantized.onnx", multilingual ? 339181945 : 59842102)
+        || !present("tokenizer.json", multilingual ? 7988527 : 6262682)) return false;
+    if (!multilingual) return present("source.spm", 801636);
+    const auto package = model.getChildFile("lib").getChildFile("sentencepiece");
+    plain(package);
+    return present("sentencepiece.bpe.model", 2423393)
+        && package.getChildFile("__init__.py").existsAsFile()
+        && package.getChildFile("_version.py").existsAsFile()
+        && package.getNumberOfChildFiles(juce::File::findFiles, "_sentencepiece.*") > 0
+        && model.getNumberOfChildFiles(juce::File::findFiles, "sentencepiece-0.2.1-*.whl") > 0;
+}
+
 // A per-user locator selects one pack. Only the fixed provider subdirectory
 // may be installed or removed, never the chosen parent or a snapshot directory.
 juce::File locator(const juce::String& provider)
 {
-    if (!SpeechCloneProvider::indic(provider)) fail("Unknown speech model.");
+    if (provider != "qwen3-local" && !SpeechCloneProvider::indic(provider)) fail("Unknown speech model.");
     const auto file = base().getChildFile(provider + ".location.json");
     plain(file);
     return file;
 }
+struct MissingSpeechDrive : std::runtime_error
+{
+    MissingSpeechDrive() : std::runtime_error("Reconnect the selected speech drive or restore its folder.") {}
+};
 juce::File customPack(const juce::String& provider, const juce::String& path)
 {
-    if (!SpeechCloneProvider::indic(provider) || !juce::File::isAbsolutePath(path) || path.length() > 2048)
+    if ((provider != "qwen3-local" && !SpeechCloneProvider::indic(provider)) || !juce::File::isAbsolutePath(path) || path.length() > 2048)
         fail("Choose a local folder for this speech pack.");
    #if JUCE_WINDOWS
     if (path.length()<3 || path[1]!=':' || (path[2]!='\\' && path[2]!='/') || path.substring(2).containsChar(':'))
         fail("Choose a local drive for this speech pack.");
     const auto kind=GetDriveTypeW((path.substring(0,2)+"\\").toWideCharPointer());
+    if(kind==DRIVE_NO_ROOT_DIR)throw MissingSpeechDrive{};
     if(kind!=DRIVE_FIXED && kind!=DRIVE_REMOVABLE)fail("Reconnect the selected local speech drive.");
    #endif
     const juce::File parent(path);
     plain(parent);
-    if (!parent.isDirectory()) fail("Reconnect the selected speech drive or restore its folder.");
+    if (!parent.isDirectory()) throw MissingSpeechDrive{};
+    // A repair or removal owns the whole pack directory. Do not allow a
+    // second pack to live inside it, even when the first is on another drive.
+    for (auto current=parent;;current=current.getParentDirectory())
+    {
+        if (current.getChildFile(".openstudio-pack").exists() ||
+            current.getChildFile(".openstudio-qwen-runtime").exists() ||
+            current.getChildFile("espeak-ng-data/phontab").existsAsFile())
+            fail("Choose a folder outside the existing speech pack.");
+        if (current==current.getParentDirectory()) break;
+    }
     const auto folder=parent.getChildFile("OpenStudio/VoicePacks").getChildFile(provider);
     plain(folder);
-    if(folder.isAChildOf(base().getChildFile("references")) || folder.isAChildOf(base().getChildFile(provider)))
+    if(folder.isAChildOf(base().getChildFile("references")) || folder.isAChildOf(base().getChildFile(provider == "qwen3-local" ? juce::String(modelId) : provider)))
         fail("Choose a folder outside the reference vault and current model.");
     return folder;
 }
 juce::File providerRuntime(const juce::String& provider)
 {
-    if (provider == "qwen3-local") return runtime();
     const auto* pack = SpeechCloneProvider::indic(provider);
-    if (pack == nullptr) fail("Unknown speech model.");
+    if (provider != "qwen3-local" && pack == nullptr) fail("Unknown speech model.");
     const auto location=locator(provider);
     if(location.exists())
     {
         if(!location.existsAsFile() || location.getSize()>16384)fail("Invalid voice model location.");
         return customPack(provider, juce::JSON::parse(location)["parent"].toString());
     }
-    const auto folder = base().getChildFile(pack->id);
+    const auto folder = base().getChildFile(pack != nullptr ? pack->id : modelId);
     plain(folder);
     return folder;
 }
+// Keep the local reference library and explicit folder picker accessible when
+// an external model drive is offline. Never use an implicit fallback location.
+juce::File selectedPackForSetup(const juce::String& provider)
+{
+    try { return providerRuntime(provider); }
+    catch (const MissingSpeechDrive&) { return {}; }
+}
+// A cancelled installer can leave owned staging data, or even a complete pack
+// if the app exits just after publication. Persist its destination first.
+void rememberSetupLocation(const juce::String& provider, const juce::String& parent)
+{
+    auto setting = object();
+    put(setting, "parent", parent);
+    if (base().createDirectory().failed() || !ProjectFileStore::saveJsonDocument(locator(provider), juce::JSON::toString(setting)))
+        fail("Could not save the selected speech installation location.");
+}
+juce::MemoryBlock inventoryCrypt(const juce::MemoryBlock& data, bool protect)
+{
+   #if JUCE_WINDOWS
+    return crypt(data,protect);
+   #else
+    return VoiceReferenceProtection::crypt(data,protect,VoiceReferenceProtection::Purpose::inventory);
+   #endif
+}
 bool indicReadyAt(const SpeechCloneProvider::IndicPack& pack, const juce::File& root, const juce::File& manifest,
-                  juce::String* device, juce::int64* installedModelBytes = nullptr)
+                  juce::String* device, juce::int64* installedModelBytes = nullptr, juce::String* receiptHash = nullptr)
 {
     const auto receipt = root.getChildFile("ready.json");
-    const auto interpreter = root.getChildFile("env/Scripts/python.exe");
+    const auto interpreter = root.getChildFile(environmentPython);
     const auto proof = root.getChildFile("ready.proof");
     plain(receipt); plain(interpreter); plain(proof);
     if (!stampedSpeechPack(root,pack.id) || !receipt.existsAsFile() || receipt.getSize() > 256 * 1024 || !interpreter.existsAsFile()
@@ -321,10 +547,11 @@ bool indicReadyAt(const SpeechCloneProvider::IndicPack& pack, const juce::File& 
     if (!proof.loadFileAsData(sealed) || !receipt.loadFileAsData(raw)) return false;
     try
     {
-        const auto decoded = crypt(sealed,false);
+        const auto decoded = inventoryCrypt(sealed,false);
         const auto claim = juce::JSON::parse(juce::String::fromUTF8(static_cast<const char*>(decoded.getData()),static_cast<int>(decoded.getSize())));
         if (static_cast<int>(claim["version"])!=1 || claim["sha256"].toString()!=juce::SHA256(raw).toHexString()) return false;
     }
+    catch (const VoiceReferenceProtection::AccessError&) { throw; }
     catch (const std::exception&) { return false; }
     const auto record = juce::JSON::parse(juce::String::fromUTF8(static_cast<const char*>(raw.getData()),static_cast<int>(raw.getSize())));
     const auto configuredDevice = record["device"].toString();
@@ -357,20 +584,25 @@ bool indicReadyAt(const SpeechCloneProvider::IndicPack& pack, const juce::File& 
     for (const auto& name : *required) if (!included.contains(name.toString())) return false;
     if (device != nullptr) *device = configuredDevice;
     if (installedModelBytes != nullptr) *installedModelBytes = total;
+    if (receiptHash != nullptr) *receiptHash = juce::SHA256(raw).toHexString();
     return true;
 }
-bool indicReady(const SpeechCloneProvider::IndicPack& pack, juce::String* device = nullptr, juce::int64* bytes = nullptr)
+bool indicReady(const SpeechCloneProvider::IndicPack& pack, juce::String* device = nullptr, juce::int64* bytes = nullptr, juce::String* receiptHash = nullptr)
 {
-    try { return indicReadyAt(pack, providerRuntime(pack.id), assets().getChildFile("indic-speech-models.json"), device, bytes); }
+    try { return indicReadyAt(pack, providerRuntime(pack.id), assets().getChildFile("indic-speech-models.json"), device, bytes, receiptHash); }
+    catch (const VoiceReferenceProtection::AccessError&) { throw; }
     catch (const std::exception&) { return false; }
 }
 juce::StringArray generateCommand(const juce::String& provider)
 {
     const auto root = providerRuntime(provider);
     const bool isIndic = SpeechCloneProvider::indic(provider) != nullptr;
-    juce::StringArray command { root.getChildFile("env/Scripts/python.exe").getFullPathName(), "-I",
+    juce::StringArray command { root.getChildFile(environmentPython).getFullPathName(), "-I", "-B",
         assets().getChildFile(isIndic ? "indic_speech.py" : "voice_clone.py").getFullPathName(), "--root", root.getFullPathName() };
-    if (isIndic) command.addArray({ "--provider", provider, "--vault", VoiceCloning::referenceDirectory().getFullPathName() });
+    if (isIndic) command.addArray({ "--provider", provider });
+   #if JUCE_WINDOWS
+    command.addArray({ "--vault", VoiceCloning::referenceDirectory().getFullPathName() });
+   #endif
     return command;
 }
 juce::var worker(const juce::StringArray& args,const juce::File& result,const std::atomic<bool>& cancelled,int limitMs,int resultLimit=8192,
@@ -378,7 +610,12 @@ juce::var worker(const juce::StringArray& args,const juce::File& result,const st
 {
     if(retirementFault.load())fail("A previous cloning worker did not retire. Restart the app before another request.");
     OwnedChildProcess process;juce::StringPairArray env;env.set("HF_HUB_DISABLE_TELEMETRY","1");env.set("GRADIO_ANALYTICS_ENABLED","False");
-    if(cancelled.load())fail("Cloning task cancelled before starting.");if(!process.start(args,3,env,-1,0,priority))fail("Local cloning worker could not start.");
+    if(cancelled.load())fail("Cloning task cancelled before starting.");
+    ProtectedWorkerChannel channel(ProtectedWorkerChannel::Purpose::inventory);
+    const bool installingIndic = args.contains("--setup") && args.contains("--provider") &&
+        args.contains(assets().getChildFile("indic_speech.py").getFullPathName());
+    if (!(installingIndic ? channel.start(process,args,3,env) : process.start(args,3,env,-1,0,priority)))
+        fail("Local cloning worker could not start.");
     const auto began=juce::Time::getMillisecondCounterHiRes();char discard[4096];
     while(process.isRunning())
     {
@@ -386,15 +623,25 @@ juce::var worker(const juce::StringArray& args,const juce::File& result,const st
         if(cancelled.load()||juce::Time::getMillisecondCounterHiRes()-began>limitMs)
         {
             if(!process.terminateAndWait(5000)){retirementFault.store(true);fail("Cloning worker has not retired. Restart the app before another request.");}
-            fail(cancelled.load()?"Local cloning task cancelled.":"Local cloning exceeded its time bound. Shorten the cue or retry setup explicitly.");
+            if (cancelled.load()) fail("Local cloning task cancelled.");
+            if (args.contains("--setup"))
+                fail("Speech model setup timed out. Check your connection and retry the installation in AI Tools Setup.");
+            fail("Local cloning exceeded its time bound. Shorten the cue.");
         }
         juce::Thread::sleep(20);
     }
     if(!process.retirementConfirmed()&&!process.terminateAndWait(5000)){retirementFault.store(true);fail("Cloning worker tree has not retired. Restart the app.");}
-    if(cancelled.load())fail("Local cloning task cancelled.");plain(result);if(!result.existsAsFile()||result.getSize()>resultLimit)fail("Local cloning worker did not publish a bounded result.");
+    if(cancelled.load())fail("Local cloning task cancelled.");
+    if (channel.credentialAccessFailed())
+        throw VoiceReferenceProtection::AccessError("OpenStudio could not access the voice key. Unlock Keychain or the desktop keyring and allow access before retrying setup.");
+    plain(result);if(!result.existsAsFile()||result.getSize()>resultLimit)fail("Local cloning worker did not publish a bounded result.");
     const auto reply=juce::JSON::parse(result);if(process.getExitCode()!=0||!static_cast<bool>(reply["success"]))fail(reply["error"].toString().isNotEmpty()?reply["error"].toString():"Local cloning failed.");return reply;
 }
+#include "PrivateSpeechWorker.inc"
 #include "ReferenceTranscription.inc"
+// A fresh setup can include multi-GB model and dependency downloads.
+// Keep this cancellable setup budget separate from inference deadlines.
+constexpr int speechSetupLimitMs = 4 * 60 * 60 * 1000;
 #include "VoiceDesign.inc"
 juce::var libraryAt(const juce::File& root,const juce::String& action,const juce::var& options)
 {
@@ -405,7 +652,7 @@ juce::var libraryAt(const juce::File& root,const juce::String& action,const juce
     if (action=="speechCloneRename")
     {
         const auto id=identity(options["referenceId"]);
-        juce::InterProcessLock lock("OpenStudio-voice-reference-"+id);
+        VoiceRuntimeLock lock("OpenStudio-voice-reference-"+id);
         if (!lock.enter(0)) fail("Finish generation or another edit before renaming.");
         const juce::ScopeGuard unlock{[&]{lock.exit();}};
         auto ref=readReference(root,id);
@@ -418,19 +665,52 @@ juce::var libraryAt(const juce::File& root,const juce::String& action,const juce
     }
     if(action=="speechCloneDelete")
     {
-        const auto id=identity(options["referenceId"]);juce::InterProcessLock lock("OpenStudio-voice-reference-"+id);
-        if(!lock.enter(0))fail("Finish/cancel generation with this reference before deleting it.");const juce::ScopeGuard unlock{[&]{lock.exit();}};
-        const auto file=referenceFile(root,id);if(!file.existsAsFile()||!file.deleteFile())fail("Owned reference could not be deleted.");return result;
+        if(!options["confirmed"].isBool() || !static_cast<bool>(options["confirmed"]))
+            fail("Confirm permanent deletion of this voice and its words.");
+        const auto id=identity(options["referenceId"]);VoiceRuntimeLock lock("OpenStudio-voice-reference-"+id);
+        if(!lock.enter(0))fail("Finish/cancel generation with this reference before deleting it.");
+        const juce::ScopeGuard unlock{[&]{lock.exit();}};
+        const auto file=referenceFile(root,id);
+        juce::String damagedHash;
+        const auto ref=inspectReference(file,damagedHash,[&]{return readReference(root,id);});
+        if (ref.isObject())
+        {
+            if (options.hasProperty("damagedHash") || options["referenceHash"] != ref["sha256"]
+                || options["previousLabel"] != ref["label"] || !options.hasProperty("transcriptRevision"))
+                fail("This voice changed. Reopen the voice library and review it again.");
+            expectTranscript(ref,options);
+        }
+        else if (damagedHash.isEmpty() || options.hasProperty("referenceHash") || options["damagedHash"] != damagedHash)
+            fail("This recording changed or is unavailable. Reopen the voice library.");
+        if(!file.existsAsFile()||!file.deleteFile())fail("Owned reference could not be deleted.");
+        return result;
     }
     if(action=="speechCloneList")
     {
-        plain(root);juce::Array<juce::var> refs;const auto files=root.findChildFiles(juce::File::findFiles,false,"*.voice");if(files.size()>32)fail("The reference vault exceeds 32 entries.");
-        juce::Array<juce::var> issues;for(const auto& file:files){try{refs.add(publicReference(readReference(root,file.getFileNameWithoutExtension())));}catch(const std::exception&){auto issue=object();put(issue,"id",file.getFileNameWithoutExtension());put(issue,"error","Protected reference unreadable/changed. It can be deleted explicitly.");issues.add(issue);}}
+        plain(root);juce::Array<juce::var> refs;const auto files=referenceRecords(root);if(files.size()>32)fail("The reference vault exceeds 32 entries.");
+        juce::Array<juce::var> issues;
+        for(const auto& file:files)
+        {
+            const auto id=identity(file.getFileNameWithoutExtension());
+            juce::String damagedHash;
+            const auto ref=inspectReference(file,damagedHash,[&]{return readReference(root,id);});
+            if (ref.isObject()) { refs.add(publicReference(ref)); continue; }
+            auto issue=object();
+            put(issue,"id",id);
+            put(issue,"error","This saved voice cannot be verified. Check the original account and recording.");
+            if (damagedHash.isNotEmpty()) put(issue,"damagedHash",damagedHash);
+            issues.add(issue);
+        }
         put(result,"references",refs);put(result,"issues",issues);return result;
     }
     fail("Unknown local cloning action.");
 }
 }
+juce::StringArray VoiceCloning::localModelPython(const std::atomic<bool>& cancelled)
+{
+    return speechPython({11,12,13},cancelled,true);
+}
+
 double VoiceCloning::loadAudition(const juce::File& vault, const juce::var& options, juce::AudioBuffer<float>& pcm)
 {
     const auto ref=readReference(vault,options["referenceId"]);
@@ -465,6 +745,16 @@ juce::var VoiceCloning::library(const juce::String& action,const juce::var& opti
 {
     try
     {
+        if (action=="speechCloneTextDigest")
+        {
+            const auto value = options["text"];
+            if (!value.isString() || value.toString().length() > 16384) fail("Invalid speech text for verification.");
+            const auto bytes = value.toString();
+            auto result = object();
+            put(result,"success",true);
+            put(result,"sha256",juce::SHA256(bytes.toRawUTF8(),static_cast<size_t>(bytes.getNumBytesAsUTF8())).toHexString());
+            return result;
+        }
         if(action=="speechCloneRelease" || action=="speechCloneRename" || action=="speechCloneSaveTranscript" || action=="speechCloneDelete")
         {
             retireInteractive();
@@ -473,9 +763,21 @@ juce::var VoiceCloning::library(const juce::String& action,const juce::var& opti
         if(action.startsWith("speechDesign"))return designLibrary(referenceDirectory(),action,options);
         if(action=="speechAlignmentVerify") return verifyAlignmentSource(options);
         if(action=="speechAlignmentInspect") return inspectAlignmentSource(options);
+        if (action == "speechCloneTranslationStatus")
+        {
+            const auto provider = options["provider"].toString();
+            const auto model = translationDirectory(runtime(), provider);
+            const bool runtimeReady = cloneSupported && ready();
+            auto result = object();
+            put(result, "success", true);
+            put(result, "available", cloneSupported);
+            put(result, "runtimeReady", runtimeReady);
+            put(result, "ready", runtimeReady && translationInstalled(model, provider == "m2m100"));
+            return result;
+        }
         if(action=="speechCloneAsrStatus")
         {
-            auto result=object();put(result,"success",true);put(result,"available",supported);put(result,"runtimeReady",supported&&ready());put(result,"ready",supported&&!retirementFault.load()&&asrReady(multilingualAlignment(options["language"].toString())));return result;
+            auto result=object();put(result,"success",true);put(result,"available",cloneSupported);put(result,"runtimeReady",cloneSupported&&ready());put(result,"ready",cloneSupported&&!retirementFault.load()&&asrReady(multilingualAlignment(options["language"].toString())));return result;
         }
         if(action=="speechCloneStatus")
         {
@@ -486,33 +788,66 @@ juce::var VoiceCloning::library(const juce::String& action,const juce::var& opti
                 juce::String device;
                 juce::int64 modelBytes=0;
                 const auto requested=options["installParent"].toString();
-                const bool readyToRun = requested.isEmpty() && supported && !retirementFault.load() && indicReady(*pack, &device, &modelBytes);
-                put(result,"success",true); put(result,"available",supported); put(result,"ready",readyToRun);
-                if (supported)
+                const bool readyToRun = requested.isEmpty() && cloneSupported && !retirementFault.load() && indicReady(*pack, &device, &modelBytes);
+                put(result,"success",true); put(result,"available",cloneSupported); put(result,"ready",readyToRun);
+                put(result,"supportsCuda",cloneSupported && indicCudaSupported);
+                if (cloneSupported)
                 {
-                    const auto root = requested.isEmpty()?providerRuntime(provider):customPack(provider,requested);
-                    if(requested.isNotEmpty() && root!=providerRuntime(provider) && root.exists())
+                    const auto previous=selectedPackForSetup(provider);
+                    const auto root = requested.isEmpty()?previous:customPack(provider,requested);
+                    if (root == juce::File())
+                    {
+                        put(result,"installed",false);
+                        put(result,"freeDiskBytes",0);
+                        put(result,"reason","Reconnect the selected speech drive or choose another empty installation folder.");
+                        return result;
+                    }
+                    if(requested.isNotEmpty() && root!=previous && root.exists())
                         fail("Choose a folder without an existing pack. To reuse downloaded files, select a snapshot separately.");
                     put(result,"installed",!ownedSpeechPackFolders(root).isEmpty());
                     put(result,"installPath",root.getFullPathName());
                     if (readyToRun) put(result,"installedModelBytes",modelBytes);
-                   #if JUCE_WINDOWS
                     auto ancestor = root;
                     while (!ancestor.isDirectory() && ancestor!=ancestor.getParentDirectory()) ancestor=ancestor.getParentDirectory();
-                    ULARGE_INTEGER free{};
-                    if (GetDiskFreeSpaceExW(ancestor.getFullPathName().toWideCharPointer(),&free,nullptr,nullptr))
-                        put(result,"freeDiskBytes",static_cast<juce::int64>(free.QuadPart));
-                   #endif
+                    const auto free=ancestor.getBytesFreeOnVolume();
+                    if(free>=0)put(result,"freeDiskBytes",free);
                 }
                 put(result,"provider",provider); put(result,"modelRevision",pack->revision); put(result,"device",device);
-                put(result,"reason",supported ? (readyToRun ? juce::String(pack->name)+" is installed for "+device+"."
+                put(result,"reason",cloneSupported ? (readyToRun ? juce::String(pack->name)+" is installed for "+device+"."
                     : juce::String(pack->name)+" needs a separate Python environment and verified model files. Choose setup or import a local snapshot.")
-                    : juce::String("Protected voice references require Windows."));
+                    : juce::String("Indian speech packs need a supported 64-bit desktop and Python 3.11 or 3.10."));
                 return result;
             }
             if (provider!="qwen3-local") fail("Unknown local cloning provider.");
-            auto result=object();put(result,"success",true);put(result,"available",supported);put(result,"ready",supported&&!retirementFault.load()&&ready());
-            put(result,"reason",supported?"Experimental CPU preview with ten output languages: Python 3.13 (64-bit), 16 GiB RAM and 12 GiB free disk for setup. Model download 2.52 GB plus pinned Python packages. No reference/text upload. Setup may take up to 30 minutes; generation up to 15 minutes.":"Protected local cloning is available on Windows only.");return result;
+            auto result = object();
+            const auto requested = options["installParent"].toString();
+            const auto previous = selectedPackForSetup(provider);
+            const auto root = requested.isEmpty() ? previous : customPack(provider,requested);
+            const bool usable = cloneSupported && root != juce::File() && root == previous && !retirementFault.load() && readyAt(root);
+            put(result,"success",true);
+            put(result,"available",cloneSupported);
+            put(result,"ready",usable);
+            put(result,"device","cpu");
+            if (root == juce::File())
+            {
+                put(result,"installed",false);
+                put(result,"freeDiskBytes",0);
+                put(result,"reason","Reconnect the selected model drive or choose another empty installation folder. Your saved voices remain on this computer.");
+                return result;
+            }
+            if (root != previous && root.exists())
+                fail("Choose an empty installation location. The existing folder was left unchanged.");
+            put(result,"installPath",root.getFullPathName());
+            put(result,"installed",root.getChildFile("ready.json").existsAsFile());
+            auto ancestor = root;
+            while (!ancestor.isDirectory() && ancestor != ancestor.getParentDirectory()) ancestor = ancestor.getParentDirectory();
+            const auto free = ancestor.getBytesFreeOnVolume();
+            if (free >= 0) put(result,"freeDiskBytes",free);
+            if (usable) put(result,"installedModelBytes",juce::int64(2516104532LL));
+            const auto requirements = juce::String(setupRequirements) + ". CPU inference, 16 GiB RAM and 12 GiB free for setup. "
+                "Downloads 2.52 GB of model files plus pinned Python packages. Your reference and script stay on this computer.";
+            put(result,"reason",cloneSupported ? requirements : "This Qwen build needs " + juce::String(setupRequirements) + ".");
+            return result;
         }
         return libraryAt(referenceDirectory(),action,options);
     }
@@ -521,9 +856,9 @@ juce::var VoiceCloning::library(const juce::String& action,const juce::var& opti
 juce::var VoiceCloning::uninstall(const juce::var& options, const std::atomic<bool>& cancelled)
 {
     const auto provider = options["provider"].toString();
-    if (!supported || SpeechCloneProvider::indic(provider) == nullptr) fail("Choose an installed Indian speech pack on Windows.");
+    if (!cloneSupported || SpeechCloneProvider::indic(provider) == nullptr) fail("Choose an installed Indian speech pack.");
     if (!options["confirmed"].isBool() || !static_cast<bool>(options["confirmed"])) fail("Confirm removal of the selected speech model.");
-    juce::InterProcessLock lock("OpenStudio-voice-runtime");
+    VoiceRuntimeLock lock("OpenStudio-voice-runtime");
     if (retirementFault.load() || !lock.enter(0)) fail("Finish the active speech task before removing its files.");
     const juce::ScopeGuard release{[&]{lock.exit();}};
     auto result = object();
@@ -536,52 +871,77 @@ juce::var VoiceCloning::uninstall(const juce::var& options, const std::atomic<bo
 }
 juce::var VoiceCloning::setup(const juce::var& options,const juce::File& workspace,const std::atomic<bool>& cancelled)
 {
-#if !JUCE_WINDOWS
-    juce::ignoreUnused(workspace,cancelled);fail("Local cloning setup currently requires Windows.");
-#endif
-    juce::InterProcessLock lock("OpenStudio-voice-runtime");if(!lock.enter(0))fail("A cloning runtime task is already running.");const juce::ScopeGuard unlock{[&]{lock.exit();}};
+    if (!options["confirmed"].isBool() || !static_cast<bool>(options["confirmed"]))
+        fail("Confirm the cloning model/runtime download explicitly.");
+    VoiceRuntimeLock lock("OpenStudio-voice-runtime");if(!lock.enter(0))fail("A cloning runtime task is already running.");const juce::ScopeGuard unlock{[&]{lock.exit();}};
     retireInteractive();
     const auto provider = options.getProperty("provider", "qwen3-local").toString();
     if (const auto* pack = SpeechCloneProvider::indic(provider))
     {
+        if (!cloneSupported) fail("Indian speech packs need a supported 64-bit desktop and Python 3.11 or 3.10.");
         const auto device = options.getProperty("device", "cpu").toString();
-        if (device != "cpu" && device != "cuda") fail("Choose CPU or NVIDIA CUDA for the speech model.");
+        if (device != "cpu" && (!indicCudaSupported || device != "cuda")) fail("Choose a supported inference device for this speech model.");
         const auto requested=options["installParent"].toString();
-        const auto previous=providerRuntime(provider);
+        const auto previous=selectedPackForSetup(provider);
+        if (requested.isEmpty() && previous==juce::File()) throw MissingSpeechDrive{};
         const auto destination=requested.isEmpty()?previous:customPack(provider,requested);
-        if (destination!=previous && (!ownedSpeechPackFolders(previous).isEmpty() || destination.exists()))
+        if (destination!=previous && ((previous!=juce::File() && !ownedSpeechPackFolders(previous).isEmpty()) || destination.exists()))
             fail("Remove the existing pack first or choose an empty installation location.");
         if (destination.getSiblingFile(destination.getFileName()+".removing").exists())
             fail("Finish removing the previous speech pack before installing again.");
         const auto source = options["sourcePath"].toString();
         const auto snapshot = juce::File::isAbsolutePath(source) ? juce::File(source) : juce::File();
         if (snapshot != juce::File()) plain(snapshot);
-        recoverSpeechPack(destination, snapshot, cancelled);
+        if (destination==previous) recoverSpeechPack(destination, snapshot, cancelled);
         if (source.isNotEmpty() && !snapshot.isDirectory())
             fail("Choose a local model snapshot folder.");
-        auto args = speechPython({11, 10}, cancelled);
-        if (args.isEmpty()) fail("Install 64-bit Python 3.11 or 3.10 for Windows and restart OpenStudio before setting up this speech pack.");
-        const auto report = workspace.getChildFile("setup.json");
-        args.addArray({"-I", assets().getChildFile("indic_speech.py").getFullPathName(),
-            "--setup", "--provider", provider, "--root", destination.getFullPathName(), "--device", device, "--result", report.getFullPathName()});
-        if (source.isNotEmpty()) args.addArray({"--source", source});
-        const auto result = worker(args, report, cancelled, 60 * 60 * 1000);
-        if(!indicReadyAt(*pack,destination,assets().getChildFile("indic-speech-models.json"),nullptr))
-            fail("Setup finished without a verified speech pack at the chosen location.");
+        auto args = speechPython({11, 10}, cancelled, true);
+        if (args.isEmpty()) fail("Install 64-bit Python 3.11 or 3.10 with venv and restart OpenStudio before setting up this speech pack.");
         if (destination!=previous)
         {
-            auto setting=object();put(setting,"parent",requested);
-            if(base().createDirectory().failed() || !ProjectFileStore::saveJsonDocument(locator(provider),juce::JSON::toString(setting)))
-                fail("The speech pack was installed but its location could not be saved.");
+            // Never restore or erase a different installation's staged files
+            // just because this parent was selected in the folder picker.
+            if (!ownedSpeechPackFolders(destination).isEmpty() ||
+                destination.getSiblingFile(destination.getFileName()+".previous").exists())
+                fail("Choose an empty location. Files from a previous installation have been preserved.");
+            rememberSetupLocation(provider, requested);
         }
+        const auto report = workspace.getChildFile("setup.json");
+        args.addArray({"-I", "-B", assets().getChildFile("indic_speech.py").getFullPathName(),
+            "--setup", "--provider", provider, "--root", destination.getFullPathName(), "--device", device, "--result", report.getFullPathName()});
+        if (source.isNotEmpty()) args.addArray({"--source", source});
+        const auto result = worker(args, report, cancelled, speechSetupLimitMs);
+        if(!indicReadyAt(*pack,destination,assets().getChildFile("indic-speech-models.json"),nullptr))
+            fail("Setup finished without a verified speech pack at the chosen location.");
         if (!indicReady(*pack)) fail("Setup finished without a complete verified speech installation. Check the selected model and retry.");
         return result;
     }
     if (provider != "qwen3-local") fail("Unknown local cloning provider.");
-    auto args=speechPython({13},cancelled);if(args.isEmpty())fail("Install 64-bit Python 3.13, then restart OpenStudio for local cloning setup.");
-    const auto report=workspace.getChildFile("setup.json");
-    args.addArray({"-I",assets().getChildFile("voice_clone.py").getFullPathName(),"--setup","--root",runtime().getFullPathName(),"--result",report.getFullPathName()});
-    return worker(args,report,cancelled,30*60*1000);
+    if (!cloneSupported) fail("This Qwen build needs " + juce::String(setupRequirements) + ".");
+    const auto requested = options["installParent"].toString();
+    const auto previous = selectedPackForSetup(provider);
+    if (requested.isEmpty() && previous == juce::File()) throw MissingSpeechDrive{};
+    const auto destination = requested.isEmpty() ? previous : customPack(provider,requested);
+    if (destination != previous && destination.exists())
+        fail("Choose an empty installation location. The existing folder was left unchanged.");
+   #if JUCE_WINDOWS
+    auto args = speechPython({13},cancelled,true);
+   #else
+    auto args = speechPython({12,13,11},cancelled,true);
+   #endif
+    if (args.isEmpty()) fail("No compatible CPython with venv and ensurepip found. Local voice cloning needs " + juce::String(setupRequirements) + ".");
+    const auto report = workspace.getChildFile("setup.json");
+    // Remember a new destination before setup so cancelled installs can resume
+    // on that drive. Never redirect a repair to an existing third-party env.
+    if (destination != previous)
+    {
+        if (previous != juce::File() && readyAt(previous)) fail("An active Qwen installation already exists. Its location has been preserved.");
+        rememberSetupLocation(provider, requested);
+    }
+    args.addArray({"-I", "-B",assets().getChildFile("voice_clone.py").getFullPathName(),"--setup","--root",destination.getFullPathName(),"--result",report.getFullPathName()});
+    const auto result = worker(args,report,cancelled,speechSetupLimitMs);
+    if (!readyAt(destination)) fail("Qwen setup did not produce a verified installation. Check the drive and retry.");
+    return result;
 }
 juce::var VoiceCloning::transcription(const juce::String& mode,const juce::var& options,const juce::File& workspace,const std::atomic<bool>& cancelled)
 {
@@ -590,16 +950,15 @@ juce::var VoiceCloning::transcription(const juce::String& mode,const juce::var& 
 juce::var VoiceCloning::translateCue(const juce::String& mode, const juce::var& options,
                                     const juce::File& workspace, const std::atomic<bool>& cancelled)
 {
-    if (!supported || !ready()) fail("Set up the local speech environment in Speech first. Translation uses its Python runtime.");
-    juce::InterProcessLock lease("OpenStudio-voice-runtime");
+    if (!cloneSupported || !ready()) fail("Set up Qwen3-TTS in AI Tools Setup first. Translation uses its Python runtime.");
+    VoiceRuntimeLock lease("OpenStudio-voice-runtime");
     if (!lease.enter(0)) fail("Finish the active local speech task first.");
     const juce::ScopeGuard release { [&] { lease.exit(); } };
     const auto provider = options.getProperty("provider", "opus").toString();
-    if (provider != "opus" && provider != "m2m100") fail("Unknown local translation model.");
-    const auto model = runtime().getChildFile(provider == "m2m100" ? "translation-m2m100" : "translation-en-es");
+    const auto model = translationDirectory(runtime(), provider);
     plain(model);
     const auto result = workspace.getChildFile("translation-result.json");
-    juce::StringArray args { runtime().getChildFile("env/Scripts/python.exe").getFullPathName(), "-I",
+    juce::StringArray args { runtime().getChildFile(environmentPython).getFullPathName(), "-I", "-B",
         assets().getChildFile("cue_translation.py").getFullPathName(), "--model-dir", model.getFullPathName(),
         "--result", result.getFullPathName(), "--provider", provider };
     if (mode == "cueTranslationSetup")
@@ -665,18 +1024,49 @@ struct VoiceCloning::BatchSession::Impl
     {
        #if JUCE_WINDOWS
         if(writer!=nullptr){CloseHandle(writer);writer=nullptr;}
+       #else
+        if(writer>=0){::close(writer);writer=-1;}
        #endif
         return child.retirementConfirmed()||child.terminateAndWait(5000);
     }
     juce::File project;
     juce::String provider;
     bool ownsLock;
-    juce::InterProcessLock runtimeLock{"OpenStudio-voice-runtime"};
+    VoiceRuntimeLock runtimeLock{"OpenStudio-voice-runtime"};
     OwnedChildProcess child;
    #if JUCE_WINDOWS
     HANDLE writer=nullptr;
-    double started=0, lastReply=0;
+   #else
+    int writer=-1;
+    // A private socket supplies the worker's stdin. The OS credential and the
+    // plaintext recording never cross argv, the WebView, or a staging file.
+    void sendBytes(const void* source, size_t remaining, const std::atomic<bool>& cancelled, double deadline)
+    {
+        auto* data = static_cast<const char*>(source);
+        while (remaining != 0)
+        {
+            if (cancelled.load()) fail("Local cloning task cancelled.");
+            if (juce::Time::getMillisecondCounterHiRes() > deadline)
+                fail("The local speech worker timed out reading its request.");
+           #if JUCE_MAC
+            const auto count = ::send(writer, data, remaining, MSG_DONTWAIT);
+           #else
+            const auto count = ::send(writer, data, remaining, MSG_DONTWAIT | MSG_NOSIGNAL);
+           #endif
+            if (count < 0 && errno == EINTR) continue;
+            if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            {
+                if (!child.isRunning()) fail("The local speech worker stopped reading its request.");
+                juce::Thread::sleep(5);
+                continue;
+            }
+            if (count <= 0) fail("Could not send the reference to the local speech worker.");
+            data += count;
+            remaining -= static_cast<size_t>(count);
+        }
+    }
    #endif
+    double started=0, lastReply=0;
 };
 
 VoiceCloning::BatchSession::BatchSession(const juce::File& project, const juce::String& provider, bool own) : impl(std::make_unique<Impl>(project,provider,own)) {}
@@ -689,9 +1079,8 @@ void VoiceCloning::BatchSession::finish()
         fail("The batch cloning worker did not retire. Restart the app before another request.");
     }
 }
-juce::var VoiceCloning::BatchSession::render(const juce::File& folder,const std::atomic<bool>& cancelled)
+juce::var VoiceCloning::BatchSession::render(const juce::File& folder,const std::atomic<bool>& cancelled,const juce::var& reference)
 {
-   #if JUCE_WINDOWS
     constexpr double cueLimitMs=15*60*1000;
     const auto began=juce::Time::getMillisecondCounterHiRes();
     if(retirementFault.load())fail("A previous cloning worker did not retire. Restart the app before another request.");
@@ -711,23 +1100,51 @@ juce::var VoiceCloning::BatchSession::render(const juce::File& folder,const std:
     if(!impl->child.isRunning()||began-impl->lastReply>45000||began-impl->started>=cueLimitMs)
     {
         finish();
+       #if JUCE_WINDOWS
         HANDLE reader=nullptr;
         if(!CreatePipe(&reader,&impl->writer,nullptr,4096))fail("Could not prepare the local cloning batch.");
         const juce::ScopeGuard closeReader{[&]{CloseHandle(reader);}};
+        const auto inputHandle = reinterpret_cast<std::intptr_t>(reader);
+       #else
+        int sockets[2]{};
+        if (::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) != 0) fail("Could not open the private speech channel.");
+        const auto inputHandle = sockets[0];
+        impl->writer = sockets[1];
+        const juce::ScopeGuard closeReader{[&]{::close(inputHandle);}};
+        for (const int fd : sockets)
+            if (fd <= STDERR_FILENO || ::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0)
+                fail("Cannot isolate the private speech channel.");
+       #if JUCE_MAC
+        const int enabled = 1;
+        if (::setsockopt(impl->writer, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled)) != 0)
+            fail("Cannot configure the private speech channel.");
+       #endif
+       #endif
         juce::StringPairArray environment;
         environment.set("HF_HUB_DISABLE_TELEMETRY","1");environment.set("GRADIO_ANALYTICS_ENABLED","False");
         auto args=generateCommand(impl->provider);
         args.addArray({"--batch-project",impl->project.getFullPathName()});
-        if(!impl->child.start(args,0,environment,reinterpret_cast<std::intptr_t>(reader),0,OwnedChildProcess::Priority::belowNormal))
+        if(!impl->child.start(args,0,environment,inputHandle,0,OwnedChildProcess::Priority::belowNormal))
             fail("The batch cloning worker could not start.");
         impl->started=began;
     }
-    // One short ID is outstanding. Even all 16 IDs together fit the pipe.
     const auto line=requestId+"\n";
+   #if JUCE_WINDOWS
+    juce::ignoreUnused(reference);
+    // Only the ID is sent. Windows workers open the DPAPI record themselves.
     DWORD written=0;
     const auto length=static_cast<DWORD>(line.getNumBytesAsUTF8());
     if(!WriteFile(impl->writer,line.toRawUTF8(),length,&written,nullptr)||written!=length)
         fail("The batch cloning worker stopped before accepting the request.");
+   #else
+    const auto record = juce::JSON::toString(reference,true);
+    const auto length = record.getNumBytesAsUTF8();
+    if (length == 0 || length > 8*1024*1024) fail("Invalid private voice record size.");
+    const auto header = line + juce::String(static_cast<int>(length)) + "\n";
+    const double deadline = began + 60000.0;
+    impl->sendBytes(header.toRawUTF8(),header.getNumBytesAsUTF8(),cancelled,deadline);
+    impl->sendBytes(record.toRawUTF8(),length,cancelled,deadline);
+   #endif
     while(!report.existsAsFile())
     {
         if(cancelled.load())fail("Local cloning task cancelled.");
@@ -744,10 +1161,6 @@ juce::var VoiceCloning::BatchSession::render(const juce::File& folder,const std:
     accepted=true;
     impl->lastReply=juce::Time::getMillisecondCounterHiRes();
     return reply;
-   #else
-    juce::ignoreUnused(folder,cancelled);
-    fail("Local cloning batches require the supported Windows CPU runtime.");
-   #endif
 }
 juce::MemoryBlock VoiceCloning::generate(const juce::var& options,juce::var& job,const juce::File& folder,const std::atomic<bool>& cancelled,BatchSession* batch)
 {
@@ -757,12 +1170,14 @@ juce::MemoryBlock VoiceCloning::generate(const juce::var& options,juce::var& job
     const auto language=options.hasProperty("language")?options["language"].toString():juce::String("English");
     if(languageTag(provider,language).isEmpty())fail("Choose a supported cloning output language explicitly.");
     if(pack != nullptr && options["modelRevision"].toString() != pack->revision) fail("The requested speech model revision changed. Refresh and review the voice selection.");
-    const auto id=identity(options["referenceId"]);juce::InterProcessLock lock("OpenStudio-voice-reference-"+id);
-    if(!lock.enter(0))fail("This voice reference is in use in another app instance.");const juce::ScopeGuard unlock{[&]{lock.exit();}};
-    juce::InterProcessLock runtimeLock("OpenStudio-voice-runtime");
+    const auto id=identity(options["referenceId"]);VoiceRuntimeLock lock("OpenStudio-voice-reference-"+id);
+    if(!lock.enter(0))fail("This voice reference is in use in another app instance.");
+    const juce::ScopeGuard unlock{[&]{lock.exit();}};
+    VoiceRuntimeLock runtimeLock("OpenStudio-voice-runtime");
     if(!batch&&!runtimeLock.enter(0))fail("Cloning setup/generation is already running in another app instance.");
     const juce::ScopeGuard releaseRuntime{[&]{if(!batch)runtimeLock.exit();}};
-    if(!supported || !(pack != nullptr ? indicReady(*pack) : ready()))fail("Set up the pinned local cloning runtime explicitly before generation.");
+    juce::String receiptHash;
+    if(!cloneSupported || !(pack ? indicReady(*pack,nullptr,nullptr,&receiptHash) : ready()))fail("Install the selected voice model in AI Tools Setup before generating speech.");
     const auto vault=referenceDirectory();const auto ref=readReference(vault,id),captured=requestReference(ref);
     if(options["referenceHash"].toString()!=ref["sha256"].toString())fail("The selected reference changed. Refresh and select it again.");
     expectTranscript(ref,options);
@@ -781,8 +1196,6 @@ juce::MemoryBlock VoiceCloning::generate(const juce::var& options,juce::var& job
     const auto input=folder.getChildFile("clone-input.json"),output=folder.getChildFile("clone-output.wav"),report=folder.getChildFile("clone-result.json");
     const juce::ScopeGuard cleanup{[&]{input.deleteFile();output.deleteFile();report.deleteFile();}};
     if(!ProjectFileStore::saveJsonDocument(input,juce::JSON::toString(job)))fail("Cloning request could not be captured.");
-    auto args=generateCommand(provider);
-    args.addArray({"--request",input.getFullPathName(),"--reference",referenceFile(vault,id).getFullPathName(),"--output",output.getFullPathName(),"--result",report.getFullPathName()});
     IdleVoice lease;
     if(!batch && options["interactive"].isBool() && static_cast<bool>(options["interactive"]))
     {
@@ -805,7 +1218,29 @@ juce::MemoryBlock VoiceCloning::generate(const juce::var& options,juce::var& job
         batch=lease.worker.get();
     }
     else if(!batch)retireInteractive();
-    const auto completed=batch?batch->render(folder,cancelled):worker(args,report,cancelled,15*60*1000,8192,OwnedChildProcess::Priority::belowNormal);
+    juce::var completed;
+    auto privateInput=ref;
+   #if !JUCE_WINDOWS
+    if (pack)
+    {
+        privateInput=object();
+        put(privateInput,"reference",ref);
+        put(privateInput,"receipt",receiptHash);
+    }
+   #endif
+    if (batch) completed = batch->render(folder,cancelled,privateInput);
+    else
+    {
+       #if JUCE_WINDOWS
+        auto args=generateCommand(provider);
+        args.addArray({"--request",input.getFullPathName(),"--reference",referenceFile(vault,id).getFullPathName(),"--output",output.getFullPathName(),"--result",report.getFullPathName()});
+        completed = worker(args,report,cancelled,15*60*1000,8192,OwnedChildProcess::Priority::belowNormal);
+       #else
+        BatchSession single(folder.getParentDirectory(),provider,false);
+        completed = single.render(folder,cancelled,privateInput);
+        single.finish();
+       #endif
+    }
     if(completed["language"].toString()!=language)fail("The cloning engine did not confirm the requested output language.");
     if (pack != nullptr)
     {
@@ -821,7 +1256,7 @@ juce::MemoryBlock VoiceCloning::generate(const juce::var& options,juce::var& job
     }
     else
     {
-        if(!completed["endOfSpeech"].isBool()||!static_cast<bool>(completed["endOfSpeech"])||completed["generationPolicy"].toString()!=SpeechCloneProvider::qwenPolicy(ref))
+        if(!completed["endOfSpeech"].isBool()||!static_cast<bool>(completed["endOfSpeech"])||!SpeechCloneProvider::validQwenPolicy(ref, completed["generationPolicy"]))
             fail("The cloning engine did not confirm end-of-speech and the requested reference mode.");
         put(job,"endOfSpeech",true);
     }
@@ -849,15 +1284,94 @@ juce::MemoryBlock VoiceCloning::generate(const juce::var& options,juce::var& job
     return bytes;
 }
 
-juce::var VoiceCloning::regression(const juce::File& directory)
+juce::var VoiceCloning::regression(const juce::File& directory, const juce::String& modelParent,
+                                  const juce::String& banglaSnapshot)
 {
     auto result=object();juce::Array<juce::var> checks;bool pass=true;
     const auto check=[&](const char* name,bool ok){auto entry=object();put(entry,"name",name);put(entry,"pass",ok);checks.add(entry);pass=pass&&ok;};
     const auto rejects=[](const std::function<void()>& fn){try{fn();return false;}catch(...){return true;}};
+    const auto confirmDeletion=[](const juce::var& ref){
+        auto request=object();put(request,"confirmed",true);put(request,"referenceId",ref["id"]);
+        put(request,"referenceHash",ref["sha256"]);put(request,"previousLabel",ref["label"]);
+        put(request,"transcriptRevision",ref["transcript"].getProperty("revision",0));
+        return request;
+    };
     try
     {
-        if(!supported)fail("Protected-reference regression needs Windows.");
-        if(directory.exists())fail("Use a fresh cloning regression directory.");directory.createDirectory();
+        if(directory.exists())fail("Use a fresh cloning regression directory.");
+        directory.createDirectory();
+        {
+            const juce::ScopedValueSetter<juce::File> profile(OpenStudioProductionData::reviewRoot,
+                                                               directory.getChildFile("translation-status"));
+            for (const juce::String provider : { "opus", "m2m100" })
+            {
+                const auto model = translationDirectory(runtime(), provider);
+                auto options = object();
+                put(options, "provider", provider);
+                const auto status = LocalSpeech::library("speechCloneTranslationStatus", options);
+                check(provider == "opus" ? "opus_status_read_only" : "m2m100_status_read_only",
+                      static_cast<bool>(status["success"]) && status["ready"].isBool()
+                      && !static_cast<bool>(status["runtimeReady"]) && !static_cast<bool>(status["ready"])
+                      && !translationInstalled(model, provider == "m2m100") && !model.exists());
+            }
+            auto invalid = object();
+            put(invalid, "provider", "../bad");
+            check("translation_status_rejects_unknown_model",
+                  !static_cast<bool>(LocalSpeech::library("speechCloneTranslationStatus", invalid)["success"]));
+        }
+        {
+            auto input=object();
+            const auto words=juce::String::fromUTF8("Caf\xc3\xa9 \xf0\x9f\x8e\x99");
+            put(input,"text",words);
+            const auto reply=LocalSpeech::library("speechCloneTextDigest",input);
+            check("webview_voice_digest_utf8",static_cast<bool>(reply["success"]) && reply["sha256"].toString()==transcriptHash(words));
+            put(input,"text",juce::String::repeatedString("x",16385));
+            check("webview_voice_digest_size_limit",!static_cast<bool>(LocalSpeech::library("speechCloneTextDigest",input)["success"]));
+        }
+        {
+            const juce::ScopedValueSetter<juce::File> profile(OpenStudioProductionData::reviewRoot, directory.getChildFile("drive-test"));
+            const auto missing = directory.getChildFile("disconnected");
+            auto setting = object();
+            put(setting,"parent",missing.getFullPathName());
+            const auto location = locator("qwen3-local");
+            if (base().createDirectory().failed() || !ProjectFileStore::saveJsonDocument(location,juce::JSON::toString(setting)))
+                fail("Could not create the offline drive fixture.");
+            const auto offline=library("speechCloneStatus",{});
+            check("qwen_missing_drive_preserves_reference_catalogue",static_cast<bool>(offline["success"]) &&
+                  !static_cast<bool>(offline["ready"]) && static_cast<bool>(offline["available"])==cloneSupported &&
+                  static_cast<bool>(library("speechCloneList",{})["success"]));
+            auto choice=object();
+            put(choice,"installParent",directory.getFullPathName());
+            const auto candidate=library("speechCloneStatus",choice);
+            check("qwen_folder_preview_does_not_redirect_setup",static_cast<bool>(candidate["success"]) &&
+                  candidate["installPath"].toString()==customPack("qwen3-local",directory.getFullPathName()).getFullPathName()
+                  && juce::JSON::parse(location)["parent"].toString()==missing.getFullPathName() &&
+                  rejects([]{runtime();}) && !missing.exists());
+            const auto provider=SpeechCloneProvider::banglaBox.id;
+            if (!ProjectFileStore::saveJsonDocument(locator(provider),juce::JSON::toString(setting)))
+                fail("Could not create the offline speech pack fixture.");
+            auto inspect=object();
+            put(inspect,"provider",provider);
+            const auto unavailable=library("speechCloneStatus",inspect);
+            put(inspect,"installParent",directory.getFullPathName());
+            const auto preview=library("speechCloneStatus",inspect);
+            check("indic_disconnected_drive_keeps_picker_and_never_redirects",
+                  static_cast<bool>(unavailable["success"]) && !static_cast<bool>(unavailable["ready"])
+                  && static_cast<bool>(preview["success"]) && (!cloneSupported ||
+                      preview["installPath"].toString()==customPack(provider,directory.getFullPathName()).getFullPathName())
+                  && rejects([&]{providerRuntime(provider);}) && !missing.exists());
+            rememberSetupLocation(provider,directory.getFullPathName());
+            const auto chosen=customPack(provider,directory.getFullPathName());
+            const auto partial=chosen.getSiblingFile(chosen.getFileName()+".install-1234abcd");
+            partial.createDirectory();
+            partial.getChildFile(".openstudio-pack").replaceWithText(provider);
+            check("indic_interrupted_setup_retains_selected_folder",
+                  providerRuntime(provider)==chosen && ownedSpeechPackFolders(providerRuntime(provider)).contains(partial));
+            std::atomic<bool> resume{false};
+            recoverSpeechPack(providerRuntime(provider),{},resume);
+            check("indic_interrupted_setup_recovers_only_staging",!partial.exists() && !chosen.exists()
+                  && providerRuntime(provider)==chosen);
+        }
         {
             const auto& pack = SpeechCloneProvider::banglaBox;
             const auto root = directory.getChildFile(pack.id);
@@ -874,9 +1388,10 @@ juce::var VoiceCloning::regression(const juce::File& directory)
             check("indic_reject_relative_install_root",rejects([&]{customPack(pack.id,"relative");}));
             check("indic_disconnected_drive_has_no_fallback",rejects([&]{customPack(pack.id,directory.getChildFile("not-mounted").getFullPathName());}));
             check("indic_missing_pack_not_ready",!indicReadyAt(pack,root,manifestFile,nullptr));
-            const auto python=root.getChildFile("env/Scripts/python.exe");
+            const auto python=root.getChildFile(environmentPython);
             python.getParentDirectory().createDirectory(); python.replaceWithText("test fixture only");
             root.getChildFile(".openstudio-pack").replaceWithText(pack.id);
+            check("nested_pack_destination_rejected",rejects([&]{customPack("qwen3-local",python.getParentDirectory().getFullPathName());}));
             model.getParentDirectory().createDirectory(); model.replaceWithText("model fixture");
             auto marker=object(), file=object(); juce::Array<juce::var> files;
             put(marker,"version",1); put(marker,"id",pack.id); put(marker,"revision",pack.revision); put(marker,"device","cpu");
@@ -886,7 +1401,7 @@ juce::var VoiceCloning::regression(const juce::File& directory)
             auto seal=[&]{
                 auto claim=object();put(claim,"version",1);put(claim,"sha256",juce::SHA256(receipt).toHexString());
                 const auto json=juce::JSON::toString(claim);
-                const auto encrypted=crypt(juce::MemoryBlock(json.toRawUTF8(),static_cast<size_t>(json.getNumBytesAsUTF8())),true);
+                const auto encrypted=inventoryCrypt(juce::MemoryBlock(json.toRawUTF8(),static_cast<size_t>(json.getNumBytesAsUTF8())),true);
                 return root.getChildFile("ready.proof").replaceWithData(encrypted.getData(),encrypted.getSize());
             };
             check("indic_unprotected_model_receipt_rejected",!indicReadyAt(pack,root,manifestFile,nullptr));
@@ -957,8 +1472,47 @@ juce::var VoiceCloning::regression(const juce::File& directory)
         const auto root=directory.getChildFile("vault"),source=directory.getChildFile("reference.wav");
         juce::AudioBuffer<float> audio(1,4*16000);for(int i=0;i<audio.getNumSamples();++i)audio.setSample(0,i,static_cast<float>(.2*std::sin(juce::MathConstants<double>::twoPi*220*i/16000)));
         juce::WavAudioFormat wav;std::unique_ptr<juce::OutputStream> output=source.createOutputStream();auto writer=wav.createWriterFor(output,juce::AudioFormatWriterOptions().withSampleRate(16000).withNumChannels(1).withBitsPerSample(16));
-        if(!writer)fail("Fixture write failed.");if(!writer->writeFromAudioSampleBuffer(audio,0,audio.getNumSamples()))fail("Fixture write failed.");writer.reset();
+        if(!writer)fail("Fixture write failed.");
+        if(!writer->writeFromAudioSampleBuffer(audio,0,audio.getNumSamples()))fail("Fixture write failed.");
+        writer.reset();
         const auto sourceHash=juce::SHA256(source).toHexString();
+       #if JUCE_MAC || JUCE_LINUX
+        {
+            // Use only our synthetic WAV, with an independent stand-in for the app's recording directory.
+            const auto documents = directory.getChildFile("documents/OpenStudio");
+            const auto recordings = documents.getChildFile("Audio"), unrelated = documents.getChildFile("Other");
+            const auto first = directory.getChildFile("media-one"), second = directory.getChildFile("media-two");
+            const auto leaf = "Track_voice_Take_" + juce::Uuid().toString() + ".wav";
+            const auto real = first.getChildFile(leaf), fileLink = first.getChildFile("linked.wav");
+            const auto logical = recordings.getChildFile(leaf).getFullPathName();
+            if (documents.createDirectory().failed() || first.getChildFile("nested").createDirectory().failed()
+                || second.createDirectory().failed() || !source.copyFileTo(real) || !source.copyFileTo(second.getChildFile(leaf))
+                || !source.copyFileTo(first.getChildFile("nested").getChildFile(leaf))
+                || !first.createSymbolicLink(recordings, false) || !first.createSymbolicLink(unrelated, false)
+                || !source.createSymbolicLink(fileLink, false))
+                fail("Could not prepare the linked recording fixture.");
+            const auto observed = inspectReferenceWav(logical, recordings);
+            observed.verify(inspectReferenceWav(logical, recordings));
+            check("clone_linked_audio_reads_direct_recording",
+                  observed.file == real && juce::SHA256(observed.file).toHexString() == sourceHash);
+            check("clone_linked_audio_does_not_relax_storage", rejects([&]{ plain(recordings.getChildFile(leaf)); }));
+            const auto denied = [&](const juce::File& file) {
+                return rejects([&]{ inspectReferenceWav(file.getFullPathName(), recordings); });
+            };
+            check("clone_linked_audio_rejects_file_link", denied(recordings.getChildFile("linked.wav")));
+            check("clone_linked_audio_rejects_other_alias", denied(unrelated.getChildFile(leaf)));
+            check("clone_linked_audio_rejects_nested", denied(recordings.getChildFile("nested").getChildFile(leaf)));
+            check("clone_linked_audio_rejects_replacement", real.moveFileTo(first.getChildFile("original.wav"))
+                  && source.copyFileTo(real) && real.setLastModificationTime(observed.modified)
+                  && rejects([&]{ observed.verify(inspectReferenceWav(logical, recordings)); }));
+            const auto replaced = inspectReferenceWav(logical, recordings);
+            check("clone_linked_audio_rejects_redirect", second.createSymbolicLink(recordings, true)
+                  && rejects([&]{ replaced.verify(inspectReferenceWav(logical, recordings)); }));
+            fileLink.deleteFile();
+            unrelated.deleteFile();
+            recordings.deleteFile();
+        }
+       #endif
         auto options=object();put(options,"filePath",source.getFullPathName());put(options,"label","Analytic signal protocol fixture (not speech)");put(options,"rights","permission");
         put(options,"scope","Protocol tests only; not a human voice or quality reference.");put(options,"evidence","Original generated analytic signal; explicitly permitted for this test.");put(options,"confirmed",true);put(options,"start",.5);put(options,"duration",3.0);
         auto invalid=options.clone();put(invalid,"confirmed",false);check("clone_explicit_synthesis_permission_required",rejects([&]{addReference(root,invalid);}));
@@ -979,9 +1533,7 @@ juce::var VoiceCloning::regression(const juce::File& directory)
             for (int i=0; matches && i<count; ++i)
                 matches = std::abs(stored.getSample(0,i)-microphoneFixtureSample(micFixtureRate/2+i)) < 0.000065f;
             check("microphone_fixture_decrypts_selected_144000_pcm_frames", matches);
-            auto remove = object();
-            put(remove,"referenceId",captured["id"]);
-            libraryAt(micVault,"speechCloneDelete",remove);
+            libraryAt(micVault,"speechCloneDelete",confirmDeletion(captured));
             check("microphone_fixture_deletion_clears_owned_reference", micVault.findChildFiles(juce::File::findFiles,false).isEmpty());
         }
         juce::MemoryBlock captured;
@@ -1018,9 +1570,9 @@ juce::var VoiceCloning::regression(const juce::File& directory)
         }
         check("clone_exact_owned_interval_and_hash",static_cast<double>(ref["start"])==.5&&static_cast<double>(ref["duration"])==3&&ref["sha256"].toString().length()==64);
         const auto file=referenceFile(root,ref["id"]);juce::MemoryBlock encrypted;file.loadFileAsData(encrypted);
-        const auto raw=juce::String::fromUTF8(static_cast<const char*>(encrypted.getData()),static_cast<int>(encrypted.getSize()));
-        check("clone_reference_audio_and_permission_not_plaintext",!raw.contains("RIFF")&&!raw.contains("Analytic signal")&&!raw.contains("Protocol tests"));
-        const auto read=readReference(root,ref["id"]);check("clone_same_windows_user_decrypts_owned_copy",juce::JSON::toString(publicReference(read))==juce::JSON::toString(ref));
+        const std::string raw(static_cast<const char*>(encrypted.getData()),encrypted.getSize());
+        check("clone_reference_audio_and_permission_not_plaintext",raw.find("RIFF")==std::string::npos && raw.find("Analytic signal")==std::string::npos && raw.find("Protocol tests")==std::string::npos);
+        const auto read=readReference(root,ref["id"]);check("clone_same_user_decrypts_owned_copy",juce::JSON::toString(publicReference(read))==juce::JSON::toString(ref));
         check("speech_job_omits_private_permission_proof",requestReference(read)["evidence"].toString().startsWith("sha256:")
             &&!juce::JSON::toString(requestReference(read)).contains(read["evidence"].toString()));
         check("clone_vault_list_contains_no_audio_or_source_path",!libraryAt(root,"speechCloneList",{})["references"][0].hasProperty("audio")&&!ref.hasProperty("filePath"));
@@ -1036,7 +1588,7 @@ juce::var VoiceCloning::regression(const juce::File& directory)
         const auto listed=libraryAt(root,"speechCloneList",{})["references"][0];
         check("transcript_catalogue_and_provenance_are_metadata_only",listed["transcript"].isObject()&&!listed["transcript"].hasProperty("text")&&!juce::JSON::toString(listed).contains("Protected words"));
         juce::MemoryBlock transcriptBytes;file.loadFileAsData(transcriptBytes);
-        check("transcript_words_are_encrypted_at_rest",!juce::String::fromUTF8(static_cast<const char*>(transcriptBytes.getData()),static_cast<int>(transcriptBytes.getSize())).contains("Protected words"));
+        check("transcript_words_are_encrypted_at_rest",std::string(static_cast<const char*>(transcriptBytes.getData()),transcriptBytes.getSize()).find("Protected words")==std::string::npos);
         auto tooLong=edit.clone();put(tooLong,"transcriptRevision",1);put(tooLong,"transcriptText",juce::String::repeatedString("a",1001));
         check("transcript_rejects_overlong_without_changing_vault",rejects([&]{libraryAt(root,"speechCloneSaveTranscript",tooLong);})&&juce::SHA256(file)==juce::SHA256(transcriptBytes));
         auto clearWords=edit.clone();put(clearWords,"transcriptRevision",1);put(clearWords,"transcriptText","");
@@ -1074,17 +1626,47 @@ juce::var VoiceCloning::regression(const juce::File& directory)
         put(clearWords,"transcriptRevision",3);
         auto wrongAudio=edit.clone();put(wrongAudio,"referenceHash","wrong");check("transcript_read_requires_same_reference_audio",rejects([&]{libraryAt(root,"speechCloneTranscript",wrongAudio);}));
         // A worker/generation lease prevents transcript publication from another thread.
-        std::atomic<bool> holding{false},release{false};std::thread holder([&]{juce::InterProcessLock lease("OpenStudio-voice-reference-"+ref["id"].toString());lease.enter(-1);holding.store(true);while(!release.load())juce::Thread::sleep(1);lease.exit();});
+        std::atomic<bool> holding{false},release{false};std::thread holder([&]{VoiceRuntimeLock lease("OpenStudio-voice-reference-"+ref["id"].toString());lease.enter(-1);holding.store(true);while(!release.load())juce::Thread::sleep(1);lease.exit();});
         while(!holding.load())juce::Thread::sleep(1);
         const bool busy=rejects([&]{libraryAt(root,"speechCloneSaveTranscript",clearWords);});release.store(true);holder.join();
         check("transcript_cannot_edit_while_reference_is_in_use",busy);
         encrypted.reset();file.loadFileAsData(encrypted); // JUCE appends to a reused MemoryBlock.
         auto changed=encrypted;static_cast<char*>(changed.getData())[changed.getSize()/2]^=1;file.replaceWithData(changed.getData(),changed.getSize());
         check("clone_changed_protected_reference_rejected",rejects([&]{readReference(root,ref["id"]);}));
-        const auto issue=libraryAt(root,"speechCloneList",{});check("clone_changed_reference_has_deletable_issue",issue["references"].size()==0&&issue["issues"].size()==1);
+        const auto issue=libraryAt(root,"speechCloneList",{});
+        const auto damage=issue["issues"][0]["damagedHash"];
+        check("clone_changed_reference_has_deletable_issue",issue["references"].size()==0&&issue["issues"].size()==1
+              && damage.toString()==juce::SHA256(changed).toHexString());
+        auto damaged=object();put(damaged,"referenceId",ref["id"]);put(damaged,"damagedHash",damage);put(damaged,"confirmed",true);
+        auto badHash=damaged.clone();put(badHash,"damagedHash","stale");
+        check("clone_wrong_damage_fingerprint_cannot_delete",rejects([&]{libraryAt(root,"speechCloneDelete",badHash);})&&file.existsAsFile());
+        juce::String unavailableHash;
+        bool deniedAccess=false;
+        try
+        {
+            inspectReference(file,unavailableHash,[]()->juce::var{throw VoiceReferenceProtection::AccessError("Locked fixture");});
+        }
+        catch (const VoiceReferenceProtection::AccessError&) { deniedAccess=true; }
+        check("clone_locked_store_never_offers_deletion",deniedAccess&&unavailableHash.isEmpty()&&file.existsAsFile());
+        libraryAt(root,"speechCloneDelete",damaged);
+        check("clone_confirmed_damaged_record_can_be_removed",!file.exists());
         file.replaceWithData(encrypted.getData(),encrypted.getSize());
+        check("clone_recovered_record_rejects_damage_deletion",rejects([&]{libraryAt(root,"speechCloneDelete",damaged);})&&file.existsAsFile());
+        const auto renamedCopy=root.getChildFile(ref["id"].toString()+" - Copy.voice");
+        check("clone_unmanaged_copy_does_not_hide_or_replace_healthy_records",
+              file.copyFileTo(renamedCopy) && libraryAt(root,"speechCloneList",{})["references"].size()==1
+              && referenceRecords(root).size()==1 && renamedCopy.existsAsFile());
+        renamedCopy.deleteFile();
         const auto other=root.getChildFile("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.voice");file.copyFileTo(other);check("clone_copied_reference_identity_rejected",rejects([&]{readReference(root,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");}));other.deleteFile();
-        auto remove=object();put(remove,"referenceId",ref["id"]);libraryAt(root,"speechCloneDelete",remove);
+        const auto remove=confirmDeletion(readReference(root,ref["id"]));
+        for (const auto* field:{"confirmed","referenceHash","previousLabel","transcriptRevision"})
+        {
+            auto incomplete=remove.clone();incomplete.getDynamicObject()->removeProperty(field);
+            check(("clone_delete_requires_"+juce::String(field)).toRawUTF8(),
+                  rejects([&]{libraryAt(root,"speechCloneDelete",incomplete);})&&file.existsAsFile());
+        }
+        check("clone_delete_rejects_stale_review",rejects([&]{libraryAt(root,"speechCloneDelete",confirmDeletion(ref));})&&file.existsAsFile());
+        libraryAt(root,"speechCloneDelete",remove);
         check("clone_deleted_reference_cannot_be_reused",rejects([&]{readReference(root,ref["id"]);}));
         check("clone_delete_preserves_original_recording",juce::SHA256(source).toHexString()==sourceHash);
         const juce::String designPrompt="An original analytic test voice description.";auto designOrigin=object();put(designOrigin,"version",1);put(designOrigin,"provider","qwen3-voice-design");put(designOrigin,"modelRevision",designRevision);put(designOrigin,"descriptionHash",transcriptHash(designPrompt));put(designOrigin,"sampleSha256",sourceHash);put(designOrigin,"designId",juce::String::repeatedString("b",32));put(designOrigin,"seed",42);
@@ -1095,16 +1677,141 @@ juce::var VoiceCloning::regression(const juce::File& directory)
         auto designedPrivate=readReference(root,designed["id"]);check("design_protected_reference_recalls_description",designedPrivate["designPrompt"].toString()==designPrompt);
         auto badOrigin=designOrigin.clone();put(badOrigin,"modelRevision","latest");check("design_unpinned_origin_rejected",rejects([&]{validatedDesignOrigin(badOrigin);}));
         put(designedPrivate,"designPrompt","Changed private prompt");saveReference(root,designedPrivate);check("design_changed_private_prompt_rejected",rejects([&]{readReference(root,designed["id"]);}));referenceFile(root,designed["id"]).deleteFile();
-        const auto silent=directory.getChildFile("silent.wav");audio.clear();std::unique_ptr<juce::OutputStream> stream=silent.createOutputStream();writer=wav.createWriterFor(stream,juce::AudioFormatWriterOptions().withSampleRate(16000).withNumChannels(1).withBitsPerSample(16));if(!writer)fail("Fixture write failed.");writer->writeFromAudioSampleBuffer(audio,0,audio.getNumSamples());writer.reset();
+        const auto silent=directory.getChildFile("silent.wav");audio.clear();std::unique_ptr<juce::OutputStream> stream=silent.createOutputStream();writer=wav.createWriterFor(stream,juce::AudioFormatWriterOptions().withSampleRate(16000).withNumChannels(1).withBitsPerSample(16));if(!writer)fail("Fixture write failed.");
+        writer->writeFromAudioSampleBuffer(audio,0,audio.getNumSamples());writer.reset();
         invalid=options.clone();put(invalid,"filePath",silent.getFullPathName());check("clone_silent_reference_rejected",rejects([&]{addReference(root,invalid);}));
         std::atomic<bool> cancelled{true};check("clone_cancel_before_worker_start",rejects([&]{worker({},directory.getChildFile("none.json"),cancelled,100);}));
         cancelled.store(false);auto python=speechPython({13,11,10,12,14},cancelled);if(python.isEmpty())fail("Python needed for owned worker cancellation fixture.");
-        python.addArray({"-I","-c","import time; time.sleep(60)"});
-        const auto began=juce::Time::getMillisecondCounterHiRes();std::thread cancel([&]{juce::Thread::sleep(150);cancelled.store(true);});
-        const bool stopped=rejects([&]{worker(python,directory.getChildFile("none.json"),cancelled,5000);});cancel.join();
-        check("clone_cancel_retires_worker_promptly",stopped&&!retirementFault.load()&&juce::Time::getMillisecondCounterHiRes()-began<6000);
-        cancelled.store(false);check("clone_worker_timeout_retires_process",rejects([&]{worker(python,directory.getChildFile("none.json"),cancelled,150);})&&!retirementFault.load());
+       #if !JUCE_WINDOWS
+        {
+            using namespace VoiceReferenceProtection;
+            const auto proof=inventoryCrypt(juce::MemoryBlock("fixture",7),true);
+            check("inventory_proof_cannot_be_used_for_voice_or_collaboration",
+                  rejects([&]{VoiceReferenceProtection::crypt(proof,false,Purpose::reference);})
+                  && rejects([&]{VoiceReferenceProtection::crypt(proof,false,Purpose::collaboration);}));
+            auto args=python;
+            args.addArray({"-I","-B","-c",R"PY(import sys
+sys.path.insert(0,sys.argv[1])
+from desktop_protection import crypt
+try: crypt(b'damaged record')
+except ValueError: pass
+else: sys.exit(1)
+if crypt(crypt(b'new inventory',True))!=b'new inventory': sys.exit(2)
+)PY",assets().getFullPathName()});
+            ProtectedWorkerChannel channel(ProtectedWorkerChannel::Purpose::inventory);
+            OwnedChildProcess child;
+            const std::atomic<bool> running{true};
+            check("inventory_repair_after_rejected_record",channel.start(child,args,0)
+                  && child.waitForProcessToFinish(30000,running) && child.getExitCode()==0);
+        }
+       #endif
+        const auto started=directory.getNonexistentChildFile("worker-started",".txt");
+        python.addArray({"-I","-c","import sys,time; open(sys.argv[1],'xb').close(); time.sleep(60)",started.getFullPathName()});
+        const auto stoppedAsExpected=[&](int limitMs,const char* reason)
+        {
+            try { worker(python,directory.getChildFile("none.json"),cancelled,limitMs); }
+            catch (const std::runtime_error& failure)
+            {
+                return juce::String::fromUTF8(failure.what()).startsWith(reason)
+                    && started.existsAsFile() && !retirementFault.load();
+            }
+            return false;
+        };
+        const auto began=juce::Time::getMillisecondCounterHiRes();
+        std::thread cancel([&]{
+            while (!started.existsAsFile() && juce::Time::getMillisecondCounterHiRes()-began<4000)
+                juce::Thread::sleep(10);
+            cancelled.store(true);
+        });
+        const juce::ScopeGuard joinCancel{[&]{ if (cancel.joinable()) cancel.join(); }};
+        const bool stopped=stoppedAsExpected(5000,"Local cloning task cancelled.");
+        cancel.join();
+        check("clone_cancel_retires_worker_promptly",stopped&&juce::Time::getMillisecondCounterHiRes()-began<6000);
+        cancelled.store(false);
+        check("clone_worker_timeout_retires_process",started.deleteFile() &&
+              stoppedAsExpected(2000,"Local cloning exceeded its time bound."));
+        python.add("--setup");
+        check("speech_setup_timeout_retires_process", started.deleteFile() &&
+              stoppedAsExpected(2000, "Speech model setup timed out."));
+        python.remove(python.size() - 1);
+        started.deleteFile();
         put(result,"quality","not_asserted");put(result,"deadlineQualification","pending");
+        if (modelParent.isNotEmpty())
+        {
+            // Explicit integration test. Use only the analytic fixture above, an isolated
+            // profile and an already installed model. Never read the user's voice bank.
+            const juce::ScopedValueSetter<juce::File> profile(OpenStudioProductionData::reviewRoot, directory.getChildFile("profile"));
+            const juce::ScopeGuard stopWorker{[]{retireInteractive();}};
+            auto setting = object();
+            put(setting,"parent",modelParent);
+            if (base().createDirectory().failed() || !ProjectFileStore::saveJsonDocument(locator("qwen3-local"),juce::JSON::toString(setting)))
+                fail("Could not select the test voice pack.");
+            const auto status = library("speechCloneStatus",{});
+            check("qwen_pack_discovered", static_cast<bool>(status["available"]) && static_cast<bool>(status["ready"]));
+           #if JUCE_WINDOWS
+            check("qwen_setup_python_discovered",!speechPython({13},cancelled,true).isEmpty());
+           #else
+            check("qwen_setup_python_discovered",!speechPython({12,13,11},cancelled,true).isEmpty());
+           #endif
+            const auto fixture = addReference(referenceDirectory(), options);
+            auto request = juce::JSON::parse(R"({"provider":"qwen3-local","rate":1,"language":"English","interactive":true,"cue":{"id":"line","start":0,"end":8,"kind":"speech","voiceId":""}})");
+            put(request,"projectId",juce::Uuid().toString());
+            put(request,"voiceId",fixture["id"]);
+            put(request,"referenceId",fixture["id"]);
+            put(request,"referenceHash",fixture["sha256"]);
+            for (const bool warm : {false,true})
+            {
+                put(request,"requestId",juce::Uuid().toString());
+                put(request,"text",warm ? "Play the next line." : "Good morning.");
+                auto cue=request["cue"];
+                put(cue,"text",request["text"]);
+                const auto job = LocalSpeech::synthesize(request,cancelled)["job"];
+                const auto journal = juce::JSON::toString(job);
+                check(warm ? "qwen_warm_audio" : "qwen_cold_audio",
+                      job["state"].toString()=="done" && static_cast<double>(job["sampleRate"])==24000
+                      && static_cast<double>(job["duration"])>0 && static_cast<bool>(job["endOfSpeech"])
+                      && static_cast<bool>(job["reusedModel"])==warm && static_cast<bool>(job["reusedPrompt"])==warm
+                      && !journal.contains(options["evidence"].toString()) && !job["clone"].hasProperty("audio"));
+            }
+            check("qwen_remove_fixture", static_cast<bool>(library("speechCloneDelete",confirmDeletion(fixture))["success"]));
+        }
+        if (banglaSnapshot.isNotEmpty())
+        {
+            // Explicit integration run. The selected snapshot is read-only. All
+            // installation, journal and reference data belong to this fresh fixture.
+            if (!juce::File::isAbsolutePath(banglaSnapshot) || !juce::File(banglaSnapshot).isDirectory())
+                fail("Choose an existing BanglaBox snapshot for the setup test.");
+            const juce::ScopedValueSetter<juce::File> profile(OpenStudioProductionData::reviewRoot, directory.getChildFile("bangla-profile"));
+            const auto& pack=SpeechCloneProvider::banglaBox;
+            auto install=object();
+            put(install,"provider",pack.id);
+            put(install,"installParent",directory.getFullPathName());
+            put(install,"sourcePath",banglaSnapshot);
+            put(install,"confirmed",true);
+            put(install,"device","cpu");
+            setup(install,directory,cancelled);
+            check("banglabox_native_receipt_verified",indicReady(pack));
+            const auto fixture=addReference(referenceDirectory(),options);
+            auto request=juce::JSON::parse(R"({"rate":1,"language":"Bengali","seed":42,"cue":{"id":"line","start":0,"end":8,"kind":"speech","voiceId":""}})");
+            put(request,"provider",pack.id);
+            put(request,"modelRevision",pack.revision);
+            put(request,"projectId",juce::Uuid().toString());
+            put(request,"requestId",juce::Uuid().toString());
+            put(request,"referenceId",fixture["id"]);
+            put(request,"voiceId",fixture["id"]);
+            put(request,"referenceHash",fixture["sha256"]);
+            put(request,"text",juce::String::fromUTF8("আজ আকাশ নীল।"));
+            auto cue=request["cue"];
+            put(cue,"text",request["text"]);
+            const auto job=LocalSpeech::synthesize(request,cancelled)["job"];
+            check("banglabox_native_synthesis",job["state"].toString()=="done" &&
+                  static_cast<double>(job["sampleRate"])==24000 && static_cast<double>(job["duration"])>0 &&
+                  !job["clone"].hasProperty("audio"));
+            check("banglabox_remove_fixture",static_cast<bool>(library("speechCloneDelete",confirmDeletion(fixture))["success"]));
+            uninstall(install,cancelled);
+            check("banglabox_snapshot_preserved",juce::File(banglaSnapshot).isDirectory() &&
+                  !customPack(pack.id,directory.getFullPathName()).exists());
+        }
     }
     catch(const std::exception& e){put(result,"error",juce::String::fromUTF8(e.what()));pass=false;}
     put(result,"checks",checks);put(result,"overallPass",pass);return result;

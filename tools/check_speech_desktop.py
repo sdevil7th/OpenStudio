@@ -18,11 +18,13 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = [
     "frontend/e2e/indic-speech.spec.ts", "frontend/e2e/indic-voices.spec.ts",
     "frontend/e2e/dubbing-editor.spec.ts", "frontend/e2e/support/dubbingScene.ts",
-    "frontend/playwright.config.ts", "frontend/src/utils/cloneLanguages.ts",
+    "frontend/playwright.config.ts", "frontend/src/utils/cloneLanguages.ts", "frontend/e2e/support/platformInput.ts",
     "tools/test_voice_clone.py", "tools/test_indic_speech.py", "tools/voice_clone.py",
     "tools/voice-clone-model.json", "tools/voice-design-model.json",
-    "tools/indic_speech.py", "tools/indic_speech_install.py", "tools/indic_speech_engines.py",
+    "tools/desktop_protection.py", "tools/indic_speech.py", "tools/indic_speech_install.py", "tools/indic_speech_engines.py",
     "tools/indic-speech-models.json", "tools/voice-clone-requirements-windows-cpu.txt",
+    "tools/voice-clone-requirements-macos-cpu.txt", "tools/voice-clone-requirements-linux-cpu.txt",
+    "tools/voice-clone-licenses.md", "tools/voice-clone-Apache-2.0.txt",
 ]
 
 REMOTE = r"""

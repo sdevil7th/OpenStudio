@@ -55,10 +55,13 @@ inline bool validTranscriptLanguage(const juce::String& language)
     return language == "en" || language == "hi" || language == "bn";
 }
 
-inline juce::String qwenPolicy(const juce::var& reference)
+inline bool validQwenPolicy(const juce::var& reference, const juce::var& policy)
 {
+    if (!policy.isString()) return false;
     const auto& transcript = reference["transcript"];
+    const auto value = policy.toString();
     return transcript["language"].toString() == "en" && transcript["sha256"].toString().isNotEmpty()
-        ? "qwen-reference-text-seed42-max250-v1" : "qwen-default-seed42-max250-v1";
+        ? (value == "qwen-reference-text-seed42-max250-v1" || value == "qwen-reference-text-seed43-max250-v1")
+        : (value == "qwen-default-seed42-max250-v1" || value == "qwen-default-seed43-max250-v1");
 }
 }

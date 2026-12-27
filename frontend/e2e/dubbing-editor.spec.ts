@@ -49,6 +49,13 @@ test("translation, picture draft and timeline replacement at narrow widths",asyn
       },
     };
     store.setState({ tracks: [actor, { ...actor, id: "picture-track", linkedVideoOwner: true, clips: [picture] }] });
+    // This scene has the English model installed. Check readiness before starting transcription.
+    const library = window.__dubbingEditorBridge.productionLibrary.bind(window.__dubbingEditorBridge);
+    window.__dubbingEditorBridge.productionLibrary = async (action, options) => {
+      if (action === "speechCloneAsrStatus" && (options as { language?: string }).language === "en")
+        return { success: true, available: true, runtimeReady: true, ready: true };
+      return library(action, options);
+    };
     window.__dubbingEditorBridge.sessionInterchange = async (action, options) => {
       const { requestId } = options as { requestId: string };
       if (action === "start") return { requestId, started: true };

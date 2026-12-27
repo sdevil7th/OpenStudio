@@ -2,10 +2,12 @@ import { useId, useState } from "react";
 import { createReviewedTranslation, draftCueTranslation, setTranslationDraft, type CueTranslationDraft } from "../services/dubbingPreparation";
 import { useDAWStore } from "../store/useDAWStore";
 import { useShallow } from "zustand/shallow";
-import { runProductionTask } from "../services/productionJobs";
+import { openModelSetup } from "../services/aiSetup";
+import { useLanguageModelStatus } from "../services/languageSetup";
 import type { LyricCue } from "../utils/productionDocument";
-import { primaryLanguage, supportsTranslation, translationLanguages, type TranslationProvider } from "../utils/cueTranslation";
+import { primaryLanguage, supportsTranslation, translationLanguages } from "../utils/cueTranslation";
 import { Button, Checkbox, Input, NativeSelect, Textarea } from "./ui";
+import { QwenDraftPanel } from "./QwenDraftPanel";
 
 interface Props {
   cue: LyricCue | null;
@@ -31,8 +33,11 @@ export function CueTranslationPanel({ cue, saved, blocked, run }: Props) {
   const edit = (change: Partial<CueTranslationDraft>) => {
     if (cue) setTranslationDraft(cue.id, {...draft, ...change});
   };
-  const [ready, setReady] = useState<TranslationProvider>();
-  return <details className="space-y-2"><summary>Reviewed translation alternative</summary>
+  const [open, setOpen] = useState(false);
+  const { status, error } = useLanguageModelStatus(open ? provider : undefined);
+  return <>
+    {cue && saved && !cue.translation && <QwenDraftPanel cue={cue} blocked={blocked} run={run}/>}
+    <details className="space-y-2" onToggle={event => setOpen(event.currentTarget.open)}><summary>Reviewed translation alternative</summary>
     <div className="flex flex-wrap items-end gap-2">
       <NativeSelect label="Translation model" value={provider} disabled={blocked || stale || !!text.trim()}
         options={[{value:"opus",label:"English to Spanish · compact"}, {value:"m2m100",label:"Multilingual · M2M100"}]}
@@ -40,20 +45,25 @@ export function CueTranslationPanel({ cue, saved, blocked, run }: Props) {
       <Input label="Translation target language" value={target} maxLength={40} list={languageList} disabled={blocked || stale}
         readOnly={!!attribution} onChange={e => edit({target:e.target.value.trim().toLowerCase(), reviewed:false})}/>
       <datalist id={languageList}>{translationLanguages.map(tag => <option key={tag} value={tag}>{displayNames.of(tag)}</option>)}</datalist>
-      <Button disabled={blocked || stale || !saved || !cue || !supported || cue.text.length > 600 || !!text.trim()}
+      <Button disabled={blocked || (!status && !error) || stale || !saved || !cue || !supported || cue.text.length > 600 || !!text.trim()}
         onClick={() => run(async () => {
           if (!cue) return;
+          if (!status?.ready) {
+            openModelSetup(provider);
+            return;
+          }
           const translated = await draftCueTranslation(cue.id, provider, target);
           edit({text:translated, target, provider, attribution:{provider,source:primaryLanguage(sourceLanguage),target}, reviewed:false});
         })}>{provider === "opus" ? "Draft in Spanish" : "Draft translation"}</Button>
     </div>
-    <details><summary className="cursor-pointer text-xs">Translation setup</summary>
-      <p className="my-2 text-xs">Uses the Speech &amp; Voices runtime. The {provider === "opus" ? "compact model is 114 MiB" : "multilingual model is 609 MiB"} and translates offline.</p>
-      <Button disabled={blocked} onClick={() => run(async () => {
-        await runProductionTask("cueTranslationSetup", {confirmed:true, provider}); setReady(provider);
-      })}>Download or verify translation model</Button>
-      {ready === provider && <span role="status" className="ml-2 text-xs">{provider === "opus" ? "Ready for English to Spanish" : "Multilingual model ready"}</span>}
-    </details>
+    <div className="flex flex-wrap items-center gap-2">
+      <Button size="sm" disabled={blocked} onClick={() => openModelSetup(provider)}>Translation setup in AI Tools</Button>
+      {error ? <span role="alert" className="text-xs">{error}</span>
+        : <span role="status" className="text-xs">{!status ? "Checking translation model…"
+          : !status.available ? "Translation unavailable on this system."
+          : !status.ready ? "Translation model requires setup."
+          : provider === "opus" ? "Ready for English to Spanish" : "Multilingual model ready"}</span>}
+    </div>
     {cue && (!supported || cue.text.length > 600) && <p className="text-xs text-daw-text-secondary">
       {cue.text.length > 600 ? "Split this cue into phrases of up to 600 characters to generate a draft." :
         provider === "opus" ? "The compact model needs a saved English cue and Spanish target (es)." : "Choose two different supported languages to generate a draft."}
@@ -65,10 +75,10 @@ export function CueTranslationPanel({ cue, saved, blocked, run }: Props) {
       onChange={e => edit({reviewed:e.target.checked})}/>
     <Button disabled={blocked || stale || !saved || !cue || !reviewed} onClick={() => run(() => {
       if (!cue) return;
-      const translatedId=createReviewedTranslation(cue.id, cue.text, text, target, attribution);
-      useDAWStore.setState({productionCueId:translatedId});
+      createReviewedTranslation(cue.id, cue.text, text, target, attribution);
       setTranslationDraft(cue.id);
     })}>Create translated cue alternative</Button>
     {stored && cue && <Button disabled={blocked} onClick={() => setTranslationDraft(cue.id)}>Discard translation draft</Button>}
-  </details>;
+  </details>
+  </>;
 }

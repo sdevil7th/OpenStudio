@@ -1816,6 +1816,7 @@ public:
         }
         if (commandLineHasFlag(commandLine, "--collaboration-regression-headless"))
         {
+            OpenStudioProductionData::useReviewCredentials = true;
             ScopedHeadlessRegressionMessages headlessMessages(true);
             const auto report=getCommandLineOptionValue(commandLine,"--report");
             if(report.isEmpty()){setApplicationReturnValue(1);quit();return;}
@@ -1825,10 +1826,13 @@ public:
         }
         if (commandLineHasFlag(commandLine, "--voice-cloning-regression-headless"))
         {
+            OpenStudioProductionData::useReviewCredentials = true;
             ScopedHeadlessRegressionMessages headlessMessages(true);
             const auto report=getCommandLineOptionValue(commandLine,"--report");
             if(report.isEmpty()){setApplicationReturnValue(1);quit();return;}
-            const auto result=VoiceCloning::regression(juce::File(report).getParentDirectory().getChildFile("cloning-fixtures"));
+            const auto result=VoiceCloning::regression(juce::File(report).getParentDirectory().getChildFile("cloning-fixtures"),
+                                                       getCommandLineOptionValue(commandLine, "--clone-model-parent"),
+                                                       getCommandLineOptionValue(commandLine, "--setup-banglabox-from-snapshot"));
             const bool written=writeHeadlessResult(juce::File(report),result);
             setApplicationReturnValue(written&&static_cast<bool>(result["overallPass"])?0:1);quit();return;
         }
@@ -1846,7 +1850,41 @@ public:
             ScopedHeadlessRegressionMessages headlessMessages(true);
             const auto report=getCommandLineOptionValue(commandLine,"--report");
             if(report.isEmpty()){setApplicationReturnValue(1);quit();return;}
-            juce::var result;std::thread speechWorker([&]{result=LocalSpeech::regression(juce::File(report).getParentDirectory().getChildFile("speech-fixtures"),commandLineHasFlag(commandLine,"--scene-scale"));});speechWorker.join();
+            const bool setup = commandLineHasFlag(commandLine, "--setup-stock-for-test");
+            const auto previousRoot = OpenStudioProductionData::reviewRoot;
+            auto work = juce::File(report).getParentDirectory();
+            if (setup)
+            {
+                work = work.getChildFile("speech-test-" + juce::Uuid().toString());
+                if (work.exists() || work.isSymbolicLink() || work.createDirectory().failed())
+                {
+                    setApplicationReturnValue(1); quit(); return;
+                }
+                OpenStudioProductionData::reviewRoot = work.getChildFile("production-data");
+            }
+            juce::var result;
+            std::thread speechWorker([&] {
+                try
+                {
+                    if (setup)
+                    {
+                        juce::var request(new juce::DynamicObject());
+                        request.getDynamicObject()->setProperty("confirmed", true);
+                        const std::atomic<bool> cancelled{false};
+                        LocalSpeech::setupStock(request, cancelled);
+                    }
+                    result = LocalSpeech::regression(work.getChildFile("speech-fixtures"),
+                                                     commandLineHasFlag(commandLine,"--scene-scale"));
+                }
+                catch (const std::exception& error)
+                {
+                    result = juce::var(new juce::DynamicObject());
+                    result.getDynamicObject()->setProperty("overallPass", false);
+                    result.getDynamicObject()->setProperty("error", juce::String::fromUTF8(error.what()));
+                }
+            });
+            speechWorker.join();
+            if (setup) OpenStudioProductionData::reviewRoot = previousRoot;
             const bool written=writeHeadlessResult(juce::File(report),result);
             setApplicationReturnValue(written&&static_cast<bool>(result["overallPass"])?0:1);quit();return;
         }
@@ -1967,7 +2005,10 @@ public:
             setProcessEnvironmentVariable("OPENSTUDIO_FORCE_PACKAGED_UI", "1");
             if (commandLineHasFlag(commandLine, "--isolated-production-review")
                 && juce::File::isAbsolutePath(startupSelfTestReportPath))
+            {
+                OpenStudioProductionData::useReviewCredentials = true;
                 OpenStudioProductionData::reviewRoot = juce::File(startupSelfTestReportPath).getSiblingFile("production-data");
+            }
         }
         const bool windowLifecycleOffline = windowLifecycleHarnessMode
             && commandLineHasFlag(commandLine, "--window-lifecycle-offline");
