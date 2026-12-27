@@ -55,6 +55,20 @@ void randomBytes(uint8_t* bytes, size_t size)
 }
 
 #if JUCE_MAC
+// The file-based login keychain can still display a trusted-app dialog
+// despite LAContext.interactionNotAllowed. Only isolated review processes
+// use this path. Never change the interaction policy of a normal session.
+static void requireNoninteractiveReview()
+{
+   #pragma clang diagnostic push
+   #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    Boolean allowed = true;
+    if (SecKeychainSetUserInteractionAllowed(false) != errSecSuccess
+        || SecKeychainGetUserInteractionAllowed(&allowed) != errSecSuccess || allowed)
+        throw std::runtime_error("Cannot disable Keychain prompts for isolated review.");
+   #pragma clang diagnostic pop
+}
+
 void loadKey(Key& key, bool allowCreation)
 {
     // Use the user's non-synchronizing login keychain. Developer/ad-hoc builds
@@ -69,6 +83,7 @@ void loadKey(Key& key, bool allowCreation)
                                                       : CFSTR("com.openstudio.OpenStudio.VoiceReferences"));
     if (review)
     {
+        requireNoninteractiveReview();
         @autoreleasepool
         {
             LAContext* context = [[LAContext alloc] init];
@@ -89,6 +104,8 @@ void loadKey(Key& key, bool allowCreation)
         const auto status = SecItemCopyMatching(query, &result);
         const juce::ScopeGuard release{[&] { if (result) CFRelease(result); }};
         if (status == errSecItemNotFound) return false;
+        if (review && status != errSecSuccess)
+            throw std::runtime_error("Isolated review cannot read its Keychain item without interaction. Use the same signing identity for review builds.");
         if (status != errSecSuccess || !result || CFGetTypeID(result) != CFDataGetTypeID())
             throw std::runtime_error("Allow OpenStudio to read its voice key in macOS Keychain.");
         auto data = static_cast<CFDataRef>(result);

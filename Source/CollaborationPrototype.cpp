@@ -21,6 +21,10 @@
 
 namespace
 {
+// Both identity setup and server startup can wait for the account credential
+// store on a cold launch. Give each its own bound without retrying a write.
+constexpr int hostSetupTimeoutMs = 60000;
+
 juce::var object(){return juce::var(new juce::DynamicObject());}
 void put(const juce::var& v,const char* key,const juce::var& value){v.getDynamicObject()->setProperty(key,value);}
 [[noreturn]] void fail(const juce::String& error){throw std::runtime_error(error.toStdString());}
@@ -176,7 +180,7 @@ public:
                 if(folder.getParentDirectory().createDirectory().failed() || ::mkdir(folder.getFullPathName().toRawUTF8(),0700)!=0)
                     fail("Cannot create the private collaboration host directory.");
                 createdHere=true;
-                run({python().getFullPathName(),"-I", "-B",assets().getChildFile("collaboration_private.py").getFullPathName(),folder.getFullPathName()},20000);
+                run({python().getFullPathName(),"-I", "-B",assets().getChildFile("collaboration_private.py").getFullPathName(),folder.getFullPathName()},hostSetupTimeoutMs);
                 if(lastExit!=0)fail("Cannot create localhost credentials. Check the account keyring and /usr/bin/openssl.");
 #endif
             }
@@ -184,10 +188,27 @@ public:
             folder.getChildFile("ready.json").deleteFile();folder.getChildFile("startup-error.json").deleteFile();folder.getChildFile("startup-key.pem").deleteFile();
             auto service=std::make_unique<ProtectedWorkerChannel>(ProtectedWorkerChannel::Purpose::collaboration);
             auto child=std::make_unique<OwnedChildProcess>();if(!service->start(*child,{python().getFullPathName(),"-I", "-B",assets().getChildFile("collaboration_server.py").getFullPathName(),"--root",folder.getFullPathName()},0))fail("The local TLS service could not start.");
-            const auto began=juce::Time::getMillisecondCounterHiRes();while(child->isRunning()&&!folder.getChildFile("ready.json").existsAsFile()&&!stopping.load()&&juce::Time::getMillisecondCounterHiRes()-began<8000)juce::Thread::sleep(20);
-            if(!child->isRunning()||!folder.getChildFile("ready.json").existsAsFile()||stopping.load())
+            // The first launch also loads Python's TLS and SQLite modules and
+            // persists the protected host identity before publishing readiness.
+            const auto deadline = juce::Time::getMillisecondCounterHiRes() + hostSetupTimeoutMs;
+            const auto ready = folder.getChildFile("ready.json");
+            while (!stopping.load() && child->isRunning() && !ready.existsAsFile()
+                   && juce::Time::getMillisecondCounterHiRes() < deadline)
+                juce::Thread::sleep(20);
+
+            const bool running = child->isRunning();
+            if (!running || !ready.existsAsFile() || stopping.load())
             {
-                if (!child->terminateAndWait(2000)) retirementFault=true;
+                if (!child->retirementConfirmed() && !child->terminateAndWait(2000))
+                {
+                    retirementFault = true;
+                    fail("The local collaboration host did not stop. Restart OpenStudio before trying again.");
+                }
+                if (stopping.load()) fail("Collaboration is shutting down.");
+                if (service->credentialAccessFailed())
+                    fail("Allow OpenStudio to access the account credential store to open this host.");
+                if (running)
+                    fail("The local collaboration host timed out during startup. Check the saved hosts before trying again.");
                 fail("The local TLS host could not start. Check Python/TLS and retained port/certificate validity.");
             }
             createdHere=false;
@@ -230,6 +251,8 @@ private:
             juce::Thread::sleep(20);
         }
         if(!child.retirementConfirmed()&&!child.terminateAndWait(2000)){retirementFault=true;fail("The collaboration worker tree has not retired.");}
+        if (service.credentialAccessFailed())
+            fail("Allow OpenStudio to access the account credential store for collaboration.");
         lastExit=child.getExitCode();
     }
     juce::var helper(const juce::String& action,const juce::var& options)
