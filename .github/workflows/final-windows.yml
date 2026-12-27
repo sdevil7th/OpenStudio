@@ -47,6 +47,9 @@ jobs:
       - name: Test Qwen retry, Windows DPAPI, Hub adapters and Flash without model weights
         timeout-minutes: 3
         run: |
+          # DPAPI validation reads actual audio through indic_speech.authorized_reference.
+          python -m pip install --only-binary=:all: numpy==2.4.2 soundfile==0.13.1
+          if ($LASTEXITCODE -ne 0) { throw 'Audio test dependency setup failed.' }
           $env:PYTHONPATH = Join-Path $env:GITHUB_WORKSPACE 'tools'
           $tests = @(
             'tools.test_voice_clone'
