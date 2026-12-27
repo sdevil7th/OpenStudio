@@ -26,9 +26,23 @@ let previous = Set(workspace.runningApplications.map(\.processIdentifier))
 let options = NSWorkspace.OpenConfiguration()
 options.createsNewApplicationInstance = true
 options.arguments = ["--self-test", args[2]]
-var observation: NSKeyValueObservation?
-var timedOut = false
 let expiry = "Support timed out. Check the removable drive permission and retry in a fresh output directory."
+// Keep the exact verified LaunchServices handle alive until exit. KVO of
+// isTerminated can outlive the observed app when a privacy prompt times out.
+func waitForExit(_ app: NSRunningApplication, until deadline: DispatchTime) {
+    if app.isTerminated { exit(0) }
+    if DispatchTime.now() < deadline {
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) {
+            waitForExit(app, until: deadline)
+        }
+        return
+    }
+    app.terminate()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+        if !app.isTerminated { app.forceTerminate() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { fail(expiry) }
+    }
+}
 workspace.openApplication(at: shortcut, configuration: options) { app, error in
     DispatchQueue.main.async {
         guard let app = app else { fail(error?.localizedDescription ?? "LaunchServices failed.") }
@@ -37,21 +51,7 @@ workspace.openApplication(at: shortcut, configuration: options) { app, error in
               expectedBundles.contains(launched) else {
             fail("LaunchServices did not start a new copy of the requested Support launcher.")
         }
-        observation = app.observe(\.isTerminated, options: [.initial, .new]) { running, _ in
-            if running.isTerminated {
-                if timedOut { fail(expiry) }
-                exit(0)
-            }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(seconds)) {
-            guard !app.isTerminated else { return }
-            timedOut = true
-            app.terminate()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                if !app.isTerminated { app.forceTerminate() }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { fail(expiry) }
-            }
-        }
+        waitForExit(app, until: .now() + .seconds(seconds))
     }
 }
 RunLoop.main.run()

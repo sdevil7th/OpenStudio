@@ -576,6 +576,12 @@ class PackagedSerializerTests(TemporaryTest):
         self.assertNotIn('frontend/src/services/productionJobs.ts', sources)
         self.assertFalse(any('/node_modules/react/' in name for name in sources))
         data = project()
+        # Current saves include both histories even in a MIDI-only session.
+        data.update(stemSeparations=[], aiGenerationHistory=[])
+        # Migration also creates temporary IDs for legacy launcher audio.
+        data['clipLauncher'] = {'numTracks': 1, 'numSlots': 2, 'quantize': '1bar',
+                                'slots': [[{'filePath': 'one.wav', 'duration': 1},
+                                           {'filePath': 'two.wav', 'duration': 2}]]}
         clip = data['tracks'][0]['midiClips'][0]
         clip.update(startTime=4, duration=6, loopEnabled=True, sourceDuration=1)
         data['tempoMarkers'] = [{'id': 'tempo-a', 'time': 2, 'tempo': 60}]
@@ -587,6 +593,11 @@ class PackagedSerializerTests(TemporaryTest):
             actual = prepare_embedded(source, selection, resources=self.root)
             expected.pop('preparationSources'); actual.pop('preparationSources')
             self.assertEqual(actual, expected)
+        # A UTF-16 length check or skipping the history would miss this limit.
+        data['stemSeparations'] = ['🎵' * (1024 * 1024 // 4)]
+        source.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'Stem history is invalid or exceeds its size limit'):
+            prepare_embedded(source, resources=self.root)
 
 
 class PackageInventoryTests(TemporaryTest):

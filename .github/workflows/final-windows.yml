@@ -13,7 +13,7 @@ defaults:
 
 jobs:
   windows:
-    runs-on: windows-2022
+    runs-on: windows-latest
     timeout-minutes: 55
     env:
       VERSION: '0.1.10'
@@ -84,6 +84,21 @@ jobs:
       - name: Prepare Inno Setup, pinned ASIO, ONNX Runtime and FFmpeg
         timeout-minutes: 7
         run: |
+          # ysfx consumes NASM for its MSVC x64 EEL2 assembler.
+          $assembler = (Get-Command nasm.exe -ErrorAction SilentlyContinue).Source
+          if (!$assembler) {
+            $assembler = Join-Path $env:ProgramFiles 'NASM/nasm.exe'
+            if (!(Test-Path -LiteralPath $assembler)) {
+              choco install nasm -y --no-progress
+              if ($LASTEXITCODE -ne 0) { throw 'Cannot install required MSVC x64 assembler.' }
+              if (!(Test-Path -LiteralPath $assembler)) {
+                $assembler = (Get-Command nasm.exe -ErrorAction Stop).Source
+              }
+            }
+          }
+          & $assembler -v
+          if ($LASTEXITCODE -ne 0) { throw 'NASM failed the version check.' }
+          "NASM_PROGRAM=$assembler" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
           if (!(Test-Path -LiteralPath $compiler) -and !(Get-Command ISCC.exe -ErrorAction SilentlyContinue)) {
             choco install innosetup -y --no-progress
@@ -120,6 +135,7 @@ jobs:
             '-S', '.', '-B', $env:BUILD_DIR, '-A', 'x64',
             "-DOPENSTUDIO_APP_VERSION=$env:VERSION",
             "-DJUCE_ASIOSDK_PATH=$env:GITHUB_WORKSPACE/$env:ASIO_SDK_DIR",
+            "-DNASM_PROGRAM:FILEPATH=$env:NASM_PROGRAM",
             '-DOPENSTUDIO_REQUIRE_ASIO=ON',
             '-DOPENSTUDIO_ENABLE_EXTERNAL_PYTHON_AI_FALLBACK=OFF',
             '-DFETCHCONTENT_UPDATES_DISCONNECTED=ON'
@@ -146,7 +162,7 @@ jobs:
           if ($files.Count -ne 1) { throw 'Expected one new runtime safety report.' }
           $result = Get-Content -LiteralPath $files[0].FullName -Raw | ConvertFrom-Json
           $result.checks | Select-Object name,status | Export-Csv "$env:PROOF/runtime.csv" -NoTypeInformation
-          foreach ($key in @('interrupted_untitled_recovery_discovered', 'recovery_falls_back_when_newest_generation_is_invalid_json', 'recording_failed_final_checkpoint_remains_discoverable_after_shutdown', 'short_rf64_ds64_decodes_four_stereo_frames')) {
+          foreach ($key in @('interrupted_untitled_recovery_discovered', 'recovery_falls_back_when_newest_generation_is_invalid_json', 'recording_failed_final_checkpoint_remains_discoverable_after_shutdown', 'short_rf64_ds64_decodes_four_stereo_frames','recording_repair_preserves_every_pcm16_value_and_stereo_order')) {
             if (!($result.checks | Where-Object { $_.name -eq $key -and $_.status -eq 'pass' })) { throw "Missing or failed recovery/decoder check $key" }
           }
 

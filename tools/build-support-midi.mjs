@@ -7,8 +7,18 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = path.resolve(process.argv[2]);
 const { rolldown } = await import(pathToFileURL(path.join(root, 'frontend/node_modules/rolldown/dist/index.mjs')).href);
 const sources = {};
+const validation = path.join(root, 'tools/support-midi-validation.mjs');
 const bundle = await rolldown({
   input: 'support-entry', cwd: root, platform: 'neutral',
+  // QuickJS has no Web APIs. Bind only the operations used by the project
+  // validators in this bundle without changing the app or any global object.
+  transform: {
+    inject: {
+      TextEncoder: [validation, 'UTF8Encoder'],
+      structuredClone: [validation, 'cloneJSON'],
+      'crypto.randomUUID': [validation, 'temporaryId'],
+    },
+  },
   plugins: [{ name: 'offline-only',
     resolveId(id) {
       if (id === 'support-entry') return '\0support-entry';
