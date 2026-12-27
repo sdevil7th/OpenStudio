@@ -50,6 +50,23 @@ describe("restoring live inputs", () => {
     useDAWStore.setState(initial);
   });
 
+  it.each([true, false])("opens without a frame when the WebView is hidden before or during a paint (hidden initially: %s)", async hidden => {
+    const request = vi.fn(() => 42);
+    const cancel = vi.fn();
+    vi.stubGlobal("document", { hidden });
+    vi.stubGlobal("requestAnimationFrame", request);
+    vi.stubGlobal("cancelAnimationFrame", cancel);
+    try {
+      expect(await state().loadProject(path)).toBe(true);
+      if (hidden) expect(request).not.toHaveBeenCalled();
+      else expect(cancel).toHaveBeenCalledWith(42);
+      expect(nativeBridge.loadProjectFromFile).toHaveBeenCalledTimes(1);
+      expect(state().isProjectLoading).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   function expectNoLiveInputs() {
     expect(nativeBridge.setTrackInputMonitoring).not.toHaveBeenCalled();
     expect(nativeBridge.setTrackRecordArm).not.toHaveBeenCalled();

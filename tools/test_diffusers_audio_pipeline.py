@@ -54,6 +54,16 @@ class DiffusersContractTests(unittest.TestCase):
         sys.modules[name] = module
         self.source = torch.linspace(-0.6, 0.6, 1000).repeat(2, 1)
 
+    def test_resident_switch_requires_every_module_to_be_shared(self):
+        from diffusers_audio_pipeline import _shares_audio_modules
+        self.pipe.components = {"vae": torch.nn.Identity(), "transformer": torch.nn.Linear(2, 2)}
+        adapter = types.SimpleNamespace(components=dict(self.pipe.components, scheduler=object()))
+        self.assertTrue(_shares_audio_modules(self.pipe, adapter))
+        adapter.components["vae"] = torch.nn.Identity()
+        self.assertFalse(_shares_audio_modules(self.pipe, adapter))
+        del adapter.components["vae"]
+        self.assertFalse(_shares_audio_modules(self.pipe, adapter))
+
     def test_text_contract_does_not_pass_ineffective_controls(self):
         self.session.generate(workflow="text-to-audio", prompt="bass", duration=1, seed=123, cfg_scale=9, negative_prompt="noise")
         args = self.pipe.calls[0]

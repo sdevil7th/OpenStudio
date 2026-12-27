@@ -219,7 +219,7 @@ See [built-in plugin contracts and limits](free-plugins.md); implemented feature
 
 | Feature | Impact | Complexity |
 |---|---:|---:|
-| Plugin scanning/loading for hosted FX formats, primarily VST3 with CLAP/LV2 code paths | H | H |
+| VST3, CLAP and LV2 plugin scanning and loading. Development builds recognize macOS CLAP bundles and retain unavailable AU effects for project recovery. | H | H |
 | Native plugin editor window management | H | H |
 | Input FX, track FX, master FX, monitoring FX chains | H | H |
 | Add, remove, bypass, reorder FX chains | H | M |
@@ -346,7 +346,7 @@ numbered versions and blocks writes from an incomplete project reset.
 |---|---:|---:|
 | AI tools runtime status, install, cancel, reset flow | H | H |
 | Optional repair before opening the DAW after Windows/Linux updates, with accelerator validation, retained stem models and CPU-only setup preservation | H | H |
-| Feature-selective AI setup with hardware/model readiness and background progress | H | H |
+| AI Tools Setup for music, stems, speech, transcription, alignment and translation with readiness checks and progress (development) | H | H |
 | Stem separation with selectable stems, CPU-only processing, rolling buffers, optional 30-second sections and qualified Linux gfx1151 FP16 acceleration | H | H |
 | Project-linked stem request/results history, owned background jobs, confirmed cancellation/recheck and durable recovery (development) | H | H |
 | Captured-interval source/stem audition and native-confirmed selected-set insertion, source-only clip muting and grouping (development) | H | H |
@@ -397,8 +397,9 @@ numbered versions and blocks writes from an incomplete project reset.
 |---|---:|---:|
 | Timed lyric/speech cues, SRT/LRC import/SRT export, playhead stamping/follow and supported AI lyrics handoff with Undo | H | M |
 | Vocal recording rights/provenance, portable source assets and native-confirmed cue insertion | H | H |
-| Local Windows installed stock-voice speech generation, persistent request history/recovery, explicit synthetic-source adoption/provenance and existing cue insertion/Undo/recall (development) | H | M |
-| Experimental local Qwen3-TTS voice cloning: one pinned CPU model, explicit synthesis permission, Windows-encrypted owned references/deletion, shared speech history/adoption/insertion/Undo/recall (development; listening acceptance pending) | H | H |
+| Offline Studio A/B stock speech on Windows, Mac and Linux using an optional eSpeak NG pack and 64-bit Python 3.10+. Preserves legacy Microsoft voice identities, recorded takes, history, explicit adoption and Undo (development) | H | M |
+| Experimental Qwen3-TTS CPU cloning on Windows x64, Apple silicon with macOS 14+ and Linux x86-64 in the development checkout. Requires synthesis permission and protects references with the local account. Includes deletion, shared speech history, insertion, Undo and recall. | H | H |
+| Optional IndicF5 (Hindi, Bengali) and BanglaBox (Bengali) voice packs for supported Windows, Mac and Linux desktops. Separate CPU environments with 64-bit Python 3.10 or 3.11 and optional NVIDIA CUDA where available. IndicF5 requires model access and reviewed reference words (development). | H | H |
 | Media-inclusive named versions, document/track/clip comparison, recovery-first complete Undo/Redo restore and portable copies | H | H |
 | Project/base-scoped review comments, .osreview handoff, explicit conflicts and undoable resolution | H | M |
 | Local two-member TLS marker/audio-placement board, durable conflict/reconnect/author Undo, membership/media controls and explicit native-confirmed local application (prototype; production co-editing held) | M | H |
@@ -407,9 +408,11 @@ numbered versions and blocks writes from an incomplete project reset.
 
 [Supported subsets](production-workflows.md) distinguish these mounted workflows
 from production realtime co-editing, engraving, frame-locked video and
-object/Atmos delivery, which are not claimed implemented. The separate
-[stock-speech and experimental cloning providers](speech-synthesis.md) are Windows-local
-and retain their pronunciation/likeness/listening and installed-platform acceptance gates.
+object/Atmos delivery, which are not claimed implemented. See the
+[desktop platform comparison](platform-feature-availability.md) for supported
+configurations and the [speech guide](speech-synthesis.md) for local setup.
+The speech changes after `b553971` are unshipped development work.
+Installed builds and voice likeness still need separate verification.
 
 ## Sync / Control / Video / Pro Tools
 
@@ -425,13 +428,13 @@ and retain their pronunciation/likeness/listening and installed-platform accepta
 | Character voice bindings (development): one exact stock voice/control set or protected cloning-reference identity per project character; explicit check/load/generate, Undoable save/replace/clear, accepted-take retention and save/collection recall; missing/changed identities reject without substitution, private reference audio is not bundled | M | H |
 | Protected editable reference transcripts (development): reviewed English words for an existing permitted interval, encrypted save/clear, stale-revision and active-generation protection, Qwen reference-text conditioning and metadata-only project/provenance recall | M | H |
 | Task-named project editors and linked-video start/end timeline thumbnails (development): responsive cue/script layout, on-demand Help, explicit speech-provider views, cached source/crop previews with trim/Undo and shared, cancellable decoding for nearby endpoints. [Dense-edit measurements](video-workflow-review.md#dense-linked-picture-edits-on-november-18-2026) | M | H |
-| Optional original voice design (development): explicit pinned 1.7B setup, short English described samples, reviewed protected references and reusable character speech; encrypted private descriptions, metadata-only portable provenance, explicit preview/reference deletion and restart/collection checks; sound/attribute acceptance remains open | M | H |
-| Reviewed dubbing extensions (development): cue and translation drafts, conversational word suggestions for single takes and overlapping characters, editable gaps with source and suggestion history, separate recordings or assigned stereo microphones, Windows stock onsets and en-US word-specific IPA/pauses, ten-language VoiceDesign direction and Qwen batch reuse. [Workflow](speech-synthesis.md#align-two-speakers-against-picture) · [Measured coverage](speech-synthesis.md#conversational-timing-results) | M | H |
+| Optional original voice design (development): explicit pinned 1.7B setup, short described samples in ten languages, reviewed protected references and reusable character speech; encrypted private descriptions, metadata-only portable provenance, explicit preview/reference deletion and restart/collection checks; sound/attribute acceptance remains open | M | H |
+| Reviewed dubbing extensions (development): English, Spanish and German picture drafts and word timing, OPUS and M2M100 translation drafts, conversational suggestions for single takes and overlapping characters, editable gaps with source and suggestion history, separate recordings or assigned stereo microphones, eSpeak NG stock onsets and en-US word-specific IPA/pauses, ten-language VoiceDesign direction and Qwen batch reuse. [Workflow](speech-synthesis.md#align-two-speakers-against-picture) · [Measured coverage](speech-synthesis.md#conversational-timing-results) | M | H |
 | Dubbing preparation (development): catalogue stock-voice suggestions, project spoken-spelling dictionary, escaped stock SSML emphasis/line pauses in character bindings, reviewed phrase cues/translation alternatives and local durable sequential batches with stale-snapshot protection, explicit retry and Undoable adoption; broader model capabilities remain open | M | H |
 | Explicit cloning output languages (development): ten pinned Qwen Base languages, matching cue/character labels, language-bound history/provenance, character reuse and timing fit; English reference transcripts remain separate and native-speaker acceptance is pending | M | H |
 | Optional local English reference transcription (development): explicit pinned Whisper tiny.en setup, offline recognition of the owned 3–15 second interval into an editable draft, encrypted task result, review/save/discard/cancel and stale-reference protection; no automatic save, translation or accuracy claim | M | H |
 | Dialogue & Rehearsal (development): speech cue sheet/SRT offset import, character/language labels, notes/status, retained recording/generated takes, explicit acceptance, no-truncation insertion/Undo, project collection and one-pass pre/post-roll rehearsal with picture and cue-driven ADR punch/count-in with automatic finalized take attachment; physical sync remains unqualified | M | H |
-| Linked video (development): paired video/audio headers, shared timing, linked timeline move/trim/split and audio-only Delete, retained transport-clock preview, frame stepping, crop, Undo/Redo and project/media recall; bundled FFprobe and Windows software H.264 in the published pinned runtime; bounded DAW-mix MP4/Matroska export, stems/SRT and compatible picture copy; physical/broader-platform qualification pending | M | H |
+| Linked video (development): paired video/audio headers, shared timing, linked timeline move/trim/split and audio-only Delete, retained transport-clock preview, frame stepping, crop, Undo/Redo and project/media recall; H.264 via an available FFmpeg encoder on all desktops, with FFprobe and Media Foundation support bundled on Windows; bounded DAW-mix MP4/Matroska export, stems/SRT and compatible picture copy; physical/broader-platform qualification pending | M | H |
 | Surround/channel layout and VBAP panner code paths | M | H |
 | Track/master channel-format state | M | M |
 | ARA host controller lifecycle and track ARA status plumbing | H | H |
@@ -443,7 +446,7 @@ These have real code surfaces, but should not be counted as fully delivered DAW 
 | Feature | Status |
 |---|---|
 | Signed updates and macOS/Linux replacement | Current checkout authenticates manifests/packages and supports guarded replacement of eligible user-owned app bundles/AppImages with retained backups. Requires a new release; real installed upgrades, unsigned Gatekeeper acceptance, AppImage/FUSE, and Store delivery remain unqualified. See [updater guide](updater-security-and-migration.md) |
-| Separate-process plugin hosting | Windows-only per-plugin opt-in, applied on next load; adds latency, limits audio to 32 active channels, and excludes ARA. Fault reporting/restart exists, but individual vendor compatibility requires qualification |
+| Separate-process plugin hosting | Windows in 0.1.09. Development builds also support macOS and Linux. The per-plugin setting applies on next load, adds latency, allows 32 active audio channels and excludes ARA. Restart restores the last confirmed state. See [hosting limits and migration](USER_MANUAL.md#94-plugin-hosting). |
 | AI hardware check and adaptive memory placement | Current checkout provides advisory request estimates and supported workers adapt placement/offloading; estimates are not admission guarantees, speed or quality claims, or proof of support on every GPU |
 | Local generation optimization choices (development) | Qualified RTX 4080 ACE-Step disk offload and Stable Audio FP8 storage/compilation; isolated compiler setup validates real forwards before activation. Linux gfx1151 ACE-Step offers the qualified MIOpen startup recipe. Exact preview auditions and hardware/runtime limits are recorded in [November qualification](ai-optimization-qualification-2026-11-06.md); Automatic remains the default |
 | Polyphonic pitch correction / solo-note resynthesis | Detection and MIDI extraction exist; `PolyResynthesizer::process/soloNote` return empty/failure. The [bounded November 16 research](polyphonic-pitch-research.md) closes with no production promotion; its isolated-template prototype does not supply general chord correction |

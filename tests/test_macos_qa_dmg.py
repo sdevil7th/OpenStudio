@@ -9,6 +9,32 @@ from unittest import mock
 from tools import macos_qa_dmg
 
 
+class SupportResourceTests(unittest.TestCase):
+    def test_stale_native_child_cannot_pass_with_a_current_launcher(self):
+        with tempfile.TemporaryDirectory() as directory:
+            apps = [Path(directory) / name for name in ('embedded', 'standalone')]
+            paths = []
+            for app in apps:
+                contents = app / 'Contents'
+                folders = [contents / 'Resources']
+                for arch in ('arm64', 'x86_64'):
+                    folders.append(contents / 'Helpers' / arch / 'OpenStudioSupport.app'
+                                   / 'Contents/Frameworks')
+                for folder in folders:
+                    folder.mkdir(parents=True)
+                    for name in ('support-midi.js', 'support-midi-sources.json'):
+                        path = folder / name
+                        path.write_bytes(name.encode())
+                        paths.append(path)
+            macos_qa_dmg.check_support_serializers(*apps)
+            for path in paths:
+                with self.subTest(path=path):
+                    path.write_bytes(b'old')
+                    with self.assertRaisesRegex(ValueError, 'Inconsistent Support MIDI'):
+                        macos_qa_dmg.check_support_serializers(*apps)
+                    path.write_bytes(path.name.encode())
+
+
 class FinderTests(unittest.TestCase):
     def test_requires_a_new_successful_report_and_never_overwrites_evidence(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(macos_qa_dmg.subprocess, 'run') as run:

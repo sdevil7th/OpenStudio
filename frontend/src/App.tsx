@@ -551,7 +551,10 @@ function App() {
     const previousInstallInProgress = previousAiToolsInstallInProgressRef.current;
     const previousFullReady = previousAiToolsFullReadyRef.current;
     const currentState = aiToolsStatus.state;
-    const selectedModelReady = aiToolsStatus.requestedModelId
+    const stemRequest = aiToolsStatus.requestedFeature === "stemSeparation" && !aiToolsStatus.requestedModelId;
+    const selectedModelReady = stemRequest
+      ? Boolean(aiToolsStatus.features?.stemSeparation?.ready ?? aiToolsStatus.available)
+      : aiToolsStatus.requestedModelId
       ? aiModelReadiness(aiToolsStatus, aiToolsStatus.requestedModelId, aiToolsStatus.requestedModelVariant ?? "original").installed : undefined;
     const currentFullReady = selectedModelReady !== undefined ? currentState === "ready" && selectedModelReady : Boolean(
       currentState === "ready"
@@ -588,10 +591,11 @@ function App() {
 
     if (wasInstallAttempt && (readyStateChanged || fullReadyChanged)) {
       if (currentFullReady && (readyStateChanged || !previousFullReady)) {
-        showToast("AI tools are ready", "success");
+        showToast(stemRequest ? "Stem Separation is ready" : "AI tools are ready", "success");
       } else if (currentPartialReady && readyStateChanged) {
         showToast(
-          (aiToolsStatus.requestedModelId ? "The selected model setup still needs attention. Recheck its runtime and model files."
+          (stemRequest ? "Stem Separation needs attention. Recheck the model in AI Tools Setup."
+            : aiToolsStatus.requestedModelId ? "The selected model setup still needs attention. Recheck its runtime and model files."
             : !hasNativeMusicProfile
             ? "Stem separation is ready, but the ACE-Step Diffusers backend is still missing required music-generation assets."
             : "")
@@ -617,6 +621,8 @@ function App() {
     previousAiToolsFullReadyRef.current = currentFullReady;
   }, [
     aiToolsStatus.error,
+    aiToolsStatus.available,
+    aiToolsStatus.features?.stemSeparation?.ready,
     aiToolsStatus.installInProgress,
     aiToolsStatus.musicGenerationAvailableProfiles,
     aiToolsStatus.musicGenerationLayoutValid,

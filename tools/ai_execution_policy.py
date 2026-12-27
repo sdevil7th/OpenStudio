@@ -455,6 +455,16 @@ def enumerate_devices(torch) -> list[Device]:
             continue
         family = "rocm" if kind == "cuda" and getattr(torch.version, "hip", None) else kind
         for index in range(api.device_count()):
+            if family == "rocm" and str(getattr(torch, "__version__", "")) == "2.10.0+rocm7.1":
+                # This wheel reports ample memory on gfx1151 but a first
+                # tensor transfer can terminate the process. Avoid that pair
+                # before allocating on it. Other GPUs remain candidates.
+                try:
+                    arch = getattr(api.get_device_properties(index), "gcnArchName", "").split(":")[0]
+                except (AttributeError, RuntimeError, OSError):
+                    arch = ""
+                if arch == "gfx1151":
+                    continue
             name, free, total = f"{kind}:{index}", None, None
             try:
                 free, total = map(int, api.mem_get_info(index))

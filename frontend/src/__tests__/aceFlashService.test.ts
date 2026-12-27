@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AIGenerationPreflight } from "../services/NativeBridge";
-import { normalizeAIPreflight } from "../utils/aiReadiness";
+import { normalizeAIPreflight, placementLabel } from "../utils/aiReadiness";
 import {
   aceMusicPending, flashConnection, parseAceMusicStatus, unmanagedAceMusic, type AceMusicStatus,
 } from "../services/aceFlashService";
@@ -13,6 +13,15 @@ const offline: AIGenerationPreflight = { status: "unavailable", memory: [], note
 const ready: AIGenerationPreflight = { status: "ready", memory: [], notes: [] };
 
 describe("ACE Music service control", () => {
+  it("identifies ROCm on an AMD GPU while preserving native placement and other devices", () => {
+    const report = { deviceName: "AMD GPU", placement: "cuda" };
+    expect(placementLabel(report)).toBe("ROCm");
+    expect(report.placement).toBe("cuda");
+    expect(placementLabel({ deviceName: "Radeon 8060S", placement: "cuda:0" })).toBe("ROCm:0");
+    expect(placementLabel({ deviceName: "NVIDIA", placement: "cuda" })).toBe("cuda");
+    expect(placementLabel({ deviceName: "AMD GPU", placement: "cpu" })).toBe("cpu");
+    expect(placementLabel({ placement: "cuda" })).toBe("cuda");
+  });
   it("can set up a missing Windows connector without offering unchecked startup", () => {
     const missing = parseAceMusicStatus({ ...stopped, installed: false, state: "missing", needsConnector: true });
     const unknown = { ...offline, offline: undefined };

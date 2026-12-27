@@ -83,6 +83,33 @@ describe("retained project tabs",()=>{
     await expect(s().runRenderQueueTransaction(JSON.stringify(document()),async()=>{throw new Error("disk failed");})).rejects.toThrow("disk failed");
     expect(s().projectName).toBe("First");expect(s().projectTabBusy).toBe(false);expect(s().projectRestoreError).toBe("");
   });
+  it.each(["instrument", "track FX", "media"])("keeps the active project intact when its missing %s would prevent rollback", async missing => {
+    if (missing === "media") vi.mocked(nativeBridge.fileExists).mockImplementation(async path => path !== "C:/first.wav");
+    if (missing === "instrument") {
+      useDAWStore.setState({ tracks: [{ ...s().tracks[0], type: "midi", unavailableInstrument: {
+        pluginPath: "AudioUnit:instrument/aumu,Demo,Test", state: "saved patch", savedTrackType: "instrument", safeParams: [], safeParameters: [],
+      } }] });
+      vi.spyOn(nativeBridge, "loadInstrument").mockResolvedValue(false);
+    }
+    if (missing === "track FX") {
+      useDAWStore.setState({ tracks: [{ ...s().tracks[0], unavailableFX: [{
+        key: "missing", originalIndex: 0, chain: "track", pluginPath: "missing.vst3", state: "saved", pluginType: "plugin",
+      }] }] });
+      vi.spyOn(nativeBridge, "addTrackFX").mockResolvedValue(false);
+    }
+    const render = vi.fn().mockResolvedValue(undefined);
+    const before = s().tracks;
+    await expect(s().runRenderQueueTransaction(JSON.stringify(document()), render)).rejects.toThrow("active project");
+    expect(render).not.toHaveBeenCalled();
+    expect(await s().addProjectTab("Another")).toBe(false);
+    expect(nativeBridge.removeTrack).not.toHaveBeenCalled();
+    expect(s().tracks).toBe(before);
+    expect(s().projectRestoreError).toBe("");
+    expect(s().projectTabBusy).toBe(false);
+    expect(await s().saveProject()).toBe(true);
+    expect(await s().closeProjectTab(firstId)).toBe(true);
+    expect(s().projectTabs.some(tab => tab.id === firstId)).toBe(false);
+  });
   it("keeps late edits when switching to a queued render before teardown", async () => {
     const render = vi.fn().mockResolvedValue(undefined);
     vi.mocked(nativeBridge.saveProjectToFile).mockImplementationOnce(async () => {

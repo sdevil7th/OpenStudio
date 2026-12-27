@@ -15,7 +15,7 @@ export interface SpeechProvenance {
   clone?:CloneReference; modelRevision?:string; pitch?:number; fit?:SpeechTimingFit;
   script?:SpeechScript;
   wordOnsets?:SpeechWordOnset[];
-  completed?:true; endOfSpeech?:true; generationPolicy?:"indicf5-reference-text-v1"|"indicf5-reference-text-hi-v2"|"banglabox-reference-audio-v1"|"banglabox-reference-audio-v2"|"qwen-default-seed42-max250-v1"|"qwen-reference-text-seed42-max250-v1";
+  completed?:true; endOfSpeech?:true; generationPolicy?:"indicf5-reference-text-v1"|"indicf5-reference-text-hi-v2"|"banglabox-reference-audio-v1"|"banglabox-reference-audio-v2"|`qwen-${"default"|"reference-text"}-seed${42|43}-max250-v1`;
 }
 export interface SpeechResult extends SpeechProvenance { projectId:string; filePath:string; state:"done"|"recovered"; }
 export interface SpeechVoice { id:string; name:string; language:string; isDefault:boolean; gender?:"female"|"male"; }
@@ -88,8 +88,11 @@ export function parseSpeechProvenance(value:unknown):SpeechProvenance {
         !engineLanguageTag(value.provider, value.language) || value.rate !== 1 || value.text.length > engine.maxChars || value.sampleRate !== 24000 ||
         needsReferenceWords(value.provider, clone)) throw Error("Unsupported cloning model, reference or output bounds.");
     if (value.provider === "qwen3-local") {
-      const policy = clone.transcript?.language === "en" && clone.transcript.sha256 ? "qwen-reference-text-seed42-max250-v1" : "qwen-default-seed42-max250-v1";
-      if (value.endOfSpeech !== true || value.duration >= 20 || value.generationPolicy !== policy) throw Error("Incomplete Qwen speech or unsupported generation policy.");
+      const mode = clone.transcript?.language === "en" && clone.transcript.sha256 ? "reference-text" : "default";
+      const policies = [`qwen-${mode}-seed42-max250-v1`, `qwen-${mode}-seed43-max250-v1`] as const;
+      const policy = policies.find(candidate => value.generationPolicy === candidate);
+      if (value.endOfSpeech !== true || value.duration >= 20 || !policy)
+        throw Error("Incomplete Qwen speech or unsupported generation policy.");
       completion = {modelRevision:engine.revision, endOfSpeech:true, generationPolicy:policy};
     } else {
       const baseline = value.provider === "indicf5-local" ? "indicf5-reference-text-v1" : "banglabox-reference-audio-v1";
@@ -113,14 +116,15 @@ export function parseSpeechResult(value:unknown):SpeechResult {
   if(!object(value)||!identity(value.projectId)||!text(value.filePath,32768)||(value.state!=="done"&&value.state!=="recovered"))throw new Error("The speech request has no completed source.");
   return {...provenance,projectId:value.projectId,filePath:value.filePath,state:value.state};
 }
-export function parseSpeechVoices(value:unknown):{available:boolean;reason:string;voices:SpeechVoice[]} {
+export function parseSpeechVoices(value:unknown):{available:boolean;reason:string;voices:SpeechVoice[];canSetup?:boolean;installPath?:string} {
   if(!object(value)||!Array.isArray(value.voices)||value.voices.length>128||typeof value.available!=="boolean"||!text(value.reason,2000,true))throw new Error("Invalid installed speech voices.");
   const ids=new Set<string>();const voices=value.voices.map(v=>{
     if(!object(v)||!text(v.id,2048)||ids.has(v.id)||!text(v.name,200)||!text(v.language,100)||typeof v.isDefault!=="boolean")throw new Error("Invalid installed speech voice.");
     if(v.gender!==undefined&&v.gender!=="female"&&v.gender!=="male")throw Error("Invalid installed voice attributes.");
     ids.add(v.id);return{id:v.id,name:v.name,language:v.language,isDefault:v.isDefault,...(v.gender===undefined?{}:{gender:v.gender as "female"|"male"})};
   });
-  if(value.available!==!!voices.length)throw new Error("Inconsistent speech availability.");return{available:value.available,reason:value.reason,voices};
+  if(value.available!==!!voices.length)throw new Error("Inconsistent speech availability.");return {available:value.available,reason:value.reason,voices,
+    ...(value.canSetup===true?{canSetup:true}:{}),...(text(value.installPath,32768)?{installPath:value.installPath}:{})};
 }
 export function parseSpeechHistory(value:unknown):SpeechHistoryEntry[] {
   if(!Array.isArray(value)||value.length>64)throw new Error("Invalid speech history.");const ids=new Set<string>();

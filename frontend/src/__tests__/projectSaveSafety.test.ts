@@ -841,6 +841,82 @@ describe("project save concurrency and recovery", () => {
     expect(await useDAWStore.getState().saveProject()).toBe(false);
     expect(nativeBridge.saveProjectToFile).not.toHaveBeenCalled();
   });
+  it.each(["missing", "safe mode", "rejected state"] as const)("preserves an unavailable instrument through Save As and reopen (%s)", async reason => {
+    const state = useDAWStore.getState;
+    const instrumentPlugin = "AudioUnit:instrument/aumu,Demo,Test";
+    const source = { ...createDefaultTrack("track", "Keys", "#fff", "instrument"), instrumentPlugin,
+      instrumentState: "original-patch", instrumentPrecisionOverride: "float32" };
+    const load = vi.spyOn(nativeBridge, "loadProjectFromFile").mockResolvedValue(JSON.stringify({ tracks: [source] }));
+    const add = vi.spyOn(nativeBridge, "loadInstrument").mockResolvedValue(reason === "rejected state");
+    const set = vi.spyOn(nativeBridge, "setInstrumentState").mockResolvedValue(false);
+    const remove = vi.spyOn(nativeBridge, "removeInstrument").mockResolvedValue(true);
+    const capture = vi.spyOn(nativeBridge, "getInstrumentState").mockResolvedValue("factory default");
+    const precision = vi.spyOn(nativeBridge, "setInstrumentPrecisionOverride").mockResolvedValue(true);
+    vi.spyOn(nativeBridge, "showSaveDialog").mockResolvedValue("C:/copy.osproj");
+    expect(await state().loadProject("C:/old.osproj", { bypassFX: reason === "safe mode" })).toBe(true);
+    expect(add).toHaveBeenCalledTimes(reason === "safe mode" ? 0 : 1);
+    expect(remove).toHaveBeenCalledTimes(reason === "rejected state" ? 1 : 0);
+    expect(state().tracks[0].instrumentPlugin).toBeUndefined();
+    expect(state().tracks[0].type).toBe("midi");
+    expect(await state().saveProject(true)).toBe(true);
+    expect(capture).not.toHaveBeenCalled();
+    const [path, json] = vi.mocked(nativeBridge.saveProjectToFile).mock.calls.slice(-1)[0];
+    expect(path).toBe("C:/copy.osproj");
+    const saved = JSON.parse(json).tracks[0];
+    expect(saved).toMatchObject({ type: "instrument", instrumentPlugin, instrumentState: source.instrumentState, instrumentPrecisionOverride: "float32" });
+    expect(saved).not.toHaveProperty("unavailableInstrument");
+    add.mockResolvedValue(true); set.mockClear().mockResolvedValue(true); load.mockResolvedValue(json);
+    expect(await state().loadProject("C:/copy.osproj")).toBe(true);
+    expect(state().tracks[0].instrumentPlugin).toBe(instrumentPlugin);
+    expect(set).toHaveBeenCalledExactlyOnceWith("track", source.instrumentState);
+    expect(precision).toHaveBeenCalledWith("track", "float32");
+  });
+  it("protects missing instrument controls and honors deliberate replacement, Undo and Redo", async () => {
+    const state = useDAWStore.getState;
+    const param = "plugin_instrument_0_5", contract = { param, metadata: { name: "Cutoff", hostParamId: "filter" } };
+    const source = { ...createDefaultTrack("track", "Keys", "#fff", "instrument"),
+      instrumentPlugin: "absent.vst3", instrumentState: "old patch", automationSafeParams: [param], automationSafeParameters: [contract] };
+    vi.spyOn(nativeBridge, "loadProjectFromFile").mockResolvedValue(JSON.stringify({ tracks: [source] }));
+    vi.spyOn(nativeBridge, "loadInstrument").mockResolvedValueOnce(false).mockResolvedValue(true);
+    vi.spyOn(nativeBridge, "getInstrumentState").mockResolvedValue("new patch");
+    vi.spyOn(nativeBridge, "removeInstrument").mockResolvedValue(true);
+    vi.spyOn(nativeBridge, "getPluginParameters").mockResolvedValue([]);
+    expect(await state().loadProject("C:/old.osproj")).toBe(true);
+    expect(state().tracks[0].automationSafeParams).toEqual([]);
+    const save = async () => {
+      expect(await state().saveProject()).toBe(true);
+      return JSON.parse(vi.mocked(nativeBridge.saveProjectToFile).mock.calls.slice(-1)[0][1]).tracks[0];
+    };
+    const before = { instrumentPlugin: source.instrumentPlugin, instrumentState: "old patch", automationSafeParams: [param], automationSafeParameters: [contract] };
+    const after = { instrumentPlugin: "new.vst3", instrumentState: "new patch", automationSafeParams: [] };
+    expect(await save()).toMatchObject(before);
+    expect(await state().loadInstrumentWithUndo("track", "new.vst3")).toBe(true);
+    expect(await save()).toMatchObject(after);
+    await commandManager.undo(); await commandManager.whenIdle();
+    expect(await save()).toMatchObject(before);
+    await commandManager.redo(); await commandManager.whenIdle();
+    expect(await save()).toMatchObject(after);
+  });
+  it.each(["input", "track"] as const)("keeps bypass and precision attached to the right %s FX across missing-slot restoration", async chain => {
+    const input = chain === "input", state = useDAWStore.getState;
+    const load = vi.spyOn(nativeBridge, "loadProjectFromFile").mockResolvedValue(JSON.stringify({ tracks: [{ ...state().tracks[0],
+      [chain + "FXPaths"]: ["missing.vst3", "live.vst3"], [chain + "FXBypassed"]: [true, false], [chain + "FXForceFloat"]: [false, true] }] }));
+    const add = vi.spyOn(nativeBridge, input ? "addTrackInputFX" : "addTrackFX").mockImplementation(async (_id, path) => path === "live.vst3");
+    const bypass = vi.spyOn(nativeBridge, input ? "bypassTrackInputFX" : "bypassTrackFX").mockResolvedValue(true);
+    const precision = vi.spyOn(nativeBridge, "setTrackPluginPrecisionOverride").mockResolvedValue(true);
+    expect(await state().loadProject("C:/session.osproj")).toBe(true);
+    expect(bypass).not.toHaveBeenCalled();
+    expect(precision).toHaveBeenCalledExactlyOnceWith("track", 0, input, "float32");
+    vi.mocked(input ? nativeBridge.getTrackInputFX : nativeBridge.getTrackFX).mockResolvedValue([
+      { index: 0, name: "Live", pluginPath: "live.vst3", type: "plugin", precisionOverride: "float32" }]);
+    vi.spyOn(nativeBridge, "getPluginState").mockResolvedValue("");
+    expect(await state().saveProject()).toBe(true);
+    load.mockResolvedValue(vi.mocked(nativeBridge.saveProjectToFile).mock.calls.slice(-1)[0][1]);
+    precision.mockClear(); add.mockResolvedValue(true);
+    expect(await state().loadProject("C:/session.osproj")).toBe(true);
+    expect(bypass).toHaveBeenCalledExactlyOnceWith("track", 0, true);
+    expect(precision).toHaveBeenCalledExactlyOnceWith("track", 1, input, "float32");
+  });
   it("reports rejected third-party state instead of claiming a clean load", async () => {
     const track = useDAWStore.getState().tracks[0];
     vi.spyOn(nativeBridge, "loadProjectFromFile").mockResolvedValue(JSON.stringify({
@@ -853,6 +929,32 @@ describe("project save concurrency and recovery", () => {
     expect(await useDAWStore.getState().loadProject("C:/session.osproj")).toBe(true);
     expect(toast).toHaveBeenCalledWith(expect.stringContaining("vendor.vst3 state could not be restored"), "error");
     expect(useDAWStore.getState().tracks[0].unavailableFX?.[0]).toMatchObject({ pluginPath: "vendor.vst3", state: "saved-knobs" });
+  });
+  it("preserves offline NAM identities without offering relink to a different processor", async () => {
+    const state = useDAWStore.getState;
+    const rack = "OpenStudio NAM Rack";
+    const assets = ["input", "track", "master"].map(chain => ({
+      trackId: chain === "master" ? "" : "track", chain, fxIndex: 0, slot: "amp", path: "D:/" + chain + ".nam",
+      license: "original", checksum: "02".repeat(32), pluginName: rack,
+    }));
+    const load = vi.spyOn(nativeBridge, "loadProjectFromFile").mockResolvedValue(JSON.stringify({
+      tracks: [{ ...state().tracks[0], inputFXPaths: [rack], trackFXPaths: [rack], inputFXStates: ["input"], trackFXStates: ["track"] }],
+      masterFXPaths: [rack], masterFXStates: ["master"], namAssets: assets,
+    }));
+    vi.spyOn(nativeBridge, "fileExists").mockResolvedValue(false);
+    vi.spyOn(nativeBridge, "getBuiltInPluginState").mockResolvedValue(null as never);
+    vi.spyOn(nativeBridge, "setPluginState").mockResolvedValue(true);
+    vi.spyOn(nativeBridge, "addTrackBuiltInFX").mockResolvedValue(true);
+    vi.spyOn(nativeBridge, "setFXStageState").mockResolvedValue(true);
+    expect(await state().loadProject("C:/old.osproj", { bypassFX: true })).toBe(true);
+    expect(state().missingMediaFiles).toEqual([]);
+    expect(await state().saveProject()).toBe(true);
+    const saved = vi.mocked(nativeBridge.saveProjectToFile).mock.calls.slice(-1)[0][1];
+    expect(JSON.parse(saved).namAssets).toEqual(assets.map(asset => expect.objectContaining({ ...asset, retainedFXKey: expect.any(String) })));
+    load.mockResolvedValue(saved);
+    expect(await state().loadProject("C:/new.osproj")).toBe(true);
+    for (const asset of assets) expect(state().missingMediaFiles.find(file => file.path === asset.path)?.namTargets)
+      .toEqual([expect.objectContaining(asset)]);
   });
   it.each(["input", "track"] as const)("keeps %s MIDI Learn targets attached across missing-FX compression and repeated save/reopen", async chain => {
     const track = useDAWStore.getState().tracks[0], input = chain === "input";

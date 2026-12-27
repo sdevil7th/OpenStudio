@@ -5,9 +5,9 @@ juce::var publishDerivedSpeech(const juce::File& root, const juce::var& options,
                                Prepare prepare, Render render)
 {
     const auto folder=jobFolder(root,options),project=projectFolder(root,options);const auto requestId=identity(options["requestId"]);
-    juce::InterProcessLock lock("OpenStudio-speech-"+requestId);if(!lock.enter(0))fail("This speech request is running.");const juce::ScopeGuard unlock{[&]{lock.exit();}};
+    VoiceRuntimeLock lock("OpenStudio-speech-"+requestId);if(!lock.enter(0))fail("This speech request is running.");const juce::ScopeGuard unlock{[&]{lock.exit();}};
     if(folder.exists())fail("This speech request already exists. Inspect its retained output.");
-    juce::InterProcessLock admission("OpenStudio-speech-project-"+identity(options["projectId"]));
+    VoiceRuntimeLock admission("OpenStudio-speech-project-"+identity(options["projectId"]));
     if(!admission.enter(0))fail("Another app is preparing speech history. Retry after it finishes.");
     bool held=true;const juce::ScopeGuard release{[&]{if(held)admission.exit();}};
     int count=0;for(const auto& f:project.findChildFiles(juce::File::findDirectories,false))if(f.getChildFile("job.json").existsAsFile())++count;

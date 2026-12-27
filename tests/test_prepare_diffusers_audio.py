@@ -169,14 +169,24 @@ class StableConversionTests(unittest.TestCase):
                 loader = Mock()
                 namespace = {"load_file": loader}
                 exec(script, namespace)
+                # Exercise the isolated conversion stage with this test's
+                # in-memory converter, then check the parent loads separately.
+                def convert_stage(argv, **kwargs):
+                    self.assertEqual(argv[3:], ["--stage-stable", str(source),
+                                                "--destination", str(destination), "--cache", str(cache)])
+                    setup._convert(source, destination, cache)
+                    return setup.subprocess.CompletedProcess(argv, 0)
+
                 with patch.object(setup.sys, "platform", platform), \
                      patch.object(setup, "CONVERTER_SHA256", setup.hashlib.sha256(script).hexdigest()), \
                      patch.object(setup.runpy, "run_path", return_value=namespace), \
+                     patch.object(setup.subprocess, "run", side_effect=convert_stage), \
                      patch.object(setup, "DiffusersAudioSession") as validate, \
                      patch.dict(os.environ):
                     setup.prepare(source, destination, cache)
                 loader.assert_called_once_with(str(source / "model.safetensors"), **expected)
                 validate.assert_called_once_with(destination, setup.STABLE_MODEL)
+                validate.return_value.close.assert_called_once_with()
                 self.assertEqual(converter.read_bytes(), script)
 
 

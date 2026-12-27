@@ -4,6 +4,65 @@ Use this checklist for every release candidate before publishing installers, man
 
 ## Local RC Gate
 
+### Local voice cloning across desktop platforms
+
+Use the [desktop feature comparison](platform-feature-availability.md) to
+identify the supported CPU, interpreter and credential store. Record the
+exact app revision and package for each platform.
+
+1. Run the installed app with `--voice-cloning-regression-headless --report <fresh-folder>/report.json`.
+   Use a disposable user profile with an unlocked credential store. The
+   suite uses generated signals and a virtual input. It can create a local
+   protection key. Check that an unavailable store refuses enrollment.
+2. Set up the CPU model in an empty folder through **Install to…**. With a
+   fresh report directory, add `--clone-model-parent <selected-folder>` to
+   the command above. This exercises the installed model on two lines,
+   including prompt reuse. It does not download a model or use saved voices.
+3. With permission, check a real 3–15 second recording, enter its English
+   transcript and audition the resulting line. Verify cancel, restart,
+   deletion, placed WAV recall and export. Test a disconnected model drive
+   and a failed repair. Keep recordings and key material out of reports.
+
+4. In a fresh disposable profile run `--speech-regression-headless --setup-stock-for-test --report <fresh-folder>/report.json`
+   to install and exercise Studio A/B. This downloads the pinned stock pack.
+   Reopen a project with a retained Microsoft voice and verify that regenerating
+   requires explicit voice selection.
+5. For BanglaBox, run the cloning check from step 1 with
+   `--setup-banglabox-from-snapshot <absolute-snapshot-path>`. This contacts
+   the model host for verification and installs Python packages into the new
+   report folder. It uses the synthetic test signal, verifies the protected
+   inventory, renders one Bengali line and removes only the fixture pack.
+
+   For IndicF5, launch the desktop app with these arguments.
+
+   ```text
+   --ui-performance-review --isolated-production-review --report <absolute-fresh-folder>/review.json
+   ```
+
+   On macOS and Linux this mode and the headless cloning and collaboration
+   checks use a separate entry in the real credential store.
+   In **Speech & Voices**, choose Hindi and install the verified IndicF5
+   snapshot including its vocoder in a fresh folder. Import a permitted WAV,
+   confirm its exact words and save. Restart with the same report path. Use
+   the saved voice to generate Hindi and Bengali, check both WAVs, insert
+   at different playhead positions and undo and redo each insertion. Import a
+   timed Hindi SRT cue in **Dub to picture**, generate a take, approve it and
+   verify that the timeline stays unchanged until insertion. Check Undo, Redo
+   and the position of the rendered line in the master WAV. A locked
+   test keyring must give an access warning without a deletion offer. Unlock
+   and reopen before testing deletion. Verify that a changed reference cannot
+   be deleted by a stale confirmation and that removing the test voice and
+   pack preserves generated audio and the input snapshot. This offline
+   audio-device review does not test the physical outputs.
+6. Try a cropped H.264 export. Check the selected FFmpeg encoder, frame count,
+   duration and decoded audio. Run `--isolated-plugin-self-test <fresh-folder>`
+   and `--collaboration-regression-headless --report <fresh-folder>/report.json`
+   with a disposable unlocked account. Check restart after worker failure and
+   explicit local application of a reviewed placement.
+
+Separate compiler checks, virtualized tests and direct hardware results.
+Successful generation alone cannot establish pronunciation or likeness.
+
 ### Unpublished 0.1.10 Windows verification plan
 
 1. Review the exact previous application tag, committed tree difference and local
@@ -108,6 +167,7 @@ release-candidate platform.
 | Detached pitch editor | Detach, edit, Undo/Redo, dock, native close/reopen; replace source/project | `boot-ready` plus hydrated canvas; one edit/history owner; stale commands rejected |
 | Built-in effect editor | Open, close during load, reopen | `boot-ready`; controls and audio recover |
 | Third-party plug-in editor | Open, close, reopen at least one available native editor | Native editor paints; audio continues without a blank or hung window |
+| Separate process | Enable **Separate process (crash protection)** before **Add**, open the isolated native editor and reopen a project copy. Run `--isolated-plugin-self-test <new-directory>` on each desktop. | The browser shows added latency, the preference survives reopening and the native worker test passes. Check editor focus, state recall and render alignment separately. |
 
 For the main, mixer, MIDI, pitch and built-in effect windows, verify native
 title-bar movement, resize, minimize/restore, snap and mixed-DPI monitor moves.
@@ -163,13 +223,9 @@ Linux Xvfb/Openbox evidence as X11/XWayland, not native Wayland qualification.
 - Scan, open, close, and reopen at least one available VST3 editor and one CLAP
   editor while audio is active.
 - Confirm the base install does not include a bundled `python/` runtime folder.
-- Open Stem Separation and confirm it shows the `Install AI Tools` CTA when the optional runtime is missing.
-- Click the toolbar AI Tools button beside Settings and confirm it opens the same install/help path.
-- Click the toolbar AI Tools button on a clean machine and confirm:
-  - a lightweight popup appears immediately
-  - progress appears around the toolbar AI button
-  - the main app stays responsive while optional dependencies download/install in the background
-  - closing the stem modal does not cancel the background job
+- With BS-RoFormer SW missing, choose `Open AI Tools Setup` in Stem Separation. Confirm the same setup window as the toolbar AI button opens with BS-RoFormer SW selected under Stem separation. Close without installing and check the clip selection.
+- Confirm Stem separation lists BS-RoFormer SW and DeFormer with six and twelve stems. Music generation has its own section for the five song and audio generators. Confirm all 17 entries show This computer, and an unavailable probe by itself never marks hardware unsupported.
+- Choose `Install BS-RoFormer SW`. Check progress, cancellation and retry. Confirm the app stays responsive during setup and the original clip remains selected.
 - Run a short export and confirm the output file is written.
 - Trigger `Check for Updates...` and confirm the manifest request succeeds.
 - Validate update behavior from the previous public version to the candidate build.
@@ -195,8 +251,11 @@ Linux Xvfb/Openbox evidence as X11/XWayland, not native Wayland qualification.
 - With a real CoreAudio interface, switch input/output device, sample rate, and
   buffer size; grant microphone access, then monitor, record, play, render,
   sleep/wake, and relaunch.
-- Scan, open, close, and reopen available VST3, CLAP, and AU editors while audio
-  is active.
+- Scan, open, close and reopen available VST3, CLAP and LV2 editors while audio
+  is active. Verify a macOS `.clap` bundle appears once per plugin class.
+- Open a copy of an older project with Audio Units. Verify the unavailable
+  effect retains its identity, state and automation after saving and reopening
+  the copy. Keep the original project and any rendered stems intact.
 - Import audio, edit, and export a short render.
 - Confirm WAV/AIFF/FLAC work without FFmpeg. Then install a system `ffmpeg` on
   `PATH` and confirm an MP3/OGG conversion succeeds; the app bundle itself must
@@ -204,8 +263,7 @@ Linux Xvfb/Openbox evidence as X11/XWayland, not native Wayland qualification.
 - Save a new `.osproj` project and reopen it manually from Finder.
 - Save and reopen a new `.osproj` project and confirm its media and FX state round-trip.
 - Confirm the base app bundle does not include a bundled `python/` runtime folder.
-- Open Stem Separation and confirm it offers `Install AI Tools` when the optional runtime is missing.
-- Click the toolbar AI Tools button and confirm the optional setup stays in the background with visible toolbar progress and no UI freeze.
+- With the optional runtime missing, choose `Open AI Tools Setup` in Stem Separation. Confirm the toolbar AI button opens the same window. Verify the selected model, progress, responsiveness and return to the original clip.
 - Trigger `Check for Updates...` and confirm the stable manifest request succeeds.
 - Validate update behavior from the previous public version to the candidate build.
 

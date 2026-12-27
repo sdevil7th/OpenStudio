@@ -168,6 +168,16 @@ describe("unavailable FX load plans", () => {
     expect(plan.trackFXPaths).toHaveLength(3);
     expect([...plan.recoveryKeys.track]).toEqual([[1, "a"], [0, "b"]]);
   });
+  it("retains every slot in two full-sized offline chains", () => {
+    const unavailableFX = (["input", "track"] as const).flatMap(chain => Array.from({ length: 256 }, (_, originalIndex) => ({
+      ...slot, chain, originalIndex, key: chain + originalIndex, state: chain + originalIndex, safeParams: [],
+    })));
+    const plan = prepareUnavailableFXForLoad({ unavailableFX });
+    expect(plan.inputFXStates).toHaveLength(256);
+    expect(plan.trackFXStates).toHaveLength(256);
+    expect(plan.inputFXStates?.[255]).toBe("input255");
+    expect(plan.trackFXStates?.[255]).toBe("track255");
+  });
   it("rejects malformed slots and changed parameter ranges or choices", () => {
     expect(normalizeUnavailableFXSlots([slot, slot, { ...slot, key: "bad", originalIndex: -1 }])).toEqual([expect.objectContaining({ key: "missing" })]);
     expect(compatibleAutomationMetadata(lane.metadata, { ...lane.metadata!, max: 12 })).toBe(false);
@@ -246,6 +256,18 @@ describe("unavailable FX transactions", () => {
     useDAWStore.getState().redo();
     await vi.waitFor(() => expect(useDAWStore.getState().tracks[0].unavailableFX).toEqual([]));
     expect(slots.map(item => item.pluginPath)).toEqual([slot.pluginPath, "OpenStudio Delay"]);
+  });
+  it.each(["success", "bypass", "precision"])("keeps a processor bypassed and on float32 when retrying, including %s", async mode => {
+    const saved = { ...slot, bypassed: true, forceFloat: true };
+    useDAWStore.setState(state => ({ tracks: state.tracks.map(track => ({ ...track, unavailableFX: [saved] })) }));
+    const bypass = vi.spyOn(nativeBridge, "bypassTrackFX").mockResolvedValue(mode !== "bypass");
+    const precision = vi.spyOn(nativeBridge, "setTrackPluginPrecisionOverride").mockResolvedValue(mode !== "precision");
+    expect(await useDAWStore.getState().retryUnavailableFX("track", "missing")).toBe(mode === "success");
+    expect(bypass).toHaveBeenCalledExactlyOnceWith("track", 1, true);
+    if (mode !== "bypass") expect(precision).toHaveBeenCalledExactlyOnceWith("track", 1, false, "float32");
+    expect(useDAWStore.getState().tracks[0].unavailableFX).toEqual(mode === "success" ? [] : [saved]);
+    expect(slots).toHaveLength(mode === "success" ? 2 : 1);
+    expect(commandManager.canUndo()).toBe(mode === "success");
   });
   it.each(["rejected-state", "exception-state", "changed-parameter", "rejected-reorder"])("rolls back %s without losing saved data or adding history", async failure => {
     const before = structuredClone(useDAWStore.getState().tracks[0]);

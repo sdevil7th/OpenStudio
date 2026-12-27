@@ -59,6 +59,16 @@ def cuda_memory_budget() -> int | None:
         return None
 
 
+def _shares_audio_modules(base, candidate):
+    import torch
+    def modules(pipe):
+        return {key: obj for key, obj in pipe.components.items() if isinstance(obj, torch.nn.Module)}
+
+    existing, selected = modules(base), modules(candidate)
+    return bool(existing) and existing.keys() == selected.keys() and all(
+        selected[key] is obj for key, obj in existing.items())
+
+
 def memory_snapshot(device: str) -> dict[str, Any]:
     import torch
     result: dict[str, Any] = {"availableRamBytes": available_host_memory()}
@@ -359,7 +369,7 @@ class DiffusersAudioSession:
             elif mapped_int8:
                 from ai_model_variants import MappedCheckpoint, mapped_minimax_language_model, mapped_minimax_transformer
                 started = time.monotonic()
-                self._int8_disk_store = MappedCheckpoint()
+                self._int8_disk_store = MappedCheckpoint(pipeline_uploads=True)
                 self.pipe.update_components(language_model=mapped_minimax_language_model(root, self._int8_disk_store))
                 mapped = time.monotonic()
                 transformer = mapped_minimax_transformer(root / "transformer", self._int8_disk_store)
@@ -518,7 +528,9 @@ class DiffusersAudioSession:
                     lm = self.pipe.language_model
                     kv = minimax_kv_bytes(lm.config, duration=request_duration or 300,
                         prompt_tokens=request_prompt_tokens, element_size=2)
-                    stage_bytes = max(module_weight_bytes([lm, self.pipe.rvq_depth_decoder]),
+                    from ai_partial_offload import minimax_vocab_savings
+                    savings = minimax_vocab_savings(lm, int8=True) if mapped_int8 else 0
+                    stage_bytes = max(module_weight_bytes([lm, self.pipe.rvq_depth_decoder]) - savings,
                         *(module_weight_bytes([getattr(self.pipe, name)]) for name in
                           ("condition_encoder", "transformer", "vocoder")))
                     # Quantization scales and operator state need headroom too.
@@ -531,7 +543,8 @@ class DiffusersAudioSession:
                                          "Close unused GPU applications and retry.")
                     from ai_partial_offload import Int8StagePlacement
                     self._int8_stage = Int8StagePlacement(self.pipe, self.execution_device,
-                                                         disk_store=self._int8_disk_store)
+                        disk_store=self._int8_disk_store, compact_vocab=bool(savings))
+                    self.execution_details["vocabSavingsBytes"] = savings
                     self.execution_details.update(offload="model-offload", quantizedStage="experimental",
                         requiredDeviceBytes=self._int8_minimum, deviceReserveBytes=int8_reserve_bytes)
                     if self._int8_disk_store is not None and not mapped_int8:
@@ -718,12 +731,15 @@ class DiffusersAudioSession:
         else:
             mode = plan_audio_memory(device_budget(torch, self.execution_device, include_allocated=True),
                                      weights, largest, duration, self.conservative, allow_group=False)
-        if metal and mode == self._placement == "resident":
-            # All source variants share the same modules, including the VAE.
-            self._active_pipe = pipe
-            return
         if self._active_pipe is pipe and self._placement == mode:
             return
+        if mode == self._placement == "resident":
+            # Stable's text, variation and inpainting adapters can share
+            # every loaded module. Switching adapters then costs no copies.
+            if metal or (getattr(self, "_audio_checkpoint", None) is not None
+                         and _shares_audio_modules(self.pipe, pipe)):
+                self._active_pipe = pipe
+                return
         # Source pipelines share modules. Retire the previous hook owner before
         # installing a new one; never stack model and sequential hooks.
         if self._active_pipe is not None:
@@ -834,6 +850,9 @@ class DiffusersAudioSession:
                     tokenizer=self.pipe.tokenizer) > self.request_prompt_tokens:
                 raise ValueError("Request exceeds the duration or prompt budget of this placement; reload the session.")
         self._prepare_int8_request()
+        bank = getattr(self, "_audio_checkpoint", None) or getattr(self, "_int8_disk_store", None)
+        if getattr(bank, "pipeline_uploads", False):
+            bank.queued_bytes = 0
         if getattr(self, "_partial", None) is not None:
             self._partial.transfer_bytes = 0
         if self.device in {"cuda", "xpu"}:
@@ -858,6 +877,8 @@ class DiffusersAudioSession:
                     self.execution_details["weightUploadBytes"] = self._partial.transfer_bytes
                     self._partial.release()
                 if hasattr(self, "execution_details"):
+                    if getattr(bank, "pipeline_uploads", False):
+                        self.execution_details["pipelinedUploadBytes"] = bank.queued_bytes
                     self.execution_details.update(memory_snapshot(getattr(self, "execution_device", self.device)))
                     self.execution_details["phaseSeconds"] = timings
 
@@ -910,7 +931,7 @@ class DiffusersAudioSession:
         kind = "inpaint" if inpaint_audio is not None else "variation" if init_audio is not None else "text"
         pipe = self.pipelines.get(kind)
         if pipe is None:
-            if self._active_pipe is not None:
+            if self._active_pipe is not None and self._placement != "resident":
                 self._active_pipe.remove_all_hooks()
                 self._active_pipe = None
             # The pinned from_pipe() casts every component/buffer, defaulting to

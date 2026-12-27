@@ -207,14 +207,14 @@ async function captureDonorTake(donor, name, result) {
   const { generated, elapsedMs, onset } = result;
   const english = name === 'english';
   const script = donorScripts[name] ?? donorScripts.dub;
-  const policy = english ? 'qwen-reference-text-seed42-max250-v1' : 'indicf5-reference-text-hi-v2';
+  const policies = english ? ['qwen-reference-text-seed42-max250-v1', 'qwen-reference-text-seed43-max250-v1'] : ['indicf5-reference-text-hi-v2'];
   check(name + ' uses the same permitted donor, reviewed words and intended model',
     generated.clone?.id === donor.id && generated.clone.sha256 === donor.voiceHash
     && generated.clone.transcript?.sha256 === digest(donorWords)
     && generated.clone.evidence === 'sha256:' + digest(donorPermission)
     && generated.provider === (english ? 'qwen3-local' : 'indicf5-local')
     && generated.language === (english ? 'English' : 'Hindi') && generated.text === script
-    && generated.generationPolicy === policy && (english ? generated.endOfSpeech : generated.completed));
+    && policies.includes(generated.generationPolicy) && (english ? generated.endOfSpeech : generated.completed));
   donor.takes[name] = generated;
   timings[name] = { elapsedMs, onset };
   await writeFile(path.join(output, 'donor-takes.json'), JSON.stringify(donor, null, 2));

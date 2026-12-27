@@ -1,7 +1,8 @@
 import { nativeBridge, type MissingMediaEntry } from "./NativeBridge";
 import { productionLibrary, runProductionTask } from "./productionJobs";
-import { mediaPathKey, type ProjectMediaItem } from "../utils/projectMedia";
+import { mediaPathKey, projectMediaInventory, type ProjectMediaItem } from "../utils/projectMedia";
 import type { LinkedVideo } from "../utils/linkedVideo";
+import type { DAWState } from "../store/useDAWStore";
 
 export interface LinkedFileIdentity { filePath: string; sourceSha256: string; sourceBytes: number; sourceModified: number; }
 
@@ -58,4 +59,19 @@ export async function missingProjectAsset(item: ProjectMediaItem, strict=false):
   if(exists&&!changed)return null;
   return {path:item.path,kind:picture?"linked-picture":item.uses.some(use=>use.linkedKind==="linked-audio")?"linked-audio":"media",
     ...(changed?{affectedPictureChanged:true}:{}),clipIds:[...new Set(item.uses.flatMap(use=>use.clipId?[use.clipId]:[]))]};
+}
+
+// Restoring a tab or a queued render is strict. A normal project may already
+// be open with offline assets that cannot pass that stricter restore. Check
+// before replacing the live graph, including files disconnected since Open.
+export async function requireRestorableProject(state: DAWState): Promise<void> {
+  if (state.tracks.some(track => track.unavailableInstrument || track.unavailableFX?.length)
+    || state.unavailableFXStages?.master?.length || state.unavailableFXStages?.monitor?.length)
+    throw new Error("The active project has unavailable plug-ins. Restore them or save your work and open a different project first.");
+  const media = projectMediaInventory(state);
+  for (let index = 0; index < media.length; index += 8) {
+    const batch = await Promise.all(media.slice(index, index + 8).map(item => missingProjectAsset(item, true)));
+    const missing = batch.find(entry => entry !== null);
+    if (missing) throw new Error(`Relink missing or changed media in the active project first: ${missing.path}`);
+  }
 }

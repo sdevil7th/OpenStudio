@@ -1,5 +1,8 @@
 #include "ProductionTools.h"
 #include "ProductionDataRoot.h"
+#include "AIRuntimeSession.h"
+#include "AIHardwareProbe.h"
+#include "RuntimeLocation.h"
 #include "LocalSpeech.h"
 #include "VoiceCloning.h"
 #include "CollaborationPrototype.h"
@@ -83,6 +86,7 @@ juce::File media(const juce::var& options) {
     if (!juce::File::isAbsolutePath(path) || !juce::File(path).existsAsFile()) fail("Choose an existing local media file.");
     return juce::File(path);
 }
+#include "HubModels.inc"
 #include "LinkedVideoIdentity.inc"
 #include "LinkedVideoImport.inc"
 #include "VideoPlayback.inc"
@@ -108,6 +112,7 @@ void releaseDubPreview(const juce::String& key) {
 }
 juce::var ProductionTools::library(const juce::String& action, const juce::var& options, const std::atomic<bool>* cancellation) {
     try {
+        if(action=="hubModelStatus") return HubModels::status(options["model"].toString());
         if(action=="dubPreviewRelease"){releaseDubPreview(options["token"].toString());auto result=object();put(result,"success",true);return result;}
         if (action=="linkedPictureStat") return linkedPictureStat(options);
         if(action=="videoExportCapabilities")return videoExportCapabilities();
@@ -150,6 +155,7 @@ juce::var ProductionTools::library(const juce::String& action, const juce::var& 
 }
 
 juce::var ProductionTools::run(const juce::String& mode, const juce::var& options, const juce::File& workspace, const std::atomic<bool>& cancelled, const AudioRender& render, const Progress& progress) {
+    if(mode=="hubModelSetup" || mode=="hubModelRun") return HubModels::execute(mode=="hubModelSetup",options,workspace,cancelled,progress);
     if(mode=="dialogueSplitMicrophones")return splitDialogueMicrophones(options,workspace,cancelled);
     if(mode=="speechDesignSetup"||mode=="speechVoiceDesign")return VoiceCloning::design(mode,options,workspace,cancelled);
     if(mode=="pictureDialogueDraft"||mode=="speechCloneAsrSetup"||mode=="speechCloneTranscribe"||mode=="dialogueAlignWords")return VoiceCloning::transcription(mode,options,workspace,cancelled);
@@ -171,6 +177,7 @@ juce::var ProductionTools::run(const juce::String& mode, const juce::var& option
     if(mode=="speechBatchRun")return LocalSpeech::batch(options,cancelled);
     if(mode=="speechRepair")return LocalSpeech::repair(options,cancelled);
     if(mode=="speechFit")return LocalSpeech::fit(options,cancelled);
+    if(mode=="speechStockSetup")return LocalSpeech::setupStock(options,cancelled);
     if(mode=="speechSynthesize")return LocalSpeech::synthesize(options,cancelled);
     if(mode=="speechCloneUninstall")return VoiceCloning::uninstall(options,cancelled);
     if(mode=="speechCloneSetup")

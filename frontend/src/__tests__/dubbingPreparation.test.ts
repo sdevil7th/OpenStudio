@@ -98,6 +98,27 @@ it("retains the original cue and voice binding when creating a reviewed translat
  const original=cue();createReviewedTranslation("cue",original.text,"Bonjour.","fr");expect(state().productionDocument.cues[0]).toEqual(original);expect(state().productionDocument.cues[1]).toMatchObject({text:"Bonjour.",voiceId:"",translation:{selected:true,source:{id:"cue"}},dialogue:{characterId:"speaker",language:"fr",accepted:null}});expect(state().productionDocument.characters![0].voiceBinding).toEqual(binding);await undo();expect(state().productionDocument.cues).toEqual([original]);
  expect(()=>createReviewedTranslation("cue","stale","Bonjour.","fr")).toThrow();
 });
+it("preserves the user's later cue choice when undoing or redoing a translation", async () => {
+ const source = cue(), another = { ...cue(), id: "another", start: 24, end: 28 };
+ useDAWStore.setState({ productionDocument: { ...state().productionDocument, cues: [source, another] }, productionCueId: source.id });
+ const id = createReviewedTranslation(source.id, source.text, "Hola.", "es", { provider: "opus", source: "en", target: "es" });
+ expect(state().productionCueId).toBe(id);
+ useDAWStore.setState({ productionCueId: another.id });
+ await undo();
+ expect(state().productionCueId).toBe(another.id);
+ await commandManager.redo();
+ expect(state().productionCueId).toBe(another.id);
+ useDAWStore.setState({ productionCueId: source.id });
+ await undo();
+ await commandManager.redo();
+ expect(state().productionCueId).toBe(source.id);
+ useDAWStore.setState({ productionCueId: id });
+ await undo();
+ expect(state().productionCueId).toBe(source.id);
+ useDAWStore.setState({ productionCueId: another.id });
+ await commandManager.redo();
+ expect(state().productionCueId).toBe(another.id);
+});
 it("requires an English source and the pinned model before accepting a Spanish draft",async()=>{
  const run=vi.mocked(jobs.runProductionTask);
  run.mockResolvedValueOnce({success:true,sourceLanguage:"en",targetLanguage:"es",model:translationModel.id,revision:translationModel.revision,text:"Hola."});

@@ -1,3 +1,4 @@
+import { openModelSetup, useModelSetupRevision } from "../services/aiSetup";
 import {cloneEngines} from "../utils/cloneLanguages";
 import {WorkflowHelp} from "./WorkflowHelp";
 import { useEffect, useRef, useState } from "react";
@@ -19,10 +20,11 @@ interface Props {
 }
 export function CharacterVoicePanel({ cue, saved, blocked, run, onResult, onLoadStock }: Props) {
   const character = useDAWStore(useShallow(s => s.productionDocument.characters?.find(c => c.id === cue?.dialogue?.characterId)));
+  const setupRevision = useModelSetupRevision();
   const [checked, setChecked] = useState<ResolvedCharacterVoice | null>(null);
   const alive = useRef(true), ticket = useRef(0);
   useEffect(() => { alive.current = true; return () => { alive.current = false; ++ticket.current; }; }, []);
-  useEffect(() => { ++ticket.current; setChecked(null); }, [character, cue?.id, cue?.dialogue?.language, cue?.voiceOverride, saved]);
+  useEffect(() => { ++ticket.current; setChecked(null); }, [character, cue?.id, cue?.dialogue?.language, cue?.voiceOverride, saved, setupRevision]);
   const binding = bindingFor(cue,character);
   const lineOnly = !!cue?.voiceOverride;
   const check = async (load = false) => {
@@ -50,8 +52,11 @@ export function CharacterVoicePanel({ cue, saved, blocked, run, onResult, onLoad
         <Button disabled={blocked || !saved || !binding} onClick={() => run(() => cue && (lineOnly ? clearLineVoiceOverride(cue.id) : clearCharacterVoice(cue.id)))}>{lineOnly ? "Clear line override" : "Clear character voice"}</Button>
       </div>}
       {checked && <p role="status" className="text-xs break-words">{checked.reason}</p>}
+      {checked && !checked.ready && <Button disabled={blocked} onClick={() => openModelSetup(checked.provider)}>
+        Set up {cloneEngines[checked.provider].name}
+      </Button>}
       {checked && checked.provider !== "windows-local" && <p className="text-xs break-words">Current allowed use: {checked.reference.scope}<br/>Permission evidence: {checked.reference.evidence}</p>}
-      <WorkflowHelp title="Character voice help">Each character can have a voice for each cue language. Check availability before generation; it is checked again when generating. Save/replace/clear supports Undo and affects future requests, not accepted takes. Cloning references stay private to their Windows user; this binding does not copy their audio or grant new permission.</WorkflowHelp>
+      <WorkflowHelp title="Character voice help">Choose a voice for each language the character speaks. OpenStudio checks availability again when generating. You can undo a voice change. Existing takes stay intact. Reference recordings remain private to your local account. Assigning a voice leaves its audio and permissions unchanged.</WorkflowHelp>
     </>}
   </section>;
 }

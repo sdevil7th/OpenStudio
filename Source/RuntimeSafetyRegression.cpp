@@ -695,11 +695,36 @@ int RuntimeSafetyRegression::run(const juce::File& directory)
     {
         const juce::String cpu = "Agent 1\nDevice Type: CPU\nSegment: GLOBAL; FLAGS: FINE GRAINED\nSize: 127098492(0x0) KB\nAllocatable: TRUE\n";
         const juce::String gpu = "Agent 2\nDevice Type: GPU\nSegment: GLOBAL; FLAGS: COARSE GRAINED\nSize: 102400000(0x0) KB\nAllocatable: TRUE\nSegment: GLOBAL; FLAGS: EXTENDED FINE GRAINED\nSize: 102400000(0x0) KB\nAllocatable: TRUE\n";
+       #if JUCE_LINUX
+        juce::StringArray attempted;
+        const auto launch = [&](const juce::StringArray& command)
+        {
+            attempted.add(command.joinIntoString(" "));
+            return command[0].startsWith("/opt/rocm/bin/");
+        };
+        check("rocm_probe_tries_sdk_on_missing_path_and_preserves_arguments",
+              OpenStudioAI::startHardwareProbe({ "rocminfo" }, launch)
+              && OpenStudioAI::startHardwareProbe({ "rocm-smi", "--showmeminfo", "vram" }, launch)
+              && attempted == juce::StringArray{ "rocminfo", "/opt/rocm/bin/rocminfo",
+                                                "rocm-smi --showmeminfo vram", "/opt/rocm/bin/rocm-smi --showmeminfo vram" });
+        attempted.clear();
+        check("rocm_probe_prefers_path_and_limits_fallback_to_sdk_tools",
+              OpenStudioAI::startHardwareProbe({ "rocminfo" }, [](const juce::StringArray& args) { return args[0] == "rocminfo"; })
+              && !OpenStudioAI::startHardwareProbe({ "nvidia-smi" }, launch)
+              && !OpenStudioAI::startHardwareProbe({ "/custom/rocminfo" }, launch)
+              && attempted == juce::StringArray{ "nvidia-smi", "/custom/rocminfo" });
+       #endif
         check("rocm_shared_memory_excludes_cpu_and_aliases", OpenStudioAI::rocmGpuPoolMemoryMb(cpu + gpu) == 100000);
         check("rocm_cpu_pools_are_not_gpu_memory", OpenStudioAI::rocmGpuPoolMemoryMb(cpu) == 0);
         const juce::String gpuArch = "Agent 2\nName: gfx1151\nDevice Type: GPU\n";
         check("rocm_architecture_excludes_cpu_agents", OpenStudioAI::rocmGpuArchitecture("Agent 1\nName: gfx000\nDevice Type: CPU\n" + gpuArch) == "gfx1151");
         check("rocm_architecture_rejects_ambiguous_gpu_selection", OpenStudioAI::rocmGpuArchitecture(gpuArch + "Agent 3\nName: gfx1100\nDevice Type: GPU\n").isEmpty());
+        check("linux_diffusers_avoids_rocm71_on_gfx1151",
+              OpenStudioAI::linuxDiffusersTorchBackend(false, true, gpuArch) == "cpu");
+        check("linux_diffusers_keeps_other_backends",
+              OpenStudioAI::linuxDiffusersTorchBackend(false, true, gpuArch.replace("gfx1151", "gfx1100")) == "rocm7.1"
+              && OpenStudioAI::linuxDiffusersTorchBackend(true, true, gpuArch) == "cu128"
+              && OpenStudioAI::linuxDiffusersTorchBackend(false, false, {}) == "cpu");
         StemSeparator::HardwareStatus hardware;
         hardware.gpuArchitecture = "gfx1151";
         const auto details = StemSeparator::hardwareStatusToVar(hardware);
@@ -912,6 +937,10 @@ int RuntimeSafetyRegression::run(const juce::File& directory)
                   && separator.lastAiToolsStatus.runtimeVersion == "refreshed-runtime"
                   && ! separator.statusRefreshInFlight);
         }
+        check("ai_model_failure_prefers_worker_diagnostic",
+              separator.diffusersFailureDetail("warning: anonymous access\nSetup failed: insufficient RAM\ncleanup") == "insufficient RAM"
+              && separator.diffusersFailureDetail("ERROR: network\nERROR: no space") == "no space"
+              && separator.diffusersFailureDetail("runtime error") == "runtime error");
         const auto parsed = separator.applyDiffusersSetupProgress(
             R"(OPENSTUDIO_SETUP_PROGRESS {"stage":"Downloading model files","bytesDownloaded":3221225472,"bytesTotal":12884901888,"bytesCached":2147483648})", probe);
         check("ai_hub_progress_preserves_large_byte_counts",
@@ -1629,6 +1658,59 @@ int RuntimeSafetyRegression::run(const juce::File& directory)
         generation.currentProgress_.state = "generating";
         generation.parseOutputLine("{\"requestId\":\"active\",\"state\":\"done\",\"outputFile\":\"other.wav\"}");
         check("native_ai_rejects_unexpected_output_path", generation.currentProgress_.phase == "invalid_worker_output");
+    }
+    {
+        // Short RF64 stems still use 0xffffffff for the 32-bit data length.
+        const auto openRF64 = [] (juce::int64 dataBytes, size_t fileBytes)
+        {
+            juce::MemoryOutputStream file;
+            file.write("RF64", 4);
+            file.writeInt(-1);
+            file.write("WAVEds64", 8);
+            file.writeInt(28);
+            file.writeInt64(88); // 96 bytes including the RF64 header
+            file.writeInt64(dataBytes);
+            file.writeInt64(4);
+            file.writeInt(0);
+            file.write("fmt ", 4);
+            file.writeInt(16);
+            file.writeShort(1); // PCM
+            file.writeShort(2);
+            file.writeInt(48000);
+            file.writeInt(48000 * 4);
+            file.writeShort(4);
+            file.writeShort(16);
+            file.write("data", 4);
+            file.writeInt(-1);
+            for (int frame = 1; frame <= 4; ++frame)
+            {
+                file.writeShort(static_cast<short>(frame * 4096));
+                file.writeShort(static_cast<short>(-frame * 4096));
+            }
+            juce::WavAudioFormat wav;
+            return std::unique_ptr<juce::AudioFormatReader>(wav.createReaderFor(
+                new juce::MemoryInputStream(file.getData(), juce::jmin(fileBytes, file.getDataSize()), true), true));
+        };
+        const auto reader = openRF64(16, 96);
+        juce::AudioBuffer<float> frames(2, 4);
+        bool decoded = reader && reader->lengthInSamples == 4 && reader->numChannels == 2
+            && reader->sampleRate == 48000 && reader->read(&frames, 0, 4, 0, true, true);
+        for (int i = 0; decoded && i < 4; ++i)
+        {
+            const auto amplitude = static_cast<float>(i + 1) / 8.0f;
+            decoded = std::abs(frames.getSample(0, i) - amplitude) < 0.0001f
+                   && std::abs(frames.getSample(1, i) + amplitude) < 0.0001f;
+        }
+        check("short_rf64_ds64_decodes_four_stereo_frames", decoded);
+        const auto noSamples = [&] (juce::int64 dataBytes, size_t fileBytes)
+        {
+            const auto invalid = openRF64(dataBytes, fileBytes);
+            return !invalid || invalid->lengthInSamples == 0;
+        };
+        check("rf64_rejects_truncated_ds64_and_payload", noSamples(16, 30) && noSamples(16, 95));
+        check("rf64_requires_odd_payload_padding", noSamples(15, 95));
+        check("rf64_rejects_oversized_and_negative_ds64_lengths",
+              noSamples(20, 96) && noSamples(-8, 96) && noSamples(std::numeric_limits<juce::int64>::max(), 96));
     }
     for (int failureMode : { 1, 2 })
     {

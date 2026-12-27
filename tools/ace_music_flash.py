@@ -318,10 +318,32 @@ STAGES = {
     "abc": "Composing the score",
     "music": "Composing music",
     "first_window": "Composing the first section",
+    "handoff": "Preparing audio",
     "dit": "Synthesizing audio",
     "decoder": "Decoding audio",
     "audio": "Rendering the song",
 }
+
+
+def stage_progress(phase, snapshot, committed):
+    """A snapshot describes one window or pass, never the whole song."""
+    if phase == "queued" or not isinstance(snapshot, dict):
+        return phase, -1
+    stage = snapshot.get("stage")
+    current, total = snapshot.get("current"), snapshot.get("total")
+    if not (type(current) is int and type(total) is int and 0 <= current <= total < 2**31 and total > 0):
+        return phase, -1
+    if stage == "dit":
+        if current < total:
+            return stage, current / total
+        return "decoder", -1
+    if stage in ("first_window", "music") and not committed and phase in ("plan", "abc", "music"):
+        # In staged mode Flash keeps the completed first window until audio
+        # arrives. The language model may still be writing most of the song.
+        if current < total:
+            return stage, current / total
+        return "music", -1
+    return phase, -1
 
 
 def follow(service, base, duration, preview, cancel):
@@ -330,6 +352,7 @@ def follow(service, base, duration, preview, cancel):
     cursor = committed = frames = 0
     preview_attempted = False
     phase = "plan"
+    tokens = None
     fraction = 0.02
     last_update = None
     last_emit = 0.0
@@ -358,10 +381,18 @@ def follow(service, base, duration, preview, cancel):
                 phase = "audio"
             elif kind == "status" and event.get("status") == "complete":
                 frames = event.get("samples")
-            elif kind in ("dit", "decoder", "abc"):
-                phase = kind
+            elif kind in ("dit", "decoder"):
+                phase = "decoder"  # The dit event marks completion of a synthesis pass.
+            elif kind == "abc" and phase != "abc":
+                phase, tokens = "abc", None
             elif kind == "lm_progress" and event.get("stage") in ("plan", "abc", "music"):
                 phase = event["stage"]
+                # Absolute per-stage count, including possible stop tokens.
+                # It cannot be converted to audio length or time remaining.
+                tokens = event.get("tokens")
+            elif ((kind == "stage_end" and event.get("stage") == "music")
+                  or (kind == "stage_handoff" and event.get("stage") == "audio")):
+                phase = "audio" if committed else "handoff"
         if len(events) == 256:
             continue  # Drain the cursor even if the last event page is already complete.
         if status == "complete":
@@ -372,16 +403,12 @@ def follow(service, base, duration, preview, cancel):
             raise Ended("Flash did not finish. Check the song in ACE Music before retrying.")
         if status not in ("created", "queued", "running"):
             raise FlashError("ACE Music returned an unknown song status.")
-        if status in ("created", "queued"):
-            phase = "queued"
-        stage = page.get("progress")
-        phase_progress = -1
-        if isinstance(stage, dict) and stage.get("stage") in ("first_window", "music", "dit"):
-            phase = stage["stage"]
-            current, total = stage.get("current"), stage.get("total")
-            if type(current) is int and type(total) is int and 0 <= current <= total and total > 0:
-                phase_progress = current / total
-        message = STAGES[phase]
+        active = "queued" if status in ("created", "queued") else phase
+        display, phase_progress = stage_progress(active, page.get("progress"), committed)
+        message = STAGES[display]
+        if (display == phase and phase in ("plan", "abc", "music") and phase_progress == -1
+                and type(tokens) is int and 0 < tokens < 2**31):
+            message += f" · {tokens:,} {'token' if tokens == 1 else 'tokens'} so far"
         if committed:
             message += f" · {committed / RATE:.1f} s rendered"
         ready = False
@@ -395,7 +422,7 @@ def follow(service, base, duration, preview, cancel):
             except (FlashError, OSError):
                 message = "Preview unavailable. Flash is continuing the song."
         if ready or (message, phase_progress) != last_update or time.monotonic() - last_emit > 3:
-            emit(state="generating", phase=phase, message=message, progress=fraction,
+            emit(state="generating", phase=display, message=message, progress=fraction,
                  phaseProgress=phase_progress, **({"previewReady": True} if ready else {}))
             last_emit, last_update = time.monotonic(), (message, phase_progress)
         time.sleep(POLL_SECONDS)

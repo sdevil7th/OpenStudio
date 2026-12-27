@@ -67,10 +67,15 @@ try {
  await field("Take recording label").fill("Independent recording");await field("Recording source / permission details").fill(multilingual?"Public FLEURS dev recording, Google, CC BY 4.0.":"Locally generated QA speech.");
  await btn("Add take from file").click();await expand("Word timing");await btn("Align words to recording").click();
  if(multilingual){
-   await Promise.race([btn("Download Spanish and German alignment model (155 MB)").waitFor({timeout:20000}),btn("Cancel task").waitFor({timeout:20000})]);
-   const download=btn("Download Spanish and German alignment model (155 MB)");
-   if(await download.isVisible()){
-     await download.click();await download.waitFor({state:"hidden",timeout:600000});
+   const hub = page.getByRole("dialog", {name:"AI Tools Setup", exact:true});
+   const pack = hub.getByRole("region", {name:"Whisper · Spanish and German", exact:true});
+   await Promise.race([pack.waitFor({timeout:20000}),btn("Cancel task").waitFor({timeout:20000})]);
+   if(await pack.isVisible()){
+     await pack.getByRole("checkbox", {name:/Allow OpenStudio to download/}).check();
+     await pack.getByRole("button",{name:"Download and install model"}).click();
+     await pack.getByRole("status").filter({hasText:/^Installed$/}).waitFor({timeout:600000});
+     await hub.getByRole("button", {name:"Close", exact:true}).last().click();
+     await hub.waitFor({state:"hidden"});
      check("explicit multilingual model setup completes in the packaged editor",true);
      await btn("Align words to recording").click();
    }

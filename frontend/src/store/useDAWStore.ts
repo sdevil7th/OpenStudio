@@ -1,3 +1,4 @@
+import type { ModelSetupTarget } from "../services/aiSetup";
 import { hasLinkedVideoAudio } from "../utils/linkedVideo";
 import { emptyProductionDocument, type ProductionDocument, type LyricCue } from "../utils/productionDocument";
 import type { StemRecord } from "../utils/stemWorkflow";
@@ -918,6 +919,15 @@ export interface Track {
   midiPitchBendRangeDown?: number;
   midiPitchBendRangeLinked?: boolean;
   instrumentPlugin?: string;
+  /** Retain an offline dedicated instrument without advertising a live processor. */
+  unavailableInstrument?: {
+    pluginPath: string;
+    state: string;
+    savedTrackType: Track["type"];
+    precisionOverride?: "float32";
+    safeParams: string[];
+    safeParameters: import("../utils/automationRecovery").SavedSafeParameter[];
+  };
   builtInInstrument?: "synth" | "piano" | "drums";
   samplerSamplePath?: string;
   samplerRootNote?: number;
@@ -1638,7 +1648,8 @@ export interface DAWState {
 
   // AI Tools Setup Modal
   showAiToolsSetup: boolean;
-  aiToolsSetupRequestedFeature: AiFeatureId | null;
+  modelSetupRevision: number;
+  aiToolsSetupRequestedFeature: AiFeatureId | ModelSetupTarget | null;
   aiToolsSetupRequestedModelId: AiMusicModelId | null;
   aiToolsSetupRequestedModelVariant: "original" | "int8";
 
@@ -2588,7 +2599,7 @@ export interface DAWActions {
   toggleGettingStarted: () => void;
   togglePreferences: () => void;
   toggleScriptConsole: () => void;
-  openAiToolsSetup: (requestedFeature?: AiFeatureId, modelId?: AiMusicModelId, variant?: "original" | "int8") => void;
+  openAiToolsSetup: (requestedFeature?: AiFeatureId | ModelSetupTarget, modelId?: AiMusicModelId, variant?: "original" | "int8") => void;
   closeAiToolsSetup: () => void;
   openStemSeparation: (trackId: string, clipId: string, name: string, duration: number) => void;
   openStemHistory: () => void;
@@ -3760,6 +3771,7 @@ export const useDAWStore = create<DAWState & DAWActions>()(
     showRegionMarkerManager: false,
     showScriptConsole: false,
     showAiToolsSetup: false,
+    modelSetupRevision: 0,
     aiToolsSetupRequestedFeature: null,
     aiToolsSetupRequestedModelId: null,
     aiToolsSetupRequestedModelVariant: "original" as const,
@@ -4109,7 +4121,7 @@ export const useDAWStore = create<DAWState & DAWActions>()(
           ? aiModelReadiness(currentStatus, options.modelId, options.modelVariant ?? "original").installed : isAiFeatureReady(currentStatus, featureId));
         if (currentStatus.installInProgress || (!isStableAudioImport && selectedFeaturesReady && !options.repairRuntime && !isCompilerSetup)) return undefined;
         if (!options.userConfirmedDownload) {
-          get().openAiToolsSetup(options.requestedFeature);
+          get().openAiToolsSetup(options.requestedFeature ?? (options.modelId ? "audioGeneration" : "stemSeparation"), options.modelId, options.modelVariant);
           get().showToast("Confirm the selected AI feature download before setup starts.", "info");
           return undefined;
         }
@@ -4129,19 +4141,19 @@ export const useDAWStore = create<DAWState & DAWActions>()(
         }
 
         if (!isStableAudioImport && currentStatus.state === "checking") {
-          get().openAiToolsSetup(options.requestedFeature);
+          get().openAiToolsSetup(options.requestedFeature ?? (options.modelId ? "audioGeneration" : "stemSeparation"), options.modelId, options.modelVariant);
           get().showToast("Wait for the current AI runtime check to finish before setup.", "info");
           return undefined;
         }
 
         if (!isStableAudioImport && currentStatus.statusWarningCode === "reconciling_install_state") {
-          get().openAiToolsSetup(options.requestedFeature);
+          get().openAiToolsSetup(options.requestedFeature ?? (options.modelId ? "audioGeneration" : "stemSeparation"), options.modelId, options.modelVariant);
           get().showToast("OpenStudio is still confirming the previous AI tools install result.", "info");
           return undefined;
         }
 
         if (!isStableAudioImport && currentStatus.state === "pythonMissing") {
-          get().openAiToolsSetup(options.requestedFeature);
+          get().openAiToolsSetup(options.requestedFeature ?? (options.modelId ? "audioGeneration" : "stemSeparation"), options.modelId, options.modelVariant);
           return undefined;
         }
 

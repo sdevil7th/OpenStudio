@@ -1,4 +1,5 @@
-// Real packaged UI + installed Windows voice. No human reference or downloads.
+import { deleteVoiceFixture } from "./voice-fixture-cleanup.mjs";
+// Real packaged UI + installed Windows voice. The translation phase explicitly opts into model downloads.
 import {createRequire} from 'node:module';
 import {mkdir,readFile,readdir,writeFile} from 'node:fs/promises';
 import path from 'node:path';
@@ -8,6 +9,19 @@ await mkdir(output,{recursive:true});const bridgeFile=(await readdir(path.join(p
 let browser,page,ownedReference;const checks=[],errors=[],check=(name,pass)=>{checks.push({name,pass});if(!pass)throw Error(name);};
 import { openDialogue } from './open-dialogue-review.mjs';
 const dialog=()=>page.getByRole('dialog',{name:/^(Dialogue & Dubbing|Speech & Voices|Video & Export|Project Versions & Review|Score Exchange)$/}),btn=n=>dialog().getByRole('button',{name:n,exact:true}),field=n=>dialog().getByLabel(n,{exact:true});
+async function setupTranslation(name) {
+  await btn("Translation setup in AI Tools").click();
+  const hub = page.getByRole("dialog", {name:"AI Tools Setup", exact:true});
+  const pack = hub.getByRole("region", {name, exact:true});
+  const install = pack.getByRole("button", {name:/^(Download and install model|Verify or repair model)$/});
+  await install.waitFor();
+  check(name + " requires explicit consent in AI Tools", await install.isDisabled());
+  await pack.getByRole("checkbox", {name:/Allow OpenStudio to download/}).check();
+  await install.click();
+  await pack.getByRole("status").filter({hasText:/^Installed$/}).waitFor({timeout:600000});
+  await hub.getByRole("button", {name:"Close", exact:true}).last().click();
+  await hub.waitFor({state:"hidden"});
+}
 const doc=()=>page.evaluate(()=>window.__dubbingUI.store.getState().productionDocument);
 const library=(action,options={})=>page.evaluate(({action,options})=>window.__dubbingUI.bridge.productionLibrary(action,options),{action,options});
 const section=()=>dialog().getByRole('region',{name:'Dubbing preparation',exact:true});
@@ -39,8 +53,7 @@ try{
  await detail('Project pronunciation dictionary');
  if(phase==='translation'){
   await detail('Reviewed translation alternative');
-  await dialog().locator('summary').filter({hasText:'Translation setup'}).click();
-  await btn('Download or verify translation model').click();
+  await setupTranslation("OPUS · English to Spanish");
   await dialog().getByRole('status').filter({hasText:'Ready for English to Spanish'}).waitFor({timeout:600000});
   await btn('Draft in Spanish').click();
   const translated = field('Reviewed translation text');
@@ -63,10 +76,9 @@ try{
   if (process.argv.includes('--multilingual') && arg('--multilingual')==='1') {
     await field('Translation model').selectOption('m2m100');
     await field('Translation target language').fill('hi');
-    const setup = dialog().locator('summary').filter({hasText:'Translation setup'});
-    if(!await setup.evaluate(el=>el.parentElement.open))await setup.click();
-    await btn('Download or verify translation model').click();
-    await section().getByRole('status').filter({hasText:'Multilingual model ready'}).waitFor({timeout:600000});
+    await setupTranslation("M2M100 · Multilingual");
+    check("AI Tools preserves translation language and provider", await field('Translation target language').inputValue()==='hi' && await field('Translation model').inputValue()==='m2m100');
+    await dialog().getByRole('status').filter({hasText:'Multilingual model ready'}).waitFor({timeout:600000});
     await btn('Draft translation').click();
     await page.waitForFunction(el=>/[\u0900-\u097f]/.test(el.value),await translated.elementHandle(),{timeout:120000});
     check('actual multilingual Hindi draft and locked language attribution', (await translated.inputValue()).includes('स्टेशन') && await field('Translation target language').evaluate(el=>el.readOnly));
@@ -75,10 +87,13 @@ try{
     await page.waitForFunction(()=>window.__dubbingUI.store.getState().productionDocument.cues.length===4);
     const hindi=(await doc()).cues.find(c=>c.dialogue?.language==='hi');
     check('multilingual alternative retains source interval and exact model revision',hindi?.start===1 && hindi.end===4 && hindi.dialogue.notes.includes('9c374f0b'));
-    const sourceEs=sheet.getByRole('button').filter({hasText:'¿Dónde queda'});await sourceEs.click();await detail('Reviewed translation alternative');
+    const sourceEs=sheet.getByRole('button').filter({hasText:'¿Dónde queda'});await sourceEs.click();
+    // A linked alternative cannot be the source of another translation.
+    await btn('Unlink translation').click();
+    await detail('Reviewed translation alternative');
     await field('Translation target language').fill('en');await btn('Draft translation').click();
     await page.waitForFunction(el=>/train station/i.test(el.value),await translated.elementHandle(),{timeout:120000});
-    check('reverse translation from the saved Spanish alternative',/train station/i.test(await translated.inputValue()));
+    check('reverse translation from the unlinked Spanish line',/train station/i.test(await translated.inputValue()));
     await field('I reviewed the translation against the saved source cue').check();await btn('Create translated cue alternative').click();
     await page.waitForFunction(()=>window.__dubbingUI.store.getState().productionDocument.cues.length===5);
     await btn('Undo').click();check('multilingual Undo keeps the Spanish original and Hindi alternative',(await doc()).cues.length===4);
@@ -97,12 +112,12 @@ try{
   await btn('Generate saved speech cue').click();await btn('Use speech result on original cue').waitFor({timeout:120000});const projectId=await page.evaluate(()=>window.__dubbingUI.store.getState().projectPersistentId),history=await library('speechHistory',{projectId}),generated=history.jobs.find(j=>j.state==='done');check('real stock SSML output retains original script and spoken controls',generated?.text.startsWith('OpenStudio')&&generated.script.spokenText.startsWith('Open Stoodio')&&generated.script.emphasis==='strong'&&generated.script.pauseMs===250&&generated.duration>0);
   await btn('Use speech result on original cue').click();await page.waitForFunction(()=>window.__dubbingUI.store.getState().productionDocument.voices.length===1);
   const fixture=JSON.parse(await readFile(new URL('../output/review/reference-transcript-fixture/fixture.json',import.meta.url),'utf8'));
-  const registered=await library('speechCloneAdd',{filePath:fixture.filePath,start:0,duration:fixture.duration,label:'Spoken spelling QA artificial reference',rights:'permission',scope:'Private software QA only; no human likeness claim.',evidence:fixture.permission,confirmed:true});check('artificial permitted cloning reference registered',registered.success===true);ownedReference=registered.reference.id;
-  await btn('Voice reference').click();await btn('Refresh voices').click();await field('Saved voice').selectOption(ownedReference);check('cloning spoken preview uses the same dictionary',(await dialog().getByLabel('Cloning spoken preview').innerText()).includes('Open Stoodio'));
+  const registered=await library('speechCloneAdd',{filePath:fixture.filePath,start:0,duration:fixture.duration,label:'Spoken spelling QA artificial reference',rights:'permission',scope:'Private software QA only; no human likeness claim.',evidence:fixture.permission,confirmed:true});check('artificial permitted cloning reference registered',registered.success===true);ownedReference=registered.reference;
+  await btn('Voice reference').click();await btn('Refresh voices').click();await field('Saved voice').selectOption(ownedReference.id);check('cloning spoken preview uses the same dictionary',(await dialog().getByLabel('Cloning spoken preview').innerText()).includes('Open Stoodio'));
   await btn('Generate saved cue with this reference').click();
   let cloned;
   for(let attempt=0;attempt<180;attempt++){const jobs=(await library('speechHistory',{projectId})).jobs;cloned=jobs.find(j=>j.provider==='qwen3-local');if(cloned&&['error','cancelled','interrupted'].includes(cloned.state))throw Error(cloned.error);if(cloned?.state==='done')break;await new Promise(resolve=>setTimeout(resolve,1000));}
-  check('real Qwen pronunciation request confirms EOS and exact spoken text',cloned?.endOfSpeech===true&&cloned.script.spokenText.startsWith('Open Stoodio')&&cloned.text.startsWith('OpenStudio')&&cloned.script.emphasis==='none');check('test reference deleted after generation',(await library('speechCloneDelete',{referenceId:ownedReference})).success===true);ownedReference=null;
+  check('real Qwen pronunciation request confirms EOS and exact spoken text',cloned?.endOfSpeech===true&&cloned.script.spokenText.startsWith('Open Stoodio')&&cloned.text.startsWith('OpenStudio')&&cloned.script.emphasis==='none');check('test reference deleted after generation',(await deleteVoiceFixture(library,ownedReference)).success===true);ownedReference=null;
   await btn('Dialogue & Dubbing').click();
   await page.getByLabel('Dialogue cue sheet',{exact:true}).getByRole('button').nth(2).click();await detail('Editable phrase timing');await btn('Plan speech phrases').click();check('long script has several editable phrase boundaries',await field('Phrase 2 text').count()===1);await field('I reviewed every phrase boundary and preserved the full script').check();await btn('Apply reviewed phrase cues').click();await page.waitForFunction(()=>window.__dubbingUI.store.getState().productionDocument.cues.length>3);const count=(await doc()).cues.length;await btn('Undo').click();check('phrase planning Undo restores full script',(await doc()).cues.length===3);await btn('Redo').click();check('phrase planning Redo restores reviewed cues',(await doc()).cues.length===count);
   await page.getByLabel('Dialogue cue sheet',{exact:true}).getByRole('button').nth(1).click();await detail('Reviewed translation alternative');await field('Translation target language').fill('fr');await field('Reviewed translation text').fill('Bonjour. Voici une autre phrase.');await field('I reviewed the translation against the saved source cue').check();await btn('Create translated cue alternative').click();await page.waitForFunction(()=>window.__dubbingUI.store.getState().productionDocument.cues.some(c=>c.dialogue?.language==='fr'));const translatedDocument = await doc();
@@ -125,4 +140,4 @@ try{
  await section().scrollIntoViewIfNeeded();await page.setViewportSize({width:800,height:800});check('preparation panel fits narrow viewport',await section().evaluate(el=>el.scrollWidth<=el.clientWidth+1));await page.screenshot({path:path.join(output,`${phase}.png`)});check('no uncaught frontend errors',errors.length===0);
  await writeFile(path.join(output,`${phase}-checks.json`),JSON.stringify({checks,errors,quality:'not_asserted',hardware:'not_asserted',deadlineQualification:'pending'},null,2));console.log(JSON.stringify({pass:true,phase,checks:checks.length}));await page.evaluate(()=>window.__dubbingUI.bridge.quitApplication()).catch(()=>{});
 }catch(error){if(page){await page.screenshot({path:path.join(output,`${phase}-failure.png`)}).catch(()=>{});await writeFile(path.join(output,`${phase}-body.txt`),await page.locator('body').innerText()).catch(()=>{});}await writeFile(path.join(output,`${phase}-failure.json`),JSON.stringify({checks,errors,error:String(error)},null,2));throw error;}
-finally{if(ownedReference&&page)await library('speechCloneDelete',{referenceId:ownedReference}).catch(()=>{});if(browser)await browser.close().catch(()=>{});}
+finally{if(ownedReference&&page)await deleteVoiceFixture(library,ownedReference).catch(()=>{});if(browser)await browser.close().catch(()=>{});}

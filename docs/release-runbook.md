@@ -200,7 +200,8 @@ Before publication, complete the real-machine matrix in
 `docs/release-smoke-checklist.md`: Windows 10 and 11 standard-user installs,
 Apple Silicon plus Intel macOS (including the oldest supported macOS), actual
 audio-device reconfiguration/record/render/sleep-wake checks, and available
-VST3/CLAP/AU editor lifecycle checks while audio is active.
+VST3/CLAP/LV2 editor lifecycle checks while audio is active. Include Mac CLAP
+bundles and recovery of projects that reference older Audio Units.
 
 ## Local Windows release flow
 

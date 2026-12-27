@@ -86,6 +86,12 @@ export function retryUnavailableFX(set: SetState, get: () => Store, trackId: str
         item.instanceId ? item.instanceId !== slots[index]?.instanceId : item.pluginPath !== slots[index]?.pluginPath)) throw new Error("The FX chain changed during recovery");
       if (slot.state && !await nativeBridge.setPluginState(trackId, appended, input, slot.state)) throw new Error("The saved FX state was rejected");
       if (epoch !== getProjectEpoch()) return false;
+      if (slot.bypassed && !(input ? await nativeBridge.bypassTrackInputFX(trackId, appended, true)
+        : await nativeBridge.bypassTrackFX(trackId, appended, true))) throw new Error("The saved FX bypass could not be restored");
+      if (epoch !== getProjectEpoch()) return false;
+      if (slot.forceFloat && !await nativeBridge.setTrackPluginPrecisionOverride(trackId, appended, input, "float32"))
+        throw new Error("The saved FX precision could not be restored");
+      if (epoch !== getProjectEpoch()) return false;
       if (!input && slot.sidechain && !await nativeBridge.setSidechainSource(trackId, appended, slot.sidechain)) throw new Error("The saved sidechain could not be restored");
       if (epoch !== getProjectEpoch()) return false;
       const parameters = await nativeBridge.getPluginParameters(trackId, appended, input);

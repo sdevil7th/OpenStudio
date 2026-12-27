@@ -619,3 +619,111 @@ reports, WAVs and independent `pcm-verified.json` comparison are under
 `D:\OpenStudio-QA\minimax-original-1219`. All 172 Python tests passed
 with temporary storage on D: after low disk headroom on C: blocked 21
 disk-backed tests. No disk guard was disabled.
+
+## Weight transfers for INT8, ACE-Step and Stable Audio, 19 December 2026
+
+Windows development checkout, RTX 4080 16 GB, 32 GB system RAM, PCIe Gen 1
+x16 under load. No driver, BIOS, model, precision or runtime changes. A
+separate export of `f1a1fc10` provided the controls. The updated worker
+came from the CMake Debug package. The installed AI Tools runtimes and
+models were shared by both. Each fresh worker used the default lyrics or
+text prompt in `tools/qualify_generation_worker.py`, seed 123, standard
+optimization and automatic placement unless specified. The file cache
+was left intact and other applications were allowed to run.
+
+**diagnostic_only** for speed. Numbers are seconds from request to file.
+"Repeat" means a second request to the same worker. A first request
+includes model preparation. The tests used short clips and did not
+measure a fresh model download, first boot or a cleared OS file cache.
+
+The table gives the mean of two workers followed by both observations.
+Each worker rendered twice. The overlapping MiniMax first-request ranges
+and variable Stable Audio startup times limit speed claims. MiniMax peak
+live CUDA tensor allocation fell from 11.19 to 8.43 GB on the first request.
+The idle allocator cache fell from 11.15 to 1.12 GB.
+
+| Model and workload | Previous first | Updated first | Previous repeat | Updated repeat |
+| --- | ---: | ---: | ---: | ---: |
+| MiniMax INT8, 5 s | 49.00 (44.13, 53.88) | 44.53 (47.70, 41.36) | 41.37 (40.47, 42.28) | 33.33 (34.78, 31.88) |
+| ACE-Step XL Turbo, 10 s | 22.86 (23.83, 21.89) | 18.67 (20.19, 17.16) | 0.90 (0.78, 1.01) | 0.90 (0.83, 0.97) |
+| Stable Audio 3 Medium, 10 s | 12.33 (13.91, 10.75) | 12.70 (14.03, 11.38) | 0.70 (0.70, 0.70) | 0.73 (0.75, 0.72) |
+
+| Other workflows | Previous (s) | Updated (s) |
+| --- | ---: | ---: |
+| ACE-Step, forced disk offload, first | 50.172 | 19.078 |
+| Stable Audio, text to variation | 4.719 | 0.875 |
+| Stable Audio, variation to inpainting | 4.797 | 0.813 |
+| Stable Audio, inpainting to text | 4.406 | 0.906 |
+
+These additional cases used one worker per version. The ACE-Step gain
+trades temporary VRAM for fewer copies. Peak allocation rose from 3.61
+to 12.00 GB. The updated worker uploaded 8.34 GB of transformer groups
+in the first request. A repeat took 9.781 s with 8.08 GB retained during
+denoising and 10.12 GB uploaded. Only 0.12 and 0.18 GB of unused CUDA
+cache remained afterward. Stable Audio transferred 4.58 GB through the
+new upload path on the first text request and zero through that path on
+each subsequent workflow switch.
+
+### How weight transfers changed
+
+- Direct checkpoint uploads can overlap reads with CUDA transfers using
+  two reusable 16 MiB pinned host buffers. Each slot waits for its own
+  copy to finish before reuse. Small tensors and machines without enough
+  host headroom use synchronous uploads. No new on-disk variant is needed.
+- MiniMax Music 3 saved INT8 keeps the input embedding on the CPU and
+  transfers only the relevant rows of the output head with their saved
+  scales. The reviewed encoder masks the remaining rows. Padding restores
+  the full sampling shape. This saves 2,389,442,560 weight bytes. The
+  worker still validates placement against the live memory budget. The
+  hardware check conservatively uses the full checkpoint estimate.
+- ACE-Step XL Turbo Original can retain mapped groups between denoising
+  steps in disk-offload mode. The budget covers live conditioning weights,
+  the transformer root, a staging group and duration-dependent headroom.
+  The worker restores CPU references when the request ends, including
+  cancellation. On a GPU with less space, more groups must be uploaded
+  repeatedly. Forcing disk offload here exercised the code path on a GPU
+  large enough to hold the model. This is not a smaller-GPU benchmark.
+- Stable Audio 3 Medium Original skips placement work when the new pipeline
+  shares all the same resident modules. In the switch test, variation
+  and inpainting both used the baseline ten-second WAV. The replacement
+  region spanned seconds three to six. Each workflow has its own audio
+  reference. A switch to a different memory plan still requires placement.
+- All three paths preserve the existing inference operators. No new lossy
+  conversion, CPU matrix arithmetic or per-layer BF16 decompression was
+  introduced. The large repeated uploads observed in MiniMax Original
+  were absent from these three standard workloads.
+
+### Verification scope
+
+**pass** for decoded sample identity across 18 packaged worker WAVs. The independent comparison used
+SoundFile and NumPy to read every WAV, compare finite sample values as
+32-bit words, check rate, channels and frame counts, and recompute SHA-256.
+Every output matched the corresponding workflow and model variant at the
+same seed. The maximum absolute error was zero. INT8 was compared against
+INT8. The tests used 30 steps for MiniMax and eight for the other models.
+
+**not_asserted** for listening quality, additional seeds, long songs, other
+GPU families, smaller VRAM configurations and untested source operations.
+Reduced elapsed time in one configuration does not predict timing on
+another machine. The PCIe link and available system memory can affect
+every comparison.
+
+Local evidence is in `D:\OpenStudio-QA\gpu-reuse-1219`. The paired
+`*-control` and `*-debug` reports include the worker version, prompt,
+parameters, execution details, raw timings and graceful shutdown. The
+second fresh processes use a suffix of `2`. The earlier `*-queue` and
+`*-test` development trials are excluded from timing summaries.
+`requests.json` defines the Stable Audio workflow switches. `verify.py`
+recreates `pcm-verified.json` from the reports and WAVs.
+
+[ACE Music V1 Flash](ace-music-flash.md) uses a separate managed service
+and was outside these timing comparisons. On 19 December, the Windows
+installation passed the manifest, CLI, uv and engine checks. The three
+managed 16-second WAVs from 16 December matched their recorded file
+hashes and decoded as finite, nonzero 48 kHz stereo PCM24. The adapter,
+installer and service tests passed 68 cases with one POSIX-only skip.
+No new Flash song was submitted.
+
+The Debug build passed 205 worker tests and 523 native safety checks
+with crash testing and ASan excluded. The packaged worker files and 186
+web assets matched their sources.

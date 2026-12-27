@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { CloneEngine } from "../utils/cloneLanguages";
 import type { CloneReference, ReferenceTranscript } from "../utils/speechSynthesis";
-import { loadReferenceTranscript, saveReferenceTranscript, referenceTranscriptionStatus, setupReferenceTranscription, transcribeReference, type ReferenceTranscriptionStatus, type ProtectedTranscript } from "../services/referenceTranscript";
+import { loadReferenceTranscript, saveReferenceTranscript, transcribeReference, type ProtectedTranscript } from "../services/referenceTranscript";
+import { openModelSetup } from "../services/aiSetup";
+import { useLanguageModelStatus } from "../services/languageSetup";
 import {passages} from "./VoiceReferenceMicrophone";
 import { Button, Checkbox, NativeSelect, Textarea } from "./ui";
 import { WorkflowHelp } from "./WorkflowHelp";
@@ -32,8 +34,8 @@ function TranscriptForm({ reference, blocked, run, onSaved, onStale, onDirty, st
   const [draft, setDraft] = useState("");
   const [reviewed, setReviewed] = useState(false);
   const [language, setLanguage] = useState<ReferenceTranscript["language"] | "">(initialLanguage);
-  const [asr, setAsr] = useState<ReferenceTranscriptionStatus | null>(null);
-  const [download, setDownload] = useState(false);
+  const [checkAsr, setCheckAsr] = useState(false);
+  const { status: asr, error: asrError, retry } = useLanguageModelStatus(checkAsr && language === "en" ? "whisper-en" : undefined);
   const [generated, setGenerated] = useState(false);
   const alive = useRef(true), ticket = useRef(0);
   const dirty = !!loaded && (draft !== loaded.transcriptText || language !== initialLanguage);
@@ -105,14 +107,14 @@ function TranscriptForm({ reference, blocked, run, onSaved, onStale, onDirty, st
         }}
         fullWidth
       />
-      {language==="en"&&<Button size="sm" disabled={blocked} onClick={()=>run(async()=>{const value=await referenceTranscriptionStatus();if(alive.current)setAsr(value);})}>Check local transcription</Button>}
+      {language === "en" && <Button size="sm" disabled={blocked || (checkAsr && !asr && !asrError)}
+        onClick={() => checkAsr ? retry() : setCheckAsr(true)}>Check local transcription</Button>}
+      {asrError && <p role="alert" className="text-xs">{asrError}</p>}
       {asr&&language==="en"&&<div className="space-y-2 text-xs">
         <p>Whisper tiny.en drafts the English words in this excerpt locally. Check every word against the audio before saving. It can miss words or add extra ones.</p>
-        {!asr.available?<p>Protected local transcription currently requires Windows.</p>:!asr.runtimeReady?<p>Set up local cloning first to prepare the shared speech environment.</p>:!asr.ready?<>
-          <Checkbox label="Download the optional 155 MB English transcription model from Hugging Face" checked={download} disabled={blocked} onChange={e=>setDownload(e.target.checked)}/>
-          <Button disabled={blocked||!download} onClick={()=>run(async()=>{const value=await setupReferenceTranscription(download);if(alive.current){setAsr(value);setDownload(false);}})}>Set up local transcription</Button>
-          <p>This MIT-licensed model uses the existing speech environment. Your audio and words stay on this computer. You can cancel setup in the task controls.</p>
-        </>:<Button disabled={blocked||draft!==loaded.transcriptText} onClick={()=>run(async()=>{const revision=++ticket.current;const words=await transcribeReference(loaded);if(alive.current&&revision===ticket.current){setDraft(words);setReviewed(false);setGenerated(true);}})}>Transcribe reference into draft</Button>}
+        {!asr.available ? <p>Local transcription is unavailable on this system. You can still enter the exact words manually.</p>
+          : !asr.ready ? <Button disabled={blocked} onClick={() => openModelSetup("whisper-en")}>Set up English transcription in AI Tools</Button>
+          :<Button disabled={blocked||draft!==loaded.transcriptText} onClick={()=>run(async()=>{const revision=++ticket.current;const words=await transcribeReference(loaded);if(alive.current&&revision===ticket.current){setDraft(words);setReviewed(false);setGenerated(true);}})}>Transcribe reference into draft</Button>}
         {asr.ready&&draft!==loaded.transcriptText&&!generated&&<p>Save or discard your existing draft before transcription.</p>}
         {generated&&<p role="status">Automatic draft loaded for review. Your saved transcript has not changed.</p>}
       </div>}

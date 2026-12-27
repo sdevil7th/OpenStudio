@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { getAIExecutionPreference, getGenerationSession, setGenerationSession, subscribeAIExecutionPreferences } from "../services/aiExecutionPreferences";
 import { nativeBridge, type AIGenerationPreflight } from "../services/NativeBridge";
+import { placementLabel } from "../utils/aiReadiness";
 import { Button } from "./ui";
 
 // Serialize checks across both generation surfaces. Ignore obsolete requests before
@@ -90,7 +91,7 @@ export function AIGenerationHardwareCheck({ modelId, workflowId, params, enabled
       </div>}
       <div role="status" aria-live="polite" className="mt-2 space-y-2 break-words text-xs leading-5 text-daw-text-secondary">
         {report && <>
-          {report.deviceName && <p>{report.deviceName} · {report.precision} · {report.placement?.split("-").join(" ")}</p>}
+          {report.deviceName && <p>{report.deviceName} · {report.precision} · {placementLabel(report)?.split("-").join(" ")}</p>}
           {report.memory.map((row) => <div key={row.label} className="flex flex-wrap gap-x-4 gap-y-1">
             <span className="font-semibold">{row.label}</span>
             <span>Estimated need: {gib(row.requiredBytes)}</span><span>Available now: {gib(row.availableBytes)}</span>

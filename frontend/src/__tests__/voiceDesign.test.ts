@@ -11,7 +11,19 @@ import * as jobs from "../services/productionJobs";
 const revision="5ecdb67327fd37bb2e042aab12ff7391903235d3";
 const sample=()=>({version:1 as const,id:"a".repeat(32),label:"Original voice",descriptionHash:"b".repeat(64),sha256:"c".repeat(64),duration:5,sampleRate:24000 as const,createdAt:1,modelRevision:revision as typeof revision,policy:"qwen-design-seed42-max250-v1" as const,seed:42 as const,endOfSpeech:true as const,filePath:"C:/private/design/audio.wav"});
 const reference=():CloneReference=>({id:"d".repeat(32),sha256:"e".repeat(64),label:sample().label,rights:"designed",scope:"Project narration",evidence:"Original synthetic sample",createdAt:1,start:0,duration:5,sampleRate:24000,origin:{version:1,provider:"qwen3-voice-design",modelRevision:revision,descriptionHash:sample().descriptionHash,sampleSha256:sample().sha256,designId:sample().id,seed:42}});
-afterEach(()=>vi.restoreAllMocks());
+afterEach(()=>{vi.restoreAllMocks();vi.unstubAllGlobals();});
+it("verifies the original design and cue on WebKit pages without SubtleCrypto",async()=>{
+ const generated={...sample(),language:"en",scriptHash:"e".repeat(64)};
+ vi.spyOn(jobs,"runProductionTask").mockResolvedValue({success:true,sample:generated});
+ const digest=vi.spyOn(jobs,"productionLibrary").mockImplementation(async(action,options)=>{
+   if(action!=="speechCloneTextDigest")throw Error("Unexpected request");
+   return {success:true,sha256:options.text==="Measured" ? generated.descriptionHash : generated.scriptHash};
+ });
+ vi.stubGlobal("crypto",{});
+ await expect(generateVoiceDesign("Measured","Hello!",generated.label)).resolves.toEqual(generated);
+ expect(digest).toHaveBeenCalledWith("speechCloneTextDigest",{text:"Measured"});
+ expect(digest).toHaveBeenCalledWith("speechCloneTextDigest",{text:"Hello!"});
+});
 it.each(cloneLanguages)("binds saved $name controls to the language and exact script", async language=>{
  const sentence="おはようございます。";
  const digest=async(value:string)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value))),

@@ -156,6 +156,36 @@ class PlacementTests(unittest.TestCase):
         finally:
             owner.close()
 
+    @unittest.skipUnless(torch.cuda.is_available() and importlib.util.find_spec("bitsandbytes"),
+                         "requires CUDA/BNB")
+    def test_saved_int8_audio_head_reuses_rows_and_scales_across_requests(self):
+        import bitsandbytes as bnb
+        names = ("language_model", "rvq_depth_decoder", "condition_encoder", "transformer", "vocoder")
+        pipe = types.SimpleNamespace(**{name: Module().eval() for name in names})
+        lm = pipe.language_model
+        lm.model = torch.nn.Module()
+        lm.model.embed_tokens = embed = torch.nn.Embedding(512, 256, dtype=torch.bfloat16)
+        lm.lm_head = head = bnb.nn.Linear8bitLt(256, 512, bias=False, threshold=6,
+                                                has_fp16_weights=False).half().cuda().eval()
+        ids = torch.tensor([0, 5, 318, 511], device="cuda:0")
+        with torch.inference_mode():
+            expected = head(embed(ids.cpu()).cuda())
+        owner = Int8StagePlacement(pipe, "cuda:0", compact_vocab=True)
+        self.addCleanup(owner.close)
+        saved = head.weight.data_ptr()
+        with torch.inference_mode(), patch("ai_partial_offload._AUDIO_ROWS", (128, 384)):
+            for _ in range(2):
+                owner.activate("ar")
+                actual = lm.lm_head(lm.model.embed_tokens(ids))
+                self.assertTrue(torch.equal(actual[:, 128:384], expected[:, 128:384]))
+                self.assertTrue(torch.isneginf(actual[:, :128]).all())
+                self.assertTrue(torch.isneginf(actual[:, 384:]).all())
+                owner.activate("transformer")
+                self.assertIs(lm.lm_head, head)
+                self.assertIs(lm.model.embed_tokens, embed)
+                self.assertEqual(head.weight.data_ptr(), saved)
+                self.assertEqual(head.state.SCB.device.type, "cpu")
+
     def test_int8_stage_ownership_warm_reuse_and_failed_transition(self):
         names = ("language_model", "rvq_depth_decoder", "condition_encoder", "transformer", "vocoder")
         pipe = types.SimpleNamespace(**{name: Module() for name in names})

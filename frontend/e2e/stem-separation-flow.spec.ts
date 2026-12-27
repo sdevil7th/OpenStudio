@@ -172,7 +172,8 @@ test("memory details and idle release remain usable in compact windows", async (
   await page.getByText("Maintenance and diagnostics", { exact: true }).click();
   const release = page.getByRole("button", { name: "Release idle AI memory", exact: true });
   await release.click();
-  await expect(page.getByRole("dialog").getByRole("status")).toContainText("Idle AI memory released");
+  await expect(page.getByRole("dialog").getByRole("status")
+    .filter({ hasText: "Idle AI memory released" })).toBeVisible();
   await release.focus();
   await expect(release).toBeFocused();
   await page.setViewportSize({ width: 390, height: 760 });
@@ -408,4 +409,31 @@ test("compiler setup becomes selectable after validated native preparation", asy
   expect(transport.records[0].generationOptimization).toBe("compile");
   expect(transport.records[1]).not.toHaveProperty("generationOptimization");
   expect(transport.params).not.toHaveProperty("generationOptimization");
+});
+
+test("a missing stem model opens AI Tools Setup and keeps the source through installation", async ({ page }) => {
+  await page.evaluate(() => {
+    const { useDAWStore } = (window as any).__stemModules;
+    useDAWStore.setState({ aiToolsStatus: { ...useDAWStore.getState().aiToolsStatus,
+      available: false, state: "notInstalled", features: { stemSeparation: { ready: false, compatible: true } } } });
+  });
+  const launch = page.getByRole("button", { name: "Open AI Tools Setup" });
+  const setup = page.getByRole("dialog", { name: "AI Tools Setup" });
+  const requests = () => page.evaluate(() => (window as any).__stemQA.repairs);
+  await launch.click();
+  await expect(setup.locator("aside [aria-pressed=true]")).toContainText("BS-RoFormer");
+  await expect(setup.getByRole("button", { name: "Qwen3-TTS" })).toBeVisible();
+  await expect(setup.getByRole("button", { name: "IndicF5" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(launch).toBeVisible();
+  await launch.click();
+  expect(await requests()).toEqual([]);
+  await setup.getByRole("button", { name: "Install BS-RoFormer SW" }).click();
+  await expect.poll(requests).toHaveLength(1);
+  await setup.getByRole("button", { name: "Close", exact: true }).last().click();
+  await expect(page.getByRole("button", { name: "Separate", exact: true })).toBeEnabled();
+  expect(await page.evaluate(() => {
+    const s = (window as any).__stemModules.useDAWStore.getState();
+    return [s.stemSepTrackId, s.stemSepClipId];
+  })).toEqual(["source", "source-clip"]);
 });

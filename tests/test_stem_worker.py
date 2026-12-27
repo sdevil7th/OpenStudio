@@ -33,11 +33,47 @@ class InstalledRuntimeFeatureTests(unittest.TestCase):
 
 
 class StemWorkerTests(unittest.TestCase):
+    def test_no_ffmpeg_fallback_is_limited_to_pinned_wav(self):
+        wav = dict(format="WAV", subtype="PCM_24", channels=2)
+        def allowed(*, model=worker.BS_ROFORMER, version="0.41.1", **changes):
+            return worker.wav_without_ffmpeg(SimpleNamespace(**{**wav, **changes}), model, version)
+        with patch("shutil.which", return_value=None):
+            self.assertTrue(allowed())
+            self.assertTrue(allowed(format="RF64", subtype="FLOAT", channels=1))
+            self.assertFalse(allowed(format="MP3"))
+            self.assertFalse(allowed(channels=6))
+            self.assertFalse(allowed(subtype="ULAW"))
+            self.assertFalse(allowed(model="unknown"))
+            self.assertFalse(allowed(version="0.42"))
+            self.assertFalse(worker.wav_without_ffmpeg(None, worker.BS_ROFORMER, "0.41.1"))
+        with patch("shutil.which", return_value="/bin/ffmpeg"):
+            self.assertFalse(allowed())
+
+    def test_soundfile_output_does_not_launch_the_pydub_probe(self):
+        class Dependency:
+            def __init__(self, **kwargs):
+                self.options = kwargs
+                self.check_ffmpeg_installed()
+            def check_ffmpeg_installed(self):
+                raise FileNotFoundError("ffmpeg")
+        for backend in ("mps", "cuda", "rocm"):
+            result = worker.create_separator(Dependency, backend, soundfile_only=True, output_format="WAV")
+            self.assertTrue(result.options["use_soundfile"])
+            with self.assertRaises(FileNotFoundError):
+                worker.create_separator(Dependency, backend, output_format="WAV")
+            with self.assertRaises(ValueError):
+                worker.create_separator(Dependency, backend, soundfile_only=True, output_format="MP3")
+            sectioned = worker.create_separator(Dependency, backend, soundfile_only=True, output_format="WAV", chunk_duration=30)
+            self.assertTrue(sectioned.options["use_soundfile"])
+
     def test_only_qualification_starts_profiling_even_if_separation_fails(self):
         with tempfile.TemporaryDirectory() as root:
             source = Path(root) / "input.wav"
             source.touch()
-            args = ["stem_separator.py", "--input", str(source), "--output-dir", root]
+            pair = Path(root) / worker.BS_ROFORMER
+            pair.write_bytes(b"checkpoint")
+            pair.with_suffix(".yaml").write_bytes(b"configuration")
+            args = ["stem_separator.py", "--input", str(source), "--output-dir", root, "--models-dir", root]
             for qualified in (False, True):
                 flags = ["--qualification-telemetry"] if qualified else []
                 output = io.StringIO()
@@ -182,12 +218,65 @@ class StemWorkerTests(unittest.TestCase):
         for backend in ("cuda", "rocm", "directml", "mps", "coreml"):
             for chunk in (None, 30):
                 result = worker.create_separator(Dependency, backend, chunk_duration=chunk)
-                self.assertIs(type(result), Dependency)
+                self.assertIsInstance(result, Dependency)
                 self.assertEqual(result.kwargs["chunk_duration"], chunk)
 
+    def test_model_load_never_downloads_the_manifest_or_repairs_a_missing_file(self):
+        class Dependency:
+            def __init__(self, model_file_dir):
+                self.model_file_dir = model_file_dir
+
+            def download_file_if_not_exists(self, url, output_path):
+                raise AssertionError("The worker reached a downloader")
+
+            def download_model_files(self, model_filename):
+                self.download_file_if_not_exists("unused", os.path.join(self.model_file_dir, "download_checks.json"))
+
+        for backend in ("cpu", "cuda", "rocm", "mps", "directml"):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as root:
+                separator = worker.create_separator(Dependency, backend, model_file_dir=root)
+                pair = Path(root) / worker.BS_ROFORMER
+                config = pair.with_suffix(".yaml")
+                pair.write_bytes(b"checkpoint")
+                config.write_bytes(b"configuration")
+                self.assertEqual(worker.find_model_file(pair.stem, root), pair.name)
+                name, kind, _, path, yaml = separator.download_model_files(pair.name)
+                self.assertEqual((name, kind, path, yaml), (pair.name, "MDXC", str(pair), str(config)))
+                self.assertEqual(set(Path(root).iterdir()), {pair, config})
+                with self.assertRaisesRegex(FileNotFoundError, "AI Tools Setup"):
+                    separator.download_model_files("another.ckpt")
+                for item in (pair, config):
+                    item.write_bytes(b"")
+                    with self.assertRaisesRegex(FileNotFoundError, "AI Tools Setup"):
+                        separator.download_model_files(pair.name)
+                    item.unlink()
+                    with self.assertRaisesRegex(FileNotFoundError, "AI Tools Setup"):
+                        separator.download_model_files(pair.name)
+                    item.write_bytes(b"restored")
+
+    def test_missing_model_stops_before_hardware_probe(self):
+        with tempfile.TemporaryDirectory() as root:
+            source = Path(root) / "input.wav"
+            source.touch()
+            args = ["stem_separator.py", "--input", str(source), "--output-dir", root, "--models-dir", root]
+            for missing in ("BS-Roformer-SW.ckpt", "BS-Roformer-SW.yaml"):
+                output = io.StringIO()
+                with patch.object(sys, "argv", args), patch.object(worker, "configure_process"), \
+                        patch.dict(sys.modules, {"audio_separator.separator": SimpleNamespace(Separator=object)}), \
+                        patch.object(worker, "install_tqdm_hook"), patch.object(worker, "probe_runtime_capabilities") as probe, \
+                        contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    worker.main()
+                probe.assert_not_called()
+                failure = json.loads(output.getvalue().splitlines()[-1])
+                self.assertEqual(failure["state"], "error")
+                self.assertIn(missing, failure["error"])
+                self.assertIn("AI Tools Setup", failure["error"])
+                (Path(root) / missing).write_bytes(b"present")
+
     def test_cpu_visibility_policy_is_child_local_and_does_not_allow_duplicates(self):
-        with patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "0"}, clear=True), patch.object(worker.faulthandler, "enable"):
+        with patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "0", "AUDIO_SEPARATOR_MODEL_DIR": "unrelated"}, clear=True), patch.object(worker.faulthandler, "enable"):
             worker.configure_process("cpu-only")
+            self.assertNotIn("AUDIO_SEPARATOR_MODEL_DIR", os.environ)
             for name in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
                 self.assertEqual(os.environ[name], "-1")
             self.assertNotIn("KMP_DUPLICATE_LIB_OK", os.environ)

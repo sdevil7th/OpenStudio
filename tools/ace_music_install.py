@@ -27,6 +27,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, NamedTuple
 
+if __package__:
+    from . import ace_music_rocm as ryzen
+else:
+    import ace_music_rocm as ryzen
+
+_KFD_NODES = Path("/sys/class/kfd/kfd/topology/nodes")
 Progress = Callable[[str, float], None]
 GIB = 1024**3
 MARKER = ".openstudio-flash-v1.json"
@@ -127,8 +133,22 @@ def _environment(root: Path) -> dict[str, str]:
     return env
 
 
-def service_environment(root: Path) -> dict[str, str]:
-    return dict(_environment(root), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", UV_OFFLINE="1")
+def service_environment(root: Path, backend: str | None = None) -> dict[str, str]:
+    env = dict(_environment(root), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", UV_OFFLINE="1")
+    if (backend or _installed_backend(root)) == "rocm7.2":
+        return ryzen.environment(env, _runtime_files(root, "rocm7.2")[1])
+    return env
+
+
+def service_config(root: Path) -> tuple[dict[str, str], tuple[str, ...]]:
+    """Only a managed Ryzen installation can select the external executor."""
+    backend = _installed_backend(root)
+    env = service_environment(root, backend)
+    if backend == "rocm7.2":
+        # Driver access and free shared memory can change between launches.
+        _probe_runtime(root, backend, env)
+        return env, ryzen.SERVE_ARGS
+    return env, ()
 
 
 def _link(path: Path) -> bool:
@@ -265,6 +285,23 @@ def _download(root: Path, url: str, path: Path, size: int, sha: str, notify: Cal
         raise RuntimeError("Flash file verification failed. Retry to download a clean copy.")
     os.replace(part, path)
 
+
+def _fetch(root: Path, path: Path, url: str, size: int, digest: str, progress: Progress,
+           message: str, start: float, span: float) -> None:
+    if _valid(path, digest, size):
+        return
+    last = -1.0
+
+    def notify(amount: int) -> None:
+        nonlocal last
+        now = time.monotonic()
+        if now - last >= 0.4 or amount == size:
+            progress(message, start + span * amount / size)
+            last = now
+
+    _download(root, url, path, size, digest, notify)
+
+
 def _binary(root: Path, target: Path, spec: Binary, repo: str) -> None:
     _safe(root, target)
     if _valid(target, spec.binary_sha):
@@ -292,8 +329,21 @@ def _binary(root: Path, target: Path, spec: Binary, repo: str) -> None:
         archive.unlink(missing_ok=True)
 
 
-def _runtime_files(root: Path) -> list[Path]:
-    base = root / "runtime" / RUNTIME
+def _installed_backend(root: Path) -> str:
+    # Only select a compiled-in layout. A marker cannot supply executable paths.
+    marker = root / MARKER
+    _safe(root, marker)
+    if _platform() == "linux" and marker.is_file() and marker.stat().st_size <= 32768:
+        data = json.loads(marker.read_bytes())
+        if isinstance(data, dict) and data.get("runtime") == ryzen.RUNTIME:
+            return "rocm7.2"
+    return "default"
+
+
+def _runtime_files(root: Path, backend: str | None = None) -> list[Path]:
+    shared = (backend or _installed_backend(root)) == "rocm7.2"
+    revision = ryzen.RUNTIME if shared else RUNTIME
+    base = root / "runtime" / revision
     active = base / "active"
     _safe(root, active)
     if active.is_file():
@@ -303,7 +353,7 @@ def _runtime_files(root: Path) -> list[Path]:
         base = base / str(uuid.UUID(active.read_text(encoding="ascii")))
     ready = base / "ready"
     _safe(root, ready)
-    if ready.stat().st_size != len(RUNTIME) or ready.read_text(encoding="ascii") != RUNTIME:
+    if ready.stat().st_size != len(revision) or ready.read_text(encoding="ascii") != revision:
         raise ValueError
     venv = base / "venv"
     if _platform() == "windows":
@@ -314,17 +364,35 @@ def _runtime_files(root: Path) -> list[Path]:
         packages, = (venv / "lib").glob("python3.*/site-packages")
     # uv-managed POSIX interpreters are symlinks into this runtime's python folder.
     _safe(root, python.parent)
-    if not python.resolve(strict=True).is_relative_to((root / "runtime").resolve()):
+    _safe(root, venv / "pyvenv.cfg")
+    expected = root / "runtime/python" if shared else root / "runtime"
+    _safe(root, expected)
+    if not python.resolve(strict=True).is_relative_to(expected.resolve()):
         raise ValueError
     engine = packages / "acemusic/engine.py"
     _safe(root, engine)
+    if shared:
+        worker = engine.parent / ryzen.WORKER
+        _safe(root, worker)
+        if not _valid(worker, ryzen.WORKER_SHA):
+            raise ValueError("Unverified Flash decoder placement")
+        return [ready, python, venv / "pyvenv.cfg", worker, engine]
     return [ready, python, venv / "pyvenv.cfg", engine]
+
+
+def _probe_ryzen(interpreter: Path, env: dict) -> None:
+    # Staging releases the LM before the two audio workers run.
+    minimum = sum(WEIGHTS[key][0] for key in ("dit/weights.safetensors", "decoder/weights.safetensors"))
+    ryzen.probe(interpreter, env, minimum)
 
 
 def _probe_runtime(root: Path, backend: str, env: dict) -> None:
     # v0.3.0 considers its own ready flag sufficient on repeat setup. Detect a
     # moved environment or unusable GPU before spending 10 GB on checkpoints.
-    interpreter = _runtime_files(root)[1]
+    interpreter = _runtime_files(root, backend)[1]
+    if backend == "rocm7.2":
+        _probe_ryzen(interpreter, env)
+        return
     check = (
         "import sys, pathlib; "
         "base = pathlib.Path(sys.base_prefix).resolve(); "
@@ -356,8 +424,9 @@ def _stamp(path: Path) -> list[int]:
     return [info.st_size, info.st_mtime_ns, info.st_ino]
 
 
-def _snapshot(root: Path) -> dict:
-    files = [executable(root), _uv(root), *_runtime_files(root)]
+def _snapshot(root: Path, backend: str | None = None) -> dict:
+    backend = backend or _installed_backend(root)
+    files = [executable(root), _uv(root), *_runtime_files(root, backend)]
     for name, (size, _) in WEIGHTS.items():
         path = root / "models" / name
         _safe(root, path)
@@ -365,6 +434,7 @@ def _snapshot(root: Path) -> dict:
             raise ValueError
         files.append(path)
     return {"version": VERSION, "snapshot": REVISION,
+            **({"runtime": ryzen.RUNTIME} if backend == "rocm7.2" else {}),
             "files": {p.relative_to(root).as_posix(): _stamp(p) for p in files}}
 
 
@@ -387,10 +457,10 @@ def inspect_installation(root: Path) -> str:
     return "incomplete"
 
 
-def _check_programs(root: Path) -> None:
+def _check_programs(root: Path, backend: str | None = None) -> None:
     system = _platform()
     for path, sha in ((executable(root), CLI[system].binary_sha), (_uv(root), UV[system].binary_sha),
-                      (_runtime_files(root)[-1], ENGINE_SHA)):
+                      (_runtime_files(root, backend)[-1], ENGINE_SHA)):
         _safe(root, path)
         if not _valid(path, sha):
             raise RuntimeError("Flash program files have changed. Run setup to verify or repair them.")
@@ -405,13 +475,37 @@ def verify_installation(root: Path) -> None:
         raise RuntimeError("Flash runtime verification failed. Run setup again.") from None
 
 
+def _gfx1151() -> bool:
+    """Match the one physical AMD device, independently of the CLI estimate."""
+    targets = []
+    try:
+        for node in _KFD_NODES.iterdir():
+            props = dict(line.split(maxsplit=1) for line in
+                         (node / "properties").read_text(encoding="ascii").splitlines() if line.strip())
+            target = int(props["gfx_target_version"])
+            if target != 0 or int(props["drm_render_minor"]) > 0:
+                targets.append((int(props["vendor_id"]), target))
+    except (OSError, ValueError, KeyError):
+        return False
+    return targets == [(0x1002, 110501)]
+
+
 def _hardware(root: Path, env: dict) -> str:
     try:
         result = subprocess.run([str(executable(root)), "hardware", "--json"], env=env, cwd=root,
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=45, check=True)
         report = json.loads(result.stdout)
         plan = report["recommended"]
-        if not report["hardware"].get("simulated") and plan.get("supported") is True:
+        hardware = report["hardware"]
+        gpus = hardware.get("gpus")
+        # This only qualifies a machine for a real probe. Do not infer GPU
+        # memory from total RAM or change the CLI's raw report.
+        if (_platform() == "linux" and plan.get("runtime") == "rocm"
+                and hardware.get("simulated") is False and hardware.get("os") == "linux"
+                and hardware.get("arch") == "x86_64" and isinstance(gpus, list) and len(gpus) == 1
+                and gpus[0].get("vendor") == "amd" and _gfx1151()):
+            return "rocm7.2"
+        if not hardware.get("simulated") and plan.get("supported") is True:
             backend = plan["runtime"]
             if backend == "vllm" and _platform() in ("windows", "linux"):
                 # Both v0.3.0 NVIDIA dependency locks use CUDA 13. Older
@@ -449,6 +543,82 @@ def _setup_runtime(root: Path, env: dict, progress: Progress) -> None:
         raise RuntimeError("ACE Music runtime setup failed. Check the GPU driver, free space and network, then retry.")
 
 
+def _remaining(root: Path, path: Path, size: int) -> int:
+    _safe(root, path)
+    if path.is_file() and path.stat().st_size == size:
+        return 0
+    partial = path.with_name(path.name + ".openstudio-part")
+    _safe(root, partial)
+    offset = partial.stat().st_size if partial.is_file() else 0
+    return size - offset if offset <= size else size
+
+
+def _prepare_ryzen_worker(root: Path, worker: Path) -> None:
+    """Keep the language model and DiT on ROCm, with the stereo decoder on CPU."""
+    _safe(root, worker)
+    if not _valid(worker, ryzen.ORIGINAL_SHA):
+        raise RuntimeError("Unexpected Flash audio worker. Retry setup to verify its version.")
+    data = worker.read_bytes().replace(ryzen.ORIGINAL_DECODER, ryzen.CPU_DECODER)
+    if hashlib.sha256(data).hexdigest() != ryzen.WORKER_SHA:
+        raise RuntimeError("Could not verify the CPU decoder setting. Retry Flash setup.")
+    _publish(worker, data)
+
+
+def _setup_ryzen(root: Path, env: dict, progress: Progress, missing_weights: int = 0) -> None:
+    # Retry can follow a cancelled checkpoint download. Validate and reuse
+    # the runtime in that case, without contacting package servers.
+    try:
+        _check_programs(root, "rocm7.2")
+        progress("Checking the existing ROCm 7.2 installation", 0.05)
+        _probe_runtime(root, "rocm7.2", service_environment(root, "rocm7.2"))
+        return
+    except ryzen.DeviceError:
+        raise
+    except (OSError, ValueError, RuntimeError):
+        pass
+
+    # Provision in a new private directory. A stale venv may contain links,
+    # missing files or obsolete optional packages, so never install into it.
+    base = root / "runtime" / ryzen.RUNTIME
+    active = base / "active"
+    source = root / "cache" / f"acemusic-{VERSION}.tar.gz"
+    for path in (base, active, source):
+        _safe(root, path)
+    wheels = list(ryzen.wheels(source.parent))
+    # Include unpacked packages even if an old ready marker was still here.
+    unpack = 18 * GIB
+    _space(root, missing_weights + unpack + sum(_remaining(root, path, size)
+                                               for path, _, size, _ in wheels))
+    base.mkdir(mode=0o700, exist_ok=True)
+    progress("Verifying the ACE Music Python package", 0.06)
+    if not _valid(source, ryzen.SOURCE_SHA, ryzen.SOURCE_BYTES):
+        _download(root, ryzen.SOURCE, source, ryzen.SOURCE_BYTES, ryzen.SOURCE_SHA, lambda _: None)
+    total = sum(size for _, _, size, _ in wheels)
+    done = 0
+    for path, url, size, digest in wheels:
+        _fetch(root, path, url, size, digest, progress, "Downloading PyTorch and ROCm 7.2 for Flash",
+               0.06 + 0.04 * done / total, 0.04 * size / total)
+        done += size
+    _space(root, missing_weights + unpack)
+    slot = base / str(uuid.uuid4())
+    slot.mkdir(mode=0o700)
+    try:
+        ryzen.provision(_uv(root), slot / "venv", source, env, progress)
+        interpreter = slot / "venv/bin/python"
+        engine = slot / "venv/lib/python3.12/site-packages/acemusic/engine.py"
+        _safe(root, engine)
+        if not _valid(engine, ENGINE_SHA):
+            raise RuntimeError("Could not verify the ACE Music worker. Retry Flash setup.")
+        _prepare_ryzen_worker(root, engine.parent / ryzen.WORKER)
+        progress("Testing ROCm 7.2 and shared GPU memory", 0.15)
+        _probe_ryzen(interpreter, ryzen.environment(env, interpreter))
+        _publish(slot / "ready", ryzen.RUNTIME.encode("ascii"))
+        _publish(active, slot.name.encode("ascii"))
+    except BaseException:
+        shutil.rmtree(slot, ignore_errors=True)
+        raise
+
+
 def _install(root: Path, progress: Progress) -> None:
     system = _platform()
     _safe(root, root)
@@ -465,45 +635,36 @@ def _install(root: Path, progress: Progress) -> None:
         _binary(root, executable(root), CLI[system], "ACE-Music/ACE-Music-V1-Flash")
         env = _environment(root)
         backend = _hardware(root, env)
-        missing = 0
-        for name, (size, _) in WEIGHTS.items():
-            path = root / "models" / name
-            _safe(root, path)
-            if not path.is_file() or path.stat().st_size != size:
-                partial = path.with_name(path.name + ".openstudio-part")
-                _safe(root, partial)
-                missing += size - min(size, partial.stat().st_size if partial.is_file() else 0)
-        try:
-            _runtime_files(root)
-        except (ValueError, OSError):
-            missing += (20 if backend == "rocm" else 12) * GIB
+        missing = sum(_remaining(root, root / "models" / name, size) for name, (size, _) in WEIGHTS.items())
+        if backend != "rocm7.2":
+            try:
+                _runtime_files(root, backend)
+            except (ValueError, OSError):
+                missing += (20 if backend == "rocm" else 12) * GIB
         _space(root, missing)
         progress("Verifying the ACE Music installer", 0.04)
         _binary(root, _uv(root), UV[system], "astral-sh/uv")
-        marker.unlink(missing_ok=True)
-        progress("Setting up the official ACE Music runtime", 0.1)
-        _setup_runtime(root, env, progress)
-        _check_programs(root)
-        progress("Checking the Flash runtime and GPU", 0.15)
-        _probe_runtime(root, backend, service_environment(root))
+        if backend == "rocm7.2":
+            # Keep a verified pack usable after transient memory pressure.
+            # The snapshot is replaced atomically and detects changed files.
+            _setup_ryzen(root, env, progress, missing)
+        else:
+            marker.unlink(missing_ok=True)
+            progress("Setting up the official ACE Music runtime", 0.1)
+            _setup_runtime(root, env, progress)
+        _check_programs(root, backend)
+        if backend != "rocm7.2":
+            progress("Checking the Flash runtime and GPU", 0.15)
+            _probe_runtime(root, backend, service_environment(root, backend))
         total = sum(size for size, _ in WEIGHTS.values())
         done = 0
         for name, (size, sha) in WEIGHTS.items():
             target = root / "models" / name
             progress(f"Verifying {name}", 0.2 + 0.79 * done / total)
-            if not _valid(target, sha, size):
-                last = -1.0
-
-                def notify(amount: int) -> None:
-                    nonlocal last
-                    now = time.monotonic()
-                    if now - last >= 0.4 or amount == size:
-                        progress(f"Downloading {name}", 0.2 + 0.79 * (done + amount) / total)
-                        last = now
-
-                _download(root, HUB + name, target, size, sha, notify)
+            _fetch(root, target, HUB + name, size, sha, progress, f"Downloading {name}",
+                   0.2 + 0.79 * done / total, 0.79 * size / total)
             done += size
-        _publish(marker, json.dumps(_snapshot(root)).encode())
+        _publish(marker, json.dumps(_snapshot(root, backend)).encode())
         progress("ACE Music V1 Flash is installed", 1.0)
 
 

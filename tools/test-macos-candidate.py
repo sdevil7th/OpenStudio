@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from macos_qa_dmg import mounted_qa_dmg, test_finder_support
+from macos_qa_dmg import check_support_serializers, mounted_qa_dmg, test_finder_support
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -67,6 +67,8 @@ def main():
                                 str(app), '--version', args.version], check=True)
             subprocess.run([sys.executable, str(ROOT / 'tools/validate-support-tool.py'),
                             '--bundle', str(shortcut), '--version', args.version], check=True)
+            check_support_serializers(helper, shortcut)
+            summary['supportSerializers'] = 'pass'
             lifecycle = args.output.resolve() / 'window-lifecycle.json'
             subprocess.run(['pwsh', '-NoProfile', '-File', str(ROOT / 'tools/run-window-lifecycle-smoke.ps1'),
                             '-AppPath', str(app / 'Contents/MacOS/OpenStudio'), '-ReportPath',

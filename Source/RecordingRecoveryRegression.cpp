@@ -11,6 +11,51 @@
 
 namespace
 {
+// Write the fixture directly so the expected integer samples are independent
+// of the JUCE float conversion used by the recording and recovery writers.
+bool checkRecoveredPCM16Range(const juce::File& directory)
+{
+    const auto root = directory.getChildFile("recording-full-pcm16");
+    if (!root.createDirectory()) return false;
+    const auto journals = root.getChildFile("journals");
+    const auto original = root.getChildFile("interrupted.wav");
+    constexpr int frames = 65536 + 3; // full range and a partial final block
+    juce::MemoryOutputStream encoded;
+    encoded.write("RIFF", 4); encoded.writeInt(36); encoded.write("WAVEfmt ", 8);
+    encoded.writeInt(16); encoded.writeShort(1); encoded.writeShort(2);
+    encoded.writeInt(48000); encoded.writeInt(48000 * 4); encoded.writeShort(4); encoded.writeShort(16);
+    encoded.write("data", 4); encoded.writeInt(0); // recording interrupted before finalization
+    for (int i = 0; i < frames; ++i)
+    {
+        encoded.writeShort(static_cast<short>((i & 65535) - 32768));
+        encoded.writeShort(static_cast<short>(32767 - (i & 65535)));
+    }
+    encoded.writeByte(42); // incomplete frame
+    if (!original.replaceWithData(encoded.getData(), encoded.getDataSize())) return false;
+    juce::String id;
+    {
+        RecoveryJournal journal(journals);
+        auto metadata = juce::JSON::parse(R"({"sampleRate":48000,"channels":2,"status":"recording","writeFault":0})");
+        metadata.getDynamicObject()->setProperty("path", original.getFullPathName());
+        id = journal.create("recording", metadata);
+    }
+    if (id.isEmpty()) return false;
+    const auto result = RecordingRecovery::repair(id, [] { return true; }, journals);
+    const auto path = result.getProperty("repairedPath", "").toString();
+    if (path.isEmpty() || static_cast<int>(result.getProperty("ignoredTailBytes", 0)) != 1) return false;
+    juce::WavAudioFormat format;
+    std::unique_ptr<juce::AudioFormatReader> reader(format.createReaderFor(juce::File(path).createInputStream().release(), true));
+    juce::HeapBlock<int> samples(2 * frames);
+    int* channels[] = { samples.getData(), samples.getData() + frames };
+    if (!reader || reader->numChannels != 2 || reader->bitsPerSample != 16 || reader->lengthInSamples != frames
+        || !reader->read(channels, 2, 0, frames, false)) return false;
+    for (int i = 0; i < frames; ++i)
+        if (channels[0][i] != ((i & 65535) - 32768) * 65536
+            || channels[1][i] != (32767 - (i & 65535)) * 65536) return false;
+    juce::MemoryBlock retained;
+    return original.loadFileAsData(retained) && retained == encoded.getMemoryBlock();
+}
+
 // Let PCM reach a real file, then fail only the final WAV header update.
 class HeaderFaultStream final : public juce::OutputStream
 {
@@ -681,6 +726,7 @@ void runRecordingRecoveryRegression(const juce::File& directory, const std::func
             && invalid.size() == 0 && distant.size() == 0);
     }
 
+    check("recording_repair_preserves_every_pcm16_value_and_stereo_order", checkRecoveredPCM16Range(directory));
     checkFinalizationRecovery(directory, check);
     const auto root = directory.getChildFile("recording-interruption");
     root.createDirectory();

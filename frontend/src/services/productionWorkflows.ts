@@ -22,7 +22,8 @@ function shareRows<T extends {id:string}>(before:T[],after:T[]):T[]{
   });
   return rows.length===before.length&&rows.every((row,i)=>row===before[i])?before:rows;
 }
-export function editProductionDocument(next: ProductionDocument, description: string, ownsCapture?: () => boolean) {
+export function editProductionDocument(next: ProductionDocument, description: string, ownsCapture?: () => boolean,
+  cueSelection?: { from: string; to: string }) {
   const s = state();
   // The take being drained may attach to its own saved ADR cue. A different
   // cue, file import or recording must wait until this capture is complete.
@@ -36,8 +37,19 @@ export function editProductionDocument(next: ProductionDocument, description: st
   after.reviews=shareRows(before.reviews,after.reviews);
   if(before.narration&&after.narration)after.narration=shareRows(before.narration,after.narration);
   if(before.characters&&after.characters)after.characters=shareRows(before.characters,after.characters);
-  const apply = (document: ProductionDocument) => { if (epoch !== getProjectEpoch()) return false; useDAWStore.setState({ productionDocument: document, isModified: true }); return true; };
-  commandManager.execute({ type: "PRODUCTION_DOCUMENT", description, timestamp: Date.now(), execute: () => apply(after), undo: () => apply(before) });
+  // Publish the cue and selection together. Redo follows only a selection that
+  // Undo restored, so a later manual choice survives either direction.
+  let followCue = true;
+  const apply = (document: ProductionDocument, undo = false) => {
+    if (epoch !== getProjectEpoch()) return false;
+    const current = state().productionCueId;
+    if (undo && cueSelection) followCue = current === cueSelection.to;
+    const selection = cueSelection && followCue && (undo || current === cueSelection.from)
+      ? { productionCueId: undo ? cueSelection.from : cueSelection.to } : {};
+    useDAWStore.setState({ productionDocument: document, isModified: true, ...selection });
+    return true;
+  };
+  commandManager.execute({ type: "PRODUCTION_DOCUMENT", description, timestamp: Date.now(), execute: () => apply(after), undo: () => apply(before, true) });
   useDAWStore.setState({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
 }
 export function applyReviewFile(raw: unknown, strategy: "local" | "incoming") {

@@ -138,7 +138,7 @@ OpenStudio also includes automatic update checks. Open **Help > Check for
 Updates...** to check immediately and choose when to download/install. See
 [in-app updates](#in-app-updates) for platform requirements and older-client migration.
 
-Stem separation uses optional AI Tools that are installed separately from the base app. If AI Tools are missing, use the **AI Tools** button beside the Settings button or the **Install AI Tools** button inside the Stem Separation dialog.
+Stem separation uses an optional model. In the development checkout, choose **AI** at the top right, then **Stem separation → BS-RoFormer SW**. You can also choose **Open AI Tools Setup** from Stem Separation. The same window opens with BS-RoFormer SW selected.
 
 On first launch, OpenStudio will:
 - Create default configuration files in the application data directory.
@@ -2463,7 +2463,19 @@ Synth MPE accepts RPN 0 Data Increment/Decrement (CC96/97) in one-cent steps wit
 
 ### 9.4 Plugin Hosting
 
-OpenStudio hosts third-party plugins for effects and virtual instruments. VST3 is the most mature path. CLAP and LV2 code paths are present and exposed in current builds where the plugin format is available, but individual plugin compatibility may vary more than VST3.
+The development checkout hosts 64-bit VST3, CLAP and LV2 effects and instruments
+on Windows, macOS and Linux. Install a plugin built for your operating system
+and processor. Check **Folders** in the Plugin Browser for the active formats
+and search locations.
+
+**Moving an older Mac project.** OpenStudio 0.1.09 on Mac included Audio Unit
+hosting. The development build after `b553971` removes AU and AUv3 hosting.
+Back up the project and media first. In the earlier build, render affected
+tracks with effects and save any vendor presets you may need. Open a copy in
+the new build. Unavailable FX retain their saved identity, state and automation.
+Install the vendor's VST3, CLAP or LV2 version and add it separately. Check its
+settings and automation by ear before replacing the original. OpenStudio cannot
+automatically translate an AU preset or its parameter assignments to another format.
 
 **CLAP routing and export (development):** the adapter uses declared audio ports
 and one compatible MIDI 1/MPE note port in each direction. MIDI output replaces
@@ -2488,10 +2500,17 @@ render block size does not move an event by a sample. Live hardware keys,
 on-screen keys and mapped CC input are excluded while export or freeze owns
 the processors.
 
-**Scanning for plugins:**
-1. Go to the FX Chain Panel or Plugin Browser.
-2. Click **Scan** to scan standard plugin directories for installed plugins.
-3. Scanned plugins appear in the plugin list organized by manufacturer and category.
+**Scanning for plugins**
+1. Select an audio track for effects or an instrument track for instruments. Choose **Track > Open Plug-in Browser for Selected Track**.
+2. For a custom path, choose **Folders > Add Folder** and select the folder containing the plugin.
+3. Click **Scan**. OpenStudio reuses unchanged entries. Choose **Deep Scan** to inspect every candidate again.
+4. Find the plugin by name, manufacturer or category.
+
+On Mac, install the entire `.clap` bundle in a CLAP search folder, such as
+`~/Library/Audio/Plug-Ins/CLAP`. The development scanner reads the bundle's
+`Info.plist` to find the executable and lists each plugin the bundle provides.
+Keep the bundle together with its resources. For an invalid or missing executable
+in **Scan details**, reinstall the complete plugin from its vendor.
 
 In a compact window, scroll **Folders** separately from the results. Expand
 **Scan details** to inspect reported paths and reasons. A Linux CLAP plugin
@@ -2507,33 +2526,44 @@ oversampling factor and the underline on the current section.
 On Linux, LV2 bundles containing multiple plugins list each plugin separately.
 Rescan after installing a compatible plugin or changing its search folder.
 
-**Adding a plugin:**
-1. Open the FX Chain Panel for a track.
-2. Click the **+** button or "Add Plugin".
-3. Browse the plugin list (filterable by name, manufacturer, category).
-4. Click a plugin to add it to the chain.
-5. The plugin's native editor window opens automatically.
+**Adding a plugin**
+1. Select a track and choose **Track > Open Plug-in Browser for Selected Track**.
+2. Search by name, manufacturer or category.
+3. Decide whether to enable **Separate process (crash protection)** before loading the plugin.
+4. Click **Add** beside the plugin. Use the editor button on the loaded effect to show its controls.
+
+For another chain, save the hosting preference in the full browser, close
+it, then use **Add** in the intended FX chain's **Available Plugins** list.
 
 **Plugin editor windows:**
 - Native plugin editors open in separate native windows when the hosted plugin exposes an editor.
 - Parameters can be adjusted in the native editor or via the FX Chain Panel's parameter list.
 
-**Separate process (Windows):** eligible external plugins expose **Separate
-process (crash protection)** in the Plugin Browser. This per-plugin preference
-is saved on this computer and applies on the next load, including reopened
-projects; existing instances keep their current mode. The browser shows the
-added latency. This mode supports up to 32 active audio channels and 16 buses per direction, requires a
-reload after bus-layout changes, and does not support ARA integration. It is
-not currently exposed on macOS/Linux and does not guarantee compatibility with
-every plugin. The installed Kontakt 7/8 layouts exceed these limits and are
-rejected in Separate process mode. Normal in-app hosting passed host-parameter
-Read and JUCE gesture-capture checks on empty instances in both FX chains; loaded
-libraries and physical vendor-editor controls remain unqualified.
+**Separate process (crash protection)**
 
-An **Audio fault** indicator means processing was stopped after an error. For an
-isolated plugin, open its editor and choose **Restart worker**, or remove/reload
-it. For a processor running inside the app, bypass and re-enable it to retry,
-or remove/reload it. Consult the crash diagnostics log if the fault returns.
+In version 0.1.09 this option is available on Windows. The development build
+adds it on Mac and Linux. Each isolated instance runs in its own worker so a
+failed plugin can stop without taking down the whole project. The worker runs
+with your account's access to files. Use plugins you trust.
+
+Select the checkbox beside an external plugin in the Plugin Browser. It saves
+your preference for that plugin on this computer. It applies the next time you
+load the plugin, including when you reopen a project. Running instances keep
+their current mode. Open the effect's editor and choose **Open isolated native
+editor** to use the vendor's controls.
+
+The browser shows the added processing delay. This mode supports up to 32 active
+audio channels, 16 buses per direction and 8,192 parameters. Reload after changing
+the bus layout. For ARA or a larger layout, clear the checkbox before loading
+the plugin. OpenStudio leaves a failed isolated load unavailable until you
+choose what to do. The previously tested Kontakt 7 and 8 layouts exceeded the
+channel limit. Check the layout offered by your installed version.
+
+An **Audio fault** indicator means processing stopped after an error. For an
+isolated plugin, open its editor and choose **Restart worker**. This restores
+the last state the worker confirmed. More recent editor changes may be lost.
+For a processor running inside the app, bypass and re-enable it to retry.
+If the fault returns, review the crash diagnostics before reloading the plugin.
 
 ### 9.5 Plugin Presets
 
@@ -4364,7 +4394,69 @@ OpenStudio includes AI-assisted workflows that live inside the normal DAW sessio
 
 ### 18.1 AI Tools Setup
 
-Use **AI Tools Setup** when a generation or stem workflow reports that its runtime is missing.
+In the development checkout after `b553971`, choose **AI** at the top right
+to open **AI Tools Setup**. Setup buttons in the editor open this same window
+with the relevant model selected. Opening it leaves your project in place.
+Review the model, terms and storage requirements, then confirm the download.
+If you close setup during installation, click **AI** again to return to the
+active installer. Opening setup from an editor still selects the model that
+editor needs. Once the model is ready, close setup and resume the task.
+
+| What you want to do | Where to look in AI Tools Setup |
+|---|---|
+| Separate drums, bass and guitar | **Stem separation → BS-RoFormer SW → Install BS-RoFormer SW** |
+| Generate music | **Music generation** for ACE-Step, ACE Music V1 Flash, Stable Audio or MiniMax |
+| Separate acoustic and electric guitar, or choose other instrument groups | **Stem separation → DeFormer** |
+| Turn lyrics and a style into a song | **Music generation → YuE2** |
+| Rewrite a line, translate it, or draft lyrics and music prompts | **Language → Qwen4** |
+| Record a voice reference or use a stock voice | **Speech & voices** for Stock voices, Qwen3-TTS, IndicF5, BanglaBox or VoiceDesign |
+| Transcribe or time words | **Language** for Whisper in English or the shared Spanish and German model |
+| Translate dialogue | **Language** for OPUS from English to Spanish or M2M100 for other supported languages |
+
+Check **This computer** before downloading. Each model explains what it needs,
+which hardware OpenStudio detected and what may be slow. **GPU unverified**
+means OpenStudio could not confirm a graphics device. CPU processing still
+works for many tools. Available memory can change as other apps run.
+
+When Flash composes a song, the percentage refers to the current stage.
+A rising token count means Flash is still writing the music. Audio rendering
+and the first playable preview can come later.
+
+DeFormer, YuE2 and Qwen4 are optional development features. Open the model
+card in setup, review the terms and confirm the download. **YuE2 and DeFormer
+are for noncommercial use only** under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
+For commercial use, obtain separate permission from the rights holder.
+
+- **DeFormer**. Select a clip, choose **Separate Stems**, switch to DeFormer,
+  select the instruments and click **Separate and add tracks**. Solo the new
+  tracks to avoid hearing the original mix twice. Undo removes the group.
+  Try a short clip first. Even a few seconds can take minutes on CPU.
+  If you installed the CPU version on a Linux machine with AMD gfx1151,
+  choose **Verify and repair DeFormer** in setup to install and test ROCm 7.2.
+- **YuE2**. On an AI track, open **AI Generation** and choose **YuE2 · Songs**.
+  Describe a style and optionally enter lyrics. Leave **Processing device** on
+  **Automatic** or select **CPU** if graphics memory runs out. CPU generation
+  can take longer. **Score and seed** lets you supply your own
+  ABC notation or change how the melody is planned. Choose **Generate song**,
+  preview it and add the result at the playhead.
+  If you previously installed YuE2 on Linux with a Radeon 8060S, open
+  **AI Tools Setup → Music generation → YuE2** and choose **Verify and
+  repair YuE2** to install and test ROCm 7.2. Leave **Processing device** on
+  **Automatic**. When you see **AMD ROCm · CPU decoding**, the GPU generated
+  the music and the CPU turned it into stereo audio. The whole job uses CPU
+  if the GPU test fails or GPU memory is low at startup.
+- **Qwen4**. Open **View → Dialogue & Dubbing → Speakers & translation**.
+  Select a saved original line and expand **Rewrite or translate this line with
+  Qwen4**. Choose your task, then **Generate Qwen4 draft**. Edit and review
+  the text, then choose **Use rewrite**
+  and **Save cue** or **Create translated alternative**. In YuE2, you can review
+  a draft and choose **Use lyrics** or **Use style**. Generating text does not
+  synthesize a voice or replace your saved recording.
+
+VoiceDesign, Whisper, OPUS and M2M100 share the Qwen3-TTS environment. If
+prompted, choose **Set up Qwen3-TTS**, complete that installation, then select
+the original model again. Each additional model needs its own approval.
+See [local AI setup](local-ai-setup.md) for storage guidance.
 
 - The installer prepares optional local runtime assets instead of making the base DAW download huge.
 - Installation can be cancelled, reset, or retried from the setup modal.
@@ -4429,7 +4521,11 @@ Keep the app open until verification finishes. You do not need **Reset AI Tools*
 or **Repair Stem Separation** for this error. Stable Audio model downloads still
 require separate Hugging Face approval.
 
-**Downloading models:** BS-Roformer and ACE-Step download automatically when you install their feature. For Stable Audio 3 Medium or MiniMax Music 3, select the model, review and accept its license, then choose **Download and Set Up**. OpenStudio downloads the required files from Hugging Face into managed storage. Stable Audio is converted automatically to Diffusers format; MiniMax downloads its Diffusers components without the duplicate legacy weights. Allow extra disk space and time for downloads and Stable Audio conversion.
+In **AI Tools Setup**, choose **Install BS-RoFormer SW** for BS-RoFormer SW or **Install ACE-Step** for ACE-Step Original. Each installation includes the selected model. For Stable Audio 3 Medium or MiniMax Music 3, select the model, review and accept its license, then choose **Download and Set Up**. OpenStudio downloads the required files from Hugging Face into managed storage. Stable Audio is converted automatically to Diffusers format; MiniMax downloads its Diffusers components without the duplicate legacy weights. Allow extra disk space and time for downloads and Stable Audio conversion.
+
+On Apple silicon, **Install ACE-Step** checks for macOS 14 or later and at
+least 16 GiB of unified memory. Choose **Original**. The installer checks
+Metal support in the Python runtime before downloading the model.
 
 In **Estimated Windows SSD space**, check the model and runtime destinations
 separately. Each path shows the last known free space. Two paths on one drive
@@ -4564,6 +4660,14 @@ Managed setup looks for a compatible NVIDIA GPU on x64 Windows or Linux,
 AMD ROCm on x64 Linux, or an Apple silicon Mac. ACE Music checks the device
 before downloading the model. See the [tested configuration and results](ace-music-flash.md).
 
+On Linux with a single Radeon 8060S (gfx1151), the GPU shares system memory.
+OpenStudio checks how much memory the GPU can use and runs a short calculation
+with ROCm 7.2. A small dedicated video memory reading alone won't block setup.
+Flash creates the music on the GPU and uses the CPU for the final conversion
+to stereo audio. Allow several minutes for startup, even for a short clip.
+If free memory is low, close other GPU jobs and retry. Longer songs can need
+more memory than the initial check.
+
 1. Open **AI Tools Setup** and select **ACE Music V1 Flash**. Review the
    [Community License and Acceptable Use Policy](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE)
    and confirm acceptance on this device. This choice stays in your local
@@ -4573,8 +4677,9 @@ before downloading the model. See the [tested configuration and results](ace-mus
    or later and click **Recheck**.
 2. Check **Flash storage**. Use **Choose folder** to select an existing
    `ACE-Music` folder or the parent folder where OpenStudio should create it.
-   For a fresh install, allow 25 GB free, or 34 GB on Linux with AMD ROCm,
-   plus room for your songs. These estimates include temporary setup files.
+   For a fresh install, allow 25 GB free. On Linux with AMD ROCm, allow
+   34 GB, or 39 GB on gfx1151. Leave extra room for songs. The estimates
+   include temporary setup files.
 3. Choose **Install and start**. Setup checks the GPU, prepares the official
    runtime and verifies the model files. If OpenStudio finds a compatible
    copy, choose **Use existing installation** to verify and reuse it.
@@ -4694,6 +4799,10 @@ The pinned BS-RoFormer model runs on CPU when only DirectML acceleration is
 available: that DirectML runtime aborts on the model's complex STFT operations.
 The progress panel explains this automatic fallback. CUDA and ROCm retain their
 accelerated paths when available.
+In the development build, BS-RoFormer SW can separate mono or stereo PCM
+WAV recordings without FFmpeg. If a compressed file fails to open, try a
+PCM WAV copy. Other formats may need the FFmpeg runtime.
+
 Enable **Process in 30-second sections to reduce memory use** for long recordings
 that use too much host memory. This keeps the model on the selected device;
 it does not offload model layers, and results may differ at section boundaries.
@@ -5372,17 +5481,37 @@ No continuous filmstrip mode is added. See [scope](video-dubbing-plan.md#novembe
 - **Keyboard review.** Tab to **Jump to speech generation** or **Jump to retained takes** and press Enter. After generating a reading, use the focused preview control to audition it. From placement, **Return to generation controls** lets you change delivery or generate another reading. Your configured Undo and Redo shortcuts operate on editor changes. A focused text field keeps its normal text-editing shortcuts.
 - **Casting and revisions.** A translation retains its speaker and the source text and timing you reviewed. **Review and select for delivery** chooses one translation for a speaker's line and language. Editing the source flags dependent translations. Character voices can be assigned by language or overridden for one line. **Import dialogue CSV** previews speaker names, time in seconds, and optional target text before a single undoable import.
 - **Check the voice before generating.** The voice selector shows the voice source and **Ready** or the next requirement. Open it to choose an available voice for the language or complete setup.
-- **Use one saved voice in two languages.** In **Narrate**, choose English and Qwen3-TTS. When adding a permitted voice, you can supply and verify the exact English words in the excerpt. Create the English take, add another paragraph and choose Hindi. Check that the same name appears with IndicF5. Enter the Hindi script yourself. Use **Review words** to listen and load the transcript, or **Add words** to provide the required text. See [using one voice in English and Hindi](speech-synthesis.md#use-one-permitted-voice-in-english-and-hindi) for model and version requirements.
+- **Use one saved voice in English and Hindi.** In **Narrate**, choose English and Qwen3-TTS. When adding a permitted voice, you can supply and verify the exact English words in the excerpt. Create the English take, add another paragraph and choose Hindi. Check that the same name appears with IndicF5. Enter the Hindi script yourself. Use **Review words** to listen and load the transcript, or **Add words** to provide the required text. See [using one voice in English and Hindi](speech-synthesis.md#use-one-permitted-voice-in-english-and-hindi) for model and version requirements.
 - **Compare dialogue takes.** Check the duration beside each reading. **Approved** shows the chosen take and **On timeline** shows the placed take. If these differ, review the replacement against picture before confirming it. **Approve & next** stays in the selected language. A reading made with earlier text, a different speaker or another language must match the current line before approval.
 - **Narrate a script.** Choose **Insert > Text to Speech…** or **View > Speech & Voices…**. You can also choose **Turn text into a voiceover** in Getting Started. Search Help Reference for “TTS” to open Narrate or “subtitles” to open Dub to picture. In **Narrate**, type or paste your script. A blank line starts a new paragraph. Choose a language and a voice. **Generate speech** creates a take and previews it when the transport is idle. Use **Play preview** to hear the saved file again. Select **Insert at playhead** to place it on a new or existing audio track. **Play in mix** auditions the placed clip through the timeline with track effects. **View timeline** reveals the selected clip. Undo removes the clip and any track created with it. Redo restores the same take.
-- **Add my voice.** Record or import a clean, permitted WAV excerpt of 3–15 seconds. You can also right-click a dry WAV on the timeline and choose **Use as voice reference…**. Choose **Review excerpt**, listen to the trimmed selection, then check any required words. Choose **Continue to save**, name the voice, specify its permitted use and confirm permission. **Voice library** lets you audition, rename, replace or delete the saved reference. OpenStudio conditions a local model on this reference. It does not train a personal model. IndicF5 needs the exact words from the reviewed excerpt. Check any suggested prompt against what you actually said. BanglaBox uses the recording alone.
+- **Try a stock voice without recording.** These speech changes are in development after `b553971` and have not shipped. On Windows, Mac or Linux, open **AI Tools Setup → Stock voices → Offline stock voices**. The optional eSpeak NG pack needs 64-bit Python 3.10 or later and 64 MiB free. Use **Choose stock voice folder** to select a drive, confirm the approximately 10 MB download from PyPI and select **Install stock voices**. In **Voice library**, pick Studio A or Studio B for the script language. Generate and listen offline. Projects retain earlier Microsoft voice IDs and existing takes. To make a new reading, select a current stock voice and update the character assignment if needed.
+- **Set up Qwen3-TTS for your voice.** In **Narrate**, choose English and **Qwen3-TTS**, then open **AI Tools Setup**. To use an external drive, choose **Install to…** before downloading. Check the destination, approve the download and choose **Set up local cloning**. Keep that drive connected. See [platform requirements and recording tips](speech-synthesis.md#experimental-local-voice-cloning).
+- **Use a sentence already on a track.** After Qwen3-TTS setup, you can use an existing recording without exporting or re-importing it.
+
+  1. Select one WAV clip with a clear spoken sentence and no music or other voices. Optionally make a 3–15 second time selection around the sentence inside the clip.
+  2. Open **View > Speech & Voices…** and choose **Add my voice** in **Narrate**. OpenStudio preselects **Timeline selection** for a usable clip. As a shortcut, right-click the clip and choose **Use as voice reference…**.
+  3. Check the track name and choose **Play preview**. Adjust the start and duration to keep 3–15 seconds with the whole sentence. You hear the original recording before track effects. The clip stays unchanged.
+  4. Choose **Review excerpt**. For English, type the exact words you heard in **Reference words** and confirm you checked them, or leave the field blank to use audio alone.
+  5. Choose **Continue to save**, name the voice, choose **My own voice**, describe the **Allowed use** and confirm permission. For another speaker, provide evidence of their permission. Choose **Save voice**.
+  6. In **Narrate**, select the saved voice and type a new sentence, such as “Welcome to the second scene.” Choose **Generate speech** and listen.
+  7. Set the playhead where the new line should start. Choose **New audio track** and **Insert at playhead**. Mute the original track with **M** so you hear only the new reading when you play that section.
+
+- **If Qwen3-TTS stops before the end of a line.** In the candidate after
+  `b553971`, voice cloning tries once more only when it reaches the generation
+  limit without an end-of-speech signal. Both attempts use the same words,
+  voice and 250-token limit. The second attempt changes the sampling seed
+  from 42 to 43 and lowers the sampling temperature. If neither attempt finishes, OpenStudio saves no partial
+  take. Split the line into shorter sentences and try again. Listen to the
+  finished take to check that every word is there.
+
+- **If Timeline selection is missing**, select just one original WAV clip recorded at 8–48 kHz. Clear any time selection that leaves under three seconds inside the clip. You can also choose **Microphone** or **Import WAV** in **Add my voice**. **Voice library** lets you audition, rename, replace or delete the saved reference. The recording guides new readings without training a personal model.
 - **Compare and correct.** Play an existing take to hear it again. **New take** keeps the earlier reading. Select a letter to compare takes and use **Match levels** for preview only. **Reproduce** reuses a compatible Indian take’s seed. To guarantee the exact audio, replay the saved take. Lock a finished paragraph to protect it. **Generate drafts** skips locked and previously generated paragraphs. **Generate drafts & listen** starts playing as the paragraphs finish. **Generate missing or changed** skips unchanged or locked readings. **Play script** follows generated readings in order.
 - **Check spoken numbers and initials.** Use **Pronunciation** to keep the visible text and try a different reading on one line. For Bengali, try **আটটা পঁয়তাল্লিশ** for **৮:৪৫**. For USB, try **ইউ এস বি** in Bengali or **यू एस बी** in Hindi. Check **Spoken as**, generate a new take and listen through the next pause and the final word. Pay special attention to a short **না** or **नहीं**.
 - **Repair a sentence.** Use **Flag for review** to mark a position on a take. With the original voice selected, choose **Replace a sentence** on a plain-text paragraph with several sentences. Select the sentence, mark and audition the exact interval, then confirm it. Choose **Generate sentence**, compare the complete paragraph and choose **Use new paragraph**. Undo restores the earlier version. Regenerate the full paragraph if it uses pronunciation overrides.
 - **Dub to picture.** Use **View > Dialogue & Dubbing…**, or switch from Narrate. Use **+ Line** at the playhead or **Import or edit cues** for timed dialogue, recording and translation. Select an existing line to inspect its speaker, source, target words and available time. The cue lane shows overlaps and measured overruns after generation. Shorten the text, extend the line or use **Fit to cue** when available. **Approve & next** reviews a line without inserting audio. Insert an approved line at its cue time or insert an entirely approved language scene on a new track.
 - **Replace and deliver.** Choose **Reopen line**, make a **New take**, listen and approve it. Choose **Replace on timeline** and **Confirm replacement**. Undo restores the earlier placement. To export only the approved language, choose **Export**, expand **Export video**, select the language under **Audio delivery** and leave the bed set to **Dub only**. Enable **Include timed cues as SRT sidecar** for a separate subtitle file. Select the destination and use **Export video package**.
 - **More speech tools.** The **•••** menu opens timed lyrics and speech history, advanced dialogue, video export, project versions and score exchange. **Voice workspace** returns to the simple editor. Use these advanced editors for the detailed workflows below.
-- **Translation and delivery.** Open **Reviewed translation alternative** and select a model. **Translation setup** verifies or downloads the compact English-to-Spanish pack (114 MiB) or M2M100 multilingual pack (609 MiB). The saved cue supplies the source language. Choose the target language and generate a draft offline. Review before creating the timed alternative. For an installed English (United States) voice, **Word pronunciation & pauses** lets you give up to eight individual word occurrences an IPA pronunciation, a pause, or both. Choose **Apply word controls** for each word and generate the take. The optional VoiceDesign model accepts written delivery direction for original synthetic takes in ten languages. [Speech controls and bounds](speech-synthesis.md).
+- **Translation and delivery.** Open **Reviewed translation alternative** and select a model. Choose **Translation setup in AI Tools** to open the compact English-to-Spanish pack (114 MiB) or M2M100 multilingual pack (609 MiB). Allow downloads and choose **Download and install model**. Close setup to return to the same line. The saved cue supplies the source language. Choose the target language and generate a draft offline. Review before creating the timed alternative. For an installed English (United States) voice, **Word pronunciation & pauses** lets you give up to eight individual word occurrences an IPA pronunciation, a pause, or both. Choose **Apply word controls** for each word and generate the take. The optional VoiceDesign model accepts written delivery direction for original synthetic takes in ten languages. [Speech controls and bounds](speech-synthesis.md).
 
 - **Conversational word timing.** In **Dialogue & Dubbing → Recording takes → Word timing**, choose **Review conversational timing**. Seek to a suggested word to check it against picture. Use **Next unmarked word** and **Mark at playhead** to complete missing starts. **Apply word timings** saves the marks with the take and supports Undo.
 - **Overlapping speakers.** Assign the overlapping cues to two characters, choose their isolated takes, then select **Review speaker timings**. A stereo recording with a different microphone on each channel can supply both takes. Enter the picture time at which that recording starts and assign the channels. Review both sets of words on the picture clock. A partially recognized or unrecognized line leaves the other speaker’s timings available. **Apply both timings** saves both characters’ markers in one undoable edit. [Step-by-step guide](speech-synthesis.md#align-two-speakers-against-picture)
@@ -5407,7 +5536,7 @@ No continuous filmstrip mode is added. See [scope](video-dubbing-plan.md#novembe
   audio clock and accounts for the driver's reported input latency. Physical
   picture/sound calibration and repeated ADR passes need separate checks. See [dubbing scope](video-dubbing-plan.md#p11-implementation-and-bounds).
 - **Speech & Voices > ••• > Timed lyrics & speech history** lets you edit saved timed cues, stamp boundaries, follow current text,
-  and locate individual words in newly generated Windows stock takes. In **Dialogue
+  and locate individual words in newly generated stock takes with word timing. In **Dialogue
   & Dubbing → Recording takes → Word timing**, pick a recorded word and use
   **Locate word** to seek against picture. Edit **Start in take (seconds)**,
   then **Save word start**. Each take keeps its own reviewed timings with Undo.
@@ -5421,14 +5550,13 @@ No continuous filmstrip mode is added. See [scope](video-dubbing-plan.md#novembe
   model/workflow supports lyrics. Register an authorised recording with provenance,
   link it to a cue, then insert audio on a new/existing track with native-confirmed
   Undo. Speech must fit completely; extend its cue first when necessary. Lyrics
-  still use source zero bounded to cue/file length, without stretching. On Windows,
-  **Local stock speech** generates a saved Speech/dialogue cue with an installed
-  Microsoft voice, chosen language/rate and explicit request. Inspect/preview and
-  adopt the result before ordinary cue insertion; generation does not silently
-  edit the project. Request history/recovery is local and persistent; forgetting
-  history keeps audio. Bounds are 1000 text characters, 60 seconds / 16 MiB and
-  64 histories per project. No API key, app service charge, model download or online
-  upload is added for stock voices. Other platforms report unavailable.
+  still use source zero bounded to cue/file length, without stretching.
+  **Local stock speech** uses the installed eSpeak NG catalogue. Choose a
+  matching language and voice, set the rate and generate a preview. Adopt the
+  reading on the saved cue before insertion. Forgetting history leaves the
+  audio on disk. A project keeps up to 2,048 requests, with 64 shown per page. The limits per reading
+  are 1,000 characters, 60 seconds and 16 MiB. After the initial pack download,
+  synthesis runs offline without credentials.
   **Speech language filter** lists actual installed languages. A conflicting cue
   language rejects; selection does not translate text. Stock speech adds a relative
   **Pitch** control (0.8–1.2, not semitones). Inspect a result for measured cue fit;
@@ -5453,7 +5581,7 @@ No continuous filmstrip mode is added. See [scope](video-dubbing-plan.md#novembe
   survives save/reopen/collection; installed voices and private protected references
   are not bundled. Clone bindings keep identity/fingerprint, the selected output language
   and normal controls. See [reusing voices](speech-synthesis.md#reuse-a-character-voice--november-17).
-  **Hindi and Bengali own-voice speech (experimental, Windows).** Choose **Insert > Text to Speech…**. In **Narrate**, choose Hindi or Bengali, then **Add my voice**. Record or import 3–15 seconds of clear speech. For IndicF5, start with a recording in the language you want to generate and review the exact words in the trimmed interval. BanglaBox reads Bengali and needs only the recording. Confirm permission, choose **Save voice**, then enter the new text in a paragraph and select **Generate speech**. Listen for extra sounds, altered names or numbers, and missing endings before inserting. The saved voice is reusable for dialogue cues and characters. See [setup, storage and recording](speech-synthesis.md#record-your-voice-for-hindi-or-bengali-speech).
+  **Hindi and Bengali own-voice speech (experimental).** On supported Windows, Mac and Linux desktops, install 64-bit Python 3.10 or 3.11. Open **AI Tools Setup** to install IndicF5 or BanglaBox separately. Choose CPU or, where available, NVIDIA CUDA. For a direct IndicF5 download, use your approved Hugging Face account with `hf auth login` on this computer. To use an existing snapshot, choose **Choose local model folder** and include its `vocos` folder. Choose **Insert > Text to Speech…**. In **Narrate**, choose Hindi or Bengali, then **Add my voice**. Record or import 3–15 seconds of clear speech. For IndicF5, start with a recording in the language you want to generate and review the exact words in the trimmed interval. BanglaBox reads Bengali and needs only the recording. Confirm permission, choose **Save voice**, then enter the new text in a paragraph and select **Generate speech**. Listen for extra sounds, altered names or numbers, and missing endings before inserting. The saved voice is reusable for dialogue cues and characters. See [setup, storage and recording](speech-synthesis.md#record-your-voice-for-hindi-or-bengali-speech).
 
   If an IndicF5 or BanglaBox update stops unexpectedly, reconnect the same
   drive and retry setup. OpenStudio restores the previous pack if the swap
@@ -5461,22 +5589,31 @@ No continuous filmstrip mode is added. See [scope](video-dubbing-plan.md#novembe
   folders before checking free space. If the retry still needs more space,
   check the model status again before removing anything.
 
-  **Qwen local voice cloning (experimental)** uses a separate Windows CPU setup with one
-  pinned Qwen3-TTS 0.6B model. Check setup, explicitly approve its downloads, register
-  a protected 3–15 second reference with synthetic-voice permission/scope, save an
-  cue of at most 160 characters, choose **Output language** and generate explicitly.
-  English, Chinese, Japanese, Korean, German, French, Russian, Portuguese, Spanish
-  and Italian are available experimentally. Cue/character language labels must match.
-  Selection does not translate text or guarantee a regional accent; native-speaker
-  checks remain pending for every language. English reference transcripts/recognition
-  can be used independently of the chosen output language. Normal rate only;
-  complete output must be under 20 seconds. The shared history/adoption/insertion
-  controls keep Undo/Redo and recall. Delete owned references explicitly without
-  deleting original recordings or accepted speech; private references are excluded
-  from project archives. Python 3.13, nominal 16 GiB RAM and 12 GiB setup free space
-  are required. No text/reference upload or retained embeddings. Exact-artifact
-  intelligibility/likeness and installed-platform acceptance remain open. Voice
-  conversion remains separate work. Eligible short English, Spanish and German takes support **Word timing**.
+  **Qwen local voice cloning (experimental).** The CPU model needs 16 GiB RAM
+  and 12 GiB free for setup. Windows x64 uses 64-bit Python 3.13. Apple silicon
+  and Linux x86-64 use Python 3.11–3.13. Unlock your login keychain on Mac.
+  Linux needs glibc 2.28 or newer, libsecret and an unlocked default Secret
+  Service keyring. Setup downloads about 2.52 GB of model files plus Python
+  packages. Speech generation runs locally.
+
+  For a dub, open **View → Dialogue & Dubbing…**. Select a saved line and
+  choose your voice in **Voice library**. Choose **This line** for a single
+  cue or **Use for character** for that speaker's other lines. Choose
+  **Generate speech**. Keep each cue to 160 characters or fewer and allow
+  the whole reading to finish in under 20 seconds. If the take runs long,
+  shorten the script or give the cue more time before approval.
+
+  Qwen reads English, Chinese, Japanese, Korean, German, French, Russian,
+  Portuguese, Spanish and Italian at normal rate. Match the output language
+  to your script and cue. Changing the selection does not translate the words.
+  Check pronunciation, voice and timing by ear. Collect approved audio with
+  the project before moving it. The encrypted reference stays with your local
+  account. Deleting it leaves existing takes and the original recording intact.
+  The same Qwen environment hosts optional model downloads for voice design,
+  translation drafts, automatic transcription and word alignment across the
+  three supported desktops. For picture drafts or word timing, select English,
+  German or Spanish and install the model for that language. Review recognized
+  words against the audio. If a number prevents alignment, spell it out.
   **Dubbing preparation (development):** in **View > Dialogue & Dubbing…**, save
   `language | written text | spoken spelling` dictionary entries (up to 64), plan
   and review phrase cues for an unrecorded long script, paste a reviewed translation
@@ -5485,7 +5622,7 @@ No continuous filmstrip mode is added. See [scope](video-dubbing-plan.md#novembe
   accepted audio remain intact. Generated attribution retains both original script
   and actual spoken text/substitutions. Regional dictionary entries override primary
   language, which overrides `und`. Review the spoken preview before generation.
-  Stock voice suggestions use actual installed language/name/gender. Stock emphasis
+  Stock suggestions use catalogue voice names and language. Stock emphasis
   and 0–2,000 ms pauses between lines save/load with character bindings. These are
   app-authored SSML controls; individual installed voices can reject them. Cloning
   supports the dictionary but keeps normal generation controls.
@@ -5501,8 +5638,8 @@ No continuous filmstrip mode is added. See [scope](video-dubbing-plan.md#novembe
   batch. See [speech workflows and provider limits](speech-synthesis.md#dubbing-preparation-and-batches--november-17).
   **Original voice design (optional, development):** under **Voice reference**, expand
   **Design an original voice (optional)**. Explicit setup adds a pinned 4.52 GB
-  Apache-2.0 Qwen VoiceDesign checkpoint to the existing speech environment; Windows
-  CPU, 24 GiB RAM recommended, 12 GiB free setup disk space. Enter an original voice
+  Apache-2.0 Qwen VoiceDesign checkpoint to the existing speech environment.
+  Allow 12 GiB free for setup. CPU inference works best with 24 GiB RAM or more. Enter an original voice
   description and choose **Use saved cue as script** to generate a short performance
   in the cue's supported language. Describe the delivery in your own words, audition
   the result, confirm the review and choose **Retain performance as cue take**.
@@ -5513,8 +5650,17 @@ No continuous filmstrip mode is added. See [scope](video-dubbing-plan.md#novembe
   after preview deletion/restart. Delete the protected reference separately. Generation
   can take minutes; 16 previews maximum. Written direction does not set exact
   time-coded emotions, breaths or gestures. See [supported languages and workflow](speech-synthesis.md#original-voice-design--november-17).
-  **Protected reference transcript (development):** select a permitted cloning
-  reference and **Load saved reference transcript**. Enter up to 1,000 characters
+
+  **If your voice library is locked**, unlock your login Keychain on Mac or the
+  default Secret Service keyring on Linux. On Windows, use the original user
+  account. OpenStudio needs its local key to open saved voices and verify Indian
+  model installations. A Keychain prompt can appear during setup even before
+  you save a voice. Allow access only for a copy of OpenStudio you trust.
+  Reopen **Speech & Voices** after restoring access. Keep your original key,
+  model folder and recordings. The Hugging Face sign-in is separate.
+
+  To edit a **protected reference transcript** in the development build, select
+  a permitted voice and **Load saved reference transcript**. Enter up to 1,000 characters
   matching its exact English source interval, review and tick the checkbox, then
   **Save protected transcript**. Saved words enable Qwen reference-text conditioning.
   **Discard transcript draft** restores loaded words; unsaved text is not used.
@@ -5538,12 +5684,13 @@ No continuous filmstrip mode is added. See [scope](video-dubbing-plan.md#novembe
   it modified. Collect a portable copy to move it. Exchange .osreview comments,
   inspect project/base identity and choose conflicts before merging. Nothing
   uploads automatically or merges audio/project edits.
-  The separate Windows **Shared placement session · local prototype** hosts a
+  On Windows, macOS and Linux, **Shared placement session · local prototype** hosts a
   two-member marker/audio-clip planning board on this computer. Consent to the
   selected metadata, exchange a private invitation, review conflicts/roles and
   share supported WAVs explicitly. Network edits stay on the board until **Apply
   reviewed placements locally** succeeds with stopped transport and one Undo/Redo.
-  The app starts/stops its own TLS service; Python 3.11+ is required. Local plugin,
+  The app starts its own TLS service using Python 3.11+. Mac and Linux hosts also
+  need /usr/bin/openssl and access to the account keyring. Local plugin,
   routing and transport state remain independent. Cross-machine co-editing and live
   remote audio are not provided. See [scope and privacy](realtime-collaboration.md).
 - **Score Exchange:** select MIDI/instrument tracks and export concert-pitch
@@ -5606,9 +5753,9 @@ No continuous filmstrip mode is added. See [scope](video-dubbing-plan.md#novembe
   Set start/end, frame rate and canvas; crop fits with black bars, top enabled
   picture wins overlaps, gaps/tail picture are black. End rounds up to a whole
   output frame and audio stops there; extend the range explicitly for FX tails.
-  MP4 initially selects **H.264/AAC** when the Windows runtime supports it.
-  Media Foundation software encoding requires Windows media components; failures
-  are reported without silently changing codec. **MPEG-4 Part 2/AAC** is an
+  MP4 initially selects **H.264/AAC** when the detected FFmpeg supports it.
+  On any desktop, check that FFmpeg and FFprobe are available to the app.
+  If encoding fails, the app reports the encoder and keeps your codec choice. **MPEG-4 Part 2/AAC** is an
   explicit alternative; Matroska uses FFV1/float PCM. Player compatibility varies.
   Unchanged-picture MP4 copy accepts only one
   full uncropped compatible source at zero source PTS and original rate, with no

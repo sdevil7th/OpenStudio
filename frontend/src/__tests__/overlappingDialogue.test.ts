@@ -272,8 +272,10 @@ describe("overlapping dialogue word review", () => {
     expect(result[0].alignment?.sourceSha256).toBe(hash("A"));
   });
   it("offers setup before starting either model and refuses late or stale source seeks", async () => {
-    vi.mocked(jobs.productionLibrary).mockResolvedValueOnce({available: true, runtimeReady: true, ready: false});
-    await expect(propose()).rejects.toMatchObject({language: "en"});
+    for (const runtimeReady of [false, true]) {
+      vi.mocked(jobs.productionLibrary).mockResolvedValueOnce({available: true, runtimeReady, ready: false});
+      await expect(propose()).rejects.toMatchObject({language: "en"});
+    }
     expect(jobs.runProductionTask).not.toHaveBeenCalled();
     const review = await propose();
     vi.mocked(jobs.productionLibrary).mockRejectedValueOnce(new Error("The retained audio changed"));

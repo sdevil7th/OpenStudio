@@ -62,7 +62,7 @@ try{
      dialog().getByRole('alert').waitFor({timeout:900000}).then(async()=>{throw Error(await dialog().getByRole('alert').innerText());})
    ]);
    const projectId=await page.evaluate(()=>window.__transcriptUI.store.getState().projectPersistentId),history=await library('speechHistory',{projectId}),generated=history.jobs.find(j=>j.state==='done');
-   check('real generation uses transcript mode and confirms end of speech',generated?.generationPolicy==='qwen-reference-text-seed42-max250-v1'&&generated.endOfSpeech===true&&generated.clone.transcript.sha256===reference.transcript.sha256&&generated.clone.transcript.revision===1);
+   check('real generation uses transcript mode and confirms end of speech',['qwen-reference-text-seed42-max250-v1','qwen-reference-text-seed43-max250-v1'].includes(generated?.generationPolicy)&&generated.endOfSpeech===true&&generated.clone.transcript.sha256===reference.transcript.sha256&&generated.clone.transcript.revision===1);
    const journal=await readFile(path.join(path.dirname(generated.filePath),'job.json'),'utf8');check('generation history excludes private transcript words',!journal.includes(fixture.text)&&!journal.includes('transcriptText'));
    await btn('Use speech result on original cue').click();await page.waitForFunction(()=>window.__transcriptUI.store.getState().productionDocument.voices.length===1);
    await btn('Dialogue & Dubbing').click();await page.getByLabel('Dialogue cue sheet',{exact:true}).getByRole('button').first().click();await btn(`Accept ${(await doc()).cues[0].dialogue.takes[0].label}`).click();await page.waitForFunction(()=>window.__transcriptUI.store.getState().productionDocument.cues[0].dialogue.status==='approved');const accepted=(await doc()).cues[0].dialogue.accepted.takeId;

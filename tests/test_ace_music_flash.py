@@ -511,6 +511,73 @@ class FlashContractTests(unittest.TestCase):
         self.assertFalse(list(self.root.glob("*.part")))
         self.assertFalse(self.host.stopped.is_set())  # The song itself was already complete.
 
+    def follow_updates(self, *updates):
+        pages = []
+        committed = 0
+        for seq, (event, snapshot) in enumerate(updates, 1):
+            if event.get("event") == "audio":
+                committed = event["end"]
+            pages.append({"status": "running", "events": [dict(event, seq=seq)], "progress": snapshot})
+        pages.append({"status": "complete", "events": [
+            {"seq": len(pages) + 1, "event": "audio", "start": committed, "end": RATE * 188, "sample_rate": RATE},
+            {"seq": len(pages) + 2, "event": "status", "status": "complete", "samples": RATE * 188}]})
+        with patch.object(self.service, "json", side_effect=pages):
+            self.assertEqual(flash.follow(self.service, self.base[4:], 188, None, self.cancel), RATE * 188)
+
+    def test_staged_song_keeps_counting_after_first_window_until_audio_handoff(self):
+        window = {"stage": "first_window", "current": 768, "total": 768}
+        music = {"event": "lm_progress", "stage": "music"}
+        self.follow_updates(
+            (dict(music, tokens=384), dict(window, current=384)),
+            (dict(music, tokens=780), window),
+            (dict(music, tokens=4675), window),
+            ({"event": "stage_end", "stage": "music", "tokens": 4678, "music_count": 4677}, window),
+            ({"event": "stage_handoff", "stage": "audio"}, window),
+            ({"event": "dit"}, window),
+        )
+        self.assertEqual([u["message"] for u in self.progress], [
+            "Composing the first section", "Composing music · 780 tokens so far",
+            "Composing music · 4,675 tokens so far", "Preparing audio", "Decoding audio"])
+        self.assertEqual([u["phaseProgress"] for u in self.progress], [0.5, -1, -1, -1, -1])
+        self.assertEqual({u["progress"] for u in self.progress}, {0.02})
+
+    def test_stage_counters_restart_and_ignore_untrusted_text_or_missing_counts(self):
+        self.follow_updates(
+            ({"event": "lm_progress", "stage": "plan", "tokens": 40}, None),
+            ({"event": "lm_progress", "stage": "plan", "tokens": 1}, None),
+            ({"event": "abc", "text": "private"}, None),
+            ({"event": "lm_progress", "stage": "abc", "tokens": 12}, None),
+            ({"event": "abc", "text": "more private text"}, None),
+            ({"event": "lm_progress", "stage": "music", "tokens": 3}, {"stage": "music", "total": None}),
+            ({"event": "lm_progress", "stage": "music"}, None),
+            *(({"event": "lm_progress", "stage": "music", "tokens": value},
+               {"stage": "music", "current": value, "total": 10})
+              for value in (True, -1, "private", 10**400, float("nan"))),
+        )
+        self.assertEqual([u["message"] for u in self.progress], [
+            "Planning the song · 40 tokens so far", "Planning the song · 1 token so far",
+            "Composing the score", "Composing the score · 12 tokens so far",
+            "Composing music · 3 tokens so far", "Composing music"])
+        self.assertEqual({u["phaseProgress"] for u in self.progress}, {-1})
+        json.dumps(self.progress, allow_nan=False)
+
+    def test_streaming_passes_restart_after_audio_and_ignore_stale_windows(self):
+        synthesis = {"stage": "dit", "current": 2, "total": 8}
+        self.follow_updates(
+            ({"event": "lm_progress", "stage": "music"}, {"stage": "music", "current": 20, "total": 100}),
+            ({"event": "stage_handoff", "stage": "audio"}, {"stage": "first_window", "current": 8, "total": 8}),
+            ({"event": "cache"}, synthesis),
+            ({"event": "dit"}, dict(synthesis, current=8)),
+            ({"event": "audio", "start": 0, "end": RATE, "sample_rate": RATE},
+             {"stage": "first_window", "current": 2, "total": 8}),
+            ({"event": "decoder"}, dict(synthesis, current=1)),
+            ({"event": "audio", "start": RATE, "end": RATE * 2, "sample_rate": RATE}, None),
+        )
+        self.assertEqual([(u["phase"], u["phaseProgress"]) for u in self.progress], [
+            ("music", 0.2), ("handoff", -1), ("dit", 0.25), ("decoder", -1),
+            ("audio", -1), ("dit", 0.125), ("audio", -1)])
+        self.assertIn("1.0 s rendered", self.progress[-2]["message"])
+
     def test_stage_progress_and_first_available_window(self):
         length = 12 * RATE
         window = int(4.48 * RATE)

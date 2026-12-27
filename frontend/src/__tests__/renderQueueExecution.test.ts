@@ -74,6 +74,17 @@ describe("durable render queue",()=>{
   it("rejects corrupt and legacy native queue summaries",()=>{
     expect(()=>parseDurableRenderJobs([{id:"legacy",options:{},status:"pending"}])).toThrow();expect(()=>parseDurableRenderJobs(Array(9).fill({}))).toThrow();
   });
+  it("leaves saved jobs pending when the active project could not be restored after rendering", async () => {
+    expect(await s().addToRenderQueue(options())).toBe(true);
+    useDAWStore.setState({ unavailableFXStages: { master: [{ name: "Old AU" } as never] } });
+    await s().executeRenderQueue();
+    expect(calls.some(call => call.action === "prepare" || call.action === "fail")).toBe(false);
+    expect(retained[0].status).toBe("pending");
+    expect(s().renderQueueError).toContain("active project");
+    useDAWStore.setState({ unavailableFXStages: {} });
+    await s().executeRenderQueue();
+    expect(retained[0].status).toBe("done");
+  });
   it.each(["tpdf","shaped","rpdf","shaped2"] as const)("freezes %s dither and independent primary/secondary precision",mode=>{
     const plan=planDurableRender(options({dither:true,ditherType:mode,bitDepth:18,secondaryOutputEnabled:true,secondaryOutputFormat:"flac",secondaryOutputBitDepth:22}),s());
     expect(plan[0].outputs.map(o=>o.bits)).toEqual([18,22]);expect(plan[0].outputs.map(o=>o.ditherMode)).toEqual(Array(2).fill(["none","tpdf","shaped","rpdf","shaped2"].indexOf(mode)));

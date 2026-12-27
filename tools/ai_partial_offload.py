@@ -71,12 +71,14 @@ def move_int8_module(module, device):
 
 class Int8StagePlacement:
     """Experimental whole-stage residency with quantization-aware CPU moves."""
-    def __init__(self, pipe, device, *, disk_store=None):
+    def __init__(self, pipe, device, *, disk_store=None, compact_vocab=False):
         import torch
         from accelerate.hooks import ModelHook, add_hook_to_module
         log_int8_cast_once()
         self.device = torch.device(device)
         self.stage = None
+        self.compact_vocab = compact_vocab
+        self.original_vocab = None
         self.disk_store = disk_store
         self.models = {name: getattr(pipe, name) for name in
                        ("language_model", "rvq_depth_decoder", "condition_encoder", "transformer", "vocoder")}
@@ -123,6 +125,10 @@ class Int8StagePlacement:
                                {"language_model", "rvq_depth_decoder"} else name))
 
     def release(self):
+        if self.original_vocab is not None:
+            lm = self.models["language_model"]
+            lm.model.embed_tokens, lm.lm_head = self.original_vocab
+            self.original_vocab = None
         names = ("language_model", "rvq_depth_decoder") if self.stage == "ar" else (
             (self.stage,) if self.stage is not None else ())
         for name in names:
@@ -137,6 +143,9 @@ class Int8StagePlacement:
                     child.state.SCB = self.cpu_scales[id(child)]
             # Only small dynamic buffers/state remain to move.
             move_int8_module(model, "cpu")
+        if self.compact_vocab and self.stage in {"ar", "transformer"}:
+            import torch
+            torch.cuda.empty_cache()
         self.stage = None
 
     def activate(self, stage):
@@ -144,6 +153,11 @@ class Int8StagePlacement:
             return
         self.release()
         self.stage = stage  # Record ownership before allocations, including failed moves.
+        if stage == "ar" and self.compact_vocab:
+            lm = self.models["language_model"]
+            self.original_vocab = (lm.model.embed_tokens, lm.lm_head)
+            lm.model.embed_tokens, lm.lm_head = _audio_vocabulary(
+                *self.original_vocab, self.device, scales=self.cpu_scales[id(lm.lm_head)])
         names = ("language_model", "rvq_depth_decoder") if stage == "ar" else (stage,)
         for name in names:
             if self.disk_store is not None:
@@ -168,8 +182,8 @@ _AUDIO_ROWS = (151552, 168192)
 _ENCODER_SHA256 = "7de402ef2aabadefb37fc9530f09b9d0d359c82bac64eafea9df0ae6aada7b48"
 
 
-def minimax_vocab_savings(lm):
-    """Only called for the config-verified, disk-streamed Original checkpoint."""
+def minimax_vocab_savings(lm, *, int8=False):
+    """Only for the config-verified Original or mapped saved INT8 checkpoint."""
     import hashlib
     from pathlib import Path
     import torch
@@ -180,17 +194,27 @@ def minimax_vocab_savings(lm):
     except (ImportError, OSError, TypeError):
         return 0
     embed, head = lm.model.embed_tokens, lm.lm_head
-    if (type(embed) is not torch.nn.Embedding or type(head) is not torch.nn.Linear
+    if int8:
+        import bitsandbytes as bnb
+        if type(head) is not bnb.nn.Linear8bitLt or head.state.has_fp16_weights:
+            return 0
+        scale = head.weight.SCB if head.weight.SCB is not None else head.state.SCB
+        if scale is None or scale.shape != (200000,) or scale.dtype != torch.float32:
+            return 0
+    elif type(head) is not torch.nn.Linear:
+        return 0
+    if (type(embed) is not torch.nn.Embedding
             or head.bias is not None or embed.max_norm is not None
             or embed.weight.data_ptr() == head.weight.data_ptr()
-            or any(w.shape != (200000, 4096) or w.device.type != "cpu" or w.dtype != torch.bfloat16
+            or embed.weight.dtype != torch.bfloat16 or head.weight.dtype != (torch.int8 if int8 else torch.bfloat16)
+            or any(w.shape != (200000, 4096) or w.device.type != "cpu"
                    for w in (embed.weight, head.weight))):
         return 0
     start, end = _AUDIO_ROWS
-    return (2 * head.out_features - (end - start)) * head.in_features * head.weight.element_size()
+    return embed.weight.nbytes + (head.out_features - (end - start)) * head.in_features * head.weight.element_size()
 
 
-def _audio_vocabulary(embed, head, device):
+def _audio_vocabulary(embed, head, device, *, scales=None):
     import torch
     start, end = _AUDIO_ROWS
 
@@ -209,10 +233,25 @@ def _audio_vocabulary(embed, head, device):
         def __init__(self):
             super().__init__()
             self.weight = torch.nn.Parameter(head.weight.detach()[start:end].to(device), requires_grad=False)
+            if scales is not None:
+                # Reuse the stored row scales and the exact BNB matmul. Never
+                # dequantize and quantize again or mutate the full head state.
+                import bitsandbytes as bnb
+                self.quant = bnb.MatmulLtState()
+                self.quant.has_fp16_weights = False
+                self.quant.is_training = False
+                self.quant.threshold = head.state.threshold
+                self.quant.use_pool = head.state.use_pool
+                self.quant.CB = self.weight.data
+                self.quant.SCB = scales[start:end].to(device)
 
         def forward(self, hidden):
             # Preserve the full sampling shape, token IDs and RNG consumption.
-            values = torch.nn.functional.linear(hidden, self.weight)
+            if scales is None:
+                values = torch.nn.functional.linear(hidden, self.weight)
+            else:
+                import bitsandbytes as bnb
+                values = bnb.matmul(hidden, self.weight, state=self.quant)
             return torch.nn.functional.pad(values, (start, head.out_features - end), value=-float("inf"))
 
     return HostLookup().eval(), AudioHead().eval()

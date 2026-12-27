@@ -16,6 +16,7 @@ import re
 import secrets
 import sqlite3
 import ssl
+import os
 import threading
 import wave
 import sys
@@ -450,21 +451,31 @@ def serve(root):
     config = unseal(config_file) if config_file.exists() else {"token": secrets.token_urlsafe(32), "port": 0}
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
-    # CPython requires a filename for its key. The owner-only directory contains a
-    # temporary decrypted key only while SSL loads it; persistent storage is DPAPI.
-    key = root / "startup-key.pem"
-    try:
-        plain(key).unlink(missing_ok=True)
-        # No random plaintext staging filename: stop/restart can remove this
-        # exact owner-only temporary path even after an interrupted key write.
-        with key.open("xb") as output:
-            output.write(crypt((root / "key.dpapi").read_bytes()))
-        context.load_cert_chain(root / "cert.pem", key)
-    finally:
-        key.unlink(missing_ok=True)
+    if os.name != "nt":
+        # The TLS key stays encrypted even if the server dies while starting.
+        password = crypt(plain(root / "password.secret").read_bytes())
+        context.load_cert_chain(plain(root / "cert.pem"), plain(root / "server-key.pem"), password=password)
+        del password
+    else:
+        # CPython requires a filename for its key. The owner-only directory contains a
+        # temporary decrypted key only while SSL loads it; persistent storage is DPAPI.
+        key = root / "startup-key.pem"
+        try:
+            plain(key).unlink(missing_ok=True)
+            # No random plaintext staging filename: stop/restart can remove this
+            # exact owner-only temporary path even after an interrupted key write.
+            with key.open("xb") as output:
+                output.write(crypt((root / "key.dpapi").read_bytes()))
+            context.load_cert_chain(root / "cert.pem", key)
+        finally:
+            key.unlink(missing_ok=True)
     server = Server(("127.0.0.1", config["port"]), context, Room(root, config["token"]))
     config.update(port=server.server_port, endpoint="https://localhost:" + str(server.server_port), cert=(root / "cert.pem").read_text(encoding="ascii"))
     seal(config_file, config)
+    if os.name != "nt":
+        # The network service needs no further credential operations.
+        with open(os.devnull, "rb") as null:
+            os.dup2(null.fileno(), 0)
     atomic(root / "ready.json", canonical({"success": True, "port": server.server_port}).encode())
     try:
         server.serve_forever(poll_interval=.1)

@@ -1,3 +1,4 @@
+import type { ModelSetupTarget } from "../../services/aiSetup";
 import { normalizeAccessibility, writeAccessibilityPreferences, type MotionPreference } from "../../utils/accessibilityPreferences";
 /**
  * UI State actions — modal toggles, panel visibility, display settings.
@@ -78,11 +79,14 @@ export const uiStateActions = (set: SetFn) => ({
     set((state: any) => ({ showPreferences: !state.showPreferences })),
   toggleScriptConsole: () =>
     set((state: any) => ({ showScriptConsole: !state.showScriptConsole })),
-  openAiToolsSetup: (requestedFeature?: "stemSeparation" | "audioGeneration", modelId?: AiMusicModelId, variant: "original" | "int8" = "original") =>
+  openAiToolsSetup: (requestedFeature?: "stemSeparation" | "audioGeneration" | ModelSetupTarget, modelId?: AiMusicModelId, variant: "original" | "int8" = "original") =>
     set({ showAiToolsSetup: true, aiToolsSetupRequestedFeature: requestedFeature ?? null,
       aiToolsSetupRequestedModelId: requestedFeature === "audioGeneration" && modelId ? resolveAiMusicModelId(modelId) : null,
       aiToolsSetupRequestedModelVariant: variant }),
-  closeAiToolsSetup: () => set({ showAiToolsSetup: false, aiToolsSetupRequestedFeature: null, aiToolsSetupRequestedModelId: null, aiToolsSetupRequestedModelVariant: "original" }),
+  closeAiToolsSetup: () => set((state: { modelSetupRevision: number }) => ({
+    showAiToolsSetup: false, aiToolsSetupRequestedFeature: null, aiToolsSetupRequestedModelId: null,
+    aiToolsSetupRequestedModelVariant: "original", modelSetupRevision: state.modelSetupRevision + 1,
+  })),
   openStemSeparation: (trackId: string, clipId: string, name: string, duration: number) =>
     set({ showStemSeparation: true, stemSepTrackId: trackId, stemSepClipId: clipId, stemSepClipName: name, stemSepClipDuration: duration }),
   openInterchange: (mode: "import" | "export") => set({ showInterchange: true, interchangeMode: mode }),

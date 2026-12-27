@@ -1,13 +1,13 @@
 // Runs on a production task thread. Python discovery and pack management never touch the audio callback.
-juce::StringArray speechPython(const juce::Array<int>& minorVersions, const std::atomic<bool>& cancelled)
+juce::StringArray speechPython(const juce::Array<int>& minorVersions, const std::atomic<bool>& cancelled, bool forInstallation=false)
 {
     juce::StringArray interpreters, launchers;
-    const juce::FileSearchPath paths(juce::SystemStats::getEnvironmentVariable("PATH", {}));
     auto add = [](juce::StringArray& candidates, const juce::File& file)
     {
         if (file.existsAsFile()) candidates.addIfNotAlreadyThere(file.getFullPathName(), true);
     };
 #if JUCE_WINDOWS
+    const juce::FileSearchPath paths(juce::SystemStats::getEnvironmentVariable("PATH", {}));
     for (const auto minor : minorVersions)
     {
         const auto key = "Software\\Python\\PythonCore\\3." + juce::String(minor) + "\\InstallPath";
@@ -33,7 +33,6 @@ juce::StringArray speechPython(const juce::Array<int>& minorVersions, const std:
         if (juce::File::isAbsolutePath(value))
             add(launchers, juce::File(value).getChildFile(juce::String(name)=="SYSTEMROOT" ? "py.exe" : "Programs/Python/Launcher/py.exe"));
     }
-#endif
     for (int i = 0; i < paths.getNumPaths(); ++i)
     {
         const auto directory = paths[i];
@@ -51,11 +50,49 @@ juce::StringArray speechPython(const juce::Array<int>& minorVersions, const std:
             for (const auto* name : { "python.exe", "python3.exe" }) add(interpreters, directory.getChildFile(name));
         }
     }
+#else
+    // GUI launches often inherit a shorter PATH than a login shell. Only
+    // consider absolute directories. FileSearchPath parses ';' on Unix too.
+    juce::StringArray paths;
+    paths.addTokens(juce::SystemStats::getEnvironmentVariable("PATH", {}), ":", "");
+    paths.addArray({ "/usr/local/bin", "/usr/bin" });
+    paths.add(juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile(".local/bin").getFullPathName());
+   #if JUCE_MAC
+    paths.add("/opt/homebrew/bin");
+    for (const auto minor : minorVersions)
+    {
+        const auto version = "3." + juce::String(minor);
+        paths.add("/Library/Frameworks/Python.framework/Versions/" + version + "/bin");
+        paths.add("/opt/homebrew/opt/python@" + version + "/bin");
+    }
+   #endif
+    for (const auto& path : paths)
+    {
+        if (!path.startsWithChar('/')) continue;
+        const juce::File directory(path);
+        for (const auto minor : minorVersions)
+            add(interpreters, directory.getChildFile("python3." + juce::String(minor)));
+        add(interpreters, directory.getChildFile("python3"));
+    }
+#endif
     auto matches = [&](juce::StringArray command, int minor)
     {
         if (cancelled.load()) fail("Speech setup cancelled during Python discovery.");
-        command.addArray({ "-I", "-S", "-c", "import sys;sys.exit(17 if sys.maxsize>2**32 and sys.version_info[:2]==(3,"
-                                               + juce::String(minor) + ") else 1)" });
+        // A version match alone can select Rosetta or a system Python without
+        // venv. Keep searching until the candidate can provision this pack.
+        juce::String script = "import sys;";
+        if (forInstallation)
+        {
+            script += "import platform,venv,ensurepip;";
+           #if JUCE_MAC
+            script += "arch=platform.machine().lower()=='arm64';";
+           #else
+            script += "arch=platform.machine().lower() in ('x86_64','amd64');";
+           #endif
+            script += "sys.exit(1) if not arch or sys.implementation.name!='cpython' else None;";
+        }
+        script += "sys.exit(17 if sys.maxsize>2**32 and sys.version_info[:2]==(3," + juce::String(minor) + ") else 1)";
+        command.addArray({ "-I", "-B", "-S", "-c", script });
         OwnedChildProcess probe;
         juce::StringPairArray settings;
         settings.set("PYTHON_MANAGER_AUTOMATIC_INSTALL", "false");

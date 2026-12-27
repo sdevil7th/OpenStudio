@@ -3,7 +3,7 @@ import {useDAWStore,createFreshProjectDocumentState} from "../store/useDAWStore"
 import {commandManager} from "../store/commands";
 import {nativeBridge} from "../services/NativeBridge";
 import * as jobs from "../services/productionJobs";
-import {generateClonedSpeech,adoptSpeechResult,cloningReferences,cloningStatus,addCloningReference,deleteCloningReference,setupCloningRuntime,uninstallCloningRuntime,generateClonedNarration} from "../services/speechSynthesis";
+import {generateClonedSpeech,adoptSpeechResult,cloningReferences,cloningStatus,loadCloningPanel,addCloningReference,deleteCloningReference,setupCloningRuntime,uninstallCloningRuntime,generateClonedNarration} from "../services/speechSynthesis";
 import {parseCloneReference,parseSpeechResult,type CloneReference,type SpeechResult} from "../utils/speechSynthesis";
 import {emptyProductionDocument,parseProductionDocument} from "../utils/productionDocument";
 import {projectMediaInventory} from "../utils/projectMedia";
@@ -31,6 +31,27 @@ const indicResult=(provider:IndicEngine,language="Bengali"):SpeechResult=>{
     generationPolicy:provider==="indicf5-local"?"indicf5-reference-text-v1":"banglabox-reference-audio-v1"};
 };
 describe("Indic speech engines",()=>{
+  it.each([false,true])("keeps pack status separate from locked voice data (installed %s)",async installed=>{
+    const status={available:true,ready:installed,installed,reason:"Local CPU",installPath:"/packs/indicf5-local"};
+    const lookup=vi.mocked(jobs.productionLibrary);
+    const pack={success:true,...status,modelRevision:cloneEngines["indicf5-local"].revision};
+    lookup.mockResolvedValueOnce(pack).mockRejectedValueOnce(new Error("Unlock the default desktop keyring."));
+    const locked=await loadCloningPanel("indicf5-local");
+    expect(locked.status).toEqual(status);
+    expect(locked.references).toEqual([]);
+    expect(locked.issues).toEqual([]);
+    expect(locked.referenceError).toContain("keyring");
+    expect(jobs.runProductionTask).not.toHaveBeenCalled();
+    lookup.mockResolvedValueOnce(pack).mockResolvedValueOnce({success:true,references:[permitted()],issues:[]});
+    expect(await loadCloningPanel("indicf5-local")).toEqual({status,references:[permitted()],issues:[],referenceError:""});
+    expect(lookup).not.toHaveBeenCalledWith("speechCloneDelete",expect.anything());
+  });
+  it("does not offer model management or deletion when the protected pack status cannot be read",async()=>{
+    const lookup=vi.mocked(jobs.productionLibrary).mockRejectedValueOnce(new Error("Keyring unavailable"));
+    await expect(loadCloningPanel("banglabox-local")).rejects.toThrow("Keyring unavailable");
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(jobs.runProductionTask).not.toHaveBeenCalled();
+  });
   it("reopens both BanglaBox boundary policies only on the Bengali engine", () => {
     const legacy = indicResult("banglabox-local");
     const generationPolicy = "banglabox-reference-audio-v2";
@@ -188,6 +209,25 @@ describe("bounded local voice cloning",()=>{
  });
  it("starts setup only through the explicit owned setup action",async()=>{
   await setupCloningRuntime();expect(jobs.runProductionTask).toHaveBeenCalledWith("speechCloneSetup",{confirmed:true});
+  expect(jobs.productionLibrary).toHaveBeenCalledWith("speechCloneStatus",{});
+ });
+ it.each(["/Volumes/External SSD/Models","/mnt/external/speech","D:/Models"])("checks and installs Qwen on the same drive at %s",async installParent=>{
+   const destination={provider:"qwen3-local",installParent};
+   const location={installed:false,available:true,ready:false,reason:"Local CPU",freeDiskBytes:12*1024**3,installPath:installParent+"/OpenStudio/Qwen"};
+   vi.mocked(jobs.productionLibrary).mockResolvedValueOnce({success:true,...location});
+   expect(await cloningStatus("qwen3-local",installParent)).toEqual(location);
+   expect(jobs.productionLibrary).toHaveBeenCalledWith("speechCloneStatus",destination);
+   expect(jobs.runProductionTask).not.toHaveBeenCalled();
+   await setupCloningRuntime("qwen3-local","cpu","",installParent);
+   expect(jobs.runProductionTask).toHaveBeenCalledWith("speechCloneSetup",{confirmed:true,...destination});
+   expect(jobs.productionLibrary).toHaveBeenLastCalledWith("speechCloneStatus",{});
+ });
+ it("rejects Qwen snapshot and CUDA requests and inconsistent capability reports",async()=>{
+   await expect(setupCloningRuntime("qwen3-local","cuda")).rejects.toThrow(/CPU/);
+   await expect(setupCloningRuntime("qwen3-local","cpu","D:/snapshot")).rejects.toThrow(/CPU/);
+   expect(jobs.runProductionTask).not.toHaveBeenCalled();
+   vi.mocked(jobs.productionLibrary).mockResolvedValueOnce({success:true,available:false,ready:true,reason:"Unavailable"});
+   await expect(cloningStatus()).rejects.toThrow(/status/);
  });
  it("captures selected reference hash and saved cue without attaching audio",async()=>{
   const before=state().productionDocument;await generateClonedSpeech("cue",ref());
@@ -206,11 +246,31 @@ describe("bounded local voice cloning",()=>{
  it("rejects late completion after document retirement",async()=>{
   let resolve!:(v:Record<string,unknown>)=>void;vi.mocked(jobs.runProductionTask).mockReturnValue(new Promise(done=>{resolve=done;}));const pending=generateClonedSpeech("cue",ref());advanceProjectEpoch();resolve({success:true,job:result()});await expect(pending).rejects.toThrow(/original project/);
  });
+ it("requires confirmation and sends only the reviewed deletion identity",async()=>{
+  const reference={...ref(),transcript};
+  await expect(deleteCloningReference(reference,false)).rejects.toThrow(/Confirm/);
+  await expect(deleteCloningReference({id:reference.id,error:"Access unavailable"},true)).rejects.toThrow(/Reopen/);
+  expect(jobs.productionLibrary).not.toHaveBeenCalled();
+  await deleteCloningReference(reference,true);
+  expect(jobs.productionLibrary).toHaveBeenLastCalledWith("speechCloneDelete",{referenceId:reference.id,confirmed:true,
+    referenceHash:reference.sha256,previousLabel:reference.label,transcriptRevision:1});
+ });
+ it("only enables recovery deletion when an unreadable record has a valid fingerprint",async()=>{
+  const id="d".repeat(32),damagedHash="e".repeat(64);
+  vi.mocked(jobs.productionLibrary).mockResolvedValueOnce({success:true,references:[],issues:[{id,damagedHash}]});
+  const catalog=await cloningReferences();
+  await deleteCloningReference(catalog.issues[0],true);
+  expect(jobs.productionLibrary).toHaveBeenLastCalledWith("speechCloneDelete",{referenceId:id,confirmed:true,damagedHash});
+  vi.mocked(jobs.productionLibrary).mockResolvedValueOnce({success:true,references:[],issues:[{id,damagedHash:"bad"}]});
+  await expect(cloningReferences()).rejects.toThrow(/fingerprint/);
+  vi.mocked(jobs.productionLibrary).mockRejectedValueOnce(new Error("Unlock the desktop keyring"));
+  await expect(cloningReferences()).rejects.toThrow(/Unlock/);
+ });
  it("adopts with one Undo/Redo and recalls provenance without requiring a retained reference",async()=>{
   await adoptSpeechResult(requestId,true);expect(state().productionDocument.voices[0]).toMatchObject({rights:"synthetic",speech:{provider:"qwen3-local",clone:ref()}});expect(commandManager.getUndoStack()).toHaveLength(1);
   commandManager.undo();await commandManager.whenIdle();expect(state().productionDocument.voices).toEqual([]);commandManager.redo();await commandManager.whenIdle();
   expect(parseProductionDocument(state().productionDocument).voices[0].speech?.clone).toEqual(ref());
-  const before=state().productionDocument;await deleteCloningReference(ref().id);expect(jobs.productionLibrary).toHaveBeenLastCalledWith("speechCloneDelete",{referenceId:ref().id});expect(state().productionDocument).toBe(before);
+  const before=state().productionDocument;await deleteCloningReference(ref(),true);expect(jobs.productionLibrary).toHaveBeenLastCalledWith("speechCloneDelete",{referenceId:ref().id,referenceHash:ref().sha256,previousLabel:ref().label,transcriptRevision:0,confirmed:true});expect(state().productionDocument).toBe(before);
   expect(projectMediaInventory(state()).map(v=>v.path)).toEqual(["C:/generated.wav"]);expect(JSON.stringify(state().productionDocument)).not.toContain("C:/private");
  });
 });

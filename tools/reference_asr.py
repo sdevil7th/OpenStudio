@@ -1,4 +1,4 @@
-"""Explicit model setup; offline, short English reference drafts. No plaintext output."""
+"""Explicit model setup and local English drafts. No plaintext draft files."""
 from __future__ import annotations
 import argparse
 import base64
@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import shutil
+import socket
 import sys
 import urllib.request
 
@@ -37,7 +38,7 @@ def check_runtime(root):
     ready = json.loads(common.plain(root / "ready.json").read_text("utf-8"))
     clone = common.manifest()
     if (ready.get("id") != clone["id"] or ready.get("revision") != clone["revision"]
-            or ready.get("requirementsSha256") != common.digest(Path(__file__).with_name("voice-clone-requirements-windows-cpu.txt"))):
+            or ready.get("requirementsSha256") != common.digest(common.runtime_requirements())):
         raise ProtocolError("Set up the pinned local speech environment first.")
 
 
@@ -55,7 +56,8 @@ def setup(root, multilingual=False):
             continue
         stage = common.plain(target.with_suffix(target.suffix + ".download"))
         size = 0
-        with urllib.request.urlopen(item["url"], timeout=60) as response, stage.open("wb") as output:
+        stage.unlink(missing_ok=True)
+        with urllib.request.urlopen(item["url"], timeout=60) as response, stage.open("xb") as output:
             while block := response.read(1024 * 1024):
                 size += len(block)
                 if size > item["size"]:
@@ -69,7 +71,7 @@ def setup(root, multilingual=False):
         stage.replace(target)
     verify_model(root, multilingual)
     license_file = "voice-clone-Apache-2.0.txt" if multilingual else "reference-asr-MIT.txt"
-    shutil.copyfile(Path(__file__).with_name(license_file), model.parent / "LICENSE.txt")
+    shutil.copyfile(Path(__file__).with_name(license_file), common.plain(model.parent / "LICENSE.txt"))
     common.write_json(ready, {"id": manifest(multilingual)["id"], "manifestSha256": common.digest(manifest_path(multilingual))})
     return {"success": True}
 
@@ -124,11 +126,12 @@ def protect(value):
         kernel.LocalFree(output.data)
 
 
-def transcribe(root, request, reference):
+def transcribe(root, request, reference, *, private_record=None):
     check_runtime(root)
     verify_model(root)
     expected = request["reference"]
-    raw = reference_audio(common.unprotect(common.plain(reference)), expected)
+    raw = reference_audio(private_record if private_record is not None
+                          else common.unprotect(common.plain(reference)), expected)
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1",
                       DO_NOT_TRACK="1", TOKENIZERS_PARALLELISM="false")
     import numpy as np
@@ -158,8 +161,25 @@ def transcribe(root, request, reference):
     if tokens.shape[1] < 2 or int(tokens[0, -1]) != model.config.eos_token_id:
         raise ProtocolError("Transcription reached its token bound. Enter the words manually.")
     words = draft_text(processor.batch_decode(tokens, skip_special_tokens=True)[0])
+    if private_record is not None:
+        return words
     return {"success": True, "draftEnvelope": protect({"version": 1, "model": manifest()["id"],
             "reference": expected, "transcriptText": words})}
+
+
+def transcribe_private(root, stream):
+    # A single full-duplex socket is inherited as stdin. Only the native owner
+    # can seal the draft with the current user's Keychain or Secret Service key.
+    request = common.read_private_reference(stream)
+    record = request.get("record")
+    if not isinstance(record, dict):
+        raise ProtocolError("Missing private voice reference.")
+    words = transcribe(root, request, None, private_record=record)
+    data = draft_text(words).encode("utf-8")
+    with socket.socket(fileno=os.dup(stream.fileno())) as channel:
+        channel.settimeout(10)
+        channel.sendall(data)
+    return {"success": True, "draftBytes": len(data)}
 
 
 if __name__ == "__main__":
@@ -170,12 +190,18 @@ if __name__ == "__main__":
     parser.add_argument("--multilingual-alignment", action="store_true")
     parser.add_argument("--request", type=Path)
     parser.add_argument("--reference", type=Path)
+    parser.add_argument("--private-stdin", action="store_true")
     args = parser.parse_args()
     try:
-        if os.name != "nt":
-            raise ProtocolError("Protected reference transcription currently requires Windows.")
         root = common.plain(args.root)
-        result = setup(root, args.multilingual_alignment) if args.setup else transcribe(root, json.loads(common.plain(args.request).read_text("utf-8")), args.reference)
+        if args.setup:
+            result = setup(root, args.multilingual_alignment)
+        elif os.name == "nt" and args.request and args.reference and not args.private_stdin:
+            result = transcribe(root, json.loads(common.plain(args.request).read_text("utf-8-sig")), args.reference)
+        elif os.name == "posix" and args.private_stdin and not args.request and not args.reference:
+            result = transcribe_private(root, sys.stdin.buffer)
+        else:
+            raise ProtocolError("Use the native private channel for reference transcription.")
         common.write_json(args.result, result)
     except Exception as error:
         common.write_json(args.result, {"success": False, "error": str(error) if type(error) is ProtocolError else "Local reference transcription failed. Check setup or enter the words manually."})

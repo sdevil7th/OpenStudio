@@ -5,6 +5,7 @@ import { alignmentLanguage } from "../utils/speechWordTiming";
 import { cloneEngines, enginesForLanguage } from "../utils/cloneLanguages";
 import { primaryLanguage, translationLanguages } from "../utils/cueTranslation";
 import { installedSpeechVoices, cloningStatus } from "../services/speechSynthesis";
+import { useModelSetupRevision } from "../services/aiSetup";
 import { referenceTranscriptionStatus } from "../services/referenceTranscript";
 import { CueTranslationPanel } from "./CueTranslationPanel";
 import { SpeechSynthesisPanel } from "./SpeechSynthesisPanel";
@@ -46,6 +47,7 @@ export function DialoguePanel({run,blocked}:{run:(fn:()=>Promise<unknown>|unknow
   const [speechPrompt, setSpeechPrompt] = useState(false);
   const [query,setQuery]=useState(""),[filter,setFilter]=useState("all"),[page,setPage]=useState(0);
   const openSpeech = () => useDAWStore.setState({ productionPanel: "lyrics", productionCueId: id });
+  const setupRevision = useModelSetupRevision();
   const [languageInfo,setLanguageInfo]=useState<{key:string;message:string}|null>(null);
   const [caption,setCaption]=useState(""),[linkSource,setLinkSource]=useState("");
   const scriptField = useRef<HTMLTextAreaElement>(null);
@@ -168,7 +170,7 @@ export function DialoguePanel({run,blocked}:{run:(fn:()=>Promise<unknown>|unknow
       <details><summary>Language tools ({d.language})</summary>
         <p className="text-xs">Translation: {translationLanguages.includes(primaryLanguage(d.language))?"M2M100 supports this language":"Manual translation"}. Word alignment: {alignmentLanguage(d.language)?"Supported":"Manual timing"}. Voice cloning: {enginesForLanguage(primaryLanguage(d.language)).map(p=>cloneEngines[p].name).join(", ")||"Unavailable for this language"}.</p>
         <Button disabled={disabled} onClick={()=>run(async()=>{
-          const key=JSON.stringify([activation,id,d.language]),align=alignmentLanguage(d.language);
+          const key=JSON.stringify([activation,id,d.language,setupRevision]),align=alignmentLanguage(d.language);
           const engines=enginesForLanguage(primaryLanguage(d.language));
           const statuses=Promise.allSettled(engines.map(p=>cloningStatus(p)));
           const [stock,clone,words]=await Promise.allSettled([installedSpeechVoices(),statuses,align?referenceTranscriptionStatus(align):Promise.resolve(null)] as const);
@@ -179,7 +181,7 @@ export function DialoguePanel({run,blocked}:{run:(fn:()=>Promise<unknown>|unknow
           }).join(", ");
           setLanguageInfo({key,message:"Installed stock voices: "+(installed===null?"catalogue unavailable":installed.join(", ")||"none")+". Cloning: "+(engineInfo||"unavailable for this language")+". Alignment: "+(words.status==="fulfilled"&&words.value?.ready?"ready":align?"requires setup":"manual") +"."});
         })}>Check installed language tools</Button>
-        {languageInfo?.key===JSON.stringify([activation,id,d.language])&&<p role="status" className="text-xs">{languageInfo.message}</p>}
+        {languageInfo?.key===JSON.stringify([activation,id,d.language,setupRevision])&&<p role="status" className="text-xs">{languageInfo.message}</p>}
       </details>
       <Button ref={generationToggle} disabled={disabled||!saved} aria-expanded={generateInline} onClick={()=>setGenerateInline(v=>!v)}>Generate takes for this line</Button>
       {generateInline&&<div ref={inlineGeneration}><SpeechSynthesisPanel key={id} onRewrite={()=>{rewrite.begin();scriptField.current?.focus();}} cue={draft} saved={saved} blocked={disabled} run={run}/></div>}

@@ -137,7 +137,13 @@ juce::var RecordingRecovery::repair(const juce::String& id, const std::function<
     if (!writer) return fail("Could not create the recovery WAV writer");
     constexpr int blockSize = 4096;
     juce::HeapBlock<char> bytes(static_cast<size_t>(blockSize * info.channels * 2));
-    juce::AudioBuffer<float> buffer(info.channels, blockSize);
+    // The WAV writer consumes left-aligned signed integer samples. A float
+    // round trip via INT_MAX loses one PCM16 step above positive half-scale.
+    juce::HeapBlock<int> samples(static_cast<size_t>(info.channels * blockSize));
+    juce::HeapBlock<const int*> channels(static_cast<size_t>(info.channels + 1));
+    for (int channel = 0; channel < info.channels; ++channel)
+        channels[channel] = samples.getData() + channel * blockSize;
+    channels[info.channels] = nullptr;
     juce::int64 written = 0;
     while (written < info.frames)
     {
@@ -149,9 +155,9 @@ juce::var RecordingRecovery::repair(const juce::String& id, const std::function<
             for (int sample = 0; sample < frames; ++sample)
             {
                 const auto value = static_cast<juce::int16>(juce::ByteOrder::littleEndianShort(bytes.getData() + (sample * info.channels + channel) * 2));
-                buffer.setSample(channel, sample, static_cast<float>(value) / 32768.0f);
+                samples[channel * blockSize + sample] = static_cast<int>(value) * 65536;
             }
-        if (!writer->writeFromAudioSampleBuffer(buffer, 0, frames)) return fail("Recovery write failed; original retained");
+        if (!writer->write(channels.getData(), frames)) return fail("Recovery write failed; original retained");
         written += frames;
     }
     const bool finalized = writer->flush();

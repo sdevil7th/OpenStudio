@@ -651,6 +651,10 @@ function isInstrumentAutomationParam(param: string) {
   return param.startsWith("plugin_instrument_") || param.startsWith("builtin_instrument_");
 }
 
+function isInstrumentAutomationLane(lane: AutomationLane) {
+  return isInstrumentAutomationParam(lane.unavailableParameter?.param ?? lane.param);
+}
+
 function applyInstrumentAutomationLanes(set: SetFn, get: GetFn, trackId: string, lanes: readonly AutomationLane[], safeParams: readonly string[] = []) {
   const track = get().tracks.find(candidate => candidate.id === trackId);
   if (!track) return;
@@ -664,7 +668,7 @@ function applyInstrumentAutomationLanes(set: SetFn, get: GetFn, trackId: string,
           ...(candidate.automationSafeParams ?? []).filter((param: string) => !isInstrumentAutomationParam(param)),
           ...safeParams,
         ], automationLanes: [
-          ...candidate.automationLanes.filter(lane => !isInstrumentAutomationParam(lane.param)),
+          ...candidate.automationLanes.filter(lane => !isInstrumentAutomationLane(lane)),
           ...lanes.map(cloneAutomationLane),
         ] }
       : candidate),
@@ -1524,7 +1528,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
     loadInstrumentWithUndo: async (trackId, pluginPath) => {
       const track = get().tracks.find(t => t.id === trackId);
       if (!track) return false;
-      const previousLanes = track.automationLanes.filter(lane => isInstrumentAutomationParam(lane.param)).map(cloneAutomationLane);
+      const previousLanes = track.automationLanes.filter(isInstrumentAutomationLane).map(cloneAutomationLane);
       const previousSafe = (track.automationSafeParams ?? []).filter(isInstrumentAutomationParam);
 
       const previousPlugin = track.instrumentPlugin || "";
@@ -1537,7 +1541,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
       if (!success) return false;
 
       applyInstrumentAutomationLanes(set, get, trackId, []);
-      get().updateTrack(trackId, { type: "instrument", instrumentPlugin: pluginPath, builtInInstrument: undefined });
+      get().updateTrack(trackId, { type: "instrument", instrumentPlugin: pluginPath, builtInInstrument: undefined, unavailableInstrument: undefined });
       await get().syncMIDITrackToBackend?.(trackId, { debounce: false });
       notifyInstrumentChanged({ trackId, instrumentPlugin: pluginPath });
 
@@ -1548,7 +1552,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
         execute: async () => {
           await nativeBridge.loadInstrument(trackId, pluginPath);
           applyInstrumentAutomationLanes(set, get, trackId, []);
-          get().updateTrack(trackId, { type: "instrument", instrumentPlugin: pluginPath, builtInInstrument: undefined });
+          get().updateTrack(trackId, { type: "instrument", instrumentPlugin: pluginPath, builtInInstrument: undefined, unavailableInstrument: undefined });
           await get().syncMIDITrackToBackend?.(trackId, { debounce: false });
           notifyInstrumentChanged({ trackId, instrumentPlugin: pluginPath });
         },
@@ -1561,7 +1565,8 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
             notifyInstrumentChanged({ trackId, instrumentPlugin: previousPlugin });
           } else {
             await nativeBridge.removeInstrument(trackId);
-            get().updateTrack(trackId, { type: previousType || "midi", instrumentPlugin: undefined, builtInInstrument: track.builtInInstrument });
+            get().updateTrack(trackId, { type: previousType || "midi", instrumentPlugin: undefined, builtInInstrument: track.builtInInstrument,
+              unavailableInstrument: track.unavailableInstrument });
             applyInstrumentAutomationLanes(set, get, trackId, previousLanes, previousSafe);
             notifyInstrumentChanged({ trackId, instrumentPlugin: undefined });
           }
@@ -1576,7 +1581,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
     setBuiltInInstrumentWithUndo: async (trackId, instrument) => {
       const track = get().tracks.find(t => t.id === trackId);
       if (!track) return false;
-      const previousLanes = track.automationLanes.filter(lane => isInstrumentAutomationParam(lane.param)).map(cloneAutomationLane);
+      const previousLanes = track.automationLanes.filter(isInstrumentAutomationLane).map(cloneAutomationLane);
       const previousSafe = (track.automationSafeParams ?? []).filter(isInstrumentAutomationParam);
 
       const modeMap: Record<string, number> = { synth: 0, piano: 1, drums: 2 };
@@ -1605,6 +1610,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
         type: "instrument",
         instrumentPlugin: undefined,
         builtInInstrument: instrument,
+        unavailableInstrument: undefined,
         samplerSamplePath: undefined,
         samplerSourceType: undefined,
       });
@@ -1625,6 +1631,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
             type: "instrument",
             instrumentPlugin: undefined,
             builtInInstrument: instrument,
+            unavailableInstrument: undefined,
             samplerSamplePath: undefined,
             samplerSourceType: undefined,
           });
@@ -1648,6 +1655,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
               type: "instrument",
               instrumentPlugin: undefined,
               builtInInstrument: undefined,
+              unavailableInstrument: track.unavailableInstrument,
               samplerSamplePath: previousSamplePath,
               samplerRootNote: previousRootNote,
               samplerSourceType: String(previousSamplePath).toLowerCase().endsWith(".sf2") ? "soundfont" : "audio",
@@ -1664,6 +1672,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
               type: previousType || "instrument",
               instrumentPlugin: undefined,
               builtInInstrument: previousBuiltIn,
+              unavailableInstrument: track.unavailableInstrument,
             });
             applyInstrumentAutomationLanes(set, get, trackId, previousLanes, previousSafe);
             notifyInstrumentChanged({ trackId, instrumentPlugin: undefined });
@@ -1719,7 +1728,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
       }
 
       const previousPlugin = track.instrumentPlugin;
-      const previousLanes = track.automationLanes.filter(lane => isInstrumentAutomationParam(lane.param)).map(cloneAutomationLane);
+      const previousLanes = track.automationLanes.filter(isInstrumentAutomationLane).map(cloneAutomationLane);
       const previousSafe = (track.automationSafeParams ?? []).filter(isInstrumentAutomationParam);
       const previousType = track.type;
       const previousState = await nativeBridge.getInstrumentState(trackId).catch(() => "");
@@ -1782,6 +1791,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
       get().updateTrack(trackId, {
         type: "instrument",
         samplerSamplePath: samplePath,
+        unavailableInstrument: undefined,
         samplerRootNote: nextRootNote,
         samplerSourceType: String(samplePath).toLowerCase().endsWith(".sf2") ? "soundfont" : "audio",
         builtInInstrument: undefined,
@@ -1797,6 +1807,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
           get().updateTrack(trackId, {
             type: "instrument",
             samplerSamplePath: samplePath,
+            unavailableInstrument: undefined,
             samplerRootNote: nextRootNote,
             samplerSourceType: String(samplePath).toLowerCase().endsWith(".sf2") ? "soundfont" : "audio",
             builtInInstrument: undefined,
@@ -1809,6 +1820,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
             get().updateTrack(trackId, {
               type: previousType === "audio" || previousType === "ai" || previousType === "bus" ? "instrument" : previousType,
               samplerSamplePath: previousSamplePath,
+              unavailableInstrument: track.unavailableInstrument,
               samplerRootNote: previousRootNote,
               samplerSourceType: String(previousSamplePath).toLowerCase().endsWith(".sf2") ? "soundfont" : "audio",
             });
@@ -1817,6 +1829,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
             get().updateTrack(trackId, {
               type: previousType,
               samplerSamplePath: undefined,
+              unavailableInstrument: track.unavailableInstrument,
               samplerRootNote: previousRootNote,
               samplerSourceType: undefined,
             });

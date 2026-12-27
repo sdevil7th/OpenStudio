@@ -389,6 +389,7 @@ private:
     void publishStatusRefresh (const AiToolsStatus& status, juce::uint64 revision, const juce::var& maintenance = {});
     void finishAutomaticRuntimeRepair();
     juce::var evaluateRuntimeMaintenance(const RuntimeCapabilities&, const HardwareStatus&) const;
+    static juce::String diffusersFailureDetail (const juce::String& output);
     static bool applyDiffusersSetupProgress (const juce::String& line, AiToolsStatus& status);
     friend class RuntimeSafetyRegression;
 

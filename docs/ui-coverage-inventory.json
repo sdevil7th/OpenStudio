@@ -63,6 +63,12 @@
       ]
     },
     {
+      "id": "frontend/src/components/AIModelHeading.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/AIModelHeading.tsx",
+      "coverage": []
+    },
+    {
       "id": "frontend/src/components/AIModelVariantSelector.tsx",
       "kind": "component",
       "source": "frontend/src/components/AIModelVariantSelector.tsx",
@@ -152,6 +158,12 @@
       ]
     },
     {
+      "id": "frontend/src/components/AiLanguageSetup.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/AiLanguageSetup.tsx",
+      "coverage": []
+    },
+    {
       "id": "frontend/src/components/AiToolsSetupModal.tsx",
       "kind": "component",
       "source": "frontend/src/components/AiToolsSetupModal.tsx",
@@ -171,6 +183,12 @@
           "sourceRevision": "e989f7af + local development changes, 2026-12-14"
         }
       ]
+    },
+    {
+      "id": "frontend/src/components/AiVoiceSetup.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/AiVoiceSetup.tsx",
+      "coverage": []
     },
     {
       "id": "frontend/src/components/AppDialogHost.tsx",
@@ -575,6 +593,12 @@
       ]
     },
     {
+      "id": "frontend/src/components/DeformerPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/DeformerPanel.tsx",
+      "coverage": []
+    },
+    {
       "id": "frontend/src/components/DeliveryPanel.tsx",
       "kind": "component",
       "source": "frontend/src/components/DeliveryPanel.tsx",
@@ -805,6 +829,12 @@
       "id": "frontend/src/components/HorizontalScrollbar.tsx",
       "kind": "component",
       "source": "frontend/src/components/HorizontalScrollbar.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/HubModelSetup.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/HubModelSetup.tsx",
       "coverage": []
     },
     {
@@ -1585,6 +1615,12 @@
       "coverage": []
     },
     {
+      "id": "frontend/src/components/QwenDraftPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/QwenDraftPanel.tsx",
+      "coverage": []
+    },
+    {
       "id": "frontend/src/components/RecordingFailureBanner.tsx",
       "kind": "component",
       "source": "frontend/src/components/RecordingFailureBanner.tsx",
@@ -1854,6 +1890,12 @@
       "id": "frontend/src/components/StereoDialogueTakesPanel.tsx",
       "kind": "component",
       "source": "frontend/src/components/StereoDialogueTakesPanel.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/StockVoiceSetup.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/StockVoiceSetup.tsx",
       "coverage": []
     },
     {
@@ -2295,6 +2337,12 @@
           "sourceRevision": "e989f7af + local development changes, 2026-12-14"
         }
       ]
+    },
+    {
+      "id": "frontend/src/components/YuE2SongEditor.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/YuE2SongEditor.tsx",
+      "coverage": []
     },
     {
       "id": "frontend/src/components/builtin/AnalyzerDisplayControls.tsx",
@@ -3896,10 +3944,10 @@
       "coverage": []
     },
     {
-      "id": "feature:8e87dbfb13ea91de",
+      "id": "feature:04bcf53fc22cf403",
       "kind": "feature",
       "section": "Plugins / FX / Scripting",
-      "description": "Plugin scanning/loading for hosted FX formats, primarily VST3 with CLAP/LV2 code paths",
+      "description": "VST3, CLAP and LV2 plugin scanning and loading. Development builds recognize macOS CLAP bundles and retain unavailable AU effects for project recovery.",
       "source": "docs/implemented_features.md",
       "coverage": [
         {
@@ -4778,6 +4826,14 @@
       "coverage": []
     },
     {
+      "id": "feature:a527fe3c8840436f",
+      "kind": "feature",
+      "section": "AI / Assisted Audio",
+      "description": "AI Tools Setup for music, stems, speech, transcription, alignment and translation with readiness checks and progress (development)",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
       "id": "feature:425fba37265cd708",
       "kind": "feature",
       "section": "AI / Assisted Audio",
@@ -5106,10 +5162,10 @@
       "coverage": []
     },
     {
-      "id": "feature:aafc5b9f4596582e",
+      "id": "feature:b091ca9ca7553123",
       "kind": "feature",
       "section": "Production workflows (development)",
-      "description": "Local Windows installed stock-voice speech generation, persistent request history/recovery, explicit synthetic-source adoption/provenance and existing cue insertion/Undo/recall (development)",
+      "description": "Offline Studio A/B stock speech on Windows, Mac and Linux using an optional eSpeak NG pack and 64-bit Python 3.10+. Preserves legacy Microsoft voice identities, recorded takes, history, explicit adoption and Undo (development)",
       "source": "docs/implemented_features.md",
       "coverage": [
         {
@@ -5122,10 +5178,18 @@
       ]
     },
     {
-      "id": "feature:e7f4171c55a5a82a",
+      "id": "feature:afa9cd78979db5d3",
       "kind": "feature",
       "section": "Production workflows (development)",
-      "description": "Experimental local Qwen3-TTS voice cloning: one pinned CPU model, explicit synthesis permission, Windows-encrypted owned references/deletion, shared speech history/adoption/insertion/Undo/recall (development; listening acceptance pending)",
+      "description": "Experimental Qwen3-TTS CPU cloning on Windows x64, Apple silicon with macOS 14+ and Linux x86-64 in the development checkout. Requires synthesis permission and protects references with the local account. Includes deletion, shared speech history, insertion, Undo and recall.",
+      "source": "docs/implemented_features.md",
+      "coverage": []
+    },
+    {
+      "id": "feature:14ae79d252f5814e",
+      "kind": "feature",
+      "section": "Production workflows (development)",
+      "description": "Optional IndicF5 (Hindi, Bengali) and BanglaBox (Bengali) voice packs for supported Windows, Mac and Linux desktops. Separate CPU environments with 64-bit Python 3.10 or 3.11 and optional NVIDIA CUDA where available. IndicF5 requires model access and reviewed reference words (development).",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -5250,18 +5314,18 @@
       "coverage": []
     },
     {
-      "id": "feature:dd9ad386758739c1",
+      "id": "feature:1be8d1183f7596bb",
       "kind": "feature",
       "section": "Sync / Control / Video / Pro Tools",
-      "description": "Optional original voice design (development): explicit pinned 1.7B setup, short English described samples, reviewed protected references and reusable character speech; encrypted private descriptions, metadata-only portable provenance, explicit preview/reference deletion and restart/collection checks; sound/attribute acceptance remains open",
+      "description": "Optional original voice design (development): explicit pinned 1.7B setup, short described samples in ten languages, reviewed protected references and reusable character speech; encrypted private descriptions, metadata-only portable provenance, explicit preview/reference deletion and restart/collection checks; sound/attribute acceptance remains open",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
     {
-      "id": "feature:072c2c0c9b4c3c1a",
+      "id": "feature:9672c417059b4e99",
       "kind": "feature",
       "section": "Sync / Control / Video / Pro Tools",
-      "description": "Reviewed dubbing extensions (development): cue and translation drafts, conversational word suggestions for single takes and overlapping characters, editable gaps with source and suggestion history, separate recordings or assigned stereo microphones, Windows stock onsets and en-US word-specific IPA/pauses, ten-language VoiceDesign direction and Qwen batch reuse. [Workflow](speech-synthesis.md#align-two-speakers-against-picture) \u00b7 [Measured coverage](speech-synthesis.md#conversational-timing-results)",
+      "description": "Reviewed dubbing extensions (development): English, Spanish and German picture drafts and word timing, OPUS and M2M100 translation drafts, conversational suggestions for single takes and overlapping characters, editable gaps with source and suggestion history, separate recordings or assigned stereo microphones, eSpeak NG stock onsets and en-US word-specific IPA/pauses, ten-language VoiceDesign direction and Qwen batch reuse. [Workflow](speech-synthesis.md#align-two-speakers-against-picture) \u00b7 [Measured coverage](speech-synthesis.md#conversational-timing-results)",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
@@ -5298,10 +5362,10 @@
       "coverage": []
     },
     {
-      "id": "feature:f11aafa4b612c7ba",
+      "id": "feature:bfefb67527e9b4be",
       "kind": "feature",
       "section": "Sync / Control / Video / Pro Tools",
-      "description": "Linked video (development): paired video/audio headers, shared timing, linked timeline move/trim/split and audio-only Delete, retained transport-clock preview, frame stepping, crop, Undo/Redo and project/media recall; bundled FFprobe and Windows software H.264 in the published pinned runtime; bounded DAW-mix MP4/Matroska export, stems/SRT and compatible picture copy; physical/broader-platform qualification pending",
+      "description": "Linked video (development): paired video/audio headers, shared timing, linked timeline move/trim/split and audio-only Delete, retained transport-clock preview, frame stepping, crop, Undo/Redo and project/media recall; H.264 via an available FFmpeg encoder on all desktops, with FFprobe and Media Foundation support bundled on Windows; bounded DAW-mix MP4/Matroska export, stems/SRT and compatible picture copy; physical/broader-platform qualification pending",
       "source": "docs/implemented_features.md",
       "coverage": [
         {

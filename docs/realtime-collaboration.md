@@ -1,10 +1,9 @@
 # Local shared placement-session prototype
 
-November 17, 2026 development checkout after `e989f7af`. This is the bounded
+Unreleased desktop changes after `b553971`. This is the bounded
 research slice from [the expansion plan](feature-expansion-plan.md#8-realtime-collaboration).
-It proves a self-hosted **two-client workflow on one Windows computer**. It is not
-an internet collaboration service or automatic arrangement co-editing. Nothing
-has been deployed or advertised as released.
+The prototype connects **two clients on one Windows, Mac or Linux computer**.
+It has no internet listener and applies edits to the arrangement only after review.
 
 ## Supported workflow
 
@@ -19,7 +18,8 @@ has been deployed or advertised as released.
    selected placements locally**. No source audio is uploaded by this step.
 3. OpenStudio starts an owned local Python TLS service. It needs an installed
    compatible Python with standard `ssl`, `sqlite3` and `wave` modules (supported
-   baseline 3.11+, tested here with 3.13). No Python package/model download, account,
+   baseline 3.11+). Mac and Linux also need `/usr/bin/openssl` to host and access
+   to the login Keychain or unlocked Secret Service keyring for retained data. No Python package/model download, account,
    firewall change or certificate-store installation is introduced. The app creates
    a private seven-day localhost certificate and binds **127.0.0.1 only**. There is
    no public listener. No pre-running Vite/npm/collaboration server is required.
@@ -85,7 +85,7 @@ collected or uploaded by this workflow.
 
 ## Reconnect, permissions and deletion
 
-- Edits enter a Windows-user-encrypted local queue **before** any network write.
+- Edits enter a local queue encrypted for the signed-in user **before** any network write.
   Reconnect replays the identical operation ID; the server acknowledges a duplicate
   without applying it twice. A reused ID with different content/author rejects.
   The queue survives closing/reopening the app; accepted server state and receipts
@@ -118,30 +118,31 @@ collected or uploaded by this workflow.
   and tombstone; an empty interrupted host can also be removed. Active or non-deleted
   rooms are refused. **Forget local connection** separately removes that credential
   and its unaccepted queue, with confirmation. There are at most eight retained
-  local hosts and eight retained local connections per Windows user.
+  local hosts and eight retained local connections per user.
 
 ## Local security/resource boundary
 
-Files live under `%APPDATA%\OpenStudio\CollaborationPrototype\`: `hosts/<id>/`,
+The account’s OpenStudio data folder holds `CollaborationPrototype/` with `hosts/<id>/`,
 `clients/<id>.secret`, `downloads/<hash>.wav`, short-lived `control/` and host leases.
-Credentials/queues and the persisted TLS private key use user-scope Windows DPAPI.
-The host directory grants only its Windows owner inheritable full access. Its
-SQLite placement metadata and uploaded WAVs are not separately encrypted at rest.
-Python's TLS loader briefly needs a plaintext key file in that private directory;
-normal startup/stop removes it, and the next startup removes stale copies after an
-abrupt crash. OS compromise, memory paging, backups and forensic erasure are not
+Credentials and queued edits use Windows DPAPI, the macOS login Keychain or
+a Linux Secret Service keyring via libsecret. Only the owner can access the host
+directory. Windows stores the TLS key with DPAPI and briefly writes a temporary
+key file at startup. Startup and shutdown remove that file. On macOS and Linux
+the TLS loader reads the encrypted key directly. The native app supplies the
+password through a private socket that closes before client requests begin.
+SQLite placement metadata and uploaded WAVs have no separate encryption at rest. OS compromise, memory paging, backups and forensic erasure are not
 covered. An invitation intentionally contains a portable access token/public trust
 certificate, so keep it private and outside project archives/public repositories.
 
-The certificate key is ephemeral CNG material during creation; no persistent key
-container or system trust entry is created. Clients require TLS 1.2+, the invitation's
+Windows uses ephemeral CNG keys during creation. Mac and Linux use OpenSSL.
+Neither method adds a system trust entry. Clients require TLS 1.2+, the invitation's
 trust certificate, matching hostname and valid dates. There is no insecure retry,
 HTTP redirect, proxy route or external endpoint. Tokens are kept out of the WebView,
 argv, project files and logs. Process-owned host leases work across control threads;
 helper/process retirement is required before reuse. All I/O/crypto/network work is
 on control processes/workers, outside the audio callback.
 
-**The two test instances use the same Windows account.** That account can access
+**The two test instances use the same local account.** That account can access
 all of its retained credentials; this is not isolation against another process
 running as that account. Membership authorization is a protocol property, not
 verified person identity or a tenant-isolation/security certification. Separate-user,

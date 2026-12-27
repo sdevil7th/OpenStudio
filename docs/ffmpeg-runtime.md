@@ -48,6 +48,18 @@ These are deterministic functional checks. They do not assert subjective audio
 quality; release listening tests remain required where a change can affect
 perceived output.
 
+## Edited H.264 in the development checkout
+
+After `b553971`, Windows, macOS and Linux use the same FFmpeg capability check.
+Open **View → Video & Export…**. In **Export video**, choose **Encode edited
+picture** and **MP4 · H.264 / AAC**. If the choice is unavailable, check
+FFmpeg and FFprobe in the app's search path. The app checks the encoder list in
+order for `libx264`, `libopenh264`, `h264_mf` and `h264_videotoolbox`. It records
+the selected encoder in the delivery report. A listed encoder may still require
+additional system media components. Failed encodes report the error. Choose
+MPEG-4 Part 2 or FFV1 explicitly to change format. Original-picture MP4 copy
+does not require an encoder.
+
 ## Bundled FFprobe and edited H.264 (November 17)
 
 The source lock describes `8.0.1-openstudio.2`. It enables FFprobe and FFmpeg's
@@ -56,8 +68,7 @@ software encoding (`-hw_encoding 0`), numeric High profile, NV12 and no B frames
 The bitrate follows canvas size and frame rate within 2–30 Mbit/s. No additional
 H.264 encoder library, GPL mode or model download is introduced. Windows media
 components are still required; a failed encoder reports an error instead of
-silently substituting MPEG-4. Other platforms retain their explicit MPEG-4/FFV1
-paths; this runtime does not qualify a macOS/Linux H.264 encoder.
+silently substituting MPEG-4. This published runtime qualifies only the Windows package.
 
 Published executable/DLL payload: **28,411,392 bytes (27.10 MiB)** including the
 195,072-byte FFprobe executable. This is **342 KiB / 1.25%** above the previous

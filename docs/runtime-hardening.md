@@ -106,17 +106,28 @@ retain matching EXE/PDB hashes under ignored `output/symbols`.
 
 ## Opt-in plugin isolation
 
-**Separate process (crash protection)** in the plugin browser is a Windows,
-same-user crash boundary, not a security sandbox. The preference must be saved
-before Add and applies on the next load, including project reopen. Existing
-instances and built-ins remain in-process. Failed isolated loads do not silently
-fall back to in-process hosting.
+**Separate process (crash protection)** in the Plugin Browser was available
+on Windows in 0.1.09. The development checkout after `b553971` also supports
+macOS and Linux. All workers run as the current user and retain that user's
+permissions. Save the preference before **Add**. It applies on the next load,
+including project reopen. Existing instances keep their current mode. Built-in
+processors stay in the DAW. If worker startup fails, loading stops without
+opening the vendor binary in the DAW.
 
-The first isolated host supports fixed bus layouts, up to 32 active audio channels,
-8192 parameters, 128 MIDI events/2048 payload bytes per quantum, and 64 MiB opaque
-state. It adds two transport quanta to latency, reported through PDC. ARA and live
-bus-layout changes are unsupported. Plugin memory/CPU is additional to shared
-transport storage; isolation is not a parallel-track scheduler or a capacity promise.
+The host supports fixed layouts with up to 32 active audio channels, 16 buses
+per direction, 8,192 parameters, 128 MIDI events with 2,048 payload bytes per
+processing block and 64 MiB of opaque state. Two worker blocks of latency are
+reported for delay compensation. ARA and live bus-layout changes are
+unsupported. Allow for each plugin's own processing and memory needs.
+
+Windows retains named shared memory, an event and an owned job. On Mac and
+Linux, [the transport](../Source/IsolatedPluginPosix.h) unlinks its shared
+memory object before writing audio. The spawned worker inherits the open
+descriptor and the two processes open a private semaphore during startup.
+The live callback publishes a packet and can signal a waiting worker. It
+never waits for a result. The offline renderer uses a bounded wait. A separate
+monitor exits the worker if its parent disappears, even during a stalled DSP
+call. State files use a private temporary folder on these platforms.
 
 Crashed, hung or invalid workers quarantine locally. Explicit **Restart worker**
 restores the last acknowledged opaque state, not arbitrary unsaved editor changes.
@@ -124,6 +135,13 @@ There is no automatic restart loop. State capture must apply pending generic
 parameter revisions under the worker's processor mutex even while playback/device
 processing is stopped. Native editors retain vendor controls; generic controls
 expose normalized parameter values. Offline export must retain latency alignment.
+
+Run the desktop executable with `--isolated-plugin-self-test <new-directory>`
+to exercise the [native fixture](../Source/IsolatedPluginRegression.cpp).
+Inspect `result.json` and `resource-diagnostic.json`. It uses no audio device.
+Linux needs a display or a virtual display. The optional
+`--exercise-isolated-editors` flag opens visible test windows. A passing
+synthetic fixture leaves vendor editors and physical monitoring unqualified.
 
 ## Platform behavior and preserved product decisions
 

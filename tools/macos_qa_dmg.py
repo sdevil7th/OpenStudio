@@ -8,6 +8,21 @@ import subprocess
 import time
 
 
+def check_support_serializers(helper, shortcut):
+    """Check the actual PyInstaller resources used by both native children."""
+    for name in ('support-midi.js', 'support-midi-sources.json'):
+        expected = (helper / 'Contents/Resources' / name).read_bytes()
+        for app in (helper, shortcut):
+            contents = app / 'Contents'
+            paths = [contents / 'Resources' / name]
+            for arch in ('arm64', 'x86_64'):
+                paths.append(contents / 'Helpers' / arch / 'OpenStudioSupport.app'
+                             / 'Contents/Frameworks' / name)
+            for path in paths:
+                if not expected or path.read_bytes() != expected:
+                    raise ValueError(f'Inconsistent Support MIDI resource in {path}')
+
+
 def test_finder_support(shortcut, report, timeout=90):
     """Launch the actual shortcut via LaunchServices and require a fresh report."""
     if report.exists() or report.is_symlink():

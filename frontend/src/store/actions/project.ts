@@ -159,6 +159,30 @@ function indexSavedNAMAssets(savedAssets: any[] = []) {
   return { byKey, byPath };
 }
 
+// Save the original IDs and checksums when an offline rack cannot answer
+// getBuiltInPluginState(). Its old numeric index may now belong to a live
+// processor, so use the recovery key until the original rack is restored.
+function retainOfflineNAMAssets(target, slots, trackId, chain) {
+  for (const slot of slots ?? []) {
+    for (const asset of slot.retainedNAMAssets ?? []) {
+      target.push({ ...asset, trackId, chain: chain ?? slot.chain, retainedFXKey: slot.key ?? slot.automationKey });
+    }
+  }
+}
+
+function matchNAMAssets(assets, paths, activeIndices, recoveryKeys, restoredIndices, offlineSlots, activeAssets) {
+  for (const asset of assets) {
+    const index = asset.retainedFXKey
+      ? [...recoveryKeys].find(([, key]) => key === asset.retainedFXKey)?.[0]
+      : activeIndices.get(asset.fxIndex);
+    if (index === undefined || !isNAMRackPluginPath(paths[index])) continue;
+    const { retainedFXKey, ...saved } = asset;
+    const offline = offlineSlots.find(slot => slot.originalIndex === index);
+    if (offline) (offline.retainedNAMAssets ??= []).push({ ...saved, fxIndex: index });
+    else if (restoredIndices.has(index)) activeAssets.push({ ...saved, fxIndex: restoredIndices.get(index) });
+  }
+}
+
 function addMissingNAMTarget(entries: any[], target: any) {
   const key = pathKey(target.path);
   if (!key) return;
@@ -567,7 +591,8 @@ function buildSerializedProjectData(
     automationAutoJoinEnabled: state.automationAutoJoinEnabled ?? false,
     masterAutomationSafeParams: state.masterAutomationSafeParams ?? [],
     masterAutomationSafeParameters: state.masterAutomationSafeParameters ?? [],
-    unavailableFXStages: state.unavailableFXStages ?? {},
+    unavailableFXStages: Object.fromEntries(Object.entries(state.unavailableFXStages ?? {}).map(([chain, slots]) =>
+      [chain, slots?.map(({ retainedNAMAssets, ...slot }) => slot)])),
     suspendedMasterAutomationState: null,
     tracks: serializedTracks,
     masterFXPaths,
@@ -926,9 +951,12 @@ export async function captureSerializedProject(state: any, strict = false) {
             }
           }
 
+          // Safe Mode and a failed instrument load leave no native instance to
+          // query. Keep its patch in the original fields for older readers.
+          const offlineInstrument = track.instrumentPlugin ? undefined : track.unavailableInstrument;
           const instrumentState = track.instrumentPlugin
             ? await nativeBridge.getInstrumentState(track.id)
-            : "";
+            : offlineInstrument?.state ?? "";
           const trackAutomationReadEnabled = deriveAutomationReadEnabled(track, track.automationLanes || []);
 
           const automationSafeParameters = [];
@@ -955,12 +983,16 @@ export async function captureSerializedProject(state: any, strict = false) {
             }
           }
 
+          // Never write a document whose FX counts the project reader would
+          // reject on the next Open, including Save As and recovery copies.
+          if (inputFXPaths.length > 256 || trackFXPaths.length > 256 || (track.unavailableFX?.length ?? 0) > 512)
+            throw new Error(`Cannot save ${track.name}: too many FX slots for the project format`);
           const serializedTrack = {
             ...track,
             id: track.id,
             name: track.name,
             color: track.color,
-            type: track.type,
+            type: offlineInstrument?.savedTrackType ?? track.type,
             inputType: track.inputType,
             inputStartChannel: track.inputStartChannel,
             inputChannelCount: track.inputChannelCount,
@@ -1022,12 +1054,13 @@ export async function captureSerializedProject(state: any, strict = false) {
             trackFXTypes,
             trackFXStates,
             trackFXSidechains,
-            instrumentPlugin: track.instrumentPlugin,
+            instrumentPlugin: track.instrumentPlugin || offlineInstrument?.pluginPath,
+            instrumentPrecisionOverride: offlineInstrument?.precisionOverride ?? track.instrumentPrecisionOverride,
             instrumentState,
             automationLanes: serializeAutomationLanesForProject(track.automationLanes),
-            automationSafeParams: track.automationSafeParams ?? [],
-            automationSafeParameters,
-            unavailableFX: track.unavailableFX ?? [],
+            automationSafeParams: [...(track.automationSafeParams ?? []), ...(offlineInstrument?.safeParams ?? [])],
+            automationSafeParameters: [...automationSafeParameters, ...(offlineInstrument?.safeParameters ?? [])],
+            unavailableFX: (track.unavailableFX ?? []).map(({ retainedNAMAssets, ...slot }) => slot),
             showAutomation: Boolean(track.showAutomation),
             automationReadEnabled: trackAutomationReadEnabled,
             automationWriteEnabled: false,
@@ -1038,6 +1071,7 @@ export async function captureSerializedProject(state: any, strict = false) {
           };
 
           delete serializedTrack.previewMonitorActive;
+          delete serializedTrack.unavailableInstrument;
           return { track: serializedTrack, namAssets: trackNAMAssets };
         }),
       );
@@ -1091,6 +1125,8 @@ export async function captureSerializedProject(state: any, strict = false) {
           originalFileName: inspection.fileName,
         });
       }));
+      for (const track of state.tracks) retainOfflineNAMAssets(namAssets, track.unavailableFX, track.id);
+      retainOfflineNAMAssets(namAssets, state.unavailableFXStages?.master, "", "master");
       // A failed snapshot must not overwrite the last save with an empty CC map.
       const activeMIDILearnMappings = await nativeBridge.getMIDILearnMappings();
       const midiParameters = new Map();
@@ -1429,6 +1465,14 @@ export async function applyProjectDocument(json: string, path: string, options: 
           routingIssues.push("Master mute could not be restored");
 
         const pendingSidechains: Array<{ trackId: string; fxIndex: number; sourceTrackId: string }> = [];
+        const namCheck = { tracks: [], masterFXPaths: [], namAssets: [] };
+        const savedNAMByTrack = new Map();
+        for (const asset of Array.isArray(data.namAssets) ? data.namAssets : []) {
+          if (!asset?.path) continue;
+          const owner = asset.trackId ?? "";
+          if (!savedNAMByTrack.has(owner)) savedNAMByTrack.set(owner, []);
+          savedNAMByTrack.get(owner).push(asset);
+        }
         const pendingInputs: PendingInputs = new Map();
         const restoredMIDILearnMappings = [];
         const savedMIDILearnMappings = normalizeSavedMIDILearnMappings(data.midiLearnMappings);
@@ -1481,6 +1525,8 @@ export async function applyProjectDocument(json: string, path: string, options: 
               pluginType: (input ? trackData.inputFXTypes : trackData.trackFXTypes)?.[index] || (isBuiltInPluginPath(pluginPath) ? "builtin" : /\.jsfx$/i.test(pluginPath) ? "jsfx" : "plugin"),
               state: (input ? trackData.inputFXStates : trackData.trackFXStates)?.[index] ?? existing?.state ?? "",
               sidechain: input ? "" : trackData.trackFXSidechains?.[index] ?? existing?.sidechain ?? "",
+              bypassed: (input ? trackData.inputFXBypassed : trackData.trackFXBypassed)[index],
+              forceFloat: (input ? trackData.inputFXForceFloat : trackData.trackFXForceFloat)[index],
               safeParams: (trackData.automationSafeParams ?? []).filter(param => new RegExp(`^(builtin|plugin)_${chain}_${index}_`).test(param)),
               safeParameters: (trackData.automationSafeParameters ?? []).filter(entry => new RegExp(`^(builtin|plugin)_${chain}_${index}_`).test(entry.param)),
               midiLearnMappings: plannedMIDILearnMappings.filter(mapping => mapping.chainType === chain && mapping.pluginIndex === index),
@@ -1493,7 +1539,11 @@ export async function applyProjectDocument(json: string, path: string, options: 
           console.log("Loading track:", trackData.name, trackData.id);
 
           try {
-            const restoredTrackType = trackData.type || "audio";
+            // The native host promotes MIDI to Instrument on a successful
+            // load. Starting an absent plug-in as Instrument instead would
+            // unexpectedly play the default synth, including in Safe Mode.
+            const restoredTrackType = trackData.type === "instrument" && trackData.instrumentPlugin
+              && !trackData.samplerSamplePath && !trackData.builtInInstrument ? "midi" : trackData.type || "audio";
             if (!await bridge.addTrack(trackData.id, restoredTrackType)) throw new Error(`Could not create track ${trackData.name}`);
             // A rollback must also see tracks whose FX/properties fail before
             // normal frontend publication at the end of this iteration.
@@ -1551,15 +1601,17 @@ export async function applyProjectDocument(json: string, path: string, options: 
               const success = await bridge.loadInstrument(trackData.id, trackData.instrumentPlugin);
               console.log(`[DEBUG LOAD]   loadInstrument result: ${success}`);
               if (success) {
-                if (trackData.instrumentState) {
-                  const restored = await bridge.setInstrumentState(trackData.id, trackData.instrumentState).catch(() => false);
-                  if (!restored) pluginRestoreIssues.push(`${trackData.name}: instrument state could not be restored`);
+                const restored = !trackData.instrumentState
+                  || await bridge.setInstrumentState(trackData.id, trackData.instrumentState).catch(() => false);
+                if (restored && (trackData.instrumentPrecisionOverride !== "float32"
+                  || await bridge.setInstrumentPrecisionOverride(trackData.id, "float32"))) {
+                  restoredInstrumentPlugin = trackData.instrumentPlugin;
+                } else {
+                  if (!await bridge.removeInstrument(trackData.id)) throw new Error("Could not roll back rejected instrument state");
+                  pluginRestoreIssues.push(`${trackData.name}: instrument state or precision could not be restored; original data retained`);
                 }
-                restoredInstrumentPlugin = trackData.instrumentPlugin;
-                if (trackData.instrumentPrecisionOverride === "float32")
-                  await bridge.setInstrumentPrecisionOverride(trackData.id, "float32");
               } else {
-                pluginRestoreIssues.push(`${trackData.name}: ${trackData.instrumentPlugin} could not be loaded`);
+                pluginRestoreIssues.push(`${trackData.name}: ${trackData.instrumentPlugin} could not be loaded; original data retained`);
               }
             }
 
@@ -1655,9 +1707,13 @@ export async function applyProjectDocument(json: string, path: string, options: 
                     pluginRestoreIssues.push(`${trackData.name} / Input FX ${i + 1}: saved automation parameters changed; original data retained`);
                     continue;
                   }
-                  if (trackData.inputFXBypassed?.[i] && !await bridge.bypassTrackInputFX(trackData.id, restoredFxIndex, true))
-                    pluginRestoreIssues.push(`${trackData.name} / Input FX ${i + 1}: bypass could not be restored`);
-                  if (trackData.inputFXForceFloat?.[i]) await bridge.setTrackPluginPrecisionOverride(trackData.id, restoredFxIndex, true, "float32");
+                  if ((trackData.inputFXBypassed[i] && !await bridge.bypassTrackInputFX(trackData.id, restoredFxIndex, true))
+                    || (trackData.inputFXForceFloat[i] && !await bridge.setTrackPluginPrecisionOverride(trackData.id, restoredFxIndex, true, "float32"))) {
+                    retainUnavailableFX("input", i, fxPath); restoredInputIndices.delete(i);
+                    if (!await bridge.removeTrackInputFX(trackData.id, restoredFxIndex)) throw new Error("Could not roll back input FX settings");
+                    pluginRestoreIssues.push(`${trackData.name} / Input FX ${i + 1}: bypass or precision could not be restored; original data retained`);
+                    continue;
+                  }
                   inputFxRestored++;
                 } else if (isNAMRack && !namProjectStateIssues.some((issue) =>
                   issue.phase === "add" && issue.location === `${trackData.name} / Input FX ${i + 1}`)) {
@@ -1723,12 +1779,16 @@ export async function applyProjectDocument(json: string, path: string, options: 
                     pluginRestoreIssues.push(`${trackData.name} / Track FX ${i + 1}: saved automation parameters changed; original data retained`);
                     continue;
                   }
+                  if ((trackData.trackFXBypassed[i] && !await bridge.bypassTrackFX(trackData.id, restoredFxIndex, true))
+                    || (trackData.trackFXForceFloat[i] && !await bridge.setTrackPluginPrecisionOverride(trackData.id, restoredFxIndex, false, "float32"))) {
+                    retainUnavailableFX("track", i, fxPath); restoredTrackIndices.delete(i);
+                    if (!await bridge.removeTrackFX(trackData.id, restoredFxIndex)) throw new Error("Could not roll back track FX settings");
+                    pluginRestoreIssues.push(`${trackData.name} / Track FX ${i + 1}: bypass or precision could not be restored; original data retained`);
+                    continue;
+                  }
                   const sourceTrackId = trackData.trackFXSidechains?.[i];
                   if (typeof sourceTrackId === "string" && sourceTrackId)
                     pendingSidechains.push({ trackId: trackData.id, fxIndex: restoredFxIndex, sourceTrackId });
-                  if (trackData.trackFXBypassed?.[i] && !await bridge.bypassTrackFX(trackData.id, restoredFxIndex, true))
-                    pluginRestoreIssues.push(`${trackData.name} / Track FX ${i + 1}: bypass could not be restored`);
-                  if (trackData.trackFXForceFloat?.[i]) await bridge.setTrackPluginPrecisionOverride(trackData.id, restoredFxIndex, false, "float32");
                   trackFxRestored++;
                 } else if (isNAMRack && !namProjectStateIssues.some((issue) =>
                   issue.phase === "add" && issue.location === `${trackData.name} / Track FX ${i + 1}`)) {
@@ -1749,6 +1809,16 @@ export async function applyProjectDocument(json: string, path: string, options: 
               const paths = chain === "input" ? trackData.inputFXPaths : trackData.trackFXPaths;
               (paths ?? []).forEach((path, index) => retainUnavailableFX(chain, index, path));
             }
+            const trackAssets = savedNAMByTrack.get(trackData.id) ?? [];
+            for (const chain of ["input", "track"]) {
+              const paths = chain === "input" ? trackData.inputFXPaths : trackData.trackFXPaths;
+              matchNAMAssets(trackAssets.filter(asset => asset.chain === chain), paths, trackData.liveIndices[chain],
+                trackData.recoveryKeys[chain], chain === "input" ? restoredInputIndices : restoredTrackIndices,
+                unavailableFX.filter(slot => slot.chain === chain), namCheck.namAssets);
+            }
+            namCheck.tracks.push({ id: trackData.id, name: trackData.name,
+              inputFXPaths: [...restoredInputIndices.keys()].map(index => trackData.inputFXPaths[index]),
+              trackFXPaths: [...restoredTrackIndices.keys()].map(index => trackData.trackFXPaths[index]) });
             for (const mapping of plannedMIDILearnMappings) {
               const index = (mapping.chainType === "input" ? restoredInputIndices : restoredTrackIndices).get(mapping.pluginIndex);
               if (index === undefined) continue;
@@ -1764,6 +1834,16 @@ export async function applyProjectDocument(json: string, path: string, options: 
               normalizeMIDIClipLoopLength(clip),
             );
             const instrumentSafe = (trackData.automationSafeParams ?? []).filter(param => savedAutomationAddress(param)?.chain === "instrument");
+            // Never remap an unavailable vendor instrument's controls onto
+            // unrelated controls exposed by the fallback synth.
+            const unavailableInstrument = trackData.instrumentPlugin && !restoredInstrumentPlugin ? {
+              pluginPath: trackData.instrumentPlugin,
+              state: trackData.instrumentState ?? "",
+              savedTrackType: trackData.type,
+              precisionOverride: trackData.instrumentPrecisionOverride === "float32" ? "float32" : undefined,
+              safeParams: instrumentSafe,
+              safeParameters: trackData.automationSafeParameters.filter(entry => savedAutomationAddress(entry.param)?.chain === "instrument"),
+            } : undefined;
             const needsInstrumentSchema = instrumentSafe.length || (trackData.automationLanes ?? []).some(lane => savedAutomationAddress(lane.param)?.chain === "instrument");
             let samplerLoaded = false;
             if (trackData.samplerSamplePath) {
@@ -1774,11 +1854,11 @@ export async function applyProjectDocument(json: string, path: string, options: 
               await bridge.setBuiltInPluginParam({ trackId: trackData.id, chain: "instrument", fxIndex: -1 },
                 "instrumentMode", modeMap[trackData.builtInInstrument] ?? 0).catch(logBridgeError("built-in instrument load"));
             }
-            const instrumentParameters = (restoredInstrumentPlugin || ["instrument", "midi"].includes(trackData.type)) && needsInstrumentSchema
+            const instrumentParameters = !unavailableInstrument && (restoredInstrumentPlugin || ["instrument", "midi"].includes(trackData.type)) && needsInstrumentSchema
               ? await bridge.getPluginParameters(trackData.id, -1, false) : undefined;
             if (instrumentParameters) for (const kind of ["plugin", "builtin"])
               registerPluginParameterManifest(trackData.id, `${kind}_instrument_0_`, instrumentParameters, restoredInstrumentPlugin);
-            if (instrumentSafe.some(param => !instrumentParameters || !resolveSavedSafeParameter(
+            if (!unavailableInstrument && instrumentSafe.some(param => !instrumentParameters || !resolveSavedSafeParameter(
               trackData.automationSafeParameters?.find(entry => entry.param === param) ?? { param,
                 metadata: trackData.automationLanes?.find(lane => lane.param === param)?.metadata }, instrumentParameters)))
               throw new Error(`${trackData.name}: the saved instrument Automation Safe control is unavailable or changed meaning. Restore the compatible instrument before saving.`);
@@ -1821,6 +1901,7 @@ export async function applyProjectDocument(json: string, path: string, options: 
               .filter(param => typeof param === "string").flatMap(param => {
                 const instrumentAddress = savedAutomationAddress(param);
                 if (instrumentAddress?.chain === "instrument") {
+                  if (unavailableInstrument) return [];
                   const parameter = resolveSavedSafeParameter(trackData.automationSafeParameters?.find(entry => entry.param === param)
                     ?? { param, metadata: trackData.automationLanes?.find(lane => lane.param === param)?.metadata }, instrumentParameters);
                   return [parameter.automationId ?? `${instrumentAddress.prefix}${instrumentAddress.kind === "builtin" ? parameter.paramId : parameter.index}`];
@@ -1853,7 +1934,7 @@ export async function applyProjectDocument(json: string, path: string, options: 
             const frontendTrack: Track = {
               ...createDefaultTrack(trackData.id, trackData.name, trackData.color, trackData.type),
               ...trackData,
-              type: restoredInstrumentPlugin || restoredBuiltInInstrumentFX ? "instrument" : trackData.type,
+              type: restoredInstrumentPlugin || restoredBuiltInInstrumentFX ? "instrument" : restoredTrackType,
               aiMusicModelId,
               aiWorkflow:
                 trackData.type === "ai"
@@ -1997,6 +2078,8 @@ export async function applyProjectDocument(json: string, path: string, options: 
               peakLevel: 0,
               clipping: false,
               instrumentPlugin: restoredInstrumentPlugin,
+              unavailableInstrument,
+              instrumentPrecisionOverride: restoredInstrumentPlugin ? trackData.instrumentPrecisionOverride : undefined,
               suspendedAutomationState: null,
             };
 
@@ -2097,6 +2180,20 @@ export async function applyProjectDocument(json: string, path: string, options: 
             pluginRestoreIssues.push("The saved monitor FX stage could not be restored; its settings and envelopes are retained for recovery.");
           }
         }
+        if (Array.isArray(masterStagePlan)) {
+          const activeMaster = data.masterFXStageState ?? legacyMasterStage;
+          for (const slot of masterStagePlan) delete slot.retainedNAMAssets;
+          for (const asset of savedNAMByTrack.get("") ?? []) {
+            if (asset.chain !== "master") continue;
+            const key = asset.retainedFXKey || activeMaster?.[asset.fxIndex]?.automationKey;
+            const index = masterStagePlan.findIndex(slot => slot.automationKey === key);
+            if (index < 0 || !isNAMRackPluginPath(masterStagePlan[index].pluginPath)) continue;
+            const { retainedFXKey, ...saved } = asset;
+            if (unavailableFXStages.master) (unavailableFXStages.master[index].retainedNAMAssets ??= []).push({ ...saved, fxIndex: index });
+            else namCheck.namAssets.push({ ...saved, fxIndex: index });
+          }
+          if (!unavailableFXStages.master) namCheck.masterFXPaths = masterStagePlan.map(slot => slot.pluginPath);
+        }
         set({ masterFxCount: restoredMasterFxCount, unavailableFXStages });
         let stageSafe = [...(get().masterAutomationSafeParams ?? [])];
         for (const chain of restoredStageChains) {
@@ -2159,7 +2256,7 @@ export async function applyProjectDocument(json: string, path: string, options: 
           const missing=await missingProjectAsset(item,!!options?.projectTab);
           if(missing)missingFiles.push(missing);
         }
-        const missingNAMAssets = await collectRestoredMissingNAMAssets(data);
+        const missingNAMAssets = await collectRestoredMissingNAMAssets(namCheck);
         if (activation !== getProjectActivation()) return false;
         missingFiles.push(...missingNAMAssets);
         set({ showMissingMedia: missingFiles.length>0, missingMediaFiles: missingFiles });
@@ -2588,12 +2685,21 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
       await resetSyncCache();
       if (!canOpen()) return false;
       set({ isProjectLoading: true, projectLoadingMessage: "Opening project..." });
-      await new Promise((resolve) => {
-        if (typeof requestAnimationFrame === "function") {
-          requestAnimationFrame(() => resolve(undefined));
-        } else {
+      // Give the loading message a chance to paint. A hidden WebView may
+      // suspend animation frames, including one requested just before hiding.
+      await new Promise<void>((resolve) => {
+        if (typeof requestAnimationFrame !== "function" || (typeof document !== "undefined" && document.hidden)) {
           setTimeout(resolve, 0);
+          return;
         }
+        const timeout = setTimeout(() => {
+          if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
+          resolve();
+        }, 100);
+        const frame = requestAnimationFrame(() => {
+          clearTimeout(timeout);
+          resolve();
+        });
       });
 
       let json: string;

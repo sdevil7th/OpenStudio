@@ -774,9 +774,12 @@ for synthetic contracts, timing, physical execution and user listening.
   [multicore qualification](testing.md#multicore-nam-live-qualification-october-23-2026).
 - Keep Windows, macOS, and Linux installation, startup, updates, and optional AI Tools
   setup reliable on clean systems.
-- Extend [ACE Music V1 Flash qualification](ace-music-flash.md) to a fully
-  uncached runtime and model download on a clean host, Linux and Apple
-  silicon hardware, and coexistence with the separate ACE Music desktop app.
+- Extend [ACE Music V1 Flash qualification](ace-music-flash.md) to additional
+  Linux and Apple silicon hardware, a managed Windows GPU installation and
+  coexistence with the separate ACE Music desktop app. The EVO X2 passed a
+  fresh download in an isolated profile, a short instrumental and a full
+  187-second vocal song with ROCm 7.2 and CPU decoding. Check longer songs
+  and other driver versions separately.
   Windows tests used real local weights and a separate HTTP fixture for
   external ownership. Keep XL Turbo as the default pending matched listening and timing
   comparisons. Check the model terms and linked credit on each distribution

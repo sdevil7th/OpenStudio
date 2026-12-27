@@ -1,4 +1,4 @@
-// Included by VoiceCloning.cpp: shared reference/runtime leases and DPAPI vault.
+// Included by VoiceCloning.cpp: shared reference/runtime leases and account vault.
 constexpr const char* asrModelId = "whisper-tiny-en-cpu-v1";
 bool multilingualAlignment(const juce::String& language)
 {
@@ -8,7 +8,7 @@ bool multilingualAlignment(const juce::String& language)
 }
 bool asrReady(bool multilingual = false)
 {
-    if (!supported || !ready()) return false;
+    if (!cloneSupported || !ready()) return false;
     const auto folder = runtime().getChildFile(multilingual ? "alignment-multilingual" : "reference-asr");
     const auto file = folder.getChildFile("ready.json"); plain(file);
     if (!file.existsAsFile() || file.getSize() > 4096) return false;
@@ -32,7 +32,7 @@ bool asrReady(bool multilingual = false)
 juce::var readTranscriptionDraft(const juce::File& root, const juce::var& options)
 {
     const auto id = identity(options["referenceId"]);
-    juce::InterProcessLock lock("OpenStudio-voice-reference-" + id);
+    VoiceRuntimeLock lock("OpenStudio-voice-reference-" + id);
     if (!lock.enter(0)) fail("Finish the reference task before loading its draft.");
     const juce::ScopeGuard unlock { [&] { lock.exit(); } };
     const auto ref = readReference(root, id);
@@ -116,7 +116,7 @@ juce::var alignDialogueWords(const juce::var& options, const juce::File& workspa
 {
     const auto language = options["language"].toString();
     const bool multilingual = multilingualAlignment(language);
-    if (language.isEmpty() || !asrReady(multilingual)) fail("Set up the selected language's optional model in Word timing first.");
+    if (language.isEmpty() || !asrReady(multilingual)) fail("Open AI Tools Setup and install Whisper for the selected language before aligning words.");
     const auto source = alignmentSource(options["filePath"]);
     const auto offset = number(options["offset"], 0, 86400), duration = number(options["duration"], .5, 20);
     const auto script = text(options["text"], 400), expectedHash = options["expectedSha256"].toString();
@@ -132,7 +132,7 @@ juce::var alignDialogueWords(const juce::var& options, const juce::File& workspa
     if (allowPartial) put(input, "allowPartial", true);
     const auto request=workspace.getChildFile("alignment-input.json"), report=workspace.getChildFile("alignment-result.json");
     if (!ProjectFileStore::saveJsonDocument(request, juce::JSON::toString(input))) fail("Could not prepare the local alignment request.");
-    const juce::StringArray args { runtime().getChildFile("env/Scripts/python.exe").getFullPathName(), "-I",
+    const juce::StringArray args { runtime().getChildFile(environmentPython).getFullPathName(), "-I", "-B",
         assets().getChildFile("dialogue_alignment.py").getFullPathName(), "--root",runtime().getFullPathName(),
         "--request",request.getFullPathName(),"--result",report.getFullPathName() };
     const auto result = worker(args,report,cancelled,120000,65536);
@@ -173,7 +173,7 @@ juce::var draftPictureDialogue(const juce::var& options, const juce::File& works
 {
     const auto language = options["language"].toString();
     if (!juce::StringArray{"en","es","de"}.contains(language) || !asrReady(language != "en"))
-        fail("Set up the transcription model for the selected language.");
+        fail("Open AI Tools Setup and install Whisper for the selected language before transcribing video.");
     const auto source = alignmentSource(options["filePath"], true);
     const auto bytes = source.getSize();
     const auto modified = source.getLastModificationTime();
@@ -185,7 +185,7 @@ juce::var draftPictureDialogue(const juce::var& options, const juce::File& works
     put(input,"duration",duration); put(input,"language",language); put(input,"channelMode",mode);
     const auto request = workspace.getChildFile("picture-input.json"), reply = workspace.getChildFile("picture-result.json");
     if (!ProjectFileStore::saveJsonDocument(request,juce::JSON::toString(input))) fail("Could not prepare transcription.");
-    const juce::StringArray args {runtime().getChildFile("env/Scripts/python.exe").getFullPathName(), "-I",
+    const juce::StringArray args {runtime().getChildFile(environmentPython).getFullPathName(), "-I", "-B",
         assets().getChildFile("picture_dialogue.py").getFullPathName(), "--root",runtime().getFullPathName(),
         "--request",request.getFullPathName(),"--result",reply.getFullPathName()};
     auto response = worker(args,reply,cancelled,10*60*1000,2*1024*1024);
@@ -207,13 +207,13 @@ juce::var draftPictureDialogue(const juce::var& options, const juce::File& works
 juce::var runTranscription(const juce::String& mode, const juce::var& options,
                           const juce::File& workspace, const std::atomic<bool>& cancelled)
 {
-    if (!supported || !ready()) fail("Set up the pinned local speech environment first (Windows only).");
-    juce::InterProcessLock runtimeLock("OpenStudio-voice-runtime");
+    if (!cloneSupported || !ready()) fail("Set up Qwen3-TTS in AI Tools Setup first. Whisper uses its shared speech runtime.");
+    VoiceRuntimeLock runtimeLock("OpenStudio-voice-runtime");
     if (!runtimeLock.enter(0)) fail("A local speech setup/generation task is already running.");
     const juce::ScopeGuard releaseRuntime { [&] { runtimeLock.exit(); } };
     if(mode=="pictureDialogueDraft") return draftPictureDialogue(options,workspace,cancelled);
     if(mode=="dialogueAlignWords") return alignDialogueWords(options,workspace,cancelled);
-    auto args = juce::StringArray { runtime().getChildFile("env/Scripts/python.exe").getFullPathName(), "-I",
+    auto args = juce::StringArray { runtime().getChildFile(environmentPython).getFullPathName(), "-I", "-B",
         assets().getChildFile("reference_asr.py").getFullPathName(), "--root", runtime().getFullPathName(),
         "--result", workspace.getChildFile("asr-result.json").getFullPathName() };
     const auto report = workspace.getChildFile("asr-result.json");
@@ -223,10 +223,10 @@ juce::var runTranscription(const juce::String& mode, const juce::var& options,
         if (multilingualAlignment(options["language"].toString())) args.add("--multilingual-alignment");
         args.add("--setup"); return worker(args, report, cancelled, 10 * 60 * 1000);
     }
-    if (mode != "speechCloneTranscribe" || !asrReady()) fail("Set up the optional local transcription model explicitly first.");
+    if (mode != "speechCloneTranscribe" || !asrReady()) fail("Open AI Tools Setup and install Whisper for English before transcribing a reference.");
     const auto id = identity(options["referenceId"]);
     const auto vault = base().getChildFile("references");
-    juce::InterProcessLock lock("OpenStudio-voice-reference-" + id);
+    VoiceRuntimeLock lock("OpenStudio-voice-reference-" + id);
     if (!lock.enter(0)) fail("This reference is being edited or used. Try again after that task finishes.");
     const juce::ScopeGuard unlock { [&] { lock.exit(); } };
     const auto ref = readReference(vault, id), captured = publicReference(ref);
@@ -235,13 +235,27 @@ juce::var runTranscription(const juce::String& mode, const juce::var& options,
     if (language!="en") fail("Automatic reference transcription currently supports English. Enter the exact Hindi or Bengali words manually.");
     if (ref["sha256"] != options["referenceHash"]) fail("The reference changed before transcription.");
     auto request = object(); put(request, "reference", captured);
+   #if JUCE_WINDOWS
     const auto input = workspace.getChildFile("asr-input.json");
     if (!ProjectFileStore::saveJsonDocument(input, juce::JSON::toString(request))) fail("The reference transcription request could not be prepared.");
     args.addArray({ "--request", input.getFullPathName(), "--reference", referenceFile(vault, id).getFullPathName() });
-    const auto result = worker(args, report, cancelled, 120000, 65536);
+    const auto envelope = worker(args, report, cancelled, 120000, 65536)["draftEnvelope"].toString();
+   #else
+    put(request, "record", ref);
+    juce::String words;
+    privateSpeechWorker(args, report, request, cancelled, 120000, &words);
+    auto draft = object();
+    put(draft, "version", 1); put(draft, "model", asrModelId);
+    put(draft, "reference", captured); put(draft, "transcriptText", words);
+    const auto json = juce::JSON::toString(draft, true);
+    juce::MemoryBlock decoded(json.toRawUTF8(), json.getNumBytesAsUTF8());
+    const juce::ScopeGuard erase{[&] { decoded.fillWith(0); }};
+    const auto encrypted = crypt(decoded, true);
+    const auto envelope = juce::Base64::toBase64(encrypted.getData(), encrypted.getSize());
+   #endif
     if (cancelled.load()) fail("Reference transcription cancelled.");
-    if (result["draftEnvelope"].toString().isEmpty() || result["draftEnvelope"].toString().length() > 60000
+    if (envelope.isEmpty() || envelope.length() > 60000
         || juce::JSON::toString(publicReference(readReference(vault, id))) != juce::JSON::toString(captured)) fail("The reference transcription result is invalid or stale.");
-    auto response = object(); put(response, "success", true); put(response, "draftEnvelope", result["draftEnvelope"]);
+    auto response = object(); put(response, "success", true); put(response, "draftEnvelope", envelope);
     return response; // Only ciphertext enters the shared job/status history.
 }

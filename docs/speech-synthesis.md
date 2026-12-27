@@ -1,10 +1,23 @@
 # Local speech and experimental voice cloning
 
-December 15, 2026 development checkout after `e989f7af`. Windows supports
-installed Microsoft voices and optional local voice packs. The Indian language
-packs and Qwen3-TTS use a permitted recording to guide speech generation.
-Listening approval and release qualification remain separate. See the
-[verification report](speech-workspace-validation.md) for tested configurations.
+The speech changes below are **unshipped development work** after app revision
+`b553971`, reviewed December 26, 2026. Windows, Mac and Linux share the same
+speech workflows. Check the requirements before choosing a voice.
+
+| To do this | Choose | What to install |
+| --- | --- | --- |
+| Try a line without a recording | [Studio A or Studio B](#generate-and-insert-speech) | Optional eSpeak NG pack and 64-bit Python 3.10 or later |
+| Narrate in your own voice | [Qwen3-TTS](#experimental-local-voice-cloning) | Qwen CPU pack and the [Python version for your computer](#choose-a-computer-and-set-up-qwen3-tts) |
+| Read Hindi or Bengali | [IndicF5 or BanglaBox](#record-your-voice-for-hindi-or-bengali-speech) | Separate environments with 64-bit Python 3.10 or 3.11. IndicF5 requires model access and the exact reference words. |
+| Create an original performance | [VoiceDesign](#original-voice-design--november-17) | Qwen environment and the 4.52 GB VoiceDesign checkpoint |
+| Draft English reference text or time dialogue | [Whisper](#optional-automatic-reference-draft--november-17) | Qwen environment and separate English or Spanish/German models |
+| Translate a saved cue | [OPUS-MT or M2M100](#dubbing-preparation-and-batches--november-17) | Qwen environment and the selected translation pack |
+
+Initial downloads require your approval. Once installed, the engines process
+your script and recordings locally. Reopen older projects with their saved
+audio. To generate a new take for a character assigned a Microsoft voice,
+choose a current voice and update the assignment explicitly. OpenStudio keeps
+the earlier voice identity and recordings when you open the project.
 
 The November 17 [video dubbing plan](video-dubbing-plan.md) adopts all compared
 OmniVoice capability groups and sequences linked picture/audio, synchronized
@@ -62,23 +75,41 @@ in an older build.
 
 ## Record your voice for Hindi or Bengali speech
 
-The Windows development build adds two optional local voice packs. **IndicF5**
+Two optional packs work on the supported desktop platforms. **IndicF5**
 can read Hindi or Bengali with a permitted reference recording and the exact
 words spoken in that recording. **BanglaBox** reads Bengali and needs only the
 recording. Both use the reference during generation. They do not train or save
-a new model for the speaker. Existing Windows voices and Qwen projects retain
-their original engines.
+a new model for the speaker. A voice saved in the library can be selected in several
+languages. Each reading uses the chosen language’s engine.
 
 1. Choose **Insert > Text to Speech…** or **View > Speech & Voices…**. In **Narrate**, choose Hindi or Bengali. Select **Add my voice** or choose an existing voice. Native-script input is supported. Separate paragraphs with blank lines. Opening the workspace starts no microphone or pack installation.
 2. Record one clear speaker with the microphone, import a WAV, or right-click a timeline WAV and choose **Use as voice reference…**. Timeline review uses the portion of the dry clip inside the time selection, including the source offset, up to 15 seconds. Render reversed, warped or comped material to WAV first.
 3. Choose **Review excerpt**. Listen and trim to 3–15 seconds. For IndicF5, set the language spoken in the excerpt and enter the exact words you hear. **Use reading prompt** fills an editable draft. Correct and confirm it after any trim. BanglaBox accepts Bengali without a transcript.
 4. Choose **Continue to save**, name the voice, specify its allowed use and confirm permission. Another speaker requires permission evidence. **Save voice** returns to the script. In **Voice library**, audition, rename or replace the recording. A replacement needs new permission. After saving, choose whether to keep both. Deleting a voice prevents new readings with it. Already placed audio remains in the arrangement.
-5. **Local models** shows installation status and device choices. Indian packs need 64-bit Python 3.11 or 3.10 on Windows. For IndicF5, review model access terms and sign in to Hugging Face with read access on this PC. Select **Install to…** to choose the destination parent before installing. OpenStudio adds a dedicated provider directory. **Choose local model folder** supplies downloaded source files. Initial setup still needs network access for manifest validation and runtime dependencies. Select CPU or NVIDIA CUDA and confirm the download. CPU generation can take over a minute for a single sentence. Use CUDA with a compatible NVIDIA GPU and driver. Setup stages model and pip temporary files on the destination volume. Keep the selected drive connected. Remove an existing pack before choosing a new destination. Personal recordings have separate deletion controls.
+5. Open **AI Tools Setup** for installation status and device choices. Select **IndicF5** or **BanglaBox** under **Speech & voices**. For IndicF5, use **Review IndicF5 model access**. If it is installed, expand **Manage IndicF5 installation** first. On supported Windows, Mac and Linux desktops, Indian language packs need 64-bit Python 3.11 or 3.10. For direct IndicF5 downloads, use an approved Hugging Face account. If you already have access in the browser, run `hf auth login` on the computer doing the download. OpenStudio uses the [local Hugging Face login](https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables#hftokenpath) including `HF_TOKEN_PATH` or `HF_HOME`. A browser session alone does not sign the downloader in. If you have a verified snapshot, choose that folder instead and include its `vocos` subfolder. Select **Install to…** to choose the destination parent before installing. OpenStudio adds a dedicated provider directory. **Choose local model folder** supplies downloaded source files. Initial setup still needs network access for manifest validation and runtime dependencies. Choose CPU on any supported desktop, or NVIDIA CUDA where available. Confirm the download. CPU generation can take over a minute for a single sentence. Use CUDA with a compatible NVIDIA GPU and driver. Setup stages model and pip temporary files on the destination volume. Keep the selected drive connected. Remove an existing pack before choosing a new destination. Personal recordings have separate deletion controls.
    If an update is interrupted, reconnect the same drive and retry setup. When the live folder is missing, the app restores the stamped previous installation before checking the new download requirements. It discards only recognized temporary stages. Keep any local source snapshot outside the installation directory. After a low-space error, refresh the model status to see whether the earlier pack is available.
 6. Enter the new text and choose **Generate speech**. A new take previews automatically when the editor is active and the transport is idle. **New take** keeps the previous take. Choose the labelled take to replay it. **Match levels** uses a bounded RMS measurement in the preview worker with a target of −30 dBFS and no positive gain. Inserted and rendered files are unchanged. **Reproduce** reuses the stored seed for compatible Indian readings. A seed does not guarantee identical samples, even on the same computer. Replay the saved file when you need the exact take.
 7. Choose the destination and **Insert at playhead**. Insertion and creation of a new audio track undo together. Use **Play in mix** to hear the placement with the arrangement and track effects. The preview player plays the stored file. Collect placed audio with the project for portability.
 
+### If Keychain or the desktop keyring asks for access
+
+On Mac, OpenStudio asks Keychain for the local key that protects saved voices,
+their words and the installation records for IndicF5 and BanglaBox. The first
+request can happen during installation, before you record anything. On Linux
+the default Secret Service keyring holds this key. On Windows, DPAPI protects
+the data for your signed-in user.
+
+If access fails, return to the original computer and user account, unlock the
+credential store and reopen **Speech & Voices**. On Mac, confirm that the
+request came from a trusted copy of OpenStudio before granting access. Keep
+the existing key. Reinstalling the model cannot recover a lost voice key.
+The Hugging Face sign-in controls downloads separately. Already generated
+WAVs can play without unlocking the voice library.
+
 ### Use one permitted voice in English and Hindi
+
+Install both Qwen3-TTS and IndicF5. Each has its own Python environment.
+Choose the version required by each pack, even on the same computer.
 
 1. In **Narrate**, select English and **Qwen3-TTS**, then **Add my voice**. Use one speaker without music or another voice. In **Review excerpt**, listen to a complete phrase and choose the language actually spoken. For an English reference you can enter the exact words and confirm them. Leaving this field blank uses audio alone in Qwen. Permission to use the voice is a separate step.
 2. Generate the English paragraph. Add a paragraph, select Hindi, and check the speaker name and **IndicF5**. Switching between supported languages keeps an explicitly selected saved speaker. Enter your Hindi script in Devanagari. Switching languages does not translate the script.
@@ -128,6 +159,20 @@ Model cards and access terms are available from [AI4Bharat IndicF5](https://hugg
 OpenStudio's installer contains the adapters. Setup acquires the selected
 engine and its runtime separately. Bundled example speakers and training
 corpora are excluded from these downloads.
+
+### BanglaBox CPU worker checks on December 26, 2026
+
+The Apple silicon and Linux x86-64 workers each installed the same verified
+64-file BanglaBox snapshot (3,484,334,308 bytes) in a fresh Python 3.11.15
+environment. Both passed the offline model check. The same synthetic
+reference and Bengali test line produced 24 kHz mono output on both systems.
+The Mac rendered 39,055 frames and Linux rendered 39,532. Retain the audio
+when you need an exact repeat of a take.
+
+These tests used an in-memory stand-in for the protected installation
+receipt. They exercised the private worker channel and file checks. They
+did not evaluate account key storage, IndicF5, CUDA, likeness or speech
+quality. No personal recordings or model credentials were used.
 
 ### Windows qualification on December 1, 2026
 
@@ -240,8 +285,8 @@ A mixed soundtrack produces lines with unassigned speakers. For isolated stereo 
 
 ## Dubbing preparation and batches — November 17
 
-New Windows stock takes retain the actual word starts reported by the installed
-voice. In **Dialogue & Dubbing**, open **Recording takes → Word timing** on
+New eSpeak NG takes can retain the word starts the engine reports during
+synthesis. In **Dialogue & Dubbing**, open **Recording takes → Word timing** on
 the original take. Choose a **Recorded word**, then **Locate word** to seek to
 its start against picture. Edit **Start in take (seconds)** and **Save word
 start** to review the timing. Undo, Redo, project save and media collection retain
@@ -249,17 +294,19 @@ edits per take. **Restore voice timing** returns one word to its measured onset.
 This editor changes cue markers. The recorded audio stays in place.
 
 The measured markers use the final spoken words and take-relative times, including
-pronunciation substitutions and authored pauses. Windows exposes onsets without
+pronunciation substitutions and authored pauses. The engine reports starts without
 word durations or confidence scores. The editor is available on full, untrimmed
 stock takes with an ordered set of up to 512 markers.
-See [Microsoft's synthesis metadata contract](https://learn.microsoft.com/en-us/windows/apps/develop/media-playback/system-supported-metadata-cues#speech-cues).
+Saved timing from older stock takes stays attached to those recordings.
 
 For an independent recording, retained clone or fitted speech file, save the
 cue with its English, Spanish or German language, then open **Recording takes → Word timing → Align words
 to recording**. English uses the separate optional Whisper tiny.en model.
 Spanish and German share an optional 155 MB multilingual Whisper model.
-The editor offers the relevant download when needed. Set up the pinned local
-speech runtime first. Recognition and word analysis run offline after setup. The
+When an alignment model is missing, the editor opens **AI Tools Setup**
+with the appropriate Whisper entry selected. Install Qwen3-TTS first if
+prompted, then select Whisper again. Approve the download, choose **Download
+and install model** and close setup. Retry alignment on the same take. Recognition and word analysis run offline after setup. The
 supported input is a 0.5–20 second take from a mono/stereo WAV or FLAC up to
 128 MiB, at 8–96 kHz. Supply 1–64 words (400 characters total) and
 spell out numbers. The aligner checks the script against the source audio and
@@ -358,9 +405,9 @@ Literal, case-sensitive, longest-first substitutions apply once and remain visib
 in **Spoken preview**. The original cue text and the actual spoken text/substitutions
 are retained separately in generated provenance, including collected media and fits.
 
-Load actual Windows voices, expand **Find a stock voice**, and request a voice name
-or reported gender. **Suggest matching stock voice** fills a catalogue match for the
-saved cue's primary language; review and save it explicitly. This does not create a
+Load the offline voices, expand **Find a stock voice** and enter a voice name.
+**Suggest matching stock voice** finds a catalogue entry for the saved cue’s
+primary language. Review the suggestion and save it explicitly. This does not create a
 voice or infer age/timbre/emotion. **Stock speech emphasis** and **Stock pause between
 lines (ms)** use app-authored, escaped SSML. They persist with stock character
 bindings and apply to new character requests/batches. Cloning supports reviewed
@@ -385,7 +432,7 @@ the voice and general delivery settings. Existing takes made with the earlier
 single-word control remain readable. A timed pause adds silence. Breath,
 laugh and other performed sounds require a voice that can synthesize them.
 
-Windows voices can change the phrasing around a break. In the packaged
+Older Windows builds used Microsoft voices. In the historical packaged
 Microsoft David test, the line *We lead and lead again* used a different IPA
 reading for each *lead*. With a 600 ms break after the second *lead*, the next
 word began 755 ms later than in the take with no break. Increasing that same
@@ -405,8 +452,13 @@ block phrase replacement. This is manual phrase timing, not measured forced alig
 In **Reviewed translation alternative**, type a translation or select a local model.
 **English to Spanish · compact** uses a 114 MiB OPUS-MT pack. **Multilingual · M2M100**
 uses a separate 609 MiB pack. Set the saved source cue's language, choose a different
-target language code, then open **Translation setup** to download or verify that model.
-Both use the Windows local speech environment. Drafting runs offline. Limits per
+target language code, then choose **Translation setup in AI Tools**. Approve
+the download and choose **Download and install model**. For an existing pack,
+use **Verify or repair model**. Close setup and choose **Draft translation**
+for M2M100 or **Draft in Spanish** for OPUS.
+Both use the Qwen environment on Windows, Mac and Linux. M2M100 also
+downloads the matching verified SentencePiece 0.2.1 wheel from PyPI.
+A completed installation works offline. Limits per
 cue are 600 characters, 96 input tokens and 128 decoder steps.
 
 Review and edit the draft, then create a separate cue. It keeps the interval,
@@ -445,11 +497,12 @@ and [verification](testing.md#dubbing-preparation-and-batches-november-17-2026).
 
 ## Original voice design — November 17
 
-In **View > Speech & Voices… > Voice reference**, expand **Design an original
-voice (optional)**. Check setup, explicitly approve the 4.52 GB Apache-2.0 model
-download and set up the pinned Qwen3-TTS 1.7B VoiceDesign checkpoint. It reuses the
-existing local speech environment. Windows CPU only; 24 GiB RAM recommended and
-12 GiB free setup disk space required. Generation is offline and can take minutes.
+Choose **AI Tools Setup → VoiceDesign**. Approve the 4.52 GB Apache-2.0 model
+download and choose **Set up optional voice design** to install the pinned
+Qwen3-TTS 1.7B VoiceDesign checkpoint. Return to **Direct line** and choose
+**Design a new voice**. It reuses the
+Qwen CPU environment on Windows, Mac and Linux. Allow 12 GiB free for
+setup. We recommend 24 GiB of memory. Generation is offline and can take minutes.
 
 Name the original voice and describe the intended delivery in up to 600
 characters. **Use saved cue as script** copies the cue's language and up to
@@ -465,7 +518,7 @@ character**. Reuse generates from the same retained source audio, rather than
 redesigning the voice on every cue. VoiceDesign and reference cloning both accept ten explicit output languages. Native-speaker listening remains necessary for delivery quality.
 
 Saved preview samples and private description/script metadata stay local. The
-metadata and protected reference are encrypted for the Windows user. **Delete design
+metadata and reference are encrypted for your local account. **Delete design
 preview sample** removes the preview WAV while keeping saved references and accepted
 speech. **Load protected reference design** explicitly restores its private words
 after preview deletion/restart. Delete the owned reference separately. At most 16
@@ -554,7 +607,7 @@ protected reference ID, audio hash and permission-record fingerprint, the explic
 normal controls. Private reference audio/paths/permission text are not copied into
 the binding. Generated results retain their existing full permission attribution.
 Save/reopen/collection carry the binding; destination voices must be installed,
-and protected references remain with their original Windows user. Missing or changed
+and protected references remain with their original local account. Missing or changed
 references/permissions require an explicit replacement. No default voice fallback,
 model setup/download or automatic generation occurs. Older builds may discard the
 new metadata. No cross-project preset library or cloning inference requalification
@@ -570,17 +623,18 @@ protected transcript**. Editing resets the checkbox. **Discard transcript draft*
 restores the loaded words. Unsaved text is never used for generation. **Clear saved
 reference transcript** removes the saved words, preserving reference audio/permission.
 
-Save/clear edits the shared private vault, not project Undo; prior transcript text
-is not retained. The words stay encrypted for this Windows user and are loaded only
-for editing/inference. Projects, binding fingerprints and generated attribution
-keep a revision/hash, not the words. Stale edits reject; reload before saving again.
+Saving or clearing a transcript changes the shared private vault outside project
+Undo. Prior transcript text is discarded. OpenStudio encrypts the words for
+the local account and loads them only for editing or synthesis. Projects and
+generated takes keep a revision number and hash. Reload stale edits before saving.
 An active generation blocks transcript edits/deletion. Each changed revision requires
 explicitly reviewing and saving a character binding again. Accepted results and
 inserted audio remain intact. Delete owned reference removes its saved words too.
 
-A saved nonempty transcript enables the existing Qwen Base reference-text mode;
-clearing it returns to speaker-only mode. The worker validates the captured revision
-and text hash without a plaintext transcript in its job file. Output records the
+A reviewed English transcript enables Qwen Base reference-text mode. With a
+blank, Hindi or Bengali transcript, Qwen uses the recording alone.
+The worker validates the captured revision and text hash without a plaintext
+transcript in its job file. Output records the
 mode used and still requires end-of-speech and the existing short-cue/output bounds.
 Errors never silently fall back to another mode. Editing upgrades the encrypted
 record to version 2; older builds reject that reference rather than ignoring text.
@@ -593,9 +647,10 @@ audition. See [contract and checks](video-dubbing-plan.md#p12-protected-editable
 ### Optional automatic reference draft — November 17
 
 After **Load saved reference transcript**, choose **Check local transcription**.
-On Windows, prepare the existing local cloning environment if necessary, then
-explicitly consent to the optional 155 MB Whisper tiny.en download and choose
-**Set up local transcription**. This MIT model reuses the pinned speech packages;
+If Whisper is missing, select **Set up English transcription in AI Tools**.
+Install Qwen3-TTS if prompted, then return to **Whisper · English**.
+Confirm the optional 155 MB Whisper tiny.en download, choose **Download and
+install model** and close setup. This MIT model reuses the pinned speech packages;
 setup never uploads reference audio or words. Recognition itself works offline.
 
 Choose **Transcribe reference into draft** for the exact permitted 3–15 second
@@ -606,26 +661,36 @@ The automatic result does not modify the saved transcript, character binding,
 accepted take or arrangement. Cancel/Recheck are the existing task controls.
 Closing the editor discards its visible draft; no automatic recall/save occurs.
 Shared task status retains only encrypted result data. Stale revisions reject.
+On Windows, the worker uses DPAPI. On Mac and Linux, OpenStudio passes the
+recording and receives the draft through a private connection to the worker.
+OpenStudio encrypts the draft before it enters task history. You decide
+whether to save the reviewed words.
 Setup is bounded to ten minutes and recognition to two minutes. This does not add
 translation, broader cloning languages, diarization or word alignment. See
 [implementation bounds](video-dubbing-plan.md#p12-optional-local-reference-transcription).
 
 ## Generate and insert speech
 
-1. Open **View > Speech & Voices…**. Create/select a cue, choose **Speech / dialogue**,
-   enter its text/timing and **Save cue**. Generation uses that saved cue, not an
-   unfinished draft. Text is plain, 1–1000 characters; SSML is not interpreted.
-2. Under **Generate speech**, select **Installed voice**, then **Load installed voices and history**.
-   The list contains actual Windows voice IDs/names/languages. Select a voice and
-   **Speech rate** (0.75, 1, 1.25 or 1.5×, or the measured estimate) and optional
-   **Stock speech pitch** (0.8–1.2). Available languages depend on installation;
-   choosing a language-specific voice does not translate text. Other platforms or
-   missing Windows voices report unavailable, without simulated output.
-3. Choose **Generate saved speech cue**. No API key, app service charge or model
-   download is introduced. OpenStudio calls the installed Windows engine; it does
-   not upload text or project audio to an online speech service. No reference
-   recording is used. Generation continues if the window closes; reopen for
-   **Recheck task**, **Cancel task** and **Refresh speech history**.
+For a quick reading, open **View → Speech & Voices… → Narrate** and choose
+**AI Tools Setup → Stock voices → Offline stock voices**. Setup needs 64-bit Python 3.10 or
+later and 64 MiB free. **Choose stock voice folder** lets you select a drive.
+Confirm the download of about 10 MB of engine and language data from PyPI and
+choose **Install stock voices**. Select Studio A or Studio B in **Voice
+library**, type a line and choose **Generate speech**. If the preview fits,
+choose **Insert at playhead** to add it to a track. Stock voices need no
+reference recording or account sign-in.
+
+For a saved, timed speech cue, open **••• → Timed lyrics & speech history**.
+
+1. Create or select a cue. Choose **Speech / dialogue**, enter 1–1,000 characters
+   of plain text, set its timing and choose **Save cue**.
+2. Under **Generate speech**, choose **Installed voice**, then **Load installed
+   voices and history**. Set the language, voice, **Speech rate** (0.75–1.5×)
+   and **Stock speech pitch** (0.8–1.2). The voice reads your supplied text.
+   For a different script language, translate and review a separate cue first.
+3. Choose **Generate saved speech cue**. After setup, generation runs locally.
+   Reopen the window for **Recheck task**, **Cancel task** or **Refresh speech
+   history**.
 4. Inspect a completed result and use the explicit preview controls. Generation
    creates a WAV/history record without changing the cue or arrangement. Choose
    **Use speech result on original cue**, or **Keep speech as vocal source**.
@@ -649,21 +714,21 @@ panel lifecycle. Hardware audition and pronunciation/voice quality are not asser
 
 ## Bounds, files and recovery
 
-- Windows `Windows.Media.SpeechSynthesis.SpeechSynthesizer`, installed
-  Microsoft-signed voices only. The speaking-rate API needs Windows 10 Fall Creators
-  Update or later. No third-party speech engine is silently substituted. Microsoft
-  documents the [installed-voice API](https://learn.microsoft.com/en-us/uwp/api/windows.media.speechsynthesis.speechsynthesizer?view=winrt-26100)
-  and [rate semantics](https://learn.microsoft.com/en-us/uwp/api/windows.media.speechsynthesis.speechsynthesizeroptions.speakingrate?view=winrt-26100).
+- The optional [eSpeak NG worker](../tools/stock_speech.py) checks the
+  platform-specific engine and language data before use. Legacy Microsoft
+  voice IDs still identify earlier takes. They cannot generate a new reading
+  with Studio A or Studio B until you explicitly choose the new voice.
 - Plain text at most 1000 characters; 0.75–1.5× requested engine rate. This is not
   a words-per-minute guarantee. Output must be a non-silent, finite mono/stereo
   WAV at 8–48 kHz, at most 60 seconds / 16 MiB. Provider rate and appended silence
-  are retained. The tested David output is mono/16 kHz; ordinary DAW playback/export
-  performs its usual source-rate conversion. Normalisation is not applied.
-- A 90-second control-worker timeout and cooperative cancellation bound waiting.
+  are retained. eSpeak NG generates mono audio at 22.05 kHz. DAW playback and
+  export use ordinary source-rate conversion. Normalisation is not applied.
+- The stock worker allows four minutes for setup and 90 seconds for synthesis.
   Enumeration/synthesis/decoding/writing run outside the audio callback. This slice
   does not qualify low-latency capacity or claim neural/ElevenLabs-class speech.
-- Each project retains at most 2,048 request journals. Files live under
-  `%APPDATA%\OpenStudio\Speech\<project-id>\<request-id>\`: `job.json` and `audio.wav`.
+- Each project keeps up to 2,048 request journals, with up to 64 per page.
+  Look for `job.json` and `audio.wav` in your account’s application data under
+  `OpenStudio/Speech/<project-id>/<request-id>/`.
   Text/provenance journals are ordinary per-user local files, not encrypted voice
   references. No cloning references or embeddings are stored. There is no automatic
   output pruning or total disk-budget claim.
@@ -690,76 +755,123 @@ format number is unchanged; old projects still load. Older builds which recognis
 only recorded vocal-source rights cannot load new synthetic-source records; stock-only
 development builds also cannot load Qwen cloning provenance. Use this development
 build when reopening these projects. Provider/voice IDs identify the original
-generation environment, not a portable Windows voice installation.
+generation environment. Collect the audio to hear the same reading elsewhere.
 
 **Synthetic** is an attribution category, not an assertion of ownership or universal
-commercial-use permission. Applicable Windows/voice terms and rights to the input
+commercial-use permission. Applicable engine and voice terms and rights to the input
 text still apply. Cloning permission cannot be inferred from a recorded-source label.
 
 ## Verification and remaining acceptance
 
-The [dated evidence](testing.md#local-stock-speech-november-16-2026) records real
-installed-voice output and actual packaged native workflows, not mock speech. This
-machine exposes David, Heera, Zira, Mark and Ravi with en-US/en-IN language tags;
-David generated the checked fixtures. It does not qualify all voices/languages.
-The first stock-voice implementation is complete in development; user acceptance
-of pronunciation/intelligibility/voice results remains pending.
+The [earlier Windows checks](testing.md#local-stock-speech-november-16-2026)
+used Microsoft David. Those timings describe that engine. The current
+development checkout uses eSpeak NG for new stock readings.
 
-**Not_asserted:** exact-artifact listening, physical preview/routing, installed
-Release/Store and other-platform behavior, forced power-loss/physical disk-full
-endurance, speaker similarity and cloning. **96 kHz/16-sample deadline qualification
-remains pending.** No adjacent feature or cloning runtime starts automatically; the continuation below was separately authorised.
+On December 26, 2026, a separate Apple silicon worker check used Python 3.12
+and synthetic speech only. Both translation packs produced an English-to-Spanish
+draft. VoiceDesign produced a complete 5.84-second, 24 kHz mono sample.
+The English reference draft travelled through the private worker connection.
+Picture transcription returned rows in English, German and Spanish. Strict
+word timing returned 14, 6 and 6 timed words respectively on matching scripts.
+An earlier Spanish mismatch correctly stopped alignment. If recognition
+produces a digit, spell out the number and check it against the recording.
+These checks cover the workers. Installed releases, device routing, speaker
+likeness, pronunciation and translation quality require separate review.
 
 ## Experimental local voice cloning
 
-This is an unreleased development workflow, separate from installed Windows stock
-voices. Use **View > Speech & Voices… > Local voice cloning · experimental**.
+Qwen3-TTS uses one recording to guide a new reading. It does not train a
+personal model. Start with a short line, check it by ear and keep the original
+recording in case you need to register it again.
 
-1. **Refresh voices.** Windows x64, 64-bit Python 3.13 and a
-   separate CPU environment are the supported configuration. Setup needs 12 GiB
-   free storage and the workflow requires a machine with at least 16 GiB RAM;
-   other applications still need headroom. It is offline generation, not realtime.
-2. If missing, read the resource/data-path notice, explicitly tick the download
-   permission and choose **Set up local cloning**. Only runtime/model files are
-   downloaded, from PyPI/PyTorch/Hugging Face. No text/reference is uploaded.
-   Packages install under `%APPDATA%\OpenStudio\VoiceCloning\qwen3-tts-06b-cpu-v1\env`;
-   shared AI tools and the system environment are not modified. A missing or wrong
-   Python version reports an error; no system installation/PATH edit is attempted.
-   Setup is bounded to 30 minutes and uses the existing Cancel/Recheck controls.
-   Partial local files remain for an explicit retry; failed setup has no ready marker.
-3. Choose **Record or import a voice**. Select **Microphone** to record or
-   **Import WAV** to choose an existing recording.
-4. Select the 3-15 second excerpt, enter a voice name and allowed use, and
-   choose whose voice it is. For another speaker, describe their explicit
-   synthesis permission. Confirm permission for this excerpt and **Save voice**.
-   Input is a local mono/stereo WAV at 8–48 kHz, at most 256 MiB. The selected interval
-   is decoded outside audio callbacks, checked for finite/non-silent audio and heavy
-   clipping, mixed to mono and saved as an owned 16-bit WAV inside encrypted storage.
-   Quiet/clipped/bad intervals reject explicitly. This is not a speech/noise detector:
-   choose clean single-speaker spoken audio, then audition results. The original is
-   not modified; only the selected interval is retained. No whole mix is captured.
-5. Select the resulting **Saved voice**. Its identity, exact source interval,
-   owned-copy rate and permission/scope are visible. Choose **Output language** and save a matching **Speech/dialogue**
-   cue of 1–160 plain-text characters above. Choose **Generate saved cue with this
-   reference**. Normal generation rate only; no translation or forced alignment.
-   Protected transcripts and separate timing-fit alternatives are explicit additions above.
-   One reference/runtime lease serialises generation across app instances.
-6. Inspect/preview the completed result in the existing shared speech history.
-   Explicitly **Use speech result on original cue** or **Keep speech as vocal source**;
-   generation itself does not edit the document. Adoption/insertion retain one-step
-   Undo/Redo, stale-cue/project protection, save/reopen, media collection/relinking
-   and ordinary playback/export. Speech insertion requires the whole accepted take
-   to fit; extend its cue or explicitly create/review a timing-fit alternative. Provenance
-   identifies synthetic/cloned speech, model revision, generation policy, selected
-   reference hash/label/interval and permission/scope evidence.
-7. **Delete owned reference > Confirm reference deletion** permanently removes that
-   encrypted owned copy and permission record. There is no speaker-embedding cache
-   to delete. A reference in active generation cannot be deleted until its worker
-   retires. Missing/changed/unreadable references reject new synthesis; unreadable
-   entries have an explicit delete action. Original recordings and accepted generated
-   files, project sources and Undo remain intact. Reference deletion is local vault
-   management, not a project Undo edit. It does not erase copies outside this vault,
-   filesystem backups or attribution already stored with accepted project results.
+### Choose a computer and set up Qwen3-TTS
+
+This CPU workflow needs 16 GiB of RAM and at least 12 GiB free on the setup
+drive. Use 64-bit CPython with `venv` and `ensurepip`. Generation can take longer
+than the line itself. Mac and Linux support is in development after `b553971`.
+
+| Computer | Python | Access to saved references |
+| --- | --- | --- |
+| Windows x64 | 3.13 | Sign in as the original Windows user. |
+| Apple silicon Mac, macOS 14 or later | 3.11, 3.12 or 3.13 | Unlock your login keychain. Allow OpenStudio to access its voice key when prompted. |
+| Linux x86-64 with glibc 2.28 or newer | 3.11, 3.12 or 3.13 | Install the libsecret-1 runtime and unlock the desktop's default Secret Service keyring. |
+
+1. Choose **View → Speech & Voices… → Narrate**. Choose English and open
+   **AI Tools Setup**. Choose **Qwen3-TTS**. If it already shows **Ready**,
+   continue to the recording.
+2. To use a different drive, choose **Install to…** before the first download.
+   Select a local parent folder. OpenStudio creates
+   `OpenStudio/VoicePacks/qwen3-local` beneath it. Check the displayed folder
+   and free space. Keep the drive connected for setup and generation.
+3. Approve the download and choose **Set up local cloning**. Setup installs the
+   pinned model and packages in a separate environment. It leaves the system
+   Python installation and search path unchanged. Your speech and reference
+   are not uploaded. If setup stops, reconnect the same drive and retry.
+   OpenStudio verifies downloaded model files before reusing them.
+
+### Record once and try a new line
+
+For an existing recording, choose **Add my voice → Import WAV** and skip to
+step 2. Use a mono or stereo WAV at 8–48 kHz, up to 256 MiB. You can also
+right-click a dry WAV on the timeline and choose **Use as voice reference…**.
+Render a comp, reversed clip or warped clip to WAV first.
+
+1. Choose **Add my voice → Microphone**. Select the input connected to your
+   mic and choose **Start microphone recording**. Read the on-screen prompt
+   at the pace and volume you want for the narration. Use one voice in a
+   quiet room without backing audio. Choose **Stop recording** after the
+   last word. If no input appears, enable the channel in **Audio Settings**
+   and choose **Refresh microphone inputs**.
+2. Choose **Review excerpt** and listen. Select 3–15 seconds containing a
+   complete phrase. If the sound clips or the recording is too quiet, adjust
+   the input gain and record again. For English, enter the exact words you
+   hear and tick the review checkbox. **Use reading prompt** fills in the
+   suggested words for editing. Leave the field blank to use the audio alone.
+3. Choose **Continue to save**. Enter a **Voice name**, choose **My own voice**,
+   fill in **Allowed use** and confirm permission. For another speaker, record
+   their explicit permission to synthesise speech for that use. Choose
+   **Save voice**.
+4. Back in **Narrate**, type a different sentence and choose **Generate speech**.
+   For example, try “Choose a take and listen to it with the picture.” Check
+   the beginning, names, pauses and last word. **New take** keeps the previous
+   reading. **Insert at playhead** places your chosen reading on the timeline.
+
+### Use the voice for a dub
+
+Open **View → Dialogue & Dubbing…** and select **Import subtitles** for an
+SRT file, or add a line at the playhead. Select a saved line and choose your
+reference in **Voice library**. Choose **This line** for a one-off reading or
+**Use for character** for the speaker's other lines. Choose **Generate speech**.
+Match the script, cue and output language. Qwen reads English, Chinese, Japanese,
+Korean, German, French, Russian, Portuguese, Spanish and Italian. Choosing a
+language does not translate the text.
+
+Use 1–160 characters at normal rate per cue. The reading must finish in under
+20 seconds and fit the entire cue. If it runs long, shorten the text, extend the
+cue or review a **Fit to cue** alternative. Check the take against picture before
+**Approve & next**. See [Dub a scene](#dub-a-scene) for placement, replacement
+and export.
+
+For the detailed editor, choose **••• → Timed lyrics & speech history → Voice
+reference**. Choose a **Saved voice** and **Output language** for a saved
+speech cue. Choose **Generate saved cue with this reference**, then audition
+the result. **Use speech result on original cue** and **Keep speech as vocal
+source** are separate choices. Adopting and inserting a take support Undo.
+
+### Protect or remove a saved voice
+
+Open **Voice library** to listen, rename, replace or delete a voice. The detailed
+editor also has **Manage saved voice → Delete owned reference → Confirm reference
+deletion**. Finish or cancel generation before deleting a reference. Deletion
+removes its private copy, permission record and saved transcript outside project
+Undo. It leaves original files, backups, generated audio and attribution on
+existing takes intact. To use the voice again, register a permitted recording.
+
+Collect the generated audio before moving a project to another computer.
+Playback and export of collected takes need neither the model nor the private
+reference. For new readings, return to the original account or register a
+permitted recording again on the destination and update the voice assignment.
+Moving the model folder does not transfer the saved voices.
 
 ### Exact engine, licences and resource limits
 
@@ -771,41 +883,58 @@ loaded. The [code/package](https://github.com/QwenLM/Qwen3-TTS),
 [pinned model card](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base/blob/5d83992436eae1d760afd27aff78a71d676296fc/README.md)
 and [tokenizer card](https://huggingface.co/Qwen/Qwen3-TTS-Tokenizer-12Hz) list Apache
 2.0. See [complete pins/notices](../tools/voice-clone-licenses.md),
-[model file sizes/hashes](../tools/voice-clone-model.json) and
-[package hash lock](../tools/voice-clone-requirements-windows-cpu.txt).
+[model file sizes and hashes](../tools/voice-clone-model.json) and the package
+hash locks for [Windows](../tools/voice-clone-requirements-windows-cpu.txt),
+[Mac](../tools/voice-clone-requirements-macos-cpu.txt) and
+[Linux](../tools/voice-clone-requirements-linux-cpu.txt).
 The previous Chatterbox candidate was not installed; its retirement/version mismatch
 was avoided by selecting this exact Qwen pair. Engine licensing does not establish
 rights to a person's voice or the input text, nor guarantee commercial output rights.
 
-- Model/configuration/tokenizer download: 2,516,104,532 bytes (2.52 GB), plus the
-  locked Python CPU distributions (about 3.86 GB installed on this machine). Setup
-  uses wheels with hashes, without source
-  builds or changes to global packages. Installed package licences remain in the
-  isolated environment; Apache model/code notices are copied into its `licenses`.
+- Setup downloads 2,516,104,532 bytes (2.52 GB) of model files plus
+  platform-specific Python packages. It verifies hashes for downloaded wheels
+  and checks the isolated environment before publishing a ready marker.
+  Repair builds a clean environment and keeps the prior version until the
+  new setup completes. Retry an interrupted setup on the same drive.
+  Model files come from Hugging Face. Wheels come from PyPI and, on Windows
+  and Linux, the PyTorch CPU index. Qwen3-TTS, VoiceDesign, IndicF5 and
+  BanglaBox each allow up to four hours for setup on slower connections.
+  Use **Cancel task** in **AI Tools Setup** to stop sooner.
 - Generation verifies every pinned model/configuration/tokenizer file before use,
   then sets Hugging Face/Transformers offline and disables their telemetry. No API
   key/provider account is used. Dependencies include upstream demo packages, but
   no Gradio server is started. This is not an OS-level network isolation guarantee.
 - Without saved words, Qwen uses the speaker vector from the selected reference.
-  A reviewed nonempty transcript selects reference-text conditioning instead; its
-  revision/hash and distinct generation policy remain in attribution. Speaker embeddings are computed
-  only in the owned process and are not saved. CPU float32, four inference threads,
-  seed 42, upstream sampling defaults and at most 250 generated tokens are fixed.
-  Model output is accepted only if the actual talker's final token is end-of-speech;
-  reaching the token cap rejects without publishing cut-off speech. EOS is a
-  structural completion check, not proof every word is spoken correctly.
+  A reviewed English transcript enables reference-text conditioning. Attribution
+  retains the transcript revision, hash and generation policy. The worker
+  computes speaker embeddings in memory and does not save them. It uses CPU
+  float32, four inference threads and the upstream sampling defaults on the first attempt.
+- **Qwen3-TTS voice cloning in the candidate after `b553971`.** The first
+  attempt uses seed 42. Only a full 250-token sequence without a final
+  end-of-speech token triggers one automatic retry. The worker uses seed 43
+  and a lower sampling temperature of 0.65 for that attempt with the same text, language, voice prompt and 250-token
+  limit. A shorter sequence without the end signal fails immediately. If
+  neither attempt finishes, the worker publishes no audio. The saved job's
+  generation policy identifies the successful seed. Listen to the result to
+  check for missing words or pronunciation errors.
 - Output is finite/non-silent mono 24 kHz PCM WAV, shorter than 20 seconds and
   within the existing staged/hash-verified speech publication. A native-owned
   process tree and 15-minute generation timeout bound cancellation/teardown.
   No low-latency or realtime generation claim follows from this path.
-- Vault: `%APPDATA%\OpenStudio\VoiceCloning\references\<id>.voice`, at most
-  32 encrypted references. [Windows user-scope DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
-  protects audio, permission records and optional editable transcripts;
-  there is no retained plaintext reference WAV, transcript file or embedding. Same-user
-  processes can decrypt it: this does not protect against compromise of that user.
-  Linked/reparse storage is rejected. References are not placed in project media,
-  archives, named versions or logs. Accepted project provenance includes permission
-  details, so review those before sharing a project.
+- The vault holds up to 32 encrypted references, including the selected
+  16-bit mono audio, permission record and optional transcript. OpenStudio
+  rejects very quiet or heavily clipped audio and leaves the original WAV
+  intact. Windows uses
+  [user-scope DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata).
+  On Mac and Linux an account key stays in the login keychain or desktop
+  keyring. On those systems the app sends the decrypted record to the worker
+  through a private channel for each cue. A locked or missing key prevents use
+  of that reference. Keep the original account and key available. Account
+  protection cannot defend against compromise of that account.
+- Project archives and named versions exclude the private recording and its
+  transcript. Generated takes retain attribution including the voice label,
+  reference fingerprint and permitted use. Review this information before
+  sharing a project. OpenStudio saves no speaker embeddings.
 - Generated files/journals use the existing per-project Speech folders and shared
   2,048-request bound described above. Forgetting history keeps accepted WAV files.
   App exit cancels/tears down owned inference; a restart can recover a fully

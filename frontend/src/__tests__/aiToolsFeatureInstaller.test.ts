@@ -15,11 +15,12 @@ describe("AI feature installer contract", () => {
 
   it("keeps incompatible Audio Generation disabled while Stem Separation remains selectable", () => {
     expect(modalSource).toContain("function buildSetupCatalog");
-    expect(modalSource).toContain("disabled = !item.compatible && !item.ready");
-    expect(modalSource).toContain("title={disabled ? item.disabledReason : statusLabel(item)}");
+    expect(modalSource).toContain("const setupBlocked = !selectedItem.compatible");
+    expect(modalSource).toContain("item.disabledReason : statusLabel(item)");
     expect(modalSource).toContain("Hardware not supported");
-    expect(modalSource).toContain("Incompatible features are disabled and will not be installed.");
-    expect(modalSource).toContain("supported GPU with at least 8 GB memory was not detected");
+    expect(modalSource).toContain("if (!selectedItem.compatible) return renderBlockedPane();");
+    expect(modalSource).toContain("16 GB of unified memory");
+    expect(modalSource).toContain("8 GB of GPU memory");
     expect(modalSource).toContain("CPU-only machines are supported.");
   });
 

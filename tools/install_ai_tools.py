@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import atexit
 from collections import deque
+from contextlib import contextmanager
 import ctypes
 from datetime import datetime, timezone
 import hashlib
@@ -25,6 +26,7 @@ import platform
 import re
 import socket
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -34,7 +36,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ai_runtime_probe import (
     DEFAULT_MUSIC_GEN_MODEL,
@@ -51,6 +53,7 @@ from ai_runtime_probe import (
     is_nonempty_model_file,
     probe_runtime_capabilities,
     resolve_music_gen_checkpoint_root,
+    supports_ace_metal_host,
 )
 
 DEFAULT_MODEL_NAME = "BS-Roformer-SW.ckpt"
@@ -65,6 +68,7 @@ FEATURE_LABELS = {
 MIN_STEM_SYSTEM_RAM_MB = 8 * 1024
 MIN_AUDIO_SYSTEM_RAM_MB = 16 * 1024
 MIN_AUDIO_GPU_MEMORY_MB = 8 * 1024
+AUDIO_GPU_BACKENDS = ("cuda", "rocm", "mps")
 FALLBACK_MIN_PYTHON = (3, 10)
 FALLBACK_MAX_PYTHON_EXCLUSIVE = (3, 13)
 MUSIC_GEN_REQUIRED_PYTHON = (3, 11)
@@ -315,8 +319,17 @@ def _probe_rocm_gpu() -> dict[str, Any] | None:
 
 
 def probe_hardware_requirements() -> dict[str, Any]:
-    gpu = _probe_nvidia_gpu() or _probe_rocm_gpu() or {}
     system_ram_mb = _get_system_memory_mb()
+    if platform.system() == "Darwin":
+        # This is one shared pool. Free memory is checked per request at generation time.
+        gpu = {
+            "gpuBackend": "mps",
+            "gpuName": "Apple Metal (unified memory)",
+            "gpuMemoryMb": system_ram_mb,
+            "gpuMemoryDetected": system_ram_mb > 0,
+        } if supports_ace_metal_host() else {}
+    else:
+        gpu = _probe_nvidia_gpu() or _probe_rocm_gpu() or {}
     return {
         "schemaVersion": 1,
         "platform": platform.system().lower(),
@@ -329,7 +342,7 @@ def probe_hardware_requirements() -> dict[str, Any]:
         "gpuMemoryMb": int(gpu.get("gpuMemoryMb", 0) or 0),
         "gpuMemoryGb": round(int(gpu.get("gpuMemoryMb", 0) or 0) / 1024, 2),
         "gpuMemoryDetected": bool(gpu.get("gpuMemoryDetected", False)),
-        "audioGenerationGpuSupported": gpu.get("gpuBackend") in {"cuda", "rocm"},
+        "audioGenerationGpuSupported": gpu.get("gpuBackend") in AUDIO_GPU_BACKENDS,
         "requirements": {
             FEATURE_STEM_SEPARATION: {
                 "minSystemRamMb": MIN_STEM_SYSTEM_RAM_MB,
@@ -337,7 +350,7 @@ def probe_hardware_requirements() -> dict[str, Any]:
             FEATURE_AUDIO_GENERATION: {
                 "minSystemRamMb": MIN_AUDIO_SYSTEM_RAM_MB,
                 "minGpuMemoryMb": MIN_AUDIO_GPU_MEMORY_MB,
-                "supportedGpuBackends": ["cuda", "rocm"],
+                "supportedGpuBackends": list(AUDIO_GPU_BACKENDS),
             },
         },
     }
@@ -360,6 +373,8 @@ def evaluate_feature_compatibility(hardware: dict[str, Any]) -> dict[str, dict[s
         audio_reason = "system memory could not be detected"
     elif system_ram_mb < MIN_AUDIO_SYSTEM_RAM_MB:
         audio_reason = "at least 16 GB system RAM is required"
+    elif hardware.get("platform") == "darwin" and not gpu_supported:
+        audio_reason = "Apple Silicon running macOS 14 or later is required"
     elif not gpu_supported:
         audio_reason = "supported GPU with at least 8 GB memory was not detected"
     elif gpu_memory_mb < MIN_AUDIO_GPU_MEMORY_MB:
@@ -394,7 +409,7 @@ def evaluate_feature_compatibility(hardware: dict[str, Any]) -> dict[str, dict[s
             "requiresGpu": True,
             "minSystemRamMb": MIN_AUDIO_SYSTEM_RAM_MB,
             "minGpuMemoryMb": MIN_AUDIO_GPU_MEMORY_MB,
-            "supportedGpuBackends": ["cuda", "rocm"],
+            "supportedGpuBackends": list(AUDIO_GPU_BACKENDS),
             "detectedGpuBackend": gpu_backend,
         },
     }
@@ -537,29 +552,6 @@ def resolve_runtime_python(runtime_root: Path) -> Path:
         buildRuntimeMode="downloaded-runtime",
     )
     raise AssertionError("unreachable")
-
-
-def _detect_linux_gpu_backend() -> str:
-    """Detect available GPU backend on Linux. Returns 'cuda', 'rocm', or 'cpu'."""
-    # NVIDIA: nvidia-smi exits 0 when a GPU is present and the driver is loaded
-    try:
-        result = subprocess.run(
-            ["nvidia-smi"], capture_output=True, timeout=5
-        )
-        if result.returncode == 0:
-            return "cuda"
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        pass
-    # AMD ROCm: rocm-smi exits 0 when ROCm-compatible hardware is present
-    try:
-        result = subprocess.run(
-            ["rocm-smi"], capture_output=True, timeout=5
-        )
-        if result.returncode == 0:
-            return "rocm"
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        pass
-    return "cpu"
 
 
 def read_python_version_info(python_executable: Path) -> tuple[int, int, int] | None:
@@ -967,37 +959,14 @@ def hydrate_native_split_assets(checkpoint_root: Path) -> dict[str, Any]:
     }
 
 
-def get_requirement_specifiers(*, python_version: tuple[int, int, int] | None) -> list[str]:
+def get_requirement_specifiers(backend: str) -> list[str]:
+    variant = "cpu"
     if platform.system() == "Windows":
-        windows_audio_separator_variant = (
-            "audio-separator[gpu]==0.41.1"
-            if is_windows_nvidia_machine()
-            else "audio-separator[dml]==0.41.1"
-        )
-        return [
-            windows_audio_separator_variant,
-            "librosa==0.11.0", "audioread==3.1.0",
-            "hf_xet>=1.4.2",
-            "huggingface_hub>=0.34,<1.0",
-        ]
-    if platform.system() == "Linux":
-        backend = _detect_linux_gpu_backend()
-        if backend == "cuda":
-            return [
-                "audio-separator[gpu]==0.41.1",
-                "librosa==0.11.0", "audioread==3.1.0",
-                "hf_xet>=1.4.2",
-                "huggingface_hub>=0.34,<1.0",
-            ]
-        # ROCm and CPU both start from the CPU base; the backend plan swaps torch wheels
-        return [
-            "audio-separator[cpu]==0.41.1",
-            "librosa==0.11.0", "audioread==3.1.0",
-            "hf_xet>=1.4.2",
-            "huggingface_hub>=0.34,<1.0",
-        ]
+        variant = "gpu" if is_windows_nvidia_machine() else "dml"
+    elif platform.system() == "Linux" and backend == "cuda":
+        variant = "gpu"
     return [
-        "audio-separator[cpu]==0.41.1",
+        f"audio-separator[{variant}]==0.41.1",
         "librosa==0.11.0", "audioread==3.1.0",
         "hf_xet>=1.4.2",
         "huggingface_hub>=0.34,<1.0",
@@ -1015,6 +984,9 @@ def get_music_generation_runtime_requirements(
         "diffusers==0.39.0",
         "transformers==4.57.6",
         "accelerate==1.12.0",
+        # CUDA and ROCm plans include torchaudio. The Mac dev venv starts
+        # with audio-separator, which installs torch but omits torchaudio.
+        "torchaudio; platform_system == 'Darwin'",
         "soundfile",
         "numpy",
         "huggingface_hub>=0.34,<1.0",
@@ -1331,6 +1303,12 @@ def safe_resolve(path: Path) -> Path:
         return path.resolve()
     except OSError:
         return path
+
+
+def is_current_python(runtime_python: Path) -> bool:
+    # A venv can symlink its interpreter to the bootstrap executable. Python
+    # chooses site-packages from the launch path, not the symlink target.
+    return runtime_python.absolute() == Path(sys.executable).absolute()
 
 
 def is_path_within(path: Path, root: Path) -> bool:
@@ -2235,6 +2213,70 @@ def ensure_runtime_pip(
     )
 
 
+def ace_cache_bytes(checkpoint_root: Path) -> int | None:
+    """Measure one Hub repository, including unfinished blobs, without following snapshot links."""
+    repo = checkpoint_root / ("models--" + DEFAULT_MUSIC_GEN_MODEL_REPO.replace("/", "--"))
+    seen = set()
+    total = 0
+    try:
+        for folder in (repo / "blobs", repo / "snapshots"):
+            if folder.is_symlink():
+                continue
+            for base, _, files in os.walk(folder):
+                for name in files:
+                    info = (Path(base) / name).lstat()
+                    if not stat.S_ISREG(info.st_mode):
+                        continue
+                    # On Windows the Hub can move a blob into the snapshot
+                    # instead of linking it. Avoid double counting hard links.
+                    if info.st_ino:
+                        identity = (info.st_dev, info.st_ino)
+                        if identity in seen:
+                            continue
+                        seen.add(identity)
+                    size = info.st_size
+                    if name.endswith(".incomplete") and hasattr(info, "st_blocks"):
+                        size = min(size, info.st_blocks * 512)  # exclude sparse holes
+                    total += size
+    except OSError:
+        return None  # e.g. an in-flight rename. Skip this sample.
+    return total
+
+
+@contextmanager
+def monitor_ace_cache(checkpoint_root: Path | None, report: Callable[..., None]):
+    if checkpoint_root is None:
+        yield
+        return
+    stop = threading.Event()
+    initial = ace_cache_bytes(checkpoint_root)
+
+    def watch() -> None:
+        baseline = initial
+        reported = 0
+        while not stop.wait(DOWNLOAD_HEARTBEAT_SECONDS):
+            current = ace_cache_bytes(checkpoint_root)
+            if current is None:
+                continue
+            if baseline is None:
+                baseline = current
+            added = current - baseline
+            if added <= reported or stop.is_set():
+                continue  # Do not suppress a genuine stall.
+            reported = added
+            amount = f"{added / 2**20:,.1f} MiB" if added >= 2**20 else f"{added:,} bytes"
+            report(bytesDownloaded=added, bytesTotal=0,
+                   downloadHint=f"{amount} added to the ACE-Step model cache during this download.")
+
+    worker = threading.Thread(target=watch, daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        worker.join(timeout=1)
+
+
 def stream_step(
     command: list[str],
     *,
@@ -2253,6 +2295,7 @@ def stream_step(
     step_count: int = 0,
     download_hint: str = "",
     is_large_download: bool = False,
+    ace_checkpoint_root: Path | None = None,
 ) -> None:
     command = normalize_installer_command(command)
     log_event(
@@ -2263,9 +2306,7 @@ def stream_step(
         command=command,
         buildRuntimeMode=build_runtime_mode,
     )
-    emit(
-        state,
-        progress,
+    fields = dict(
         message=description,
         stepLabel=step_label or description,
         stepIndex=step_index,
@@ -2277,10 +2318,21 @@ def stream_step(
         pythonDetected=python_detected,
         buildRuntimeMode=build_runtime_mode,
     )
+    if ace_checkpoint_root is not None:
+        # Do not carry a previous model's byte total into an unknown-size transfer.
+        fields.update(bytesDownloaded=0, bytesTotal=0)
+    report_lock = threading.Lock()
+
+    def report(**updates) -> None:
+        with report_lock:
+            fields.update(updates)
+            emit(state, progress, **fields)
+
+    report()
     write_log(f"$ {' '.join(command)}")
     recent_lines: deque[str] = deque(maxlen=12)
 
-    with subprocess.Popen(
+    with monitor_ace_cache(ace_checkpoint_root, report), subprocess.Popen(
         command,
         cwd=str(cwd) if cwd else None,
         stdout=subprocess.PIPE,
@@ -2297,21 +2349,7 @@ def stream_step(
                 continue
             recent_lines.append(line)
             write_log(line)
-            emit(
-                state,
-                progress,
-                message=description,
-                stepLabel=step_label or description,
-                stepIndex=step_index,
-                stepCount=step_count,
-                downloadHint=download_hint,
-                isLargeDownload=is_large_download,
-                activityLines=list(recent_lines),
-                installSource=install_source,
-                requiresExternalPython=requires_external_python,
-                pythonDetected=python_detected,
-                buildRuntimeMode=build_runtime_mode,
-            )
+            report(activityLines=list(recent_lines))
         return_code = process.wait()
 
     write_log(f"[exitCode] {return_code}")
@@ -2404,21 +2442,19 @@ def verify_runtime(
             buildRuntimeMode=build_runtime_mode,
         )
 
-    resolved_runtime_python = safe_resolve(runtime_python)
-    resolved_current_python = safe_resolve(Path(sys.executable))
-    same_interpreter = resolved_runtime_python == resolved_current_python
+    same_interpreter = is_current_python(runtime_python)
     verification_scope = "full" if require_audio_separator else "base"
 
-    write_log(f"runtime_python={resolved_runtime_python}")
-    write_log(f"current_python={resolved_current_python}")
+    write_log(f"runtime_python={runtime_python}")
+    write_log(f"current_python={sys.executable}")
     write_log(f"verificationMode={'in-process' if same_interpreter else 'subprocess'}")
     write_log(f"verificationScope={verification_scope}")
     log_event(
         "installer",
         "verifying_base_runtime" if not require_audio_separator else "verifying_runtime",
         "verification_start",
-        runtimePython=str(resolved_runtime_python),
-        currentPython=str(resolved_current_python),
+        runtimePython=str(runtime_python),
+        currentPython=sys.executable,
         verificationMode="in-process" if same_interpreter else "subprocess",
         verificationScope=verification_scope,
     )
@@ -2558,6 +2594,36 @@ def select_rocm_architecture_plan(install_plan: dict[str, Any], backend: str) ->
     return load_backend_install_plan(Path(__file__).with_name("ai-runtime-install-plan-linux-rocm-gfx1151.json"))
 
 
+def pip_install_command(runtime_python: Path, step: dict[str, Any]) -> list[str]:
+    command: list[str] = [str(runtime_python), "-m", "pip", "install", "--upgrade"]
+    index_url = str(step.get("indexUrl", "")).strip()
+    if index_url:
+        command += ["--index-url", index_url]
+    find_links = str(step.get("findLinks", "")).strip()
+    if find_links:
+        command += ["--find-links", find_links]
+    extra_index_urls = step.get("extraIndexUrls", [])
+    if isinstance(extra_index_urls, list):
+        for extra_index_url in extra_index_urls:
+            if str(extra_index_url).strip():
+                command += ["--extra-index-url", str(extra_index_url).strip()]
+    return command + [str(package) for package in step["packages"]]
+
+
+def linux_bootstrap_torch_step(backend: str) -> dict[str, Any]:
+    # The dev venv has no base wheel set. Installing audio-separator first
+    # would let pip fetch CUDA wheels on AMD and CPU-only hosts.
+    if backend in {"cpu", "cuda", "rocm"}:
+        plan = load_backend_install_plan(Path(__file__).with_name(f"ai-runtime-install-plan-linux-{backend}.json"))
+        plan = select_rocm_architecture_plan(plan, backend)
+        for step in plan["steps"]:
+            if step.get("type") == "pip_install" and any(p.startswith("torch==") for p in step["packages"]):
+                write_log(f"installPlanId={plan.get('id') or backend}")
+                return step
+    fail("Missing Linux PyTorch install plan.", error_code="backend_install_plan_invalid")
+    raise AssertionError("unreachable")
+
+
 def apply_backend_install_plan(
     runtime_python: Path,
     runtime_root: Path,
@@ -2661,18 +2727,6 @@ def apply_backend_install_plan(
         non_fatal_for_stem_separation = bool(step.get("nonFatalForStemSeparation", False))
         try:
             if step_type == "pip_install":
-                command: list[str] = [str(runtime_python), "-m", "pip", "install", "--upgrade"]
-                index_url = str(step.get("indexUrl", "")).strip()
-                if index_url:
-                    command += ["--index-url", index_url]
-                find_links = str(step.get("findLinks", "")).strip()
-                if find_links:
-                    command += ["--find-links", find_links]
-                extra_index_urls = step.get("extraIndexUrls", [])
-                if isinstance(extra_index_urls, list):
-                    for extra_index_url in extra_index_urls:
-                        if str(extra_index_url).strip():
-                            command += ["--extra-index-url", str(extra_index_url).strip()]
                 packages = step.get("packages", [])
                 if not isinstance(packages, list) or not packages:
                     fail(
@@ -2684,7 +2738,7 @@ def apply_backend_install_plan(
                         pythonDetected=python_detected,
                         buildRuntimeMode=build_runtime_mode,
                     )
-                command += [str(package) for package in packages]
+                command = pip_install_command(runtime_python, step)
                 stream_step(
                     command,
                     state="installing_backend",
@@ -2937,10 +2991,7 @@ def probe_runtime(
         except Exception:
             runtime_version = ""
 
-    resolved_runtime_python = safe_resolve(runtime_python)
-    resolved_current_python = safe_resolve(Path(sys.executable))
-
-    if resolved_runtime_python == resolved_current_python:
+    if is_current_python(runtime_python):
         report = probe_runtime_capabilities(
             models_dir=str(models_dir),
             model_name=model_name,
@@ -3173,7 +3224,7 @@ def activate_windows_runtime(base_runtime_root: Path, selected_runtime_root: Pat
     log_event("installer", "ready", "runtime_activated", runtimeRoot=str(selected_runtime_root))
 
 
-def bootstrap_runtime(runtime_root: Path, bootstrap_python: Path, selected_features: list[str]) -> Path:
+def bootstrap_runtime(runtime_root: Path, bootstrap_python: Path, selected_features: list[str], backend: str) -> Path:
     install_source = "externalPython"
     requires_external_python = True
     python_detected = True
@@ -3525,13 +3576,24 @@ def bootstrap_runtime(runtime_root: Path, bootstrap_python: Path, selected_featu
         build_runtime_mode=build_runtime_mode,
     )
 
+    if platform.system() == "Linux":
+        step = linux_bootstrap_torch_step(backend)
+        stream_step(
+            pip_install_command(runtime_python, step),
+            state="installing", progress=0.45,
+            description=step["description"],
+            install_source=install_source, requires_external_python=requires_external_python,
+            python_detected=python_detected, build_runtime_mode=build_runtime_mode,
+            error_code="backend_install_failed", is_large_download=True,
+        )
+
     run_step(
         [
             str(runtime_python),
             "-m",
             "pip",
             "install",
-            *get_requirement_specifiers(python_version=runtime_python_version),
+            *get_requirement_specifiers(backend),
         ],
         state="installing",
         progress=0.55,
@@ -3844,6 +3906,7 @@ def download_music_gen_model(
         step_count=1,
         download_hint="OpenStudio is downloading ACE-Step/acestep-v15-xl-turbo-diffusers into the managed Hugging Face cache.",
         is_large_download=True,
+        ace_checkpoint_root=checkpoint_root,
     )
 
     runtime_profiles = get_music_runtime_profiles(str(checkpoint_root))
@@ -4200,6 +4263,27 @@ def required_backend_validation_command(report: dict, backend: str, runtime_pyth
     return [str(runtime_python), "-I", "-c", code]
 
 
+def ace_metal_validation_command(runtime_python: Path) -> list[str]:
+    # Run in the new environment before fetching the large Original checkpoint.
+    # Core ML support in the stem worker does not imply PyTorch MPS support.
+    code = """
+import sys
+if not (3, 11) <= sys.version_info[:2] < (3, 13):
+    raise RuntimeError("ACE-Step requires Python 3.11 or 3.12")
+import torch, torchaudio, soundfile
+from diffusers import AceStepPipeline
+if not torch.backends.mps.is_available() or not torch.backends.mps.is_macos_or_newer(14, 0):
+    raise RuntimeError("ACE-Step requires a working Apple Metal runtime on macOS 14 or later")
+x = torch.full((64,), 2.0, dtype=torch.bfloat16, device="mps")
+y = (x * x).float().sum()
+torch.mps.synchronize()
+if y.device.type != "mps" or y.item() != 256.0:
+    raise RuntimeError("ACE-Step Apple Metal calculation failed")
+print("Verified ACE-Step Diffusers and Apple Metal BF16 execution")
+"""
+    return [str(runtime_python), "-I", "-c", code]
+
+
 def main() -> None:
     global LOG_PATH, SESSION_ID, RUNTIME_CANDIDATE, FALLBACK_ATTEMPTED
     global START_TIME_MONOTONIC
@@ -4548,7 +4632,10 @@ def main() -> None:
             pythonDetected=True,
             buildRuntimeMode=build_runtime_mode,
         )
-        runtime_python = bootstrap_runtime(runtime_root, bootstrap_python, install_features)
+        if platform.system() == "Linux" and not effective_backend_requested:
+            detected = hardware_report["gpuBackend"]
+            effective_backend_requested = detected if detected in {"cuda", "rocm"} else "cpu"
+        runtime_python = bootstrap_runtime(runtime_root, bootstrap_python, install_features, effective_backend_requested)
         verify_runtime(
             runtime_python,
             runtime_root,
@@ -4588,6 +4675,15 @@ def main() -> None:
         )
 
     if FEATURE_AUDIO_GENERATION in install_features and not args.skip_generation_checkpoints:
+        if hardware_report["gpuBackend"] == "mps":
+            run_step(
+                ace_metal_validation_command(runtime_python),
+                state="verifying_runtime", progress=0.96,
+                description="Verifying ACE-Step on Apple Metal",
+                install_source=install_source, requires_external_python=requires_external_python,
+                python_detected=python_detected, build_runtime_mode=build_runtime_mode,
+                error_code="music_generation_mps_validation_failed",
+            )
         download_music_gen_model(
             runtime_python,
             args.music_gen_model,
@@ -4740,7 +4836,7 @@ def main() -> None:
         selectedBackend=runtime_probe.get("selectedBackend", "cpu"),
         runtimeVersion=runtime_probe.get("runtimeVersion", ""),
         modelVersion=runtime_probe.get("modelVersion", args.model),
-        verificationMode="in-process" if safe_resolve(runtime_python) == safe_resolve(Path(sys.executable)) else "subprocess",
+        verificationMode="in-process" if is_current_python(runtime_python) else "subprocess",
         restartRequired=bool(runtime_probe.get("restartRequired", False)),
         statusWarning=music_generation_performance_message if FEATURE_AUDIO_GENERATION in install_features and music_generation_ready and music_generation_layout_valid and not music_generation_performance_ready else "",
         statusWarningCode="music_generation_acceleration_incomplete" if FEATURE_AUDIO_GENERATION in install_features and music_generation_ready and music_generation_layout_valid and not music_generation_performance_ready else "",
@@ -4754,7 +4850,7 @@ def main() -> None:
         backendRequested=effective_backend_requested,
         supportedBackends=runtime_probe.get("supportedBackends", []),
         selectedBackend=runtime_probe.get("selectedBackend", "cpu"),
-        verificationMode="in-process" if safe_resolve(runtime_python) == safe_resolve(Path(sys.executable)) else "subprocess",
+        verificationMode="in-process" if is_current_python(runtime_python) else "subprocess",
     )
 
 

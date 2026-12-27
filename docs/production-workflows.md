@@ -1,8 +1,8 @@
 # Production workflows 27–30 (development)
 
-Implemented in the unshipped checkout after app commit
-e989f7af0371e445be88fe5af112bf433fc7d640. The November 18 update covers
-linked video and speech. Earlier dated entries describe their original scope.
+The December 26, 2026 voice-reference update describes unshipped work after
+app commit `b553971df2a1669d7431345806410ca1662b1519`. The November 18 update
+covered linked video and speech. Earlier dated entries describe their original scope.
 The **View** menu / Command Palette entries open task-named project editors.
 The former generic Production Tools caption is retired; use Dialogue & Dubbing,
 Speech & Voices, Video & Export, Project Versions & Review or Score Exchange.
@@ -39,7 +39,7 @@ suggestions and SSML emphasis/line pauses, reviewed phrase cues and pasted trans
 alternatives, and retained sequential 1–16-cue batches with explicit retry/resume.
 Generated spoken controls travel with attribution; document edits support Undo.
 The November 18 work first exercised English recording alignment, English-to-Spanish
-translation and an English directed voice. The current development checkout can
+translation and an English directed voice. The current desktop checkout can
 align matching English, Spanish and German takes. The optional multilingual
 translation pack creates drafts for review. Original VoiceDesign accepts a
 saved script and written direction in ten languages. See [speech setup,
@@ -75,26 +75,61 @@ Native acceptance precedes one Undo/Redo insertion. Changed preparation and
 frozen/unavailable targets reject; existing destination FX remain active.
 Linked records cannot be removed while cues or retained dialogue takes use them; removal never deletes audio.
 
-The [November 16 local stock-speech extension](speech-synthesis.md) adds a Windows
-installed Microsoft-voice provider. Save a Speech/dialogue cue, load installed
-voices/history, choose a voice/rate and generate explicitly. Inspect/preview the
-result, then use it on its unchanged original cue or keep it as a synthetic vocal
-source with one Undo. Speech insertion now refuses a file longer than its cue;
-no automatic trimming/stretching/alignment occurs. Native request journals survive restart,
-recover completed publications and retain errors. Forgetting a journal keeps audio
-needed by projects/Undo. Source and clip provenance travel with project/media recall.
-No credentials, app service charge, model download or online upload is added.
-The separately authorised experimental cloning continuation uses one pinned local
-Qwen3-TTS 0.6B CPU model, ten explicit output languages with cues of at most
-160 characters, explicitly permitted
-3–15 second references and complete output shorter than 20 seconds. Explicit setup
-is isolated; reference audio/permission records use per-user Windows encryption,
-never join project media and can be deleted independently of accepted outputs.
-Shared journals/adoption/insertion/Undo/recall retain model/reference attribution.
-See the linked guide for exact setup, privacy and resource bounds. Voice conversion
-and forced alignment remain separate work. Generated voice files join collection,
-relinking, archives and named versions; owned reference audio does not. User
-pronunciation/likeness acceptance remains deferred.
+### Preview a line with a stock voice
+
+The [speech tools](speech-synthesis.md) below describe unshipped development
+work after `b553971`. On Windows, Mac or Linux, open **AI Tools Setup →
+Stock voices → Offline stock voices**. Use **Choose stock voice folder** to
+select the drive. Confirm the download of about 10 MB from PyPI and choose
+**Install stock voices**. eSpeak NG needs 64-bit Python 3.10 or later and
+64 MiB free. Once installed, it works offline without a microphone.
+
+Save a cue, select Studio A or Studio B for its language, adjust the rate
+and generate a preview. Use the result on its original cue or keep it as a
+synthetic vocal source. Extend the cue if the full take will not fit.
+The local request history survives restart. Forgetting a request keeps audio
+needed by projects and Undo. Earlier Microsoft voice assignments keep their
+original identity. Choose a current voice explicitly to generate a new take.
+
+### Use a saved voice across dialogue cues
+
+In the development checkout, the experimental Qwen3-TTS 0.6B CPU provider
+targets Windows x64, Apple silicon and Linux x86-64. Choose **AI** at the top right and
+select **Qwen3-TTS** in **AI Tools Setup**. Use **Install to…** before
+the initial setup to choose the drive. See [platform requirements and
+recording steps](speech-synthesis.md#experimental-local-voice-cloning).
+For Hindi or Bengali, install **IndicF5** with 64-bit Python 3.10 or 3.11,
+Hugging Face model access and a local sign-in. Verify the exact reference
+words before generating. **BanglaBox** reads Bengali without a transcript.
+Both packs support CPU and offer NVIDIA CUDA where available.
+
+Use **Add my voice** for one permitted 3–15 second excerpt. In **Dub to
+picture**, choose the reference in **Voice library**. Use **This line** for a
+single cue or **Use for character** for a speaker's other lines. Choose
+**Generate speech** and review each take against picture. Qwen accepts ten
+output languages, up to 160 characters per line and complete readings under
+20 seconds. A cue must have room for the entire selected take.
+
+The private reference, permission record and optional transcript stay encrypted
+for the original account. Windows uses DPAPI, Mac uses the login keychain and
+Linux needs libsecret and an unlocked default Secret Service keyring. Keep
+the original recording and key available for future synthesis. Collected
+projects carry the adopted audio and its attribution. They exclude the private
+reference. Deleting a reference leaves accepted takes intact. Listen for
+mispronunciations, missing words and changes in speaker before delivery.
+
+### Draft and time dialogue
+
+The Qwen environment supports separate downloads on the same three platforms.
+Use **Design a new voice** in **Direct line** for an original performance.
+Use **Check local transcription** for an editable English reference draft.
+For English, Spanish or German picture audio, **Draft cues from picture**
+proposes lines. Correct the speaker, wording and timing before importing.
+**Word timing** can then align a saved script to a matching take.
+In **Reviewed translation alternative**, choose the compact English-to-Spanish
+model or multilingual M2M100. Choose **Translation setup in AI Tools** to install
+the selected pack. Close setup to return to the same cue and language, then
+draft and review the translation before using it for another take.
 
 ## 28 — Project Versions & Review
 
@@ -184,7 +219,8 @@ the clip is wide enough. **Export video** combines the linked picture with
 the project mix. A compatible whole source can be copied to MP4 for up to one
 hour. Edited SDR delivery supports up to 30 minutes at Full HD and up to 60
 fps. Above Full HD, the limit is 60 seconds at up to 30 fps and 3840 × 2160
-in either orientation. Windows can encode H.264/AAC through Media Foundation.
+in either orientation. On all desktops OpenStudio offers H.264/AAC if the selected
+FFmpeg includes a supported [encoder](ffmpeg-runtime.md#edited-h264-in-the-development-checkout).
 See the [project editors in the user manual](USER_MANUAL.md#21-production-tools-development) for the other
 codecs, HDR10 copy requirements, stems and disk-space requirements.
 
