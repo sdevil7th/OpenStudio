@@ -65,6 +65,7 @@ import {
 } from "../utils/snapToGrid";
 import { getRulerClickSnapTime } from "../utils/rulerClickSnap";
 import { getTimelineRulerDensity } from "../utils/timelineRulerDensity";
+import { useRulerFollowHold } from "../hooks/useRulerFollowHold";
 import { getRulerDragZoom, resolveRulerDragAxis } from "../utils/timelineRulerDrag";
 import { planWaveformTiles, readWaveformTileWindow, pruneWaveformWindows, type WaveformTileRequest } from "../utils/waveformTiles";
 import {
@@ -1819,7 +1820,7 @@ export function Timeline({
     currentTime?: number;
   } | null>(null);
   // Reactive state just to trigger re-renders when range changes during drag
-  const [_rulerDragging, setRulerDragging] = useState(false);
+  const setRulerHeld = useRulerFollowHold();
 
   // Use useShallow to prevent re-renders when unrelated state changes (like currentTime)
   const {
@@ -2149,7 +2150,8 @@ export function Timeline({
   const applyPendingUpdates = useCallback(() => {
     const committed = useDAWStore.getState();
     if (pendingScrollRef.current?.isFollow
-      && (isZoomingRef.current || committed.isTimelineRulerZooming || !committed.autoScrollDuringPlayback
+      && (isZoomingRef.current || committed.isTimelineRulerZooming || committed.isTimelineRulerHeld
+        || !committed.autoScrollDuringPlayback
         || pendingZoomRef.current !== null || accZoomDeltaRef.current !== 0)) {
       pendingScrollRef.current = null;
     }
@@ -4425,6 +4427,7 @@ export function Timeline({
     }
 
     flushPendingZoom();
+    setRulerHeld(true);
     const view = useDAWStore.getState();
     const rawClickedTime = Math.max(0, (pointerPos.x + view.scrollX) / view.pixelsPerSecond);
     const quantizePreset = getQuantizePresetById(quantizePresetsRef.current, quantizePresetIdRef.current);
@@ -4451,12 +4454,10 @@ export function Timeline({
     // Prefer end handle when both overlap (both at 0)
     if (action === "seek" && inHandleZone && Math.abs(pointerPos.x - endX) < RANGE_HANDLE_HIT_PX) {
       rulerDragRef.current = { type: "handle-pending", action, handle: "end", startX: pointerPos.x, startTime: clickedTime };
-      setRulerDragging(true);
       return;
     }
     if (action === "seek" && inHandleZone && Math.abs(pointerPos.x - startX) < RANGE_HANDLE_HIT_PX) {
       rulerDragRef.current = { type: "handle-pending", action, handle: "start", startX: pointerPos.x, startTime: clickedTime };
-      setRulerDragging(true);
       return;
     }
 
@@ -4600,7 +4601,6 @@ export function Timeline({
           pendingZoomRef.current = view.pixelsPerSecond;
           pendingScrollRef.current = { x: view.scrollX, y: scrollYRef.current };
           scheduleRAF();
-          setRulerDragging(true);
           return;
         }
         if (!drag.axisLock) return;
@@ -4631,7 +4631,6 @@ export function Timeline({
         } else {
           setProjectRange(range.start, Math.max(time, range.start));
         }
-        setRulerDragging(true);
       } else if (drag.type === "pending") {
         // Check if we've moved enough to start a range-create drag
         if (Math.abs(pointerX - drag.startX) > DRAG_THRESHOLD_PX) {
@@ -4655,7 +4654,6 @@ export function Timeline({
               width: Math.abs(pointerX - drag.startX),
             });
           }
-          setRulerDragging(true);
         }
       } else if (drag.type === "loop-create") {
         setProjectRange(Math.min(drag.startTime, time), Math.max(drag.startTime, time));
@@ -4705,14 +4703,14 @@ export function Timeline({
 
       rulerDragRef.current = null;
       finishInlineRulerZoom();
-      setRulerDragging(false);
+      setRulerHeld(false);
     };
 
     const handleWindowBlur = () => {
       flushPendingZoom();
       rulerDragRef.current = null;
       finishInlineRulerZoom();
-      setRulerDragging(false);
+      setRulerHeld(false);
       setMarqueeZoomRect(null);
     };
 
@@ -4727,7 +4725,7 @@ export function Timeline({
       window.removeEventListener("pointercancel", handleWindowBlur);
       finishInlineRulerZoom();
     };
-  }, [clearTimeSelection, flushPendingZoom, scheduleRAF, seekTo, setProjectRange, setScroll, setTimeSelection, setZoom]);
+  }, [clearTimeSelection, flushPendingZoom, scheduleRAF, seekTo, setProjectRange, setRulerHeld, setScroll, setTimeSelection, setZoom]);
 
   // Handle mouse move for time selection / razor edit dragging (on main stage)
   const handleStageMouseMove = (e: KonvaEvent) => {
@@ -5172,12 +5170,13 @@ export function Timeline({
 
     const unsubscribe = useDAWStore.subscribe((state, previous) => {
       if (state.scrollX !== previous.scrollX || state.pixelsPerSecond !== previous.pixelsPerSecond
+        || state.isTimelineRulerHeld !== previous.isTimelineRulerHeld
         || state.isTimelineRulerZooming !== previous.isTimelineRulerZooming) {
         lastAutoScrollX = state.scrollX;
       }
       if (state.transport.currentTime === previous.transport.currentTime) return;
       if (!state.transport.isPlaying || !state.autoScrollDuringPlayback) return;
-      if (isZoomingRef.current || state.isTimelineRulerZooming) return;
+      if (isZoomingRef.current || state.isTimelineRulerZooming || state.isTimelineRulerHeld) return;
       if (performance.now() < manualScrollLockUntilRef.current) return;
 
       const currentTime = state.transport.currentTime;

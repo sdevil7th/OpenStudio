@@ -1588,6 +1588,7 @@ export interface DAWState {
   razorEdits: Array<{ trackId: string; start: number; end: number }>;
 
   // Timeline View
+  isTimelineRulerHeld: boolean; // Suppress automatic scrolling for the full press
   isTimelineRulerZooming: boolean; // Runtime-only ownership of a pending or vertical ruler gesture
   pixelsPerSecond: number;
   scrollX: number;
@@ -3376,6 +3377,7 @@ export function createFreshProjectDocumentState(): Partial<DAWState> {
     isPreparingToRecord: false,
     recordSession: null,
     recordingMIDIPreviews: {},
+    isTimelineRulerHeld: false,
     isTimelineRulerZooming: false,
     playStartPosition: 0,
     timeSelection: null,
@@ -3502,6 +3504,7 @@ export const TRANSIENT_STATE_KEYS: ReadonlySet<string> = new Set([
   "isPreparingToRecord",
   "recordSession",
   "playStartPosition",
+  "isTimelineRulerHeld",
   "isTimelineRulerZooming",
 
   // Selection state — ephemeral, not part of the "document"
@@ -3720,6 +3723,7 @@ export const useDAWStore = create<DAWState & DAWActions>()(
     clippingStates: {},
     automatedParamValues: {},
     pixelsPerSecond: 50,
+    isTimelineRulerHeld: false,
     isTimelineRulerZooming: false,
     scrollX: 0,
     scrollY: 0,

@@ -351,6 +351,17 @@ export async function runTimelineCopyChecks(page: Page): Promise<BrowserRegressi
 
   // The optional inline ruler has its own gesture handlers. Exercise real
   // pointer input here as well as the extracted App ruler's recording tests.
+  const advanceWhileHeld = () => page.evaluate(() => new Promise<void>(resolve => {
+    const { store } = window.__clipPointerQA;
+    const started = performance.now();
+    const time = store.getState().transport.currentTime;
+    const tick = (now: number) => {
+      store.getState().setCurrentTime(time + (now - started) / 1000);
+      if (now - started >= 350) resolve();
+      else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }));
   for (const termination of ['vertical zoom', 'horizontal selection', 'mouseup', 'pointercancel', 'blur'] as const) {
     await seed('audio', { snap: false });
     await page.evaluate(() => {
@@ -389,17 +400,7 @@ export async function runTimelineCopyChecks(page: Page): Promise<BrowserRegressi
       `${termination}: advancing transport must really require automatic follow`);
     // Advance transport beyond the normal 200ms idle suppression while keeping
     // the physical button held and the pointer below the movement threshold.
-    await page.evaluate(() => new Promise<void>(resolve => {
-      const { store } = window.__clipPointerQA;
-      const started = performance.now();
-      const time = store.getState().transport.currentTime;
-      const tick = (now: number) => {
-        store.getState().setCurrentTime(time + (now - started) / 1000);
-        if (now - started >= 350) resolve();
-        else requestAnimationFrame(tick);
-      };
-      requestAnimationFrame(tick);
-    }));
+    await advanceWhileHeld();
     const held = await page.evaluate(() => {
       const state = window.__clipPointerQA.store.getState();
       return { zoom: state.pixelsPerSecond, scrollX: state.scrollX, time: state.transport.currentTime };
@@ -426,6 +427,9 @@ export async function runTimelineCopyChecks(page: Page): Promise<BrowserRegressi
         assert(locked.selection && Math.abs(locked.selection.start - (pressed.scrollX + anchorX) / pressed.zoom) < 0.00001
           && Math.abs(locked.selection.end - (pressed.scrollX + anchorX + 90) / pressed.zoom) < 0.00001,
           'inline horizontal movement must retain its ordinary time-selection behavior');
+        await advanceWhileHeld();
+        const scroll = await page.evaluate(() => window.__clipPointerQA.store.getState().scrollX);
+        assert(scroll === pressed.scrollX, 'inline horizontal drag must keep follow paused after zoom protection ends');
       }
     } else if (termination !== 'mouseup') {
       await page.evaluate(event => window.dispatchEvent(new Event(event)), termination);
