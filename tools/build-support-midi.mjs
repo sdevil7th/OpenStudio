@@ -52,4 +52,7 @@ const result = await bundle.generate({ format: 'iife', name: 'SupportMIDI' });
 await bundle.close();
 fs.mkdirSync(output, { recursive: true });
 fs.writeFileSync(path.join(output, 'support-midi.js'), result.output[0].code);
-fs.writeFileSync(path.join(output, 'support-midi-sources.json'), JSON.stringify(sources, null, 2));
+// Rolldown can discover modules in different orders on separate builders.
+// Write the same path order in both native children of the universal bundle.
+const orderedSources = Object.fromEntries(Object.keys(sources).sort().map(key => [key, sources[key]]));
+fs.writeFileSync(path.join(output, 'support-midi-sources.json'), JSON.stringify(orderedSources, null, 2));

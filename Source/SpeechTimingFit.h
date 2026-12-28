@@ -7,8 +7,9 @@
 
 // Offline only. Consume the whole phrase, compensate algorithmic latency and
 // retain exactly the requested sample interval. Never trim input speech to fit.
-inline juce::AudioBuffer<float> fitSpeechTiming(const juce::AudioBuffer<float>& source,
-    double sampleRate, int targetSamples, const std::atomic<bool>& cancelled)
+template<class AfterBlock>
+inline juce::AudioBuffer<float> fitSpeechTimingWithProgress(const juce::AudioBuffer<float>& source,
+    double sampleRate, int targetSamples, const std::atomic<bool>& cancelled, AfterBlock afterBlock)
 {
     const auto length=source.getNumSamples(), channels=source.getNumChannels();
     const double ratio=static_cast<double>(targetSamples)/juce::jmax(1,length);
@@ -33,10 +34,17 @@ inline juce::AudioBuffer<float> fitSpeechTiming(const juce::AudioBuffer<float>& 
         const float* input[2]{};float* out[2]{};
         for(int c=0;c<channels;++c){input[c]=padded.getReadPointer(c,inputCursor);out[c]=output.getWritePointer(c,cursor);}
         stretch.process(input,next-inputCursor,out,count);inputCursor=next;cursor+=count;
+        afterBlock(cursor);
     }
     float* tail[2]{};for(int c=0;c<channels;++c)tail[c]=output.getWritePointer(c,targetSamples);
     stretch.flush(tail,outputLatency);
     juce::AudioBuffer<float> result(channels,targetSamples);
     for(int c=0;c<channels;++c)result.copyFrom(c,0,output,c,outputLatency,targetSamples);
     return result;
+}
+
+inline juce::AudioBuffer<float> fitSpeechTiming(const juce::AudioBuffer<float>& source,
+    double sampleRate, int targetSamples, const std::atomic<bool>& cancelled)
+{
+    return fitSpeechTimingWithProgress(source, sampleRate, targetSamples, cancelled, [](int) {});
 }

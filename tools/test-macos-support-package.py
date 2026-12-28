@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-from macos_qa_dmg import mounted_qa_dmg, test_finder_support
+from macos_qa_dmg import check_support_serializers, mounted_qa_dmg, test_finder_support
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -34,10 +34,13 @@ def main():
         image = work / 'support-qualification.dmg'
         subprocess.run(['hdiutil', 'create', '-srcfolder', str(stage), '-format', 'UDZO', str(image)], check=True)
         with mounted_qa_dmg(image) as mount:
+            mounted_helper = mount / helper.relative_to(stage)
+            mounted_shortcut = mount / shortcut.relative_to(stage)
+            check_support_serializers(mounted_helper, mounted_shortcut)
             subprocess.run([sys.executable, str(ROOT / 'tools/test-packaged-support.py'), '--bundle',
-                            str(mount / 'OpenStudio.app/Contents/Helpers/OpenStudioSupport.app')], check=True)
+                            str(mounted_helper)], check=True)
             report = work / 'finder-launch.json'
-            test_finder_support(mount / 'isolated/OpenStudio Support.app', report)
+            test_finder_support(mounted_shortcut, report)
     print('PASS universal support, mounted DMG, Finder launcher, native diagnostics; main DAW not launched.')
 
 

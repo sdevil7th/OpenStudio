@@ -454,7 +454,23 @@ juce::var LocalSpeech::regression(const juce::File& directory, bool sceneScale)
         for(int c=0;c<2;++c)for(int n=0;n<tone.getNumSamples();++n)if(n<12000||n>72000)tone.setSample(c,n,.2f*std::sin(static_cast<float>(2*juce::MathConstants<double>::pi*(c==0?300:500)*n/48000)));
         auto unity=fitSpeechTiming(tone,48000,tone.getNumSamples(),cancelled);bool equal=true;for(int c=0;c<2;++c)for(int n=0;n<tone.getNumSamples();++n)equal=equal&&tone.getSample(c,n)==unity.getSample(c,n);check("speech_fit_unity_pcm_parity",equal);
         for(const double ratio:{.8,1.25}){const int length=static_cast<int>(tone.getNumSamples()*ratio);auto rendered=fitSpeechTiming(tone,48000,length,cancelled);check(ratio<1?"speech_fit_compression_bounds_and_edges":"speech_fit_expansion_bounds_and_edges",rendered.getNumSamples()==length&&rendered.getNumChannels()==2&&rendered.getMagnitude(0,0,8000)>.02f&&rendered.getMagnitude(1,length-8000,8000)>.02f);}
-        std::atomic<bool> cancelFitWork{false};std::thread fitCanceller([&]{juce::Thread::sleep(2);cancelFitWork.store(true);});bool fitStopped=rejected([&]{fitSpeechTiming(tone,48000,110000,cancelFitWork);});fitCanceller.join();check("speech_fit_worker_cancellation",fitStopped);
+        // Trigger cancellation during real processing. A sleeping thread can wake
+        // after a fast render has already finished on a busy machine.
+        std::atomic<bool> cancelFitWork{false};
+        int completedBlocks = 0;
+        bool fitStopped = false;
+        try
+        {
+            fitSpeechTimingWithProgress(tone, 48000, 110000, cancelFitWork, [&](int) {
+                ++completedBlocks;
+                cancelFitWork.store(true);
+            });
+        }
+        catch (const std::runtime_error& error)
+        {
+            fitStopped = juce::String(error.what()) == "Speech timing fit cancelled.";
+        }
+        check("speech_fit_worker_cancellation", fitStopped && completedBlocks == 1);
         const auto source=juce::File(generated["job"]["filePath"].toString()),changed=directory.getChildFile("changed.wav");source.copyFileTo(changed);changed.appendData("changed",7);
         auto sourceIdentity=generated["job"].clone();check("speech_changed_source_rejected",rejected([&]{probe(changed,sourceIdentity);}));
         const auto cloneFixture=directory.getChildFile("clone-policy.wav");juce::WavAudioFormat cloneWav;
