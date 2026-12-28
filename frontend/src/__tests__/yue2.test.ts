@@ -59,11 +59,90 @@ it("only adds a preview after explicit insertion and supports one-step Undo and 
   expect(state().tracks).toMatchObject([existing,
     { name: "YuE2 song", clips: [{ filePath: song.filePath, startTime: 17, duration: 8.25, offset: 0 }] }]);
   expect(commandManager.getUndoStack()).toHaveLength(1);
-  await commandManager.undo();
+  expect(commandManager.undo()).toBe(true);
+  expect(await commandManager.whenIdle()).toBe(true);
   expect(state().tracks).toEqual([existing]);
   retireProjectActivation();
-  await commandManager.redo();
+  expect(commandManager.redo()).toBe(true);
+  expect(await commandManager.whenIdle()).toBe(true);
   expect(state().tracks).toHaveLength(2);
+});
+
+it("reports failed song publication, cleans up the new track and retries Redo without regenerating", async () => {
+  await insertYuE2Song(await generate(), 17);
+  const inserted = state().tracks[1];
+  commandManager.undo(); await commandManager.whenIdle();
+  vi.mocked(nativeBridge.addPlaybackClip).mockResolvedValueOnce(false);
+  commandManager.redo();
+  expect(await commandManager.whenIdle()).toBe(false);
+  expect(commandManager.getError()).toMatch(/publish/);
+  expect(state().tracks).toEqual([existing]);
+  expect(nativeBridge.removeTrack).toHaveBeenLastCalledWith(inserted.id);
+  expect(commandManager.canRedo()).toBe(true);
+  commandManager.redo();
+  expect(await commandManager.whenIdle()).toBe(true);
+  expect(state().tracks).toEqual([existing, inserted]);
+  expect(hub.runHubModel).toHaveBeenCalledTimes(1);
+});
+
+it.each([false, true])("keeps a late user track separate from the song batch (song succeeds: %s)", async success => {
+  const song = await generate();
+  let finishTrack!: () => void, finishProbe!: () => void;
+  vi.mocked(nativeBridge.addTrack).mockImplementationOnce(id =>
+    new Promise<string>(resolve => { finishTrack = () => resolve(id!); }));
+  vi.mocked(nativeBridge.probeMediaFile).mockImplementationOnce(filePath =>
+    new Promise(resolve => { finishProbe = () => resolve(success
+      ? { filePath, duration: 8.25, sampleRate: 48000, numChannels: 2, format: "WAV" } : null); }));
+  const prior = state().addTracksBatch([{ id: "mine", name: "My track" }]);
+  await vi.waitFor(() => expect(finishTrack).toBeDefined());
+  const inserting = insertYuE2Song(song, 0);
+  await vi.waitFor(() => expect(finishProbe).toBeDefined());
+  finishTrack();
+  expect(await prior).toEqual(["mine"]);
+  finishProbe();
+  if (success) await inserting;
+  else await expect(inserting).rejects.toThrow(/generated audio/);
+  expect(nativeBridge.removeTrack).not.toHaveBeenCalledWith("mine");
+  expect(state().tracks.some(track => track.id === "mine")).toBe(true);
+  expect(commandManager.getUndoStack().map(c => c.type)).toEqual(
+    success ? ["INSERT_YUE2_SONG", "ADD_TRACKS_BATCH"] : ["ADD_TRACKS_BATCH"]);
+  commandManager.undo();
+  await vi.waitFor(() => expect(state().tracks.some(track => track.id === "mine")).toBe(false));
+  expect(state().tracks).toHaveLength(success ? 2 : 1);
+  commandManager.redo();
+  await vi.waitFor(() => expect(state().tracks.some(track => track.id === "mine")).toBe(true));
+  expect(state().tracks).toHaveLength(success ? 3 : 2);
+});
+
+it("does not advance Undo until the generated track is removed", async () => {
+  await insertYuE2Song(await generate(), 17);
+  vi.mocked(nativeBridge.removeTrack).mockResolvedValueOnce(false);
+  commandManager.undo();
+  expect(await commandManager.whenIdle()).toBe(false);
+  expect(state().tracks).toHaveLength(2);
+  expect(commandManager.canUndo()).toBe(true);
+  commandManager.undo();
+  expect(await commandManager.whenIdle()).toBe(true);
+  expect(state().tracks).toEqual([existing]);
+});
+
+it("reuses the project-rate copy and rejects a changed file before recreating a track", async () => {
+  useDAWStore.setState({ projectAudioImportPolicy: "project-rate-copy", projectSampleRate: 44100 });
+  const copy = { filePath: "C:/song-44100.wav", duration: 8.25, sampleRate: 44100, numChannels: 2, format: "WAV" };
+  const convert = vi.spyOn(nativeBridge, "createProjectRateCopy").mockResolvedValue({ ...copy, success: true });
+  await insertYuE2Song(await generate(), 17);
+  expect(state().tracks[1].clips[0].filePath).toBe(copy.filePath);
+  commandManager.undo(); await commandManager.whenIdle();
+  vi.mocked(nativeBridge.probeMediaFile).mockResolvedValueOnce({ ...copy, duration: 1 });
+  commandManager.redo();
+  expect(await commandManager.whenIdle()).toBe(false);
+  expect(nativeBridge.addTrack).toHaveBeenCalledTimes(1);
+  expect(state().tracks).toEqual([existing]);
+  vi.mocked(nativeBridge.probeMediaFile).mockResolvedValueOnce(copy);
+  commandManager.redo();
+  expect(await commandManager.whenIdle()).toBe(true);
+  expect(state().tracks[1].clips[0]).toMatchObject({ filePath: copy.filePath, sampleRate: 44100, importStatus: "ready" });
+  expect(convert).toHaveBeenCalledTimes(1);
 });
 
 it("drops stale replies and prevents inserting an old preview in another activation", async () => {

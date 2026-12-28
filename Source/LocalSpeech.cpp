@@ -38,6 +38,22 @@ juce::File jobFolder(const juce::File& root,const juce::var& options)
     if(folder.isSymbolicLink())fail("Invalid speech history directory.");return folder;
 }
 constexpr int maxSpeechRequests = 2048;
+// Saved narration and Undo resolve takes by ID. A separate marker keeps the
+// journal readable without putting a recovered or re-inspected take back in History.
+juce::File historyMarker(const juce::File& folder) { return folder.getChildFile("history-hidden"); }
+bool visibleInHistory(const juce::File& folder)
+{
+    const auto journal = folder.getChildFile("job.json");
+    return !folder.isSymbolicLink() && !journal.isSymbolicLink() && journal.existsAsFile()
+        && !historyMarker(folder).exists();
+}
+void checkHistoryCapacity(const juce::File& project)
+{
+    int count = 0;
+    for (const auto& folder : project.findChildFiles(juce::File::findDirectories, false))
+        if (visibleInHistory(folder) && ++count >= maxSpeechRequests)
+            fail("This project has 2048 speech history entries. Hide an entry to make room. Its audio and details will remain available.");
+}
 juce::var summaryOf(const juce::var& job)
 {
     auto summary=object();
@@ -186,8 +202,7 @@ juce::var synthesizeAt(const juce::File& root,const juce::var& options,const std
     VoiceRuntimeLock admission("OpenStudio-speech-project-"+identity(options["projectId"]));
     if(!admission.enter(0))fail("Another app is preparing speech history for this project. Retry after it finishes.");
     bool admissionHeld=true;const juce::ScopeGuard releaseAdmission{[&]{if(admissionHeld)admission.exit();}};
-    int count=0;for(const auto& entry:project.findChildFiles(juce::File::findDirectories,false))if(entry.getChildFile("job.json").existsAsFile())++count;
-    if(count>=maxSpeechRequests)fail("This project has 2048 speech requests. Forget a history entry to make room; its audio will remain available.");
+    checkHistoryCapacity(project);
     if(folder.createDirectory().failed())fail("Could not create the local speech request folder.");
     auto capturedCue=captureSpeechCue(cue);
     auto job=object();put(job,"version",1);put(job,"provider",provider);put(job,"requestId",requestId);put(job,"projectId",identity(options["projectId"]));
@@ -235,8 +250,7 @@ juce::var libraryAt(const juce::File& root,const juce::String& action,const juce
         const auto cursor=options["cursor"].toString(), cue=options["cueId"].toString();
         std::map<juce::String,juce::File,std::greater<juce::String>> ordered;
         for(const auto& folder:project.findChildFiles(juce::File::findDirectories,false)) {
-            const auto journal=folder.getChildFile("job.json");
-            if(folder.isSymbolicLink() || journal.isSymbolicLink() || !journal.existsAsFile()) continue;
+            if (!visibleInHistory(folder)) continue;
             const auto key=juce::String(folder.getCreationTime().toMilliseconds()).paddedLeft('0',16)+"-"+folder.getFileName();
             if(cursor.isEmpty() || key<cursor) ordered.emplace(key,folder);
         }
@@ -267,7 +281,10 @@ juce::var libraryAt(const juce::File& root,const juce::String& action,const juce
     if(action=="speechForget")
     {
         VoiceRuntimeLock lock("OpenStudio-speech-"+folder.getFileName());if(!lock.enter(0))fail("Finish or cancel this speech request first.");const juce::ScopeGuard unlock{[&]{lock.exit();}};
-        if(!folder.getChildFile("job.json").deleteFile())fail("Speech history could not be removed.");return result; // Audio is retained for project/Undo references.
+        const auto marker = historyMarker(folder);
+        if (marker.isSymbolicLink() || marker.create().failed() || !marker.existsAsFile())
+            fail("The speech history entry could not be hidden.");
+        return result;
     }
     fail("Unknown speech history action.");
 }
@@ -317,6 +334,26 @@ juce::var LocalSpeech::regression(const juce::File& directory, bool sceneScale)
         put(result,"repeatStockReadMilliseconds",juce::Time::getMillisecondCounterHiRes()-secondReadStart);
         check("standalone_paragraph_needs_no_cue",!narration.hasProperty("cue")&&narration["narration"]["paragraphId"]==origin["paragraphId"]&&static_cast<double>(narration["duration"])>0);
         {
+            auto query = paragraph.clone();
+            put(query, "pageSize", 1);
+            const auto folder = jobFolder(directory, paragraph);
+            check("narration_visible_before_hide", libraryAt(directory,"speechHistory",query)["jobs"].size() == 1);
+            libraryAt(directory,"speechForget",paragraph);
+            check("hidden_narration_releases_history_slot", !visibleInHistory(folder)
+                && libraryAt(directory,"speechHistory",query)["jobs"].size() == 0);
+            const auto reopened = libraryAt(directory,"speechGet",paragraph)["job"];
+            check("hidden_narration_reopens_by_id", reopened["sha256"] == narration["sha256"]
+                && reopened["narration"]["paragraphId"] == origin["paragraphId"]);
+            auto interrupted = reopened.clone();
+            put(interrupted, "state", "running");
+            save(folder, interrupted);
+            const auto recovered = libraryAt(directory,"speechGet",paragraph)["job"];
+            check("hidden_narration_stays_hidden_after_recovery", recovered["state"].toString() == "recovered"
+                && recovered["sha256"] == narration["sha256"]
+                && libraryAt(directory,"speechHistory",query)["jobs"].size() == 0
+                && libraryAt(directory,"speechHistory",paragraph)["jobs"].size() == 0);
+        }
+        {
             auto line = paragraph.clone();
             put(line, "requestId", juce::Uuid().toString());
             put(line, "text", "A different ending.");
@@ -363,12 +400,16 @@ juce::var LocalSpeech::regression(const juce::File& directory, bool sceneScale)
             for(int i=0;i<50;++i){
                 auto* cue=line["cue"].getDynamicObject();
                 const auto words="Scene line "+juce::String(i+1)+". Meet Mira at the station.";
-                cue->setProperty("id","line-"+juce::String(i));cue->setProperty("text",words);cue->setProperty("start",i*4.0);cue->setProperty("end",i*4.0+4);
+                cue->setProperty("id","line-"+juce::String(i));cue->setProperty("text",words);cue->setProperty("start",i*8.0);cue->setProperty("end",i*8.0+4);
                 auto dialogue=object();put(dialogue,"characterId","");put(dialogue,"language","en");put(dialogue,"status","recorded");put(dialogue,"notes","");put(dialogue,"accepted",{});
                 cue->setProperty("dialogue",dialogue);
                 put(line,"text",words);put(line,"rate",1);put(line,"requestId",juce::Uuid().toString());
                 const auto first=synthesizeAt(directory,line,cancelled)["job"];
                 put(line,"rate",1.15);put(line,"requestId",juce::Uuid().toString());const auto second=synthesizeAt(directory,line,cancelled)["job"];
+                // The same line can take under three seconds on the stock engine.
+                // Exercise a real stretch inside the production 80–125% limit.
+                const auto targetDuration = static_cast<double>(first["duration"]) * 1.1;
+                cue->setProperty("end", i * 8.0 + targetDuration);
                 auto fit=line.clone();put(fit,"sourceRequestId",first["requestId"]);put(fit,"sourceSha256",first["sha256"]);put(fit,"requestId",juce::Uuid().toString());
                 const auto fitted=fitAt(directory,fit,cancelled)["job"];
                 juce::Array<juce::var> takes;

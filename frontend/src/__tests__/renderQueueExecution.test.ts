@@ -13,7 +13,7 @@ describe("durable render queue",()=>{
   beforeEach(()=>{
     retained=[];snapshots=new Map();calls=[];transactions=[];renderFailure=false;prepareFailure=false;finishGate=null;renderStarted=false;
     useDAWStore.setState({...initial,renderQueue:[],projectName:"A",projectTabBusy:false,projectRestoreError:"",renderQueueBusy:false,
-      runRenderQueueTransaction:async(json,work)=>{transactions.push(json);await work(JSON.stringify({projectName:s().projectName,tracks:[]}));}});
+      runRenderQueueTransaction:async(source,work)=>{transactions.push(typeof source==="function"?await source():source);await work(JSON.stringify({projectName:s().projectName,tracks:[]}));}});
     vi.spyOn(nativeBridge,"cancelDurableRender").mockResolvedValue();
     vi.spyOn(nativeBridge,"durableRenderQueue").mockImplementation(async(action,request={})=>{
       calls.push({action,request});const job=retained.find(j=>j.id===request.id);
@@ -53,6 +53,15 @@ describe("durable render queue",()=>{
   });
   it("reports dependency rejection before installing a captured graph",async()=>{
     await s().addToRenderQueue(options());prepareFailure=true;await s().executeRenderQueue();expect(transactions).toEqual([null]);expect(s().renderQueue[0]).toMatchObject({status:"error",error:expect.stringContaining("Dependency changed")});
+  });
+  it.each(["isPlaying","isRecording"] as const)("leaves all jobs pending when %s blocks the project transaction",async flag=>{
+    for (const fileName of ["first","second"]) expect(await s().addToRenderQueue(options({fileName}))).toBe(true);
+    useDAWStore.setState({runRenderQueueTransaction:initial.runRenderQueueTransaction,transport:{...initial.transport,[flag]:true}});
+    await s().executeRenderQueue();
+    expect(calls.some(c=>c.action==="prepare"||c.action==="fail")).toBe(false);
+    expect(s().renderQueue.map(job=>job.status)).toEqual(["pending","pending"]);
+    expect(s().renderQueueError).toMatch(/playback|recording/i);
+    expect(s().renderQueueBusy).toBe(false);
   });
   it("retains completed paths if secondary encoding fails",async()=>{
     await s().addToRenderQueue(options({secondaryOutputEnabled:true,secondaryOutputFormat:"flac"}));renderFailure=true;await s().executeRenderQueue();

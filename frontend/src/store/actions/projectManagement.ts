@@ -12,6 +12,7 @@ import {
 } from "../../utils/projectMedia";
 import { getTrackYPositions } from "../useDAWStore";
 import { resetSyncCache } from "./clips";
+import { modifiedAfterReplay, rememberCleanProject } from "./project";
 import { usePitchEditorStore } from "../pitchEditorStore";
 
 type SetFn = StoreApi<DAWState & DAWActions>["setState"];
@@ -239,10 +240,12 @@ export const projectManagementActions = (set: SetFn, get: GetFn) => ({
         }
       };
       let publishedOnce=false;
+      rememberCleanProject(get());
+      const publish = (document: MediaDocument) =>
+        set(current => ({ ...document, isModified: modifiedAfterReplay({ ...current, ...document }) }));
       const apply = async (
         target: MediaDocument,
         fallback: MediaDocument,
-        modified: boolean,
       ) => {
         if (epoch !== getProjectEpoch()) return false;
         if (get().transport.isPlaying || recordingInProgress(get()))
@@ -264,17 +267,14 @@ export const projectManagementActions = (set: SetFn, get: GetFn) => ({
           usePitchEditorStore.getState().close();current.closePitchEditor();
         }
         if(current.audioWarpTarget&&affectedClips.has(current.audioWarpTarget))current.closeAudioWarpEditor();
-        set({ ...target, isModified: modified });
+        publish(target);
         try {
           await synchronize(target);
           if(target===after)publishedOnce=true;
           return true;
         } catch (error) {
           if (epoch === getProjectEpoch()) {
-            set({
-              ...fallback,
-              isModified: target === after ? state.isModified : true,
-            });
+            publish(fallback);
             try {
               await synchronize(fallback);
             } catch (rollback) {
@@ -290,8 +290,8 @@ export const projectManagementActions = (set: SetFn, get: GetFn) => ({
         type: "RELINK_PROJECT_MEDIA",
         description: `Relink ${mappings.length} project media file${mappings.length === 1 ? "" : "s"}`,
         timestamp: Date.now(),
-        execute: () => apply(after, before, true),
-        undo: () => apply(before, after, state.isModified),
+        execute: () => apply(after, before),
+        undo: () => apply(before, after),
       });
       if (!success && epoch === getProjectEpoch())
         get().showToast(

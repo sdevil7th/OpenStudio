@@ -4,6 +4,7 @@ import { isClipEditLocked } from "../utils/clipEditLock";
 import { getProjectActivation, getProjectEpoch } from "../utils/projectLifetime";
 import { recordingInProgress } from "../utils/recordingStop";
 import { runHubModel } from "./hubModels";
+import { importGeneratedTrack } from "./generatedTrackImport";
 import { cancelProductionTask, useProductionJob } from "./productionJobs";
 
 export interface SongRequest {
@@ -82,20 +83,14 @@ export async function insertYuE2Song(song: YuE2Song, startTime: number) {
       throw new Error("Stop recording and unlock the timeline before adding the song.");
   };
   check();
-  const trackId = crypto.randomUUID();
-  // An unsuccessful probe or playback publication must remove its provisional track.
   const added = await commandManager.runBatchAsync({
     type: "INSERT_YUE2_SONG", description: "Add YuE2 song",
     isCurrent: () => song.epoch === getProjectEpoch(),
   }, async () => {
     check();
-    await commandManager.withBatchStep(() => useDAWStore.getState().importExternalMediaAtTimeline({
-      trackId, name: "YuE2 song", filePath: song.filePath, startTime, duration: song.duration, sampleRate: 48000,
-    }));
+    const clip = await importGeneratedTrack({ name: "YuE2 song", filePath: song.filePath, startTime }, check);
     check();
-    const clip = useDAWStore.getState().tracks.find(t => t.id === trackId)?.clips[0];
-    if (clip?.importStatus !== "ready" || !Number.isFinite(clip.duration)
-      || Math.abs(clip.duration - song.duration) > 1 / 48000 + 1 / (clip.sampleRate || 48000))
+    if (Math.abs(clip.duration - song.duration) > 1 / 48000 + 1 / (clip.sampleRate || 48000))
       throw new Error("The generated recording is incomplete or its duration changed.");
   });
   if (!added) throw new Error(commandManager.getError() || "The timeline is busy. Try adding the song again.");

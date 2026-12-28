@@ -3432,12 +3432,19 @@ retained-state closing, editor-local history and remaining qualification limits.
 
 ### 13.7 Session Archive
 
-**Development checkout, November 12, 2026:** **File > Archive Session...** saves
+**File > Archive Session...** saves
 the current session, then asks for a new ZIP filename. Existing ZIPs are retained;
 choose another filename when one already exists. The background job collects
-known audio references into `media/`, rewrites project paths relative to
+known audio and linked video files into `media/`, rewrites project paths relative to
 `session.osproj`, and includes `collection-report.json`. Extract into a new folder
 and open `session.osproj`. There is no in-app Unarchive command.
+
+Wait for **Archive created** before transferring your copy. OpenStudio reopens
+the ZIP and verifies its contents before reporting success. If your ZIP utility
+rounds a linked video's timestamp, OpenStudio checks its contents when you open
+the extracted session. A different recording still needs to be relinked.
+For large sessions that exceed the classic ZIP format, open Project Manager
+and choose **Collect audio copy…**.
 
 The archive includes arrangement audio, retained takes/comps, original pitch and
 warp sources, frozen audio, sampler files, custom metronome samples and launcher
@@ -5553,8 +5560,9 @@ No continuous filmstrip mode is added. See [scope](video-dubbing-plan.md#novembe
   still use source zero bounded to cue/file length, without stretching.
   **Local stock speech** uses the installed eSpeak NG catalogue. Choose a
   matching language and voice, set the rate and generate a preview. Adopt the
-  reading on the saved cue before insertion. Forgetting history leaves the
-  audio on disk. A project keeps up to 2,048 requests, with 64 shown per page. The limits per reading
+  reading on the saved cue before insertion. **Hide from speech history** frees a
+  history slot. The audio and request details stay on this computer so saved
+  narration and Undo still work. A project can show up to 2,048 entries. The limits per reading
   are 1,000 characters, 60 seconds and 16 MiB. After the initial pack download,
   synthesis runs offline without credentials.
   **Speech language filter** lists actual installed languages. A conflicting cue
@@ -5631,7 +5639,7 @@ No continuous filmstrip mode is added. See [scope](video-dubbing-plan.md#novembe
   Use Cancel/Recheck, inspect, and explicitly prepare retries. Completed requests
   are verified and skipped. Adopt/audition/accept results before insertion. Batch
   journals remain local; adopted audio travels with collection. Forgetting a journal
-  retains audio/history. Each project can retain 2,048 requests. Browse in pages of 32 or filter history to the selected line.
+  retains audio/history. Browse in pages of 32 or filter history to the selected line.
   Review phrase timing against picture. Supply reviewed translations or request
   an offline draft with the compact English-to-Spanish or multilingual model. Stock suggestions
   select an installed voice. The app can reuse a cloned voice within a bounded

@@ -189,6 +189,8 @@ export const audioToMidiActions = (set: SetFn, get: GetFn) => ({
       return null;
     }
 
+    // Load after store initialization to avoid the project → store → actions cycle.
+    const { modifiedAfterReplay, rememberCleanProject } = await import("./project");
     const current = findAudioClip(get(), trackId, clipId);
     if (epoch !== getProjectEpoch() || current.clip !== initial.clip || get().globalLocked || get().isProjectLoading || commandManager.isBusy()) return null;
     if (!current.track || !current.clip) {
@@ -234,26 +236,34 @@ export const audioToMidiActions = (set: SetFn, get: GetFn) => ({
     };
 
     const before = get();
+    rememberCleanProject(before);
     const selectionBefore = { selectedTrackId: before.selectedTrackId, selectedTrackIds: [...before.selectedTrackIds],
-      lastSelectedTrackId: before.lastSelectedTrackId, selectedClipId: before.selectedClipId, selectedClipIds: [...before.selectedClipIds], isModified: before.isModified };
+      lastSelectedTrackId: before.lastSelectedTrackId, selectedClipId: before.selectedClipId, selectedClipIds: [...before.selectedClipIds] };
+    const restoreSource = (state: any) => {
+      const tracks = state.tracks.filter(track => track.id !== generatedTrackId);
+      return { tracks, ...selectionBefore, isModified: modifiedAfterReplay({ ...state, tracks }) };
+    };
     const command: Command = {
       type: "CONVERT_AUDIO_TO_MIDI",
       description: `Convert "${sourceName}" to MIDI`,
       timestamp: Date.now(),
       execute: async () => {
         if (epoch !== getProjectEpoch()) return false;
-        set((state: any) => ({
-          tracks: insertGeneratedTrack(state.tracks, trackId, generatedTrack),
-          selectedTrackId: generatedTrackId,
-          selectedTrackIds: [generatedTrackId],
-          lastSelectedTrackId: generatedTrackId,
-          selectedClipId: generatedClipId,
-          selectedClipIds: [generatedClipId],
-          isModified: true,
-        }));
+        set((state: any) => {
+          const tracks = insertGeneratedTrack(state.tracks, trackId, generatedTrack);
+          return {
+            tracks,
+            selectedTrackId: generatedTrackId,
+            selectedTrackIds: [generatedTrackId],
+            lastSelectedTrackId: generatedTrackId,
+            selectedClipId: generatedClipId,
+            selectedClipIds: [generatedClipId],
+            isModified: modifiedAfterReplay({ ...state, tracks }),
+          };
+        });
         try { await syncGeneratedMIDITrack(generatedTrack, epoch, get().tracks.findIndex(track => track.id === generatedTrackId)); }
         catch (error) {
-          if (epoch === getProjectEpoch()) set((state: any) => ({ tracks: state.tracks.filter(track => track.id !== generatedTrackId), ...selectionBefore,
+          if (epoch === getProjectEpoch()) set((state: any) => ({ ...restoreSource(state),
             ...(error.cleanupFailed ? {projectRestoreError:String(error)} : {}) }));
           throw error;
         }
@@ -262,10 +272,7 @@ export const audioToMidiActions = (set: SetFn, get: GetFn) => ({
         if (epoch !== getProjectEpoch()) return false;
         if (!await nativeBridge.removeTrack(generatedTrackId)) throw new Error("The audio engine rejected MIDI track removal.");
         if (epoch !== getProjectEpoch()) return false;
-        set((state: any) => ({
-          tracks: state.tracks.filter((track: any) => track.id !== generatedTrackId),
-          ...selectionBefore,
-        }));
+        set(restoreSource);
       },
     };
 

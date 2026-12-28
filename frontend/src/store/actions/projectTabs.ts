@@ -129,7 +129,7 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
     set({...owner.local,...view,transport:{...get().transport,...loop,currentTime,isPlaying:false,isRecording:false},meterLevels:{},peakLevels:{},clippingStates:{},midiInputLevels:{},automatedParamValues:{}});
     activateProjectLifetime(owner.lifetime);activateProjectFXInstances(owner.fxAliases,instances);rebindPluginParameterManifestLifetime();activateCommandManager(owner.history);
   };
-  const switchTo=async(target:DocumentOwner,removeId?:string,replacementOwners?:DocumentOwner[])=>{
+  const switchTo=async(target:DocumentOwner,removeId?:string,replacementOwners?:DocumentOwner[],onRollback?:()=>void)=>{
     const problem=projectTabsBlocked(get());if(problem)return fail(problem);
     const unchanged = watchProjectEdits(get);
     let before:DocumentOwner|undefined;
@@ -162,7 +162,7 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
       // when a preflight check rejected the switch before that point.
       const changed = before && getProjectEpoch() !== before.lifetime.epoch;
       if(changed&&before){
-        try{await load(before);set({projectRestoreError:""});}
+        try{await load(before);set({projectRestoreError:""});onRollback?.();}
         catch(rollback){set({projectRestoreError:`${reason}. Previous-tab restoration also failed: ${String(rollback)}. Open the retained recovery copy before saving.`});}
       }
       return fail(reason+(changed&&!get().projectRestoreError?" The previous tab was restored.":""));
@@ -208,6 +208,15 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
     currentOwner();const others=get().projectTabs.filter(tab=>tab.id!==id), target=owners.get((others.find(tab=>tab.id===get().activeTabId)??others[others.length-1])?.id??"")??newOwner();
     return switchTo(target,id);
   };
+  const promptRetained = (tabId: string, quitDiscardedTabIds?: readonly string[]) => {
+    set({
+      showUnsavedChangesDialog: true,
+      pendingProjectAction: { type: "closeRetainedTab", tabId, ...(quitDiscardedTabIds && { quitDiscardedTabIds }) },
+      pendingProjectActionLabel: (quitDiscardedTabIds ? "before closing OpenStudio" : "before closing this retained tab")
+        + ". This tab could not be loaded. Save writes its last retained project state",
+    });
+    return true;
+  };
   // A decision to discard belongs only to this chain of quit prompts. If a
   // switch fails, the next Quit must ask again, even for the same tab IDs.
   const continueQuit = async (discardedTabIds: readonly string[]) => {
@@ -217,7 +226,17 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
     metadata();
     const dirty = get().projectTabs.find(tab => tab.isModified && !discardedTabIds.includes(tab.id));
     if (dirty) {
-      if (dirty.id !== get().activeTabId && !await get().switchProjectTab(dirty.id)) return false;
+      if (dirty.id !== get().activeTabId) {
+        const target = owners.get(dirty.id);
+        if (!target) return fail("The requested tab is no longer available.");
+        let rolledBack = false;
+        if (!await switchTo(target, undefined, undefined, () => { rolledBack = true; })) {
+          // Only a failed destination load with a successful rollback can
+          // fall back to its retained snapshot. Never bypass a failed save.
+          if (!rolledBack || get().projectRestoreError || owners.get(dirty.id) !== target) return false;
+          return promptRetained(dirty.id, discardedTabIds);
+        }
+      }
       set({
         showUnsavedChangesDialog: true,
         pendingProjectAction: { type: "quitTabs", tabId: dirty.id, discardedTabIds },
@@ -248,7 +267,7 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
   };
   return {
     confirmPictureDraftLoss,
-    runRenderQueueTransaction: async (json:string|null, work:(captured:string)=>Promise<void>) => {
+    runRenderQueueTransaction: async (source:string|null|(()=>Promise<string>), work:(captured:string)=>Promise<void>) => {
       const problem=projectTabsBlocked(get(),true);if(problem)throw new Error(problem);
       const unchanged = watchProjectEdits(get);
       const batch=beginRenderBatch(get);let before:DocumentOwner|undefined;
@@ -258,9 +277,13 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
         await requireRestorableProject(get());
         before=await capture();
         const captured=JSON.stringify(before.snapshot.data,projectJsonReplacer);
-        if(json!==null){
+        if(source!==null){
           if(!await nativeBridge.saveProjectToFile(before.snapshot.projectPath||"",captured,true,get().autoSaveMaxVersions,before.lifetime.recoveryDocumentId))
             throw new Error("The active project's recovery copy could not be saved; queue execution was stopped.");
+          // A native prepare changes a pending job to rendering. Only consume it
+          // once we own the graph and have a restorable copy of the active project.
+          if (!unchanged()) throw new Error("The project changed before rendering. Review your edits and try again.");
+          const json = typeof source === "function" ? await source() : source;
           await load(makeOwner({id:crypto.randomUUID(),name:"Queued render",projectPath:null,isModified:false,data:parseValidatedProject(json),view:{currentTime:0}}), unchanged);
           set({isProjectLoading:true,globalLocked:true,projectLoadingMessage:"Rendering captured project…"});
         }
@@ -315,7 +338,7 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
         if(get().projectRestoreError)return false;
         const retained=owners.get(id);if(!retained)return false;
         if(!retained.snapshot.isModified)return closeInactive(id);
-        set({showUnsavedChangesDialog:true,pendingProjectAction:{type:"closeRetainedTab",tabId:id},pendingProjectActionLabel:"before closing this retained tab; its media or plugins could not be loaded. Save writes its last retained project state"});return true;
+        return promptRetained(id);
       }
       if(get().isModified){set({showUnsavedChangesDialog:true,pendingProjectAction:{type:"closeTab",tabId:id},pendingProjectActionLabel:"before closing this project tab"});return true;}
       return closeApproved(id);
@@ -375,6 +398,7 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
         if(choice==="save"){
           if (projectSaveIsBusy()) return fail("Wait for the current save to finish before closing this tab.");
           const snapshot = retained.snapshot;
+          let savedPath = snapshot.projectPath;
           const other = projectPathOwners(get, pending.tabId);
           const current = () => get().pendingProjectAction === pending && other.current()
             && owners.get(pending.tabId)?.snapshot === snapshot;
@@ -390,15 +414,25 @@ export const projectTabActions=(set:StoreSet,get:()=>State)=>{
               if (!await nativeBridge.saveProjectToFile(path, JSON.stringify(snapshot.data, projectJsonReplacer),
                 false, get().autoSaveMaxVersions, retained.lifetime.recoveryDocumentId, ...options))
                 return fail("The retained project could not be saved. Its tab was kept.");
+              savedPath = path;
               return true;
             } catch (error) {
               return fail(`The retained project could not be saved: ${String(error)}`);
             }
           });
           if (!saved || !current()) return false;
+          if (pending.quitDiscardedTabIds) {
+            retained.snapshot = { ...snapshot, projectPath: savedPath, isModified: false };
+            retained.lifetime.savepoint = undefined;
+          }
         }
         if (get().pendingProjectAction !== pending) return false;
-        get().dismissUnsavedChangesDialog();return closeInactive(pending.tabId);
+        get().dismissUnsavedChangesDialog();
+        // Quit decisions remain provisional until the entire chain succeeds.
+        // Cancel on a later tab must leave this one open too.
+        if (pending.quitDiscardedTabIds) return continueQuit(choice === "discard"
+          ? [...pending.quitDiscardedTabIds, pending.tabId] : pending.quitDiscardedTabIds);
+        return closeInactive(pending.tabId);
       }
       if (choice === "save") {
         if (!await get().saveProject(!get().projectPath)) return false;

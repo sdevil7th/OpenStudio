@@ -16,7 +16,8 @@ juce::String key(const juce::File& file)
    #endif
     return path;
 }
-void walk(juce::var& value, const std::function<void(juce::var&)>& apply, int depth = 0)
+using MediaVisitor = std::function<void(juce::var&, juce::DynamicObject*)>;
+void walk(juce::var& value, const MediaVisitor& apply, int depth = 0)
 {
     if (depth > 48) throw juce::String("Project media nesting exceeds 48 levels");
     if (auto* array = value.getArray()) { for (auto& item : *array) walk(item, apply, depth + 1); }
@@ -26,14 +27,19 @@ void walk(juce::var& value, const std::function<void(juce::var&)>& apply, int de
         for (int i = 0; i < properties.size(); ++i)
         {
             auto child = properties.getValueAt(i);
-            if (fields.contains(properties.getName(i).toString()) && child.isString()
-                && child.toString().isNotEmpty() && !child.toString().startsWith("builtin:")) apply(child);
+            const auto field = properties.getName(i).toString();
+            if (fields.contains(field) && child.isString()
+                && child.toString().isNotEmpty() && !child.toString().startsWith("builtin:"))
+            {
+                const auto picture = field == "filePath" && object->hasProperty("sourceBytes") && object->hasProperty("sourceModified");
+                apply(child, picture ? object : nullptr);
+            }
             else if (child.isObject() || child.isArray()) walk(child, apply, depth + 1);
             properties.set(properties.getName(i), child);
         }
     }
 }
-void mediaRoots(juce::var& document, const std::function<void(juce::var&)>& apply)
+void mediaRoots(juce::var& document, const MediaVisitor& apply)
 {
     auto* object = document.getDynamicObject();
     if (object == nullptr || !document["tracks"].isArray()) throw juce::String("Invalid project document");
@@ -56,7 +62,7 @@ void mediaRoots(juce::var& document, const std::function<void(juce::var&)>& appl
     for (const auto* field : { "metronomeClickPath", "metronomeAccentPath" })
     {
         auto value = object->getProperty(field);
-        if (value.isString() && value.toString().isNotEmpty() && !value.toString().startsWith("builtin:")) { apply(value); object->setProperty(field, value); }
+        if (value.isString() && value.toString().isNotEmpty() && !value.toString().startsWith("builtin:")) { apply(value, nullptr); object->setProperty(field, value); }
     }
 }
 juce::File sourceFile(const juce::String& path, const juce::File& project)
@@ -79,6 +85,33 @@ bool safeRelative(const juce::String& path)
     }
     return true;
 }
+// ZIP utilities (including Finder and Explorer) can round timestamps. Rebind
+// only inside the portable document, never by touching a user's media file.
+using PictureHashes = std::map<juce::String, juce::String>;
+void checkPortablePicture(juce::DynamicObject& picture, const juce::File& file, PictureHashes& hashes, bool collecting)
+{
+    const auto bytes = static_cast<juce::int64>(picture.getProperty("sourceBytes"));
+    const auto saved = static_cast<juce::int64>(picture.getProperty("sourceModified"));
+    const auto expected = picture.getProperty("sourceSha256").toString();
+    if (bytes <= 0 || bytes > 8LL * 1024 * 1024 * 1024 || file.isSymbolicLink() || file.getSize() != bytes) return;
+    const auto modified = file.getLastModificationTime().toMilliseconds();
+    // Older linked clips have no digest. Enrol only the original, still-matching
+    // source at collection time. Never trust a new file on extraction by size.
+    if (collecting ? (expected.isNotEmpty() || saved != modified) : (expected.length() != 64 || saved == modified)) return;
+    auto& digest = hashes[file.getFullPathName()];
+    if (digest.isEmpty())
+    {
+        juce::FileInputStream input(file);
+        if (!input.openedOk()) return;
+        const auto actual = juce::SHA256(input).toHexString();
+        if (input.getStatus().failed() || input.getPosition() != bytes || file.getSize() != bytes
+            || file.getLastModificationTime().toMilliseconds() != modified) return;
+        digest = actual;
+    }
+    if (collecting) picture.setProperty("sourceSha256", digest);
+    else if (digest.equalsIgnoreCase(expected)) picture.setProperty("sourceModified", modified);
+}
+
 juce::var response(bool success, const juce::String& error = {})
 {
     auto* object = new juce::DynamicObject(); object->setProperty("success", success); object->setProperty("error", error); return juce::var(object);
@@ -105,12 +138,14 @@ juce::String ProjectMedia::resolveRelativePaths(const juce::String& json, const 
                 mapping->setProperty("newPath", project.getParentDirectory().getChildFile(relative).getFullPathName()); relinks.add(juce::var(mapping));
             }
         }
-        mediaRoots(document, [&project](juce::var& value)
+        PictureHashes hashes;
+        mediaRoots(document, [&](juce::var& value, juce::DynamicObject* picture)
         {
             const auto path = value.toString();
             if (!safeRelative(path)) throw juce::String("Invalid collected media path");
             const auto file = project.getParentDirectory().getChildFile(path);
             if (!file.isAChildOf(project.getParentDirectory())) throw juce::String("Collected media escaped its project directory");
+            if (picture != nullptr) checkPortablePicture(*picture, file, hashes, false);
             value = file.getFullPathName();
         });
         document.getDynamicObject()->removeProperty("mediaPathMode");
@@ -136,7 +171,7 @@ juce::var ProjectMedia::collect(const juce::String& json, const juce::File& sour
         std::map<juce::String, juce::File> sources;
         // Retain exact path spellings for edit fingerprints. Aliases may share
         // bytes but require distinct identities in a portable document.
-        mediaRoots(document, [&](juce::var& value) { sources.emplace(value.toString(), sourceFile(value.toString(), sourceProject)); });
+        mediaRoots(document, [&](juce::var& value, juce::DynamicObject*) { sources.emplace(value.toString(), sourceFile(value.toString(), sourceProject)); });
         if (sources.size() > 10000) return response(false, "Collection supports at most 10,000 distinct media files");
         juce::int64 plannedBytes = 0;
         for (const auto& source : sources) {
@@ -175,7 +210,12 @@ juce::var ProjectMedia::collect(const juce::String& json, const juce::File& sour
             auto* origin = new juce::DynamicObject(); origin->setProperty("relative", relative); origin->setProperty("original", prior == priorOrigins.end() ? source.first : prior->second); origins.add(juce::var(origin));
             auto* item = new juce::DynamicObject(); item->setProperty("source", source.second.getFullPathName()); item->setProperty("file", relative); item->setProperty("bytes", sizeBefore); manifest.add(juce::var(item));
         }
-        mediaRoots(document, [&](juce::var& value) { value = replacements.at(value.toString()); });
+        PictureHashes hashes;
+        mediaRoots(document, [&](juce::var& value, juce::DynamicObject* picture)
+        {
+            value = replacements.at(value.toString());
+            if (picture != nullptr) checkPortablePicture(*picture, staging.getChildFile(value.toString()), hashes, true);
+        });
         document.getDynamicObject()->setProperty("mediaPathMode", "project-relative-v1");
         document.getDynamicObject()->setProperty("mediaOrigins", origins);
         document.getDynamicObject()->removeProperty("mediaRelinks");
@@ -235,23 +275,58 @@ juce::var ProjectMedia::unusedFiles(const juce::File& directory, const juce::Str
     result->setProperty("orphanedFiles", files); result->setProperty("totalSize", total); return value;
 }
 
+bool ProjectMedia::archiveMatches(const juce::File& archiveFile, const juce::File& root)
+{
+    // JUCE's ZIP builder can return true even if a write failed. Reopen the
+    // closed file, check every name and compare decompressed data to staging.
+    if (archiveFile.getSize() <= 0 || archiveFile.getSize() >= std::numeric_limits<juce::uint32>::max()) return false;
+    std::map<juce::String, juce::File> remaining;
+    for (const auto& entry : juce::RangedDirectoryIterator(root, true, "*", juce::File::findFiles))
+        remaining.emplace(entry.getFile().getRelativePathFrom(root).replaceCharacter('\\', '/'), entry.getFile());
+    juce::ZipFile zip(archiveFile);
+    if (remaining.empty() || zip.getNumEntries() != static_cast<int>(remaining.size())) return false;
+    for (int i = 0; i < zip.getNumEntries(); ++i)
+    {
+        const auto* entry = zip.getEntry(i);
+        if (entry == nullptr || entry->isSymbolicLink) return false;
+        const auto found = remaining.find(entry->filename);
+        if (found == remaining.end() || entry->uncompressedSize != found->second.getSize()) return false;
+        std::unique_ptr<juce::InputStream> input(zip.createStreamForEntry(i));
+        juce::FileInputStream original(found->second);
+        if (!input || !original.openedOk() || juce::SHA256(*input) != juce::SHA256(original)
+            || input->getPosition() != entry->uncompressedSize || original.getPosition() != entry->uncompressedSize
+            || original.getStatus().failed()) return false;
+        remaining.erase(found);
+    }
+    return remaining.empty();
+}
+
 bool ProjectMedia::archive(const juce::File& project, const juce::File& output)
 {
     if (!project.existsAsFile() || project.getSize() > static_cast<juce::int64>(ProjectFileStore::maximumJsonDocumentBytes) || output.exists() || output == project) return false;
     const auto workspace = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("openstudio-archive-" + juce::Uuid().toString());
     if (!workspace.createDirectory()) return false;
-    const auto result = collect(project.loadFileAsString(), project, workspace, project.getFileNameWithoutExtension());
-    bool ok = false;
-    if (static_cast<bool>(result["success"]))
+    const juce::ScopeGuard cleanup{[&workspace] { workspace.deleteRecursively(); }};
+    // This is temporary staging, never a durable savepoint for recovery.
+    const auto result = collect(project.loadFileAsString(), project, workspace, project.getFileNameWithoutExtension(),
+                                std::numeric_limits<juce::int64>::max(), false);
+    if (!static_cast<bool>(result["success"])) return false;
+    const auto root = juce::File(result["projectPath"].toString()).getParentDirectory();
+    juce::ZipFile::Builder builder;
+    for (const auto& entry : juce::RangedDirectoryIterator(root, true, "*", juce::File::findFiles))
     {
-        const auto root = juce::File(result["projectPath"].toString()).getParentDirectory();
-        juce::ZipFile::Builder builder;
-        for (const auto& entry : juce::RangedDirectoryIterator(root, true, "*", juce::File::findFiles)) builder.addFile(entry.getFile(), 6, entry.getFile().getRelativePathFrom(root));
-        juce::TemporaryFile temporary(output);
-        if (auto stream = temporary.getFile().createOutputStream()) { ok = builder.writeToStream(*stream, nullptr); stream.reset(); if (ok) ok = !output.exists() && temporary.overwriteTargetFileWithTemporary(); }
+        const auto& file = entry.getFile();
+        if (file.getSize() >= std::numeric_limits<juce::uint32>::max()) return false; // No ZIP64 in JUCE.
+        builder.addFile(file, 6, file.getRelativePathFrom(root).replaceCharacter('\\', '/'));
     }
-    if (workspace.getFileName().startsWith("openstudio-archive-")) workspace.deleteRecursively();
-    return ok;
+    juce::TemporaryFile temporary(output);
+    {
+        auto stream = temporary.getFile().createOutputStream();
+        if (!stream || !builder.writeToStream(*stream, nullptr)) return false;
+        stream->flush();
+        if (stream->getStatus().failed()) return false;
+    }
+    return archiveMatches(temporary.getFile(), root) && !output.exists() && temporary.overwriteTargetFileWithTemporary();
 }
 
 bool ProjectMedia::unarchive(const juce::File& file, const juce::File& destination)
@@ -270,6 +345,14 @@ bool ProjectMedia::unarchive(const juce::File& file, const juce::File& destinati
     }
     if (!destination.createDirectory()) return false;
     const auto result = zip.uncompressTo(destination);
-    if (result.failed()) { destination.deleteRecursively(); return false; }
-    return true;
+    bool complete = result.wasOk();
+    // A failed write may not propagate out of JUCE's ZIP extractor either.
+    for (int i = 0; complete && i < zip.getNumEntries(); ++i)
+    {
+        const auto& entry = *zip.getEntry(i);
+        const auto extracted = destination.getChildFile(entry.filename.replaceCharacter('\\', '/'));
+        complete = extracted.existsAsFile() && extracted.getSize() == entry.uncompressedSize;
+    }
+    if (!complete) destination.deleteRecursively();
+    return complete;
 }

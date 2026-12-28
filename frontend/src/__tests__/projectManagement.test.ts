@@ -622,6 +622,86 @@ describe("collection snapshots and archive publication", () => {
       projectName: "Session",
     });
   });
+  describe("project savepoints across command replay", () => {
+    beforeEach(() => {
+      vi.stubGlobal("localStorage", {setItem:vi.fn(),getItem:vi.fn()});
+      vi.spyOn(nativeBridge, "quitApplication").mockResolvedValue(undefined);
+      vi.spyOn(nativeBridge, "dismissProjectRecovery").mockResolvedValue(true);
+      vi.spyOn(nativeBridge, "extractMidiFromAudio").mockResolvedValue({
+        clipId:"a",sampleRate:22050,hopSize:256,pitchSalience:[],salienceDownsampleFactor:1,
+        notes:[{id:"note",startTime:0.1,endTime:1,midiPitch:60,velocity:0.75,
+          confidence:1,correctedPitch:60,formantShift:0,gain:0}],
+      });
+      vi.spyOn(nativeBridge, "addTrack").mockResolvedValue("generated-track");
+      vi.spyOn(nativeBridge, "setTrackType").mockResolvedValue(true);
+      vi.spyOn(nativeBridge, "setTrackMIDIClips").mockResolvedValue(true);
+      vi.spyOn(nativeBridge, "removeTrack").mockResolvedValue(true);
+      useDAWStore.setState({selectedTrackId:"a",selectedTrackIds:["a"],selectedClipId:"a",selectedClipIds:["a"],customActions:[]});
+    });
+    afterEach(() => { vi.unstubAllGlobals(); });
+    const edit = async (kind: string) => {
+      if (kind === "relink") {
+        expect(await state().relinkProjectMedia([{originalPath:"C:/original.wav",newPath:"D:/new.wav"}])).toBe(true);
+      } else if (kind === "MIDI") {
+        expect(await state().convertAudioClipToMIDI("a","a")).toBeTruthy();
+      } else {
+        expect(state().addCustomAction("Duplicate and mute",["edit.duplicateClips","edit.muteClips"])).toBe(true);
+        expect(await state().executeCustomAction(state().customActions[0].id)).toBe(true);
+      }
+      expect(state().isModified).toBe(true);
+    };
+    it.each(["relink","MIDI","macro"])("prompts on Quit after %s → Save → Undo, then recognises the saved Redo", async kind => {
+      await edit(kind);
+      expect(await state().saveProject()).toBe(true);
+      expect(state().isModified).toBe(false);
+      expect(await undo()).toBe(true);
+      expect(state().isModified).toBe(true);
+      await state().requestQuit();
+      expect(state().showUnsavedChangesDialog).toBe(true);
+      expect(nativeBridge.quitApplication).not.toHaveBeenCalled();
+      await state().resolveUnsavedChanges("cancel");
+      expect(await redo()).toBe(true);
+      expect(state().isModified).toBe(false);
+    });
+    it.each(["relink","MIDI","macro"])("clears only the original %s edit, preserving later unsaved notes", async kind => {
+      await edit(kind);
+      expect(await undo()).toBe(true);
+      expect(state().isModified).toBe(false);
+      expect(await redo()).toBe(true);
+      state().setProjectNotes("Keep my new notes.");
+      expect(await undo()).toBe(true);
+      expect(state().projectNotes).toBe("Keep my new notes.");
+      expect(state().isModified).toBe(true);
+    });
+    it("keeps a gain edit committed while the engine removes a generated MIDI track", async () => {
+      await edit("MIDI");
+      let finish!: (ok: boolean) => void;
+      vi.mocked(nativeBridge.removeTrack).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const pending = undo();
+      expect(state().historyBusy).toBe(true);
+      state().setClipVolume("a", -6);
+      finish(true);
+      expect(await pending).toBe(true);
+      expect(state().tracks).toHaveLength(1);
+      expect(state().tracks[0].clips[0].volumeDB).toBe(-6);
+      expect(state().isModified).toBe(true);
+      expect(commandManager.getUndoStack().map(command => command.type)).toEqual(["SET_CLIP_VOLUME"]);
+      expect(commandManager.canRedo()).toBe(false);
+      expect(await undo()).toBe(true);
+      expect(state().tracks[0].clips[0].volumeDB).toBe(0);
+      expect(state().tracks).toHaveLength(1);
+    });
+    it("does not mistake a recovery write for a Save or lose native edits", async () => {
+      await edit("relink");
+      expect(await state().saveProject(false, true)).toBe(true);
+      expect(await undo()).toBe(true);
+      expect(state().isModified).toBe(false);
+      expect(await redo()).toBe(true);
+      state().setModified(true);
+      expect(await undo()).toBe(true);
+      expect(state().isModified).toBe(true);
+    });
+  });
   it("collects a strict current snapshot without changing the active project, dirty flag or history", async () => {
     useDAWStore.setState({ isModified: true });
     const before = state().tracks;

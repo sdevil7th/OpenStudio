@@ -5,6 +5,7 @@ import { getProjectActivation, getProjectEpoch } from "../utils/projectLifetime"
 import { recordingInProgress } from "../utils/recordingStop";
 import { stemSourceIdentity } from "../utils/stemWorkflow";
 import { runHubModel } from "./hubModels";
+import { importGeneratedTrack } from "./generatedTrackImport";
 import { cancelProductionTask, useProductionJob } from "./productionJobs";
 
 export const deformerLabels = {
@@ -76,15 +77,11 @@ export async function separateDeformer(trackId: string, clipId: string, selected
     }, async () => {
       for (const [index, stem] of stems.entries()) {
         assertCurrent();
-        const newTrackId = crypto.randomUUID();
-        await commandManager.withBatchStep(() => useDAWStore.getState().importExternalMediaAtTimeline({
-          trackId: newTrackId, name: deformerLabels[stem], filePath: paths[index], startTime: clip.startTime,
-          duration: clip.duration, sampleRate: clip.sampleRate, insertIndex: firstIndex + index,
-        }));
+        const added = await importGeneratedTrack({
+          name: deformerLabels[stem], filePath: paths[index], startTime: clip.startTime, insertIndex: firstIndex + index,
+        }, assertCurrent);
         assertCurrent();
-        const added = useDAWStore.getState().tracks.find(t => t.id === newTrackId)?.clips[0];
-        if (added?.importStatus !== "ready" || !Number.isFinite(added.duration)
-          || Math.abs(added.duration - clip.duration) > 1 / (added.sampleRate || 44100) + 1 / (clip.sampleRate || 44100))
+        if (Math.abs(added.duration - clip.duration) > 1 / (added.sampleRate || 44100) + 1 / (clip.sampleRate || 44100))
           throw new Error("A stem did not match the selected clip length. No stems were added.");
       }
     });

@@ -97,6 +97,7 @@ export function DialoguePanel({run,blocked}:{run:(fn:()=>Promise<unknown>|unknow
   const newCue=()=>{const start=Math.min(86399,Math.max(0,useDAWStore.getState().transport.currentTime));const cue:LyricCue={id:crypto.randomUUID(),start,end:Math.min(86400,start+4),text:"New dialogue",voiceId:"",kind:"speech",dialogue:{...emptyDialogue(),characterId,language}};editProductionDocument({...document,cues:[...document.cues,cue]},"Add dialogue cue");setId(cue.id);};
   const choices=captionChoices(cues),scope=choices.find(c=>c.value===caption)?.value??choices[0]?.value;
   const root=document.cues.find(c=>c.id===draft?.translation?.source.id);
+  const staleTranslation = !!draft?.translation && !revisionMatches(root, draft.translation);
   const row = sheet.byId.get(id), placements = row?.placed ?? [];
   const placement = placements[0], conflictingPlacements = placements.length > 1;
   const timelineStale = row?.flags.includes("Timeline out of date") ?? false;
@@ -141,7 +142,7 @@ export function DialoguePanel({run,blocked}:{run:(fn:()=>Promise<unknown>|unknow
     {!draft&&<div className="rounded border border-daw-border p-8 text-center text-daw-text-secondary">Select a cue or create one to start dubbing.</div>}
     {draft&&<section aria-label="Dialogue cue editor" className="space-y-3 rounded border border-daw-border p-3">
       {draft.translation&&<section aria-label="Translation review" className="space-y-2 rounded bg-daw-dark p-3"><p className="text-xs">Source ({root?.dialogue?.language??"und"})</p><p>{root?.text}</p>
-        <p role="status">{!revisionMatches(root,draft.translation)?"Needs translation review":draft.translation.selected?"Selected for delivery":"Alternate translation"}</p>
+        <p role="status">{staleTranslation?"Needs translation review":draft.translation.selected?"Selected for delivery":"Alternate translation"}</p>
         <Button disabled={disabled||!saved} onClick={()=>run(()=>reviewTranslation(id))}>Review and select for delivery</Button>
         <Button disabled={disabled||!saved} onClick={()=>run(()=>reviewTranslation(id,true))}>Unlink translation</Button></section>}
       <Textarea ref={scriptField} label="Dialogue text" value={draft.text} maxLength={8000} disabled={disabled} onChange={e=>setDraft({...draft,text:e.target.value})} fullWidth/>
@@ -215,9 +216,9 @@ export function DialoguePanel({run,blocked}:{run:(fn:()=>Promise<unknown>|unknow
         <div className="flex flex-wrap items-center gap-2"><Button size="sm" onClick={()=>run(()=>audition.stop())}>Stop take audition</Button><span role="status" className="text-xs">Take audition: {preview.state}</span></div>{preview.error&&<p role="alert" className="text-xs">{preview.error}</p>}
         <Button disabled={disabled||!saved||!d.accepted} onClick={()=>run(()=>saveDialogueCue({...draft,dialogue:{...d,accepted:null,status:d.takes.length?"recorded":"draft"}}))}>Clear take acceptance</Button>
         <NativeSelect label={placement?"Independent copy destination":"Accepted dialogue destination"} value={destination} disabled={disabled} options={[{value:"",label:"New audio track"},...tracks.filter(t=>!t.frozen&&!t.linkedVideoOwner&&["audio","ai"].includes(t.type)).map(t=>({value:t.id,label:t.name}))]} onChange={v=>setDestination(String(v))} fullWidth/>
-        <Button disabled={disabled||!saved||d.status!=="approved"||conflictingPlacements} onClick={()=>run(()=>insertAcceptedDialogue(id,destination))}>{placement?(timelineStale?"Replace placed take":"Select placed take"):"Place on timeline"}</Button>
+        <Button disabled={disabled||!saved||staleTranslation||d.status!=="approved"||conflictingPlacements} onClick={()=>run(()=>insertAcceptedDialogue(id,destination))}>{placement?(timelineStale?"Replace placed take":"Select placed take"):"Place on timeline"}</Button>
         {d.takes.length>0&&<Button disabled={disabled||!saved} onClick={returnToGeneration}>Return to generation controls</Button>}
-        <Button disabled={disabled||!saved||d.status!=="approved"} onClick={()=>run(()=>insertAcceptedDialogue(id,destination,true))}>Insert independent copy</Button>
+        <Button disabled={disabled||!saved||staleTranslation||d.status!=="approved"} onClick={()=>run(()=>insertAcceptedDialogue(id,destination,true))}>Insert independent copy</Button>
         {placement&&<Button disabled={disabled||conflictingPlacements} onClick={()=>run(()=>detachDialoguePlacement(id))}>Detach placed clip</Button>}
         {accepted&&accepted.duration>draft.end-draft.start&&<Button disabled={disabled||!saved} onClick={()=>run(()=>saveDialogueCue({...draft,end:draft.start+accepted.duration}))}>Extend cue to accepted take</Button>}
         <WorkflowHelp title="Dialogue workflow">Place updates the linked clip on its current track. Insert independent copy keeps both readings on the timeline. A longer take requires explicit cue extension and re-acceptance. Changing a script/time/assignment marks acceptance for review and keeps its audio. Preview bypasses track FX; rehearse after insertion to hear the arrangement mix.</WorkflowHelp>

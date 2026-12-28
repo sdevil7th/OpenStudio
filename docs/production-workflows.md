@@ -87,8 +87,9 @@ select the drive. Confirm the download of about 10 MB from PyPI and choose
 Save a cue, select Studio A or Studio B for its language, adjust the rate
 and generate a preview. Use the result on its original cue or keep it as a
 synthetic vocal source. Extend the cue if the full take will not fit.
-The local request history survives restart. Forgetting a request keeps audio
-needed by projects and Undo. Earlier Microsoft voice assignments keep their
+The local request history survives restart. **Hide from speech history** clears a
+slot while keeping the recording and request details available to saved projects
+and Undo on this computer. Earlier Microsoft voice assignments keep their
 original identity. Choose a current voice explicitly to generate a new take.
 
 ### Use a saved voice across dialogue cues

@@ -9,6 +9,7 @@ import { editProductionDocument, stageLyricsForAI, insertVocalCue } from "../ser
 import { readProductionText, writeProductionText } from "../services/productionJobs";
 import { exportSubtitles, parseTimedLyrics, type LyricCue, type VocalSource } from "../utils/productionDocument";
 import { getProjectActivation, getProjectEpoch } from "../utils/projectLifetime";
+import { revisionMatches } from "../utils/dialogueVariants";
 import { Button, Input, NativeSelect, Textarea } from "./ui";
 import { QuickNarration } from "./QuickNarration";
 import {SpeechSynthesisPanel} from "./SpeechSynthesisPanel";
@@ -23,6 +24,8 @@ export function LyricsPanel({ run, blocked }: { run: (fn: () => Promise<unknown>
   const document = useDAWStore(useShallow(s => s.productionDocument));
   const id = useDAWStore(useShallow(s => s.productionCueId));
   const current = document.cues.find(c => c.id === id);
+  const translation = current?.translation;
+  const staleTranslation = !!translation && !revisionMatches(document.cues.find(c => c.id === translation.source.id), translation);
   const unsaved = useDAWStore(useShallow(s => s.cueDrafts.get(id)?.value));
   const draft = current ? unsaved ?? current : null;
   const [query, setQuery] = useState(""), [page, setPage] = useState(0);
@@ -71,7 +74,8 @@ export function LyricsPanel({ run, blocked }: { run: (fn: () => Promise<unknown>
         <Button disabled={blocked} onClick={() => setDraft({ ...draft, start: useDAWStore.getState().transport.currentTime })}>Stamp start from playhead</Button><Button disabled={blocked} onClick={() => setDraft({ ...draft, end: useDAWStore.getState().transport.currentTime })}>Stamp end from playhead</Button>
         <Button disabled={blocked} variant="danger" onClick={() => run(() => { editProductionDocument({ ...document, cues: document.cues.filter(c => c.id !== draft.id) }, "Delete timed cue"); setId(""); })}>Delete cue</Button></div>
       <NativeSelect label="Vocal audio destination" value={destination} options={[{ value: "", label: "New audio track" }, ...tracks.map(t => ({ value: t.id, label: t.name }))]} onChange={v => setDestination(String(v))} fullWidth />
-      <Button disabled={blocked || !document.cues.find(c => c.id === draft.id)?.voiceId} onClick={() => run(() => insertVocalCue(draft.id, destination))}>Insert saved cue's vocal audio</Button>
+      {staleTranslation && <p role="status">The source has changed. Review the translation in Dialogue before inserting it.</p>}
+      <Button disabled={blocked || staleTranslation || !current?.voiceId} onClick={() => run(() => insertVocalCue(draft.id, destination))}>Insert saved cue's vocal audio</Button>
       <WorkflowHelp title="Cue editing help">Uses the linked source from sample zero. Speech must fit the saved cue in full; extend the cue if needed. Lyrics retain their bounded source window. Save timing/source changes before insertion. Existing destination FX remain active.</WorkflowHelp>
       </div></details>
     </section>}

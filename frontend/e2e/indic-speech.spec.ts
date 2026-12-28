@@ -90,6 +90,11 @@ async function openSpeech(page: Page, installed = true, emptyVault = false, work
       ] };
       if (action === "speechHistory") return { success: true, jobs: [...jobs.values()].map(job => ({ ...job, error: "" })) };
       if (action === "speechGet") return { success: true, job: jobs.get(String(options.requestId)) };
+      if (action === "speechAlignmentVerify") {
+        const job = [...jobs.values()].find(value => value.filePath === options.filePath);
+        return job && job.sha256 === options.sourceSha256 ? { success: true }
+          : { success: false, error: "The retained audio changed. Align this take again." };
+      }
       if (action === "voiceMicInputs") return { success: true, device: "Fixture interface", channels: [{ index: 0, name: "Studio mic" }] };
       if (["voiceMicStart", "voiceMicStop", "voiceMicPreview", "voiceMicStatus"].includes(action)) {
         if (action !== "voiceMicStatus") phase = action === "voiceMicStart" ? "recording" : action === "voiceMicStop" ? "stopped" : "preview";
@@ -477,6 +482,10 @@ test("Speech workspace opens from Insert and retains Bengali A/B choices through
   await expect.poll(clips).toBe(before);
   await button("Redo").click();
   await expect.poll(clips).toBe(before+1);
+  const verification = await page.evaluate(() => window.__indicCalls
+    .filter(call => call.action === "speechAlignmentVerify").map(call => call.options));
+  expect(verification).toHaveLength(2);
+  expect(verification[1]).toEqual(verification[0]);
   await button("Dub to picture").click();
   await expect(button("Import or edit cues")).toBeVisible();
   await page.screenshot({path:testInfo.outputPath("speech-dub.png")});

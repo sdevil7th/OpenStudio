@@ -10,8 +10,7 @@ juce::var publishDerivedSpeech(const juce::File& root, const juce::var& options,
     VoiceRuntimeLock admission("OpenStudio-speech-project-"+identity(options["projectId"]));
     if(!admission.enter(0))fail("Another app is preparing speech history. Retry after it finishes.");
     bool held=true;const juce::ScopeGuard release{[&]{if(held)admission.exit();}};
-    int count=0;for(const auto& f:project.findChildFiles(juce::File::findDirectories,false))if(f.getChildFile("job.json").existsAsFile())++count;
-    if(count>=maxSpeechRequests)fail("This project has 2048 speech requests. Forget a history entry first; audio is retained.");
+    checkHistoryCapacity(project);
     if(folder.createDirectory().failed())fail("Could not create the derived speech request folder.");
     auto job=source.clone();for(const auto* key:{"sha256","filePath","duration","channels","wordOnsets"})job.getDynamicObject()->removeProperty(key);
     put(job,"requestId",requestId);put(job,"state","running");put(job,"createdAt",juce::Time::currentTimeMillis());put(job,"error","");

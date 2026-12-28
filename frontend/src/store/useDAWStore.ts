@@ -2719,7 +2719,7 @@ export interface DAWActions {
   refreshRenderQueue: () => Promise<void>;
   retryRenderQueueJob: (jobId: string) => Promise<void>;
   cancelRenderQueueJob: (jobId: string) => Promise<void>;
-  runRenderQueueTransaction: (json: string | null, work: (captured: string) => Promise<void>) => Promise<void>;
+  runRenderQueueTransaction: (source: string | null | (() => Promise<string>), work: (captured: string) => Promise<void>) => Promise<void>;
   executeRenderQueue: () => Promise<void>;
   toggleRenderQueue: () => void;
 
@@ -3095,7 +3095,7 @@ export interface DAWActions {
 
 export type PendingProjectAction =
   | { type: "closeTab"; tabId:string }
-  | { type: "closeRetainedTab"; tabId:string }
+  | { type: "closeRetainedTab"; tabId:string; quitDiscardedTabIds?: readonly string[] }
   | { type: "quitTabs"; tabId: string; discardedTabIds: readonly string[] }
   | { type: "newProject" }
   | { type: "openProject"; path?: string; options?: { bypassFX?: boolean; recoveryCopy?: boolean } }

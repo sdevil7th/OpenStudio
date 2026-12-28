@@ -21,7 +21,7 @@ type GetFn = () => any;
 import { nativeBridge, type MissingMediaEntry } from "../../services/NativeBridge";
 import { commandManager } from "../commands";
 import { usePitchEditorStore } from "../pitchEditorStore";
-import { advanceProjectEpoch, getProjectActivation, getProjectEpoch, getRecoveryDocumentId, getProjectEditRevision, markProjectEdited, projectSaveIsBusy, serializeProjectSave } from "../../utils/projectLifetime";
+import { advanceProjectEpoch, getProjectActivation, getProjectEpoch, getRecoveryDocumentId, getProjectEditRevision, markProjectEdited, projectSaveIsBusy, serializeProjectSave, getProjectSavepoint, setProjectSavepoint } from "../../utils/projectLifetime";
 import { currentRecordingStop, recordingInProgress } from "../../utils/recordingStop";
 import { logBridgeError } from "../../utils/bridgeErrorHandler";
 import { restoreProjectRouting } from "../../utils/projectRoutingRestore";
@@ -615,6 +615,19 @@ function buildSerializedProjectData(
 function documentFingerprint(state: any, tracks = state.tracks) {
   const document = buildSerializedProjectData(state, tracks, [], []);
   return JSON.stringify({ ...document, savedAt: 0, undoHistory: undefined }, projectJsonReplacer);
+}
+
+// A newly opened document can be clean before its first explicit Save.
+// Compare only persisted data after replay. Selection and history are UI
+// state, while native edits may be absent from the frontend snapshot.
+export function rememberCleanProject(state: any) {
+  if (!state.isModified) setProjectSavepoint(documentFingerprint(state));
+}
+
+export function modifiedAfterReplay(state: any) {
+  const saved = getProjectSavepoint();
+  return !saved || saved.editRevision !== getProjectEditRevision()
+    || saved.fingerprint !== documentFingerprint(state);
 }
 
 // A slow read, recovery write or confirmation can outlive the decision to
@@ -2630,6 +2643,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
           return success; // A recovery copy does not replace Save or clear dirty state.
         }
         if (success) {
+          setProjectSavepoint(savedFingerprint, savedEditRevision);
           get().showToast("Project saved", "success");
           set((ctx) => {
             const newRecent = [

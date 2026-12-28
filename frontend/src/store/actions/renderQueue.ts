@@ -71,13 +71,17 @@ export const renderQueueActions=(set:SetFn,get:()=>State)=>{
         // Prepare changes a durable job to rendering. Do not consume a saved
         // job when the active project cannot be put back afterwards.
         await requireRestorableProject(get());
+        let preparing = false, finished = false, groups = 0;
         try{
-          const prepared=await nativeBridge.durableRenderQueue("prepare",{id:job.id});
-          if(typeof prepared.json!=="string")throw new Error("The captured project could not be read.");
-          const preparedJob=parseDurableRenderJobs([prepared.job])[0];
-          set(state=>({renderQueue:state.renderQueue.map(item=>item.id===job.id?preparedJob:item)}));
-          await get().runRenderQueueTransaction(prepared.json,async()=>{
-            const groups=(preparedJob.outputCount??1)/(job.options.secondaryOutputEnabled?2:1);
+          await get().runRenderQueueTransaction(async () => {
+            preparing = true;
+            const prepared=await nativeBridge.durableRenderQueue("prepare",{id:job.id});
+            if(typeof prepared.json!=="string")throw new Error("The captured project could not be read.");
+            const preparedJob=parseDurableRenderJobs([prepared.job])[0];
+            set(state=>({renderQueue:state.renderQueue.map(item=>item.id===job.id?preparedJob:item)}));
+            groups=(preparedJob.outputCount??1)/(job.options.secondaryOutputEnabled?2:1);
+            return prepared.json;
+          },async()=>{
             for(let index=0;index<groups;index++){
               if(cancelRequested)throw new Error("Render cancelled.");
               await nativeBridge.durableRenderQueue("render",{id:job.id,index});
@@ -85,8 +89,15 @@ export const renderQueueActions=(set:SetFn,get:()=>State)=>{
             }
             if(cancelRequested)throw new Error("Render cancelled.");
             await nativeBridge.durableRenderQueue("finish",{id:job.id});
+            finished = true;
           });
         }catch(error){
+          // An active-session blocker belongs to the queue, not to any job.
+          // Likewise a failed restore must not rewrite a completed export.
+          if (!preparing || finished) {
+            if (finished) await refresh();
+            throw error;
+          }
           try{await nativeBridge.durableRenderQueue("fail",{id:job.id,error:String(error)});}catch(journalError){fail(`${String(error)}. Queue checkpoint also failed: ${String(journalError)}. Retained files will be reviewed on restart.`);}
         }
         await refresh();

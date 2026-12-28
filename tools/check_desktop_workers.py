@@ -10,6 +10,7 @@ import tempfile
 
 
 CASES = (
+    ("project-media", "--project-media-regression-headless"),
     ("voice", "--voice-cloning-regression-headless"),
     ("collaboration", "--collaboration-regression-headless"),
     ("speech", "--speech-regression-headless", "--setup-stock-for-test"),
@@ -33,9 +34,10 @@ def check(app, root, name, *flags):
         raise RuntimeError(f"{name} returned an invalid report")
     passed = result.get("passed" if name == "isolation" else "overallPass")
     checks = result.get("checks", [])
-    if any(not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"] for item in checks):
+    label = "id" if name == "project-media" else "name"
+    if any(not isinstance(item, dict) or not isinstance(item.get(label), str) or not item[label] for item in checks):
         raise RuntimeError(f"{name} returned an invalid check")
-    failures = [item["name"] for item in checks if item.get("pass") is not True]
+    failures = [item[label] for item in checks if item.get("pass") is not True]
     if process.returncode or passed is not True or not checks or failures:
         # Do not print the complete document, paths to private fixtures or voice records.
         reason = result.get("error") or ", ".join(failures) or "missing or unsuccessful checks"

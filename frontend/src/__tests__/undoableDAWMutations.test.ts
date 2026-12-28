@@ -271,6 +271,53 @@ describe("undo-aware track control mutations", () => {
     expect(currentTrack("b").armed).toBe(false);
   });
 
+  it("owns history throughout native bypass and undoes the most recent track first", async () => {
+    let finish!: (accepted: boolean) => void;
+    const pending = new Promise<boolean>(resolve => { finish = resolve; });
+    vi.spyOn(nativeBridge, "bypassTrackFX").mockResolvedValue(true)
+      .mockResolvedValueOnce(true).mockReturnValueOnce(pending);
+    useDAWStore.setState({ tracks: ["a", "b"].map(id => track(id, { fxBypassed: false, trackFxCount: 1 })) });
+    await useDAWStore.getState().toggleTrackFXBypass("a");
+    const editing = useDAWStore.getState().toggleTrackFXBypass("b");
+    expect(useDAWStore.getState().historyBusy).toBe(true);
+    expect(commandManager.undo()).toBe(false);
+    finish(true);
+    await editing;
+    expect(commandManager.getUndoStack()).toHaveLength(2);
+    commandManager.undo(); await commandManager.whenIdle();
+    expect([currentTrack("a").fxBypassed, currentTrack("b").fxBypassed]).toEqual([true, false]);
+    commandManager.undo(); await commandManager.whenIdle();
+    expect([currentTrack("a").fxBypassed, currentTrack("b").fxBypassed]).toEqual([false, false]);
+  });
+
+  it("compensates a rejected FX bypass and allows Undo to be retried", async () => {
+    const write = vi.spyOn(nativeBridge, "bypassTrackFX").mockResolvedValue(true);
+    useDAWStore.setState({ tracks: [track("a", { fxBypassed: false, trackFxCount: 2 })] });
+    await useDAWStore.getState().toggleTrackFXBypass("a");
+    write.mockClear().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    commandManager.undo();
+    expect(await commandManager.whenIdle()).toBe(false);
+    expect(currentTrack("a").fxBypassed).toBe(true);
+    expect(write.mock.calls.slice(2)).toEqual([["a", 1, true], ["a", 0, true]]);
+    expect(commandManager.undo()).toBe(true);
+    expect(await commandManager.whenIdle()).toBe(true);
+    expect(currentTrack("a").fxBypassed).toBe(false);
+  });
+
+  it("restores individually bypassed slots after a failed write and on successful Undo", async () => {
+    const write = vi.spyOn(nativeBridge, "bypassTrackFX").mockResolvedValue(true);
+    vi.spyOn(nativeBridge, "getTrackFX").mockResolvedValue([{ bypassed: true }, { bypassed: false }]);
+    useDAWStore.setState({ tracks: [track("a", { fxBypassed: false, trackFxCount: 2 })] });
+    write.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await useDAWStore.getState().toggleTrackFXBypass("a");
+    expect(write.mock.calls.slice(2)).toEqual([["a", 1, false], ["a", 0, true]]);
+    expect(commandManager.canUndo()).toBe(false);
+    await useDAWStore.getState().toggleTrackFXBypass("a");
+    write.mockClear();
+    commandManager.undo(); await commandManager.whenIdle();
+    expect(write.mock.calls).toEqual([["a", 0, true], ["a", 1, false]]);
+  });
+
   it("restores mixed linked FX bypass states on undo", async () => {
     vi.spyOn(nativeBridge, "bypassTrackInputFX").mockResolvedValue(true);
     vi.spyOn(nativeBridge, "bypassTrackFX").mockResolvedValue(true);

@@ -29,7 +29,7 @@ export function UnsavedChangesDialog() {
   // A saved project with no explicit name will have projectName = "Untitled Project" in the store,
   // so we fall through to derive the name from the file path instead.
   const retained=pendingProjectAction?.type==="closeRetainedTab"?projectTabs.find(tab=>tab.id===pendingProjectAction.tabId):undefined;
-  const displayedPath=retained?.projectPath??projectPath;
+  const displayedPath=retained ? retained.projectPath : projectPath;
   const trimmedName = (retained?.name??projectName)?.trim();
   const hasRealName = trimmedName && trimmedName !== "Untitled Project";
   const displayName =

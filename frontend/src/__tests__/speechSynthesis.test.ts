@@ -11,7 +11,7 @@ import {projectMediaInventory,relinkMediaDocument} from "../utils/projectMedia";
 import {acceptDialogueTake, alignDialogueWords, locateEstimatedWord, setDialogueWordStart, setEstimatedWordStart} from "../services/dialogue";
 import {alignmentWords, englishAlignmentRevision, multilingualAlignmentRevision, parseWordAlignment} from "../utils/speechWordTiming";
 import {emptyDialogue} from "../utils/dialogue";
-import {insertDialogueScene,insertVocalCue} from "../services/productionWorkflows";
+import {editProductionDocument,insertDialogueScene,insertVocalCue} from "../services/productionWorkflows";
 import {launcherAudioSnapshot} from "../utils/clipLauncher";
 import {languageMatches,speechTimingPlan,stockReadingWordControls,voicesForLanguage} from "../utils/speechControls";
 import {advanceProjectEpoch,retireProjectActivation} from "../utils/projectLifetime";
@@ -260,8 +260,70 @@ describe("bounded local stock speech",()=>{
   await adoptSpeechResult(requestId,true);const inventory=projectMediaInventory(state());expect(inventory.some(i=>i.path==="C:/speech.wav")).toBe(true);
   const moved=relinkMediaDocument(state(),[{originalPath:"C:/speech.wav",newPath:"D:/collected.wav"}]);expect(moved.productionDocument?.voices[0]).toMatchObject({filePath:"D:/collected.wav",speech:{requestId,sha256:"a".repeat(64)}});
  });
- it("forgets only the native request journal and leaves project/Undo references intact",async()=>{
+ it("hides a speech entry without changing project or Undo references",async()=>{
   await adoptSpeechResult(requestId,true);const before=state().productionDocument;await forgetSpeechRequest(requestId);expect(jobs.productionLibrary).toHaveBeenLastCalledWith("speechForget",{projectId,requestId});expect(state().productionDocument).toBe(before);expect(commandManager.getUndoStack()).toHaveLength(1);
+ });
+ it("keeps a hidden locked narration usable through project recall and Undo", async () => {
+   const id = "33333333-3333-4333-8333-333333333333";
+   const job = { ...result(), cue: undefined, narration: { paragraphId: id } };
+   const paragraph = { id, text: job.text, locked: true, requestId, takeIds: [requestId], review: { requestId, at: 1 } };
+   let hidden = false;
+   vi.mocked(jobs.productionLibrary).mockImplementation(async (action, options) => {
+     if (action === "speechForget") hidden = true;
+     if (action === "speechHistory") return { success:true, jobs:hidden ? [] : [job] };
+     if (action === "speechGet") expect(options).toEqual({projectId, requestId});
+     return { success:true, job };
+   });
+   editProductionDocument({ ...emptyProductionDocument(), narration: [paragraph] }, "Save narration");
+   await forgetSpeechRequest(requestId);
+   expect(await speechHistory()).toEqual([]);
+   await undo(); expect(state().productionDocument.narration).toBeUndefined();
+   await redo();
+   const recalled = parseProductionDocument(JSON.parse(JSON.stringify(state().productionDocument)));
+   expect(recalled.narration).toEqual([paragraph]);
+   useDAWStore.setState({productionDocument:recalled});
+   await insertNarration(recalled.narration![0].requestId!, "audio");
+   expect(state().tracks[0].clips[0].speechSynthesis?.requestId).toBe(requestId);
+   expect(await speechHistory()).toEqual([]);
+ });
+ it("verifies generated audio before individual placement, replacement and replay", async () => {
+   const original = { ...cue(), end:5, dialogue:emptyDialogue() };
+   const first = { ...result(), cue:original };
+   const second = { ...first, filePath:"C:/second.wav", sha256:"b".repeat(64), requestId:"33333333-3333-4333-8333-333333333333" };
+   useDAWStore.setState({ productionDocument: { ...emptyProductionDocument(), cues:[original] } });
+   vi.mocked(nativeBridge.importMediaFile).mockImplementation(async filePath =>
+     ({filePath, duration:4, sampleRate:22050, numChannels:1, format:"wav"}));
+   let changed = first.filePath;
+   vi.mocked(jobs.productionLibrary).mockImplementation(async (action, options) => {
+     if (action === "speechAlignmentVerify") {
+       if (options.filePath === changed) throw Error("Changed WAV");
+       return {success:true};
+     }
+     return {success:true, job:options.requestId === requestId ? first : second};
+   });
+   await adoptSpeechResult(requestId,true);
+   const take = (i:number) => state().productionDocument.cues[0].dialogue!.takes[i].id;
+   acceptDialogueTake("cue",take(0));
+   await expect(insertVocalCue("cue","audio")).rejects.toThrow(/Changed WAV/);
+   expect(jobs.productionLibrary).toHaveBeenLastCalledWith("speechAlignmentVerify",{filePath:first.filePath,sourceSha256:first.sha256});
+   expect(nativeBridge.addPlaybackClip).not.toHaveBeenCalled();
+   changed = second.filePath;
+   await insertVocalCue("cue","audio");
+   const before = state().tracks[0].clips[0];
+   await adoptSpeechResult(second.requestId,true);
+   acceptDialogueTake("cue",take(1));
+   await expect(insertVocalCue("cue","audio")).rejects.toThrow(/Changed WAV/);
+   expect(jobs.productionLibrary).toHaveBeenLastCalledWith("speechAlignmentVerify",{filePath:second.filePath,sourceSha256:second.sha256});
+   expect(state().tracks[0].clips).toEqual([before]);
+   expect(nativeBridge.addPlaybackClip).toHaveBeenCalledTimes(1);
+   changed = "";
+   await insertVocalCue("cue","audio");
+   await undo();
+   expect(state().tracks[0].clips).toEqual([before]);
+   changed = second.filePath;
+   await redo();
+   expect(state().tracks[0].clips).toEqual([before]);
+   expect(nativeBridge.addPlaybackClip).toHaveBeenCalledTimes(3);
  });
 });
 

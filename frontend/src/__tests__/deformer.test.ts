@@ -70,14 +70,48 @@ describe("DeFormer timeline integration", () => {
     ];
     expect(useDAWStore.getState().tracks).toMatchObject(expectedTracks);
     expect(commandManager.getUndoStack()).toHaveLength(1);
-    await commandManager.undo();
+    expect(commandManager.undo()).toBe(true);
+    expect(await commandManager.whenIdle()).toBe(true);
     expect(useDAWStore.getState().tracks).toEqual([track]);
     retireProjectActivation();
-    await commandManager.redo();
-    // Redo publishes playback asynchronously after restoring the track rows.
-    await vi.waitFor(() => expect(useDAWStore.getState().tracks).toMatchObject(expectedTracks));
+    expect(commandManager.redo()).toBe(true);
+    expect(await commandManager.whenIdle()).toBe(true);
+    expect(useDAWStore.getState().tracks).toMatchObject(expectedTracks);
     expect(nativeBridge.addPlaybackClip).toHaveBeenCalledTimes(4);
     expect(hub.runHubModel).toHaveBeenCalledTimes(1);
+  });
+
+  it("unwinds both native tracks if the second stem fails on Redo and allows retry", async () => {
+    await separate();
+    const inserted = useDAWStore.getState().tracks;
+    commandManager.undo(); await commandManager.whenIdle();
+    vi.mocked(nativeBridge.removeTrack).mockClear();
+    vi.mocked(nativeBridge.addPlaybackClip).mockResolvedValueOnce(true).mockRejectedValueOnce(new Error("offline stem"));
+    commandManager.redo();
+    expect(await commandManager.whenIdle()).toBe(false);
+    expect(nativeBridge.removeTrack).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(nativeBridge.removeTrack).mock.calls).toEqual([[inserted[2].id], [inserted[1].id]]);
+    expect(useDAWStore.getState().tracks).toEqual([track]);
+    expect(commandManager.canRedo()).toBe(true);
+    commandManager.redo();
+    expect(await commandManager.whenIdle()).toBe(true);
+    expect(useDAWStore.getState().tracks).toEqual(inserted);
+    expect(hub.runHubModel).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores a removed stem when the other track rejects Undo, then retries", async () => {
+    await separate();
+    const inserted = useDAWStore.getState().tracks;
+    vi.mocked(nativeBridge.removeTrack).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    commandManager.undo();
+    expect(await commandManager.whenIdle()).toBe(false);
+    expect(useDAWStore.getState().tracks).toEqual(inserted);
+    expect(nativeBridge.addTrack).toHaveBeenLastCalledWith(inserted[2].id, "audio");
+    expect(nativeBridge.addPlaybackClip).toHaveBeenCalledTimes(3);
+    expect(commandManager.canUndo()).toBe(true);
+    commandManager.undo();
+    expect(await commandManager.whenIdle()).toBe(true);
+    expect(useDAWStore.getState().tracks).toEqual([track]);
   });
 
   it("passes explicit CPU selection to the local runner", async () => {

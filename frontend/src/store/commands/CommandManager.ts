@@ -70,6 +70,9 @@ export class CommandManager {
   private revision = 0;
   private generation = 0;
   private pending: Promise<boolean> | null = null;
+  // A native edit started earlier can push during replay or a batch. Only
+  // explicit batch steps belong to its rollback and compound history entry.
+  private pendingPushes: Command[] = [];
   private batchPending: Promise<boolean> | null = null;
   private batchStepDepth = 0;
   private error = "";
@@ -105,7 +108,11 @@ export class CommandManager {
       if (generation === this.generation) this.error = String(error);
       return false;
     }).finally(() => {
-      if (this.pending === pending) { this.pending = null; this.notifyChange(); }
+      if (this.pending === pending) {
+        this.pending = null;
+        if (!this.batchPending) this.flushPendingPushes();
+        this.notifyChange();
+      }
     });
     this.pending = pending;
     this.notifyChange();
@@ -114,15 +121,33 @@ export class CommandManager {
   execute(command: Command): boolean | Promise<boolean> {
     return this.perform(command.execute, () => {
       if (command.documentBoundary) this.archiveLiveHistory();
-      this.push(command);
+      this.commitOwned(command);
     });
   }
   push(command: Command): void {
+    if (this.isBusy() && !this.isBatchStep()) {
+      recordProjectFXHistory(command);
+      this.pendingPushes.push(command);
+      if (this.pendingPushes.length > this.maxHistory) this.pendingPushes.shift();
+      return;
+    }
+    this.commitOwned(command);
+  }
+  // execute() has already checked ownership on entry. Its asynchronous commit
+  // can arrive after withBatchStep has returned, as can the compound itself.
+  private commitOwned(command: Command): void {
     recordProjectFXHistory(command);
+    this.append(command);
+    if (!this.activeBatch) this.notifyChange();
+  }
+  private flushPendingPushes(): void {
+    for (const command of this.pendingPushes) this.append(command);
+    this.pendingPushes = [];
+  }
+  private append(command: Command): void {
     if (this.activeBatch) { this.activeBatch.push(command); return; }
     this.undoStack.push(command); this.redoStack = [];
     if (this.undoStack.length > this.maxHistory) this.undoStack.shift();
-    this.notifyChange();
   }
   runBatch(metadata: CommandBatchMetadata, operation: () => void): boolean {
     if (this.isBusy()) return false;
@@ -152,7 +177,7 @@ export class CommandManager {
       if (generation !== this.generation || metadata.isCurrent?.() === false) return false;
       if (this.pending) throw new Error("A custom action step did not finish");
       this.activeBatch = null;
-      if (commands.length) this.push(this.compoundCommand(metadata, commands));
+      if (commands.length) this.commitOwned(this.compoundCommand(metadata, commands));
       return true;
     }).catch(async error => {
       if (generation !== this.generation || metadata.isCurrent?.() === false) return false;
@@ -160,14 +185,16 @@ export class CommandManager {
       catch (rollbackError) {
         if (generation !== this.generation || metadata.isCurrent?.() === false) return false;
         this.activeBatch = null;
-        if (commands.length) this.push(this.compoundCommand({ ...metadata, description: `Incomplete: ${metadata.description}` }, commands));
+        if (commands.length) this.commitOwned(this.compoundCommand({ ...metadata, description: `Incomplete: ${metadata.description}` }, commands));
         error = new Error(`${String(error)}. Rollback failed: ${String(rollbackError)}. Completed steps were retained in history.`);
       }
       this.error = String(error);
       return false;
     }).finally(() => {
       if (this.batchPending === batch) {
-        this.batchPending = null; this.activeBatch = null; this.notifyChange();
+        this.batchPending = null; this.activeBatch = null;
+        this.flushPendingPushes();
+        this.notifyChange();
       }
     });
     this.batchPending = batch; this.notifyChange();
@@ -245,7 +272,7 @@ export class CommandManager {
   getArchivedHistory(): SerializedUndoHistory { return structuredClone(this.archived); }
   getRevision(): number { return this.revision; }
   clear(): void {
-    ++this.generation; this.pending = null; this.batchPending = null; this.undoStack = []; this.redoStack = []; this.activeBatch = null;
+    ++this.generation; this.pending = null; this.pendingPushes = []; this.batchPending = null; this.undoStack = []; this.redoStack = []; this.activeBatch = null;
     this.archived = {version:1,undoStack:[],redoStack:[]}; this.error = ""; this.notifyChange();
   }
   private metadata(command: SerializedCommand): SerializedCommand { return {type:command.type,description:command.description,timestamp:command.timestamp}; }

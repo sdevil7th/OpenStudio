@@ -9,6 +9,7 @@ namespace ProjectMedia
     juce::String resolveRelativePaths(const juce::String& json, const juce::File& project);
     juce::var findCandidates(const juce::File& directory, const juce::StringArray& names);
     juce::var unusedFiles(const juce::File& directory, const juce::StringArray& references);
+    bool archiveMatches(const juce::File& archiveFile, const juce::File& collectedDirectory);
     bool archive(const juce::File& project, const juce::File& output);
     bool unarchive(const juce::File& zip, const juce::File& destination);
     juce::var regression();

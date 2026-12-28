@@ -3,6 +3,7 @@ import type { DAWActions, DAWState } from "../useDAWStore";
 import { commandManager } from "../commands";
 import { customActionProblem, parseCustomActions, type CustomAction } from "../../utils/customActions";
 import { getProjectEpoch } from "../../utils/projectLifetime";
+import { modifiedAfterReplay, rememberCleanProject } from "./project";
 import { windowRole } from "../../utils/windowEnvironment";
 import { getActiveShortcutContext, type EditShortcutContext } from "../../utils/shortcutContext";
 
@@ -35,13 +36,15 @@ export const macroActions = (set: SetFn, get: GetFn) => {
       const problem = customActionProblem(macro);
       if (problem) { state.showToast(problem, "error"); return false; }
       if (state.transport.isPlaying || state.transport.isRecording) { state.showToast("Stop playback before running a custom action.", "error"); return false; }
+      rememberCleanProject(state);
       const selection = { selectedClipId: state.selectedClipId, selectedClipIds: [...state.selectedClipIds],
-        selectedTrackId: state.selectedTrackId, selectedTrackIds: [...state.selectedTrackIds], isModified: state.isModified };
+        selectedTrackId: state.selectedTrackId, selectedTrackIds: [...state.selectedTrackIds] };
+      const restoreSelection = (value: typeof selection) => set({ ...value, isModified: modifiedAfterReplay(get()) });
       const registry = await import("../actionRegistry");
       if (getProjectEpoch() !== epoch) return false;
       let selectionAfter = selection;
       const success = await commandManager.runBatchAsync({type:"CUSTOM_ACTION",description:macro.name,
-        afterUndo: () => set(selection), afterExecute: () => set(selectionAfter), isCurrent: () => epoch === getProjectEpoch() }, async () => {
+        afterUndo: () => restoreSelection(selection), afterExecute: () => restoreSelection(selectionAfter), isCurrent: () => epoch === getProjectEpoch() }, async () => {
         for (let index = 0; index < macro.steps.length; ++index) {
           if (epoch !== getProjectEpoch()) throw new Error("The project changed; custom action cancelled.");
           if (get().transport.isPlaying || get().transport.isRecording) throw new Error("Playback started; custom action cancelled.");
@@ -56,9 +59,9 @@ export const macroActions = (set: SetFn, get: GetFn) => {
       if (success) {
         const current = get();
         selectionAfter = { selectedClipId: current.selectedClipId, selectedClipIds: [...current.selectedClipIds],
-          selectedTrackId: current.selectedTrackId, selectedTrackIds: [...current.selectedTrackIds], isModified: current.isModified };
+          selectedTrackId: current.selectedTrackId, selectedTrackIds: [...current.selectedTrackIds] };
       }
-      if (!success && epoch === getProjectEpoch() && !commandManager.getError().includes("Rollback failed")) set(selection);
+      if (!success && epoch === getProjectEpoch() && !commandManager.getError().includes("Rollback failed")) restoreSelection(selection);
       return success;
     },
   };

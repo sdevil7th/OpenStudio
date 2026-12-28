@@ -5,7 +5,11 @@ import { nativeBridge } from "../services/NativeBridge";
 import { emptyProductionDocument, parseProductionDocument, type LyricCue } from "../utils/productionDocument";
 import { emptyDialogue, dialogueRehearsalRange } from "../utils/dialogue";
 import { sourceRevision } from "../utils/dialogueVariants";
-import { acceptDialogueTake, attachDialogueTake, importDialogueSubtitles, insertAcceptedDialogue, saveDialogueCue, saveLineDirection } from "../services/dialogue";
+import { reviewTranslation } from "../services/dubbingPreparation";
+import { commitCueDraft, editCueDraft } from "../services/cueDrafts";
+import { acceptDialogueTake, alignDialogueWords, attachDialogueTake, importDialogueSubtitles, insertAcceptedDialogue, saveDialogueCue, saveLineDirection } from "../services/dialogue";
+import { retainDesignedCue } from "../services/voiceDesign";
+import { englishAlignmentRevision } from "../utils/speechWordTiming";
 import { startDialogueRehearsal, stopDialogueRehearsal } from "../services/dialogueRehearsal";
 import { useDialogueRehearsal } from "../store/dialogueRehearsalStore";
 import { advanceProjectEpoch, getProjectActivation, retireProjectActivation } from "../utils/projectLifetime";
@@ -13,7 +17,7 @@ import { parseValidatedProject } from "../utils/projectValidation";
 import { relinkMediaDocument, projectMediaInventory } from "../utils/projectMedia";
 import { shouldAutoStopPlayback } from "../utils/transportAutoStop";
 import * as jobs from "../services/productionJobs";
-import { insertVocalCue } from "../services/productionWorkflows";
+import { insertDialogueScene, insertVocalCue } from "../services/productionWorkflows";
 const initial=useDAWStore.getState(),state=()=>useDAWStore.getState();
 const cue=():LyricCue=>({id:"cue",start:2,end:4,text:"First scene",voiceId:"",kind:"speech",dialogue:emptyDialogue()});
 let nativeTime=0;
@@ -126,6 +130,73 @@ describe("durable dialogue editing",()=>{
    useDAWStore.setState({ productionDocument: { ...doc, cues: [translated, source] } });
    acceptDialogueTake("cue", takeId);
    expect(current().dialogue?.accepted?.takeId).toBe(takeId);
+ });
+ it("verifies the retained VoiceDesign WAV before scene insertion, placement and Redo", async () => {
+   saveDialogueCue({...current(),dialogue:{...emptyDialogue(),language:"en"}});
+   const sample = { version:1, id:"a".repeat(32), label:"Original voice", descriptionHash:"b".repeat(64),
+     sha256:"c".repeat(64), duration:1.5, sampleRate:24000, createdAt:1,
+     modelRevision:"5ecdb67327fd37bb2e042aab12ff7391903235d3", policy:"qwen-design-seed42-max250-v1",
+     seed:42, endOfSpeech:true, filePath:"C:/design/audio.wav" } as const;
+   const filePath = "C:/retained/line.wav";
+   const verify = vi.spyOn(jobs,"productionLibrary").mockResolvedValueOnce({success:true,sample,filePath})
+     .mockRejectedValue(new Error("The retained audio changed."));
+   const take = await retainDesignedCue("cue",sample);
+   acceptDialogueTake("cue",take);
+   await expect(insertDialogueScene("en")).rejects.toThrow(/audio changed/);
+   await expect(insertAcceptedDialogue("cue","audio")).rejects.toThrow(/audio changed/);
+   expect(verify).toHaveBeenLastCalledWith("speechAlignmentVerify",{filePath,sourceSha256:sample.sha256});
+   expect(nativeBridge.addPlaybackClip).not.toHaveBeenCalled();
+   expect(nativeBridge.addTrack).not.toHaveBeenCalled();
+   verify.mockResolvedValueOnce({success:true});
+   await insertAcceptedDialogue("cue","audio");
+   commandManager.undo();
+   expect(await commandManager.whenIdle()).toBe(true);
+   commandManager.redo();
+   expect(await commandManager.whenIdle()).toBe(false);
+   expect(state().tracks[0].clips).toHaveLength(0);
+   expect(nativeBridge.addPlaybackClip).toHaveBeenCalledTimes(1);
+ });
+ it("checks the full aligned recording when only a short take window was approved", async () => {
+   saveDialogueCue({...current(),dialogue:{...emptyDialogue(),language:"en"}});
+   const take = await attach(), sourceSha256 = "d".repeat(64);
+   vi.spyOn(jobs,"runProductionTask").mockResolvedValue({success:true,
+     algorithm:"whisper-tiny-en-cross-attention-dtw-v1",modelRevision:englishAlignmentRevision,
+     text:"First scene",language:"en",sourceSha256,sourceSampleRate:48000,
+     sourceStartFrame:24000,sourceFrameCount:72000,duration:1.5,offset:0.5,
+     words:[{word:"First",at:0.1,confidence:1},{word:"scene",at:0.7,confidence:1}]});
+   await alignDialogueWords("cue",take);
+   acceptDialogueTake("cue",take);
+   const verify = vi.spyOn(jobs,"productionLibrary").mockRejectedValue(new Error("The retained audio changed."));
+   await expect(insertAcceptedDialogue("cue","audio",true)).rejects.toThrow(/audio changed/);
+   expect(verify).toHaveBeenCalledWith("speechAlignmentVerify",{filePath:"C:/take.wav",sourceSha256});
+   expect(nativeBridge.addPlaybackClip).not.toHaveBeenCalled();
+ });
+ it("blocks stale translated placements and copies after the original instruction changes", async () => {
+   const takeId = await attach();
+   const source = { ...cue(), id: "original", text: "Mute drums", dialogue: { ...emptyDialogue(), language: "en" } };
+   const translated = { ...current(), text: "ड्रम बंद करें", dialogue: { ...current().dialogue!, language: "hi" },
+     translation: { source: sourceRevision(source), selected: true } };
+   useDAWStore.setState({productionDocument:{...state().productionDocument,cues:[translated,source]}});
+   acceptDialogueTake("cue", takeId);
+   editCueDraft({ ...source, text: "Unmute drums" });
+   commitCueDraft(source.id);
+   await expect(insertAcceptedDialogue("cue","audio")).rejects.toThrow(/changed source/);
+   await expect(insertAcceptedDialogue("cue","audio",true)).rejects.toThrow(/changed source/);
+   await expect(insertVocalCue("cue","audio")).rejects.toThrow(/changed source/);
+   expect(nativeBridge.addPlaybackClip).not.toHaveBeenCalled();
+   commandManager.undo(); await commandManager.whenIdle();
+   await insertAcceptedDialogue("cue","audio");
+   const replacement = await attach("Replacement");
+   acceptDialogueTake("cue", replacement);
+   saveDialogueCue({ ...source, text: "Mute the drums" });
+   await expect(insertAcceptedDialogue("cue","audio")).rejects.toThrow(/changed source/);
+   expect(nativeBridge.addPlaybackClip).toHaveBeenCalledTimes(1);
+   expect(state().tracks[0].clips[0].dialoguePlacement?.takeId).toBe(takeId);
+   reviewTranslation("cue");
+   await insertAcceptedDialogue("cue","audio");
+   expect(state().tracks[0].clips[0].dialoguePlacement?.takeId).toBe(replacement);
+   await insertAcceptedDialogue("cue","audio",true);
+   expect(state().tracks[0].clips).toHaveLength(2);
  });
  it("replaces a placed take on its original track, preserves its ID and restores both source windows",async()=>{
    const a=await attach();acceptDialogueTake("cue",a);await insertAcceptedDialogue("cue","audio");

@@ -82,6 +82,58 @@ juce::var ProjectMedia::regression()
         unusedFound = unusedFound || path.endsWith("unused.wav");
     }
     check("cleanup_protects_known_audio_peaks_and_nonmedia", protectedMissing && unusedFound);
+    // ZIP timestamps use two-second ticks. Exercise the same relative-document
+    // loader used when a user extracts the ZIP outside the app and opens it.
+    {
+        const auto movie = root.getChildFile("picture.mp4");
+        movie.replaceWithText("unchanged");
+        const auto timestamp = juce::Time(1783314481000LL);
+        movie.setLastModificationTime(timestamp);
+        auto portable = juce::JSON::parse(R"({"tracks":[{"clips":[{"linkedVideo":{}}]}]})");
+        auto* video = portable["tracks"][0]["clips"][0]["linkedVideo"].getDynamicObject();
+        video->setProperty("filePath", movie.getFullPathName());
+        video->setProperty("sourceModified", movie.getLastModificationTime().toMilliseconds());
+        video->setProperty("sourceBytes", movie.getSize());
+        const auto pictureProject = root.getChildFile("video.osproj");
+        const auto archiveFile = root.getChildFile("video.zip");
+        const auto restored = root.getChildFile("restored");
+        const auto session = restored.getChildFile("session.osproj");
+        pictureProject.replaceWithText(juce::JSON::toString(portable));
+        const auto success = archive(pictureProject, archiveFile) && unarchive(archiveFile, restored);
+        check("archive_reopens_with_all_bytes", success && archiveMatches(archiveFile, restored));
+        if (success)
+        {
+            const auto stored = session.loadFileAsString();
+            const auto readPicture = [&]
+            {
+                const auto data = juce::JSON::parse(resolveRelativePaths(stored, session));
+                return data["tracks"][0]["clips"][0]["linkedVideo"];
+            };
+            const auto picture = readPicture();
+            const auto extractedFile = juce::File(picture["filePath"].toString());
+            const auto rounded = juce::Time(1783314480000LL);
+            extractedFile.setLastModificationTime(rounded);
+            const auto afterRounding = readPicture();
+            check("archive_identical_picture_rebound_after_zip_rounding",
+                  extractedFile.hasIdenticalContentTo(movie)
+                  && static_cast<juce::int64>(afterRounding["sourceModified"]) == rounded.toMilliseconds()
+                  && afterRounding["sourceSha256"].toString() == juce::SHA256(movie).toHexString()
+                  && session.loadFileAsString() == stored);
+            extractedFile.replaceWithText("different");
+            extractedFile.setLastModificationTime(rounded);
+            check("archive_different_same_size_picture_stays_changed",
+                  extractedFile.getSize() == movie.getSize()
+                  && static_cast<juce::int64>(readPicture()["sourceModified"]) != rounded.toMilliseconds()
+                  && !archiveMatches(archiveFile, restored));
+            const auto partial = root.getChildFile("incomplete.zip");
+            const auto prefix = archiveFile.createInputStream();
+            auto output = partial.createOutputStream();
+            if (prefix && output) output->writeFromInputStream(*prefix, archiveFile.getSize() / 2);
+            output.reset();
+            check("archive_incomplete_output_fails_validation",
+                  partial.getSize() > 0 && !archiveMatches(partial, restored));
+        }
+    }
     for (const auto* badName : { "../escaped.wav", "media/../../escaped.wav", "media/CON.wav", "C:/absolute.wav", "media/trailing. " })
     {
         const auto badZip = root.getChildFile("bad-" + juce::Uuid().toString() + ".zip");

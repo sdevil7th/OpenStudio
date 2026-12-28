@@ -5,8 +5,8 @@ import { getProjectEpoch, getProjectActivation } from "../utils/projectLifetime"
 import { isClipEditLocked } from "../utils/clipEditLock";
 import { nativeBridge } from "./NativeBridge";
 import { placedTake, placementEdited } from "../utils/dialoguePlacement";
-import {captionCues} from "../utils/dialogueVariants";
-import { acceptanceMatches } from "../utils/dialogue";
+import { captionCues, revisionMatches } from "../utils/dialogueVariants";
+import { acceptanceMatches, type DialogueTake } from "../utils/dialogue";
 import { runClipGraphTransaction } from "../store/actions/clipBackendSync";
 import { parseProductionDocument, type ProductionDocument, parseReviewFile, mergeReviewNotes, type ReviewFile } from "../utils/productionDocument";
 import { productionLibrary, runProductionTask } from "./productionJobs";
@@ -139,6 +139,20 @@ export async function detachDialoguePlacement(cueId:string){
   };
   if(!await commandManager.execute({type:"DETACH_DIALOGUE_PLACEMENT",description:"Detach dialogue placement",timestamp:Date.now(),execute:()=>update(before,after),undo:()=>update(after,before)}))throw Error("The placement changed.");
 }
+function vocalSourceHash(voice: ProductionDocument["voices"][number] | undefined, take?: DialogueTake) {
+  // VoiceDesign retains a byte-for-byte WAV. Cloned speech has its own output
+  // digest, distinct from its reference. Timing analysis hashes the full file
+  // even when the approved take uses a shorter window.
+  return voice?.channelSource?.monoSha256 ?? voice?.speech?.sha256 ?? voice?.design?.origin.sampleSha256
+    ?? take?.alignment?.sourceSha256 ?? take?.manualWordTiming?.sourceSha256;
+}
+async function verifyVocalSource(clip: AudioClip, expected: string | undefined, checked?: Set<string>) {
+  const hash = expected ?? clip.speechSynthesis?.sha256;
+  if (!hash || checked?.has(hash + clip.filePath)) return;
+  await productionLibrary("speechAlignmentVerify", { filePath: clip.filePath, sourceSha256: hash });
+  checked?.add(hash + clip.filePath);
+}
+
 export async function insertVocalCue(cueId: string, destination: string, takeWindow?: {offset:number;duration:number}, independent=false, narration?: {cue:ProductionDocument["cues"][number];voice:ProductionDocument["voices"][number]}) {
   const s = state(), epoch = getProjectEpoch(), activation = getProjectActivation(), cue = narration?.cue ?? s.productionDocument.cues.find(c => c.id === cueId);
   const voice = narration?.voice ?? s.productionDocument.voices.find(v => v.id === cue?.voiceId);
@@ -147,8 +161,12 @@ export async function insertVocalCue(cueId: string, destination: string, takeWin
   // replace an accepted recording window with the complete source file.
   const dialogue = cue.dialogue;
   const accepted = dialogue?.takes.find(t => t.id === dialogue.accepted?.takeId);
+  const translation = cue.translation;
+  if (translation && !revisionMatches(s.productionDocument.cues.find(c => c.id === translation.source.id), translation))
+    throw new Error("Review the changed source in Dialogue before placing this translation.");
   if (dialogue && (!accepted || dialogue.status !== "approved" || !acceptanceMatches(cue, dialogue))) throw new Error("Review and accept a take for the current dialogue cue first.");
   const sourceWindow = dialogue ? accepted : takeWindow;
+  const sourceHash = vocalSourceHash(voice, accepted);
   const previous = accepted && !independent ? placedTake(s.tracks,cue.id) : undefined;
   if(previous){
     if(placementEdited(previous.clip,s.productionDocument.voices)) throw Error("The placed clip was edited. Detach it or insert an independent copy.");
@@ -170,13 +188,17 @@ export async function insertVocalCue(cueId: string, destination: string, takeWin
   const clip: AudioClip = { ...managed,id: clipId, name: voice.name + " · " + cue.kind, filePath: info.filePath, startTime: cue.start, offset, duration, volumeDB: 0, fadeIn: 0, fadeOut: 0, color: target.color, sampleRate: info.sampleRate, sourceLength: info.duration,...(voice.speech?{speechSynthesis:structuredClone(voice.speech)}:{}) };
   if(previous){
     const before=previous.clip;
+    const oldPlacement = before.dialoguePlacement;
+    const previousHash = vocalSourceHash(s.productionDocument.voices.find(v => v.id === oldPlacement?.voiceId),
+      dialogue?.takes.find(t => t.id === oldPlacement?.takeId && t.voiceId === oldPlacement?.voiceId));
     if(before.fadeIn+before.fadeOut>duration)throw Error("The new take is shorter than the placed fades. Adjust the fades or insert an independent copy.");
     const after:AudioClip={...before,...clip,color:before.color,volumeDB:before.volumeDB,fadeIn:before.fadeIn,fadeOut:before.fadeOut,speechSynthesis:clip.speechSynthesis};
     const publish=(c:AudioClip,expected:AudioClip)=>nativeBridge.addPlaybackClip(target.id,c.filePath,c.startTime,c.duration,c.offset,c.volumeDB,c.fadeIn,c.fadeOut,c.id,undefined,undefined,c.fadeInShape,c.fadeOutShape,{filePath:expected.filePath,startTime:expected.startTime,duration:expected.duration,offset:expected.offset});
     let first=true;
     const swap=async(from:AudioClip,to:AudioClip)=>{
       if(epoch!==getProjectEpoch())return false;
-      if(to===after&&voice.channelSource)await productionLibrary("speechAlignmentVerify",{filePath:voice.filePath,sourceSha256:voice.channelSource.monoSha256});
+      await verifyVocalSource(to, to === after ? sourceHash : previousHash);
+      if (epoch !== getProjectEpoch()) return false;
       await state().syncClipsWithBackend();
       return runClipGraphTransaction(async()=>{
         const valid=()=>{
@@ -200,8 +222,7 @@ export async function insertVocalCue(cueId: string, destination: string, takeWin
   let first = true;
   const replay = async (undo: boolean) => {
     if (epoch !== getProjectEpoch()) return false;
-    if (!undo && voice.channelSource)
-      await productionLibrary("speechAlignmentVerify", {filePath: voice.filePath, sourceSha256: voice.channelSource.monoSha256});
+    if (!undo) await verifyVocalSource(clip, sourceHash);
     if (epoch !== getProjectEpoch()) return false;
     await state().syncClipsWithBackend();
     return runClipGraphTransaction(async () => {
@@ -251,6 +272,7 @@ export async function insertDialogueScene(locale:string) {
       throw Error("The scene changed or has pending edits. Review it before inserting.");
   };
   const sources=new Map<string,NonNullable<Awaited<ReturnType<typeof nativeBridge.importMediaFile>>>>();
+  const sourceHashes = new Map<string, string>();
   for(const cue of cues){
     guard(true);
     const d=cue.dialogue!,take=d.takes.find(t=>t.id===d.accepted?.takeId);
@@ -263,6 +285,8 @@ export async function insertDialogueScene(locale:string) {
        take.offset+take.duration>info.duration+1/info.sampleRate)throw Error("The audio for a scene line is missing or changed.");
     sources.set(voice.filePath,info);
     const id=crypto.randomUUID();
+    const hash = vocalSourceHash(voice, take);
+    if (hash) sourceHashes.set(id, hash);
     track.clips.push({id,name:voice.name+" · speech",filePath:info.filePath,startTime:cue.start,offset:take.offset,duration:take.duration,
       color:track.color,volumeDB:0,fadeIn:0,fadeOut:0,sampleRate:info.sampleRate,sourceLength:info.duration,
       dialoguePlacement:{clipId:id,cueId:cue.id,takeId:take.id,voiceId:voice.id,start:cue.start,offset:take.offset,duration:take.duration},
@@ -275,12 +299,7 @@ export async function insertDialogueScene(locale:string) {
     if(!undo){
       const checked=new Set<string>();
       for(const clip of track.clips){
-        const voice=doc.voices.find(v=>v.id===clip.dialoguePlacement!.voiceId)!;
-        const hash=voice.channelSource?.monoSha256||voice.speech?.sha256;
-        if(hash&&!checked.has(hash+clip.filePath)){
-          await productionLibrary("speechAlignmentVerify",{filePath:clip.filePath,sourceSha256:hash});
-          checked.add(hash+clip.filePath);
-        }
+        await verifyVocalSource(clip, sourceHashes.get(clip.id), checked);
       }
     }
     guard(first);

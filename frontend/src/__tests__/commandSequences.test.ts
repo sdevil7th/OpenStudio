@@ -10,6 +10,33 @@ const cmd=(execute:Command["execute"],undo:Command["undo"]):Command=>({type:"EDI
 function deferred(){let resolve!:(value:boolean)=>void;const promise=new Promise<boolean>(r=>resolve=r);return{promise,resolve};}
 
 describe("compound history and async sequence ownership",()=>{
+ it.each(["before", "after"])("preserves edits pushed %s asynchronous Undo settles",async order=>{
+  const manager=new CommandManager(),done=deferred();
+  const a=cmd(()=>{},()=>done.promise), b=cmd(()=>{},()=>{});
+  manager.push(a);expect(manager.undo()).toBe(true);
+  if(order==="before")manager.push(b);
+  done.resolve(true);expect(await manager.whenIdle()).toBe(true);
+  if(order==="after")manager.push(b);
+  expect(manager.getUndoStack()).toEqual([b]);
+  expect(manager.getRedoStack()).toEqual([]);
+  expect(manager.undo()).toBe(true);expect(manager.canUndo()).toBe(false);
+ });
+ it("keeps the order and bounds of edits arriving while Redo is in flight",async()=>{
+  const manager=new CommandManager(2),done=deferred();
+  const a=cmd(()=>done.promise,()=>{}),b=cmd(()=>{},()=>{}),c=cmd(()=>{},()=>{});
+  manager.push(c);manager.push(a);manager.undo();manager.redo();manager.push(b);
+  done.resolve(true);expect(await manager.whenIdle()).toBe(true);
+  expect(manager.getUndoStack()).toEqual([a,b]);expect(manager.getRedoStack()).toEqual([]);
+ });
+ it("keeps both commands on rejected Undo and drops queued pushes on retirement",async()=>{
+  const manager=new CommandManager(),done=deferred();
+  const a=cmd(()=>{},()=>done.promise),b=cmd(()=>{},()=>{});
+  manager.push(a);manager.undo();manager.push(b);done.resolve(false);
+  expect(await manager.whenIdle()).toBe(false);
+  expect(manager.getUndoStack()).toEqual([a,b]);expect(manager.getRedoStack()).toEqual([]);
+  manager.undo();manager.undo();manager.push(b);const retired=manager.whenIdle();manager.clear();
+  expect(await retired).toBe(false);expect(manager.getUndoStack()).toEqual([]);
+ });
  it("awaits owned steps, blocks external history and creates one undoable entry",async()=>{
   const manager=new CommandManager(),done=deferred();let value=0;
   const result=manager.runBatchAsync({type:"MACRO",description:"Sequence"},async()=>{
@@ -19,6 +46,30 @@ describe("compound history and async sequence ownership",()=>{
   await Promise.resolve();expect(manager.isBusy()).toBe(true);expect(manager.execute(cmd(()=>{},()=>{}))).toBe(false);expect(manager.undo()).toBe(false);
   done.resolve(true);expect(await result).toBe(true);expect(manager.getUndoStack()).toHaveLength(1);expect(value).toBe(2);
   manager.undo();expect(value).toBe(0);manager.redo();await manager.whenIdle();expect(value).toBe(2);
+ });
+ it.each([false,true])("keeps external pushes separate while an owned async child resolves (rollback: %s)",async fail=>{
+  const manager=new CommandManager(),done=deferred();
+  const events:string[]=[];
+  const sync=cmd(()=>{events.push("sync");},()=>{events.push("undo sync");});
+  const asyncChild=cmd(async()=>{await done.promise;events.push("child");},()=>{events.push("undo child");});
+  const late=cmd(()=>{events.push("late");},()=>{events.push("undo late");});
+  const running=manager.runBatchAsync({type:"PAIR",description:"Pair"},async()=>{
+   manager.withBatchStep(()=>manager.push(sync));
+   await manager.withBatchStep(()=>manager.execute(asyncChild));
+   if(fail)throw new Error("Cancel the pair");
+  });
+  await Promise.resolve();
+  manager.push(late);done.resolve(true);
+  expect(await running).toBe(!fail);
+  expect(events).toEqual(fail?["child","undo child","undo sync"]:["child"]);
+  expect(manager.getUndoStack().map(c=>c.type)).toEqual(fail?["EDIT"]:["PAIR","EDIT"]);
+  manager.undo();expect(events[events.length-1]).toBe("undo late");
+  if(!fail){
+   manager.undo();expect(events.slice(-2)).toEqual(["undo child","undo sync"]);
+   manager.redo();expect(await manager.whenIdle()).toBe(true);
+   expect(events.slice(-2)).toEqual(["sync","child"]);
+  }
+  manager.redo();expect(events[events.length-1]).toBe("late");
  });
  it("rolls back completed initial steps on failure and retains earlier redo history",async()=>{
   const manager=new CommandManager();let value=0;manager.execute(cmd(()=>{},()=>{}));manager.undo();

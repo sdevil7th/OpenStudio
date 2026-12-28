@@ -12,7 +12,7 @@ import { syncTrackMIDIClipsToBackend } from "../../utils/midiClipSerialization";
 import { buildTrackRenameChanges } from "../../utils/trackRename";
 import { buildTrackFolderGroupPlan } from "../../utils/trackFolderGrouping";
 import { insertTrackCopies, trackCopySourceIds } from "../../utils/trackCopyPlanning";
-import { notifyInstrumentChanged } from "../../utils/fxChain";
+import { getFXChainSlots, notifyFXChainChanged, notifyInstrumentChanged } from "../../utils/fxChain";
 import { isClipEditLocked } from "../../utils/clipEditLock";
 import { markTrackMonitorUserMutation } from "../../utils/trackMonitorOwnership";
 import { getClipPlaybackGainEnvelope } from "../../utils/clipCrossfades";
@@ -2929,6 +2929,7 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
 
     toggleTrackFXBypass: async (id) => {
       const state = get();
+      const epoch = getProjectEpoch();
       const track = state.tracks.find((t) => t.id === id);
       if (!track) return;
 
@@ -2939,8 +2940,48 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
         const candidate = state.tracks.find((t) => t.id === tid);
         if (candidate) oldStates.set(tid, candidate.fxBypassed);
       }
-      const newStates = new Map(linkedIds.map((tid) => [tid, newBypassed]));
-      const applyBypassStates = async (bypassStates: Map<string, boolean>) => {
+      const newStates = new Map([...oldStates.keys()].map((tid) => [tid, newBypassed]));
+      const previousSlots = new Map<string, boolean[]>();
+      const applyBypassStates = async (bypassStates: Map<string, boolean>, undo = false) => {
+        const activation = getProjectActivation();
+        const current = () => epoch === getProjectEpoch() && activation === getProjectActivation();
+        const restore: (() => Promise<boolean>)[] = [];
+        try {
+          for (const [tid, bypassed] of bypassStates) {
+            const linkedTrack = get().tracks.find((candidate) => candidate.id === tid);
+            if (!linkedTrack || !current()) throw new Error("The FX destination changed.");
+            for (const chain of ["input", "track"] as const) {
+              const count = chain === "input" ? linkedTrack.inputFxCount : linkedTrack.trackFxCount;
+              const key = `${tid}:${chain}`;
+              if (previousSlots.has(key) && previousSlots.get(key)!.length !== count)
+                throw new Error("The FX chain changed since this edit.");
+              if (!count) continue;
+              const slots = await getFXChainSlots(tid, chain);
+              if (nativeBridge.hasNativeBackend() && (slots.length !== count || slots.some(slot => typeof slot.bypassed !== "boolean")))
+                throw new Error("The FX chain changed while reading bypass switches.");
+              const before = Array.from({ length: count }, (_, index) => slots[index]?.bypassed ?? linkedTrack.fxBypassed);
+              if (!previousSlots.has(key)) previousSlots.set(key, before);
+              const original = previousSlots.get(key)!;
+              for (let i = 0; i < count; i++) {
+                if (!current()) return false;
+                const write = (value: boolean) => chain === "input"
+                  ? nativeBridge.bypassTrackInputFX(tid, i, value)
+                  : nativeBridge.bypassTrackFX(tid, i, value);
+                restore.push(() => write(before[i]));
+                if (!await write(undo ? original[i] : bypassed)) throw new Error("The audio engine rejected FX bypass.");
+              }
+            }
+          }
+        } catch (error) {
+          let restored = true;
+          for (const rollback of restore.reverse()) {
+            if (!current()) return false;
+            if (!await rollback().catch(() => false)) restored = false;
+          }
+          if (!restored) throw new Error("Could not restore every FX bypass switch. Check the affected tracks.");
+          throw error;
+        }
+        if (!current()) return false;
         set((s) => ({
           tracks: s.tracks.map((candidate) => {
             const bypassed = bypassStates.get(candidate.id);
@@ -2948,29 +2989,20 @@ export const trackActions = (set: SetFn, get: GetFn) => ({
           }),
           isModified: true,
         }));
-        for (const [tid, bypassed] of bypassStates) {
-          const linkedTrack = get().tracks.find((candidate) => candidate.id === tid);
-          if (!linkedTrack) continue;
-          for (let i = 0; i < linkedTrack.inputFxCount; i++) {
-            await nativeBridge.bypassTrackInputFX(tid, i, bypassed).catch(logBridgeError("track input FX bypass"));
-          }
-          for (let i = 0; i < linkedTrack.trackFxCount; i++) {
-            await nativeBridge.bypassTrackFX(tid, i, bypassed).catch(logBridgeError("track FX bypass"));
-          }
+        for (const trackId of bypassStates.keys()) {
+          for (const chainType of ["input", "track"] as const)
+            if (previousSlots.has(`${trackId}:${chainType}`)) notifyFXChainChanged({ trackId, chainType });
         }
+        return true;
       };
 
-      await applyBypassStates(newStates);
-      commandManager.push({
+      // The initial native writes must own history just like Undo and Redo.
+      await commandManager.execute({
         type: "TOGGLE_TRACK_FX_BYPASS",
         description: newBypassed ? "Bypass track FX" : "Enable track FX",
         timestamp: Date.now(),
-        execute: () => {
-          return applyBypassStates(newStates);
-        },
-        undo: () => {
-          return applyBypassStates(oldStates);
-        },
+        execute: () => applyBypassStates(newStates),
+        undo: () => applyBypassStates(oldStates, true),
       });
       set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
     },

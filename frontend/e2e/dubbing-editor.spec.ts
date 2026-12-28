@@ -92,8 +92,8 @@ test("translation, picture draft and timeline replacement at narrow widths",asyn
 
 // Exercise the packaged React controls with deterministic native responses. Only the
 // fixture setup writes application state. The journey below uses dispatched keys.
-async function installStockSpeechFixture(page: Page) {
-  await page.evaluate(() => {
+async function installStockSpeechFixture(page: Page, replaceBeforePlacement = false) {
+  await page.evaluate(replaceBeforePlacement => {
     const bridge = window.__dubbingEditorBridge;
     const store = window.__dubbingEditorStore;
     const doc = store.getState().productionDocument;
@@ -119,6 +119,13 @@ async function installStockSpeechFixture(page: Page) {
       if (action === "speechGet") {
         return { success: true, job: jobs.get((options as { requestId: string }).requestId) };
       }
+      if (action === "speechAlignmentVerify") {
+        const { filePath, sourceSha256 } = options as { filePath: string; sourceSha256: string };
+        const job = jobForFile(filePath);
+        const actual = replaceBeforePlacement ? "0".repeat(64) : job.sha256;
+        return sourceSha256 === actual ? { success: true }
+          : { success: false, error: "The retained audio changed. Align this take again." };
+      }
       return originalLibrary(action, options);
     };
     bridge.sessionInterchange = async (action, options) => {
@@ -131,7 +138,7 @@ async function installStockSpeechFixture(page: Page) {
           version: 1, provider: "windows-local", state: "done", projectId: input.projectId,
           requestId: input.requestId, voiceId: voice.id, voiceName: voice.name, language: voice.language,
           text: input.text, cue: input.cue, rate: input.rate, pitch: input.pitch, script: input.script,
-          filePath: "C:/speech/" + input.requestId + ".wav", sha256: "f".repeat(64),
+          filePath: "C:/speech/" + input.requestId + ".wav", sha256: input.requestId.replace(/-/g, "").repeat(2),
           duration, sampleRate: 48000, createdAt: Date.now(),
         });
         polling.add(input.requestId);
@@ -161,8 +168,22 @@ async function installStockSpeechFixture(page: Page) {
       preview = { ...preview, state: "stopped" };
       return preview;
     };
-  });
+  }, replaceBeforePlacement);
 }
+
+test("an approved stock take cannot be placed if the WAV changed", async ({ page }) => {
+  const editor = await loadDubbingScene(page, true);
+  await installStockSpeechFixture(page, true);
+  const button = (name: string | RegExp) => editor.getByRole("button", { name, exact: typeof name === "string" });
+  await button("Generate takes for this line").click();
+  await button("Generate saved speech cue").click();
+  await button("Use speech result on original cue").click();
+  await button(/^Accept .*Station guide$/).click();
+  await editor.getByLabel("Accepted dialogue destination").selectOption("actor");
+  await button("Place on timeline").click();
+  await expect(editor.getByRole("alert")).toContainText("The retained audio changed.");
+  expect(await page.evaluate(() => window.__dubbingEditorStore.getState().tracks.flatMap(t => t.clips))).toEqual([]);
+});
 
 for (const width of [480, 800]) {
   test(`generate, audition, approve and replace using only the keyboard at ${width} px`, async ({ page }, info) => {

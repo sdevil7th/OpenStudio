@@ -83,6 +83,33 @@ describe("retained project tabs",()=>{
     await expect(s().runRenderQueueTransaction(JSON.stringify(document()),async()=>{throw new Error("disk failed");})).rejects.toThrow("disk failed");
     expect(s().projectName).toBe("First");expect(s().projectTabBusy).toBe(false);expect(s().projectRestoreError).toBe("");
   });
+  it.each([false,true])("prepares under the project lock and keeps a finished export when restoration fails=%s", async failRestore => {
+    const job={id:"one",durable:true,status:"pending",options:{},outputCount:1,completedFiles:[],warnings:[]};
+    const calls: string[]=[];
+    const queue=vi.spyOn(nativeBridge,"durableRenderQueue").mockImplementation(async action=>{
+      if(action==="list") return {jobs:[{...job}]};
+      calls.push(action);
+      if(action==="prepare"){
+        expect(s().projectTabBusy).toBe(true);
+        expect(nativeBridge.saveProjectToFile).toHaveBeenCalled();
+        job.status="rendering";
+        return {json:JSON.stringify(document()),job:{...job}};
+      }
+      if(action==="render") expect(s().projectName).toBe("Second");
+      if(action==="finish"){
+        job.status="done";
+        if(failRestore) vi.mocked(nativeBridge.fileExists).mockImplementation(async path=>path!=="C:/first.wav");
+      }
+      return {};
+    });
+    await s().executeRenderQueue();
+    expect(calls).toEqual(["prepare","render","finish"]);
+    expect(queue).not.toHaveBeenCalledWith("fail",expect.anything());
+    expect(s().renderQueue[0].status).toBe("done");
+    if(failRestore) expect(s().renderQueueError).toContain("Queue restoration failed");
+    else expect(s().projectName).toBe("First");
+    expect(s().projectTabBusy).toBe(false);
+  });
   it.each(["instrument", "track FX", "media"])("keeps the active project intact when its missing %s would prevent rollback", async missing => {
     if (missing === "media") vi.mocked(nativeBridge.fileExists).mockImplementation(async path => path !== "C:/first.wav");
     if (missing === "instrument") {
@@ -225,6 +252,14 @@ describe("retained project tabs",()=>{
     expect(s().clipLauncher.slots[0][0]).toBeNull();
     controller.dispose();
   });
+  it("leaves a queued job pending if the active project's recovery save fails", async () => {
+    const prepare = vi.fn(async () => JSON.stringify(document()));
+    vi.mocked(nativeBridge.saveProjectToFile).mockResolvedValueOnce(false);
+    await expect(s().runRenderQueueTransaction(prepare, vi.fn())).rejects.toThrow(/recovery copy/);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(s().activeTabId).toBe(firstId);
+    expect(s().projectTabBusy).toBe(false);
+  });
   it("rolls back a destination with missing media",async()=>{
     vi.mocked(nativeBridge.fileExists).mockImplementation(async path=>path!=="C:/second.wav");expect(await s().openProjectTab("C:/second.osproj")).toBe(false);
     expect(s().activeTabId).toBe(firstId);expect(s().projectName).toBe("First");expect(s().tracks[0].clips[0].filePath).toBe("C:/first.wav");expect(s().projectRestoreError).toBe("");expect(s().projectTabError).toContain("previous tab was restored");expect(s().isModified).toBe(true);
@@ -298,6 +333,50 @@ describe("retained project tabs",()=>{
   it("checks inactive dirty tabs on Quit and excludes explicitly discarded state",async()=>{
     await s().addProjectTab("Second");const second=s().activeTabId;expect(await s().requestQuit()).toBe(true);expect(s().activeTabId).toBe(firstId);expect(s().showUnsavedChangesDialog).toBe(true);expect(nativeBridge.quitApplication).not.toHaveBeenCalled();
     await s().resolveUnsavedChanges("discard");expect(nativeBridge.quitApplication).toHaveBeenCalledOnce();expect(parseProjectTabSession(savedSession).documents.map(tab=>tab.id)).toEqual([second]);
+  });
+  it.each(["save","discard","cancel"] as const)("can %s an inactive dirty tab during Quit even if its media disappeared", async choice => {
+    useDAWStore.setState({isModified:false});
+    expect(await s().openProjectTab("C:/second.osproj")).toBe(true);
+    const second=s().activeTabId;
+    s().setClipVolume("clip",-7);
+    expect(await s().switchProjectTab(firstId)).toBe(true);
+    vi.mocked(nativeBridge.fileExists).mockImplementation(async path => path !== "C:/second.wav");
+    expect(await s().requestQuit()).toBe(true);
+    expect(s().pendingProjectAction).toMatchObject({type:"closeRetainedTab",tabId:second,quitDiscardedTabIds:[]});
+    expect(s().activeTabId).toBe(firstId);
+    expect(s().projectRestoreError).toBe("");
+    await s().resolveUnsavedChanges(choice);
+    const saved=vi.mocked(nativeBridge.saveProjectToFile).mock.calls.find(([path,,recovery])=>path==="C:/second.osproj"&&!recovery);
+    if (choice==="cancel") {
+      expect(nativeBridge.quitApplication).not.toHaveBeenCalled();
+      expect(s().projectTabs.find(tab=>tab.id===second)?.isModified).toBe(true);
+      expect(saved).toBeUndefined();
+      return;
+    }
+    expect(nativeBridge.quitApplication).toHaveBeenCalledOnce();
+    const retained=parseProjectTabSession(savedSession).documents.find(tab=>tab.id===second);
+    if (choice==="save") {
+      expect(JSON.parse(saved![1]).tracks[0].clips[0].volumeDB).toBe(-7);
+      expect(retained?.isModified).toBe(false);
+    } else {
+      expect(saved).toBeUndefined();
+      expect(retained).toBeUndefined();
+    }
+  });
+  it("keeps an offline tab and re-prompts if Quit is cancelled at a later tab", async () => {
+    expect(await s().openProjectTab("C:/second.osproj")).toBe(true);
+    const second=s().activeTabId;
+    s().setClipVolume("clip",-7);
+    vi.mocked(nativeBridge.fileExists).mockImplementation(async path => path !== "C:/first.wav");
+    expect(await s().requestQuit()).toBe(true);
+    expect(s().pendingProjectAction).toMatchObject({type:"closeRetainedTab",tabId:firstId});
+    await s().resolveUnsavedChanges("discard");
+    expect(s().pendingProjectAction).toMatchObject({type:"quitTabs",tabId:second});
+    await s().resolveUnsavedChanges("cancel");
+    expect(nativeBridge.quitApplication).not.toHaveBeenCalled();
+    expect(s().projectTabs).toHaveLength(2);
+    expect(await s().requestQuit()).toBe(true);
+    expect(s().pendingProjectAction).toMatchObject({type:"closeRetainedTab",tabId:firstId,quitDiscardedTabIds:[]});
   });
   it("asks again about discarded tabs after Quit fails between two prompts", async () => {
     await s().addProjectTab("Second");
