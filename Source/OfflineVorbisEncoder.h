@@ -2,11 +2,13 @@
 
 #include <JuceHeader.h>
 #include <functional>
+#include <unordered_map>
 
 // Offline export only. The caller owns atomic publication of this staged file.
 // Use JUCE's bundled libvorbis rather than requiring an optional FFmpeg encoder.
 inline bool encodeOfflineVorbis(const juce::File& input, const juce::File& stagedOutput,
-                                int quality, const std::function<bool()>& keepRunning)
+                                int quality, const std::function<bool()>& keepRunning,
+                                const std::unordered_map<juce::String, juce::String>& metadata = {})
 {
     if ((keepRunning && !keepRunning()) || stagedOutput.exists()) return false;
     juce::WavAudioFormat wav;
@@ -47,7 +49,7 @@ inline bool encodeOfflineVorbis(const juce::File& input, const juce::File& stage
     std::unique_ptr<juce::OutputStream> stream = std::make_unique<CheckedStream>(std::move(file), ioSucceeded);
     auto writer = vorbis.createWriterFor(stream, juce::AudioFormatWriterOptions()
         .withSampleRate(reader->sampleRate).withNumChannels(static_cast<int>(reader->numChannels))
-        .withBitsPerSample(24).withQualityOptionIndex(juce::jlimit(0, 10, quality)));
+        .withBitsPerSample(24).withQualityOptionIndex(juce::jlimit(0, 10, quality)).withMetadataValues(metadata));
     if (!writer) return false;
     juce::AudioBuffer<float> block(static_cast<int>(reader->numChannels), 4096);
     for (juce::int64 offset = 0; offset < reader->lengthInSamples; offset += block.getNumSamples())

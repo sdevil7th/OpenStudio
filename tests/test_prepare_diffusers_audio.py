@@ -31,6 +31,11 @@ class HubSetupTests(unittest.TestCase):
         patcher = patch.dict(sys.modules, {"huggingface_hub": self.hub})
         patcher.start()
         self.addCleanup(patcher.stop)
+        # Keep native Torch out of the temporary sys.modules snapshot. The
+        # next case must not attempt to initialize its extensions a second time.
+        preparation = patch.object(setup, "prepare_original_weights")
+        self.prepare_weights = preparation.start()
+        self.addCleanup(preparation.stop)
         progress_patcher = patch.object(setup, "hub_progress_class", return_value=Mock())
         progress_patcher.start()
         self.addCleanup(progress_patcher.stop)
@@ -69,7 +74,9 @@ class HubSetupTests(unittest.TestCase):
         self.assertTrue((self.destination / "language_model/model-00001-of-00004.safetensors").is_file())
         self.assertFalse((self.destination / "qwen_7B").exists())
         self.assertFalse((self.destination / "dav.pth").exists())
-        validate.assert_called_once_with(self.destination, setup.MINIMAX_MODEL)
+        self.prepare_weights.assert_called_once_with(self.destination)
+        validate.assert_called_once_with(self.destination, setup.MINIMAX_MODEL, request_duration=5, request_prompt_tokens=39)
+        validate.return_value.close.assert_called_once()
 
     def test_denied_access_never_downloads_weights_or_creates_staging(self):
         self.hub.hf_hub_download.side_effect = PermissionError("access denied")
@@ -162,14 +169,24 @@ class StableConversionTests(unittest.TestCase):
                 loader = Mock()
                 namespace = {"load_file": loader}
                 exec(script, namespace)
+                # Exercise the isolated conversion stage with this test's
+                # in-memory converter, then check the parent loads separately.
+                def convert_stage(argv, **kwargs):
+                    self.assertEqual(argv[3:], ["--stage-stable", str(source),
+                                                "--destination", str(destination), "--cache", str(cache)])
+                    setup._convert(source, destination, cache)
+                    return setup.subprocess.CompletedProcess(argv, 0)
+
                 with patch.object(setup.sys, "platform", platform), \
                      patch.object(setup, "CONVERTER_SHA256", setup.hashlib.sha256(script).hexdigest()), \
                      patch.object(setup.runpy, "run_path", return_value=namespace), \
+                     patch.object(setup.subprocess, "run", side_effect=convert_stage), \
                      patch.object(setup, "DiffusersAudioSession") as validate, \
                      patch.dict(os.environ):
                     setup.prepare(source, destination, cache)
                 loader.assert_called_once_with(str(source / "model.safetensors"), **expected)
                 validate.assert_called_once_with(destination, setup.STABLE_MODEL)
+                validate.return_value.close.assert_called_once_with()
                 self.assertEqual(converter.read_bytes(), script)
 
 

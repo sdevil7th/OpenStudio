@@ -47,6 +47,10 @@ if ($appVersion.Major -ne $packageVersion.Major -or $appVersion.Minor -ne $packa
 }
 # Preserve the exact application spelling (e.g. 0.1.01); the Store's four-part
 # package version is a different identifier and must not select the notes file.
+$probe=Join-Path $source 'ffprobe.exe'
+if($appVersion -ge [version]'0.1.10' -and !(Test-Path -LiteralPath $probe -PathType Leaf)){
+    throw 'Missing package input: ffprobe.exe'
+}
 if ([string]::IsNullOrWhiteSpace($NotesFile)) {
     $NotesFile = Join-Path $PSScriptRoot ("../docs/releases/" + ($applicationVersion -replace '^v', '') + ".md")
 }
@@ -115,11 +119,13 @@ foreach ($file in Get-ChildItem -LiteralPath $source -Filter '*.dll' -File) {
     Copy-Item -LiteralPath $file.FullName -Destination $stage
 }
 Copy-StoreRuntimeDirectories -SourceDir $source -StageDir $stage
+if(Test-Path -LiteralPath $probe -PathType Leaf){Copy-Item -LiteralPath $probe -Destination $stage}
 foreach ($dll in Get-ChildItem -LiteralPath $VCRedistDir -Filter '*.dll' -File) {
     Assert-MicrosoftSignature $dll.FullName
     Copy-Item -LiteralPath $dll.FullName -Destination $stage -Force
 }
 $manifest = (Get-Content (Join-Path $repoRoot 'packaging/msix/AppxManifest.xml.in') -Raw).Replace('@VERSION@', $Version)
+& (Join-Path $PSScriptRoot 'validate-runtime-bundle.ps1') -Platform windows -BundlePath $stage -ExpectedVersion $applicationVersion -EnforceLeanBundle -StorePayload
 [IO.File]::WriteAllText((Join-Path $stage 'AppxManifest.xml'), $manifest, [Text.UTF8Encoding]::new($false))
 Add-Type -AssemblyName System.Drawing
 $assets = Join-Path $stage 'Assets'

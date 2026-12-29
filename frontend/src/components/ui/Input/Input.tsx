@@ -1,3 +1,4 @@
+import { fieldDescription } from "../../../utils/fieldAccessibility";
 import classNames from 'classnames';
 import { forwardRef, useId } from 'react';
 import { InputProps, inputSizeStyles, inputVariantStyles } from './Input.types';
@@ -92,7 +93,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
         {label && (
           <label htmlFor={inputId} className="block text-sm font-medium text-daw-text-muted mb-1">
             {label}
-            {required && <span className="text-red-500 ml-1">*</span>}
+            {required && <span aria-hidden="true" className="text-red-500 ml-1">*</span>}
           </label>
         )}
 
@@ -103,6 +104,9 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
             disabled={disabled}
             className={inputClasses}
             {...rest}
+          required={required}
+          aria-invalid={error ? true : rest["aria-invalid"]}
+          aria-describedby={fieldDescription(rest["aria-describedby"],`${inputId}-message`,!!(error||helperText))}
           />
 
           {unit && (
@@ -113,11 +117,11 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
         </div>
 
         {error && (
-          <span className="block text-xs text-red-500 mt-1">{error}</span>
+          <span id={`${inputId}-message`} role="alert" className="block text-xs text-red-500 mt-1">{error}</span>
         )}
 
         {helperText && !error && (
-          <span className="block text-xs text-daw-text-muted mt-1">{helperText}</span>
+          <span id={`${inputId}-message`} className="block text-xs text-daw-text-muted mt-1">{helperText}</span>
         )}
       </WrapperComponent>
     );

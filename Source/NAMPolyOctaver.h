@@ -289,6 +289,7 @@ private:
 
     void designFilterBank(double sampleRate) noexcept;
     void resetDspState() noexcept;
+    void splitChannelHistory() noexcept;
     void retireWetPath() noexcept;
     void synchroniseLevelTargets() noexcept;
     void synchroniseProfileTargets() noexcept;
@@ -314,6 +315,8 @@ private:
     int activeBandCount = 0;
     int octaveUpBandCount = 0;
     bool dspStateIsReset = true;
+    // Until a split, lane 0 owns the identical wet history of both lanes.
+    bool sharedHistory = true;
 
     std::atomic<float> requestedDirectLevel { 1.0f };
     std::atomic<float> requestedOctaveDownLevel { 0.0f };

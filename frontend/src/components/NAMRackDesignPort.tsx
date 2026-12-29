@@ -67,6 +67,7 @@ import { namMeterFraction } from "../utils/namMeterLevel";
 import { NAM_FUZZ_VOICE_LABELS, normalizeNAMFuzzVoice, resolveNAMFuzzCleanEntry } from "../utils/namOctaverFuzz";
 import { observeTONE3000AppendSentinel } from "../utils/tone3000InfiniteAppend";
 import { NAMRackControlTooltip } from "./NAMRackControlTooltip";
+import { Button } from "./ui";
 import {
   NAMToneCapturePicker,
   type NAMToneCapturePickerItem,
@@ -5583,9 +5584,9 @@ function CabStage({
           </div>
           <div
             className="cab-room-purpose"
-            data-status={roomWaitingForCabSource ? "no-source" : "ready"}
+            data-status={roomWaitingForCabSource ? "no-source" : roomEnabled ? "ready" : "bypassed"}
           >
-            <span>{roomWaitingForCabSource ? "WAITING FOR CAB" : "ROOM ACTIVE"}</span>
+            <span>{roomWaitingForCabSource ? "WAITING FOR CAB" : roomEnabled ? "ROOM ACTIVE" : "ROOM BYPASSED"}</span>
             <small>Doubler stays in Signal Chain</small>
           </div>
         </div>
@@ -6399,6 +6400,9 @@ function SourceFlowSurface({
     resultTotal > config.resultCount
       ? `${config.resultCount.toLocaleString()} shown \u00b7 ${resultTotal.toLocaleString()} matches`
       : `${resultTotal.toLocaleString()} ${resultTotal === 1 ? "match" : "matches"}`;
+  const loadingCatalog = config.loading && !config.emptyAction;
+  const showEmptyFeed = config.results.length === 0
+    && (Boolean(config.emptyAction) || (!loadingCatalog && !config.busy));
   useEffect(() => {
     if (feedListRef.current)
       feedListRef.current.scrollTop = Math.max(0, config.initialScrollTop ?? 0);
@@ -6720,25 +6724,26 @@ function SourceFlowSurface({
           ) : null}
           <div
             className="tone-feed-list"
-            aria-busy={config.loading || undefined}
+            aria-busy={loadingCatalog || undefined}
             data-busy={config.busy}
             ref={feedListRef}
             onScroll={(event) =>
               emit("scroll", String(event.currentTarget.scrollTop))
             }
           >
-            {config.loading && config.results.length === 0
+            {loadingCatalog && config.results.length === 0
               ? Array.from({ length: 5 }, (_, index) => (
                   <div className="tone-feed-skeleton" key={index} />
                 ))
               : null}
-            {!config.loading && !config.busy && config.results.length === 0 ? (
+            {showEmptyFeed ? (
               <div className="tone-feed-empty">
                 <strong>{config.emptyTitle}</strong>
                 <p>{config.emptyBody}</p>
                 {config.emptyAction ? (
                   <button
                     type="button"
+                    disabled={config.actionBusy}
                     data-primary={Boolean(config.emptyAction.primary)}
                     onClick={() => emit(config.emptyAction!.id)}
                   >
@@ -6761,7 +6766,7 @@ function SourceFlowSurface({
                 />
               ))
             )}
-            {config.loading && <div role="status" aria-live="polite" aria-label="Loading more tones" className="tone-feed-loading">
+            {loadingCatalog && <div role="status" aria-live="polite" aria-label="Loading more tones" className="tone-feed-loading">
               <span aria-hidden="true" className="size-5 motion-safe:animate-spin rounded-full border-2 border-neutral-600 border-t-amber-300" />
               <span>Loading {sourceLibraryLabel.toLowerCase()}...</span>
             </div>}
@@ -7519,7 +7524,7 @@ export function NAMRackDesignPort({
   }, []);
   useEffect(() => {
     setCompactDrawerOpen(false);
-  }, [designSection, tunerOpen]);
+  }, [designSection, tunerOpen, signalChainOpen]);
   const paramContext = useMemo<DesignParamContextValue>(
     () => ({
       paramsById,
@@ -7631,6 +7636,18 @@ export function NAMRackDesignPort({
             data-compact-drawer-open={compactDrawerOpen || undefined}
           >
             <div className="tone3000-stage-column flex min-h-0 min-w-0 flex-col">
+            {!tunerOpen && designSection === "pre" && (
+              <div className="flex shrink-0 justify-end border-b border-daw-border px-4 py-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  icon={<Library size={14} aria-hidden="true" />}
+                  onClick={() => onOpenLibrary("pre")}
+                >
+                  Pedal Captures
+                </Button>
+              </div>
+            )}
             {!tunerOpen && (designSection === "amp" ? rig.ampOrigin : designSection === "cab" ? rig.cabOrigin : designSection === "pre" ? rig.pedalOrigin : undefined) && (
               <div className="tone3000-stage-origin flex-none px-3 pt-2.5">
                 <TONE3000LoadedTone tone={(designSection === "amp" ? rig.ampOrigin : designSection === "cab" ? rig.cabOrigin : rig.pedalOrigin)!} onDetails={() => (onOpenToneDetails ?? onOpenLibrary)(designSection)} />

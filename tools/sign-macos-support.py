@@ -8,6 +8,8 @@ MACHO = {b'\xcf\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xce\xfa\xed\xfe',
 
 
 def sign(bundle, identity, timestamp):
+    children = {bundle / 'Contents/Helpers' / arch / 'OpenStudioSupport.app'
+                for arch in ('arm64', 'x86_64')}
     files = []
     for path in bundle.rglob('*'):
         if path.is_file() and not path.is_symlink():
@@ -16,8 +18,16 @@ def sign(bundle, identity, timestamp):
                     files.append(path)
     bundles = [p for p in bundle.rglob('*') if p.suffix in ('.app', '.framework') and p.is_dir() and not p.is_symlink()]
     for path in files + sorted(bundles, key=lambda p: len(p.parts), reverse=True) + [bundle]:
+        # An ad-hoc PyInstaller child has no team ID for library validation.
+        # Python 3.13 builds may bundle a framework or a standalone dylib.
+        # Keep both launchers and all certificate-backed builds hardened.
+        frameworks = path / 'Contents/Frameworks'
+        library = frameworks / 'libpython3.13.dylib'
+        frozen_child = path in children and (
+            (frameworks / 'Python.framework').is_dir() or (library.is_file() and not library.is_symlink()))
+        options = [] if identity == '-' and frozen_child else ['--options', 'runtime']
         subprocess.run(['codesign', '--force', '--timestamp' if timestamp else '--timestamp=none',
-                        '--options', 'runtime', '--sign', identity, str(path)], check=True)
+                        *options, '--sign', identity, str(path)], check=True)
     subprocess.run(['codesign', '--verify', '--deep', '--strict', str(bundle)], check=True)
 
 

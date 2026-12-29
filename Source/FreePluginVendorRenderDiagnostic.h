@@ -11,20 +11,54 @@ inline juce::var checkVendorRenderDiagnostic()
     result->setProperty("name","Direct vendor cold/reset rendering");
     result->setProperty("audioQuality","not_asserted");
     result->setProperty("repeatParity","diagnostic_only");
+    const auto preparationMs = juce::jlimit(0, 5000, juce::SystemStats::getEnvironmentVariable(
+        "OPENSTUDIO_VENDOR_DIAGNOSTIC_SETTLE_MS", "0").getIntValue());
+    result->setProperty("preparationMs", preparationMs);
+    const int primeBlocks=juce::jlimit(0,128,juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_VENDOR_DIAGNOSTIC_PRIME_BLOCKS","0").getIntValue());
+    result->setProperty("primeBlocks",primeBlocks);
     result->setProperty("pass",false);
     if(fixturePath.isEmpty() || pluginPath.isEmpty() || outputPath.isEmpty())return juce::var(result);
     const auto project=juce::JSON::parse(juce::File(fixturePath).loadFileAsString());
     const auto* tracks=project["tracks"].getArray();
     if(tracks == nullptr || tracks->isEmpty())return juce::var(result);
-    const auto& track=tracks->getReference(0);
+    PluginManager manager;
+    std::optional<juce::PluginDescription> selected;
+    for(const auto& candidate:manager.getAvailablePlugins())
+    {
+        const bool samePath=juce::File::isAbsolutePath(pluginPath)&&juce::File::isAbsolutePath(candidate.fileOrIdentifier)
+            &&juce::File(pluginPath)==juce::File(candidate.fileOrIdentifier);
+        if(candidate.createIdentifierString()!=pluginPath&&!samePath)continue;
+        if(selected){result->setProperty("error","Multiple classes match that module. Choose the saved catalog identifier.");return juce::var(result);}
+        selected=candidate;
+    }
+    if(!selected||manager.usesIsolatedHosting(*selected))
+    {result->setProperty("error","Direct SDK diagnostics require one catalogued in-process plugin.");return juce::var(result);}
+    int trackIndex=-1,slotIndex=-1;
+    const auto identifier=selected->createIdentifierString();
+    for(int t=0;t<tracks->size();++t)
+    {
+        const auto paths=tracks->getReference(t)["trackFXPaths"];
+        for(int slot=0;slot<paths.size();++slot)
+        {
+            const auto saved=paths[slot].toString();
+            if(saved!=identifier&&saved!=selected->fileOrIdentifier)continue;
+            if(slotIndex>=0){result->setProperty("error","Ambiguous saved plugin slot. Choose a fixture with one matching track insert.");return juce::var(result);}
+            trackIndex=t;slotIndex=slot;
+        }
+    }
+    if(slotIndex<0){result->setProperty("error","The selected plugin has no matching saved track insert.");return juce::var(result);}
+    const auto& track=tracks->getReference(trackIndex);
     const auto* clips=track["clips"].getArray();
     const auto* states=track["trackFXStates"].getArray();
-    if(clips == nullptr || clips->isEmpty() || states == nullptr || states->isEmpty())return juce::var(result);
+    if(clips == nullptr || clips->isEmpty() || states == nullptr || slotIndex>=states->size())return juce::var(result);
     const auto& clip=clips->getReference(0);
     juce::AudioFormatManager formats;formats.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(juce::File(clip["filePath"].toString())));
     juce::MemoryBlock state;
-    if(!reader || !state.fromBase64Encoding(states->getReference(0).toString()))return juce::var(result);
+    if(!reader || !state.fromBase64Encoding(states->getReference(slotIndex).toString())||state.getSize()==0)return juce::var(result);
+    result->setProperty("savedTrackIndex",trackIndex);result->setProperty("savedSlotIndex",slotIndex);
+    result->setProperty("pluginIdentifier",identifier);
+    result->setProperty("savedStateSha256",juce::SHA256(state).toHexString());
     const double rate=reader->sampleRate;
     constexpr int blockSize=2048;
     const int samples=juce::roundToInt(8.0*rate);
@@ -39,7 +73,11 @@ inline juce::var checkVendorRenderDiagnostic()
             info.setBpm(120);info.setPpqPosition(static_cast<double>(sample)/rate*2);info.setIsPlaying(true);return info;
         }
     };
-    PluginManager manager;
+    const auto parameterDigest=[](const juce::AudioProcessor& processor){
+        juce::MemoryOutputStream bytes;
+        for(const auto* parameter:processor.getParameters())bytes.writeFloat(parameter->getValue());
+        return juce::SHA256(bytes.getData(),bytes.getDataSize()).toHexString();
+    };
     juce::Array<juce::var> runs;bool passed=true;
     for(const int style : {0,1,2})for(const bool offline : {true,false}) {
         const bool reapply=style>0;
@@ -50,8 +88,9 @@ inline juce::var checkVendorRenderDiagnostic()
                 juce::AudioProcessor::copyXmlToBinary(*xml,blob);
             }
         };
-        auto plugin=manager.loadPluginFromFile(pluginPath,rate,blockSize);
-        if(!plugin) {passed=false;continue;}
+        auto plugin=manager.loadPlugin(*selected,rate,blockSize);
+        const auto* instance=dynamic_cast<const juce::AudioPluginInstance*>(plugin.get());
+        if(!instance||manager.getPluginIdentifier(instance->getPluginDescription())!=identifier) {passed=false;continue;}
         juce::MemoryBlock initial(state);if(componentOnly)withoutOverlay(initial);
         plugin->setStateInformation(initial.getData(),static_cast<int>(initial.getSize()));
         juce::MemoryBlock original;plugin->getStateInformation(original);
@@ -65,6 +104,22 @@ inline juce::var checkVendorRenderDiagnostic()
             if(channels>32) {plugin->setPlayHead(nullptr);passed=false;break;}
             juce::AudioBuffer<float> output(2,samples),block(channels,blockSize);
             std::exception_ptr error;
+            if (primeBlocks>0) {
+                std::thread firstProcess([&]{
+                    try {
+                        juce::MidiBuffer empty;
+                        for(int n=0;n<primeBlocks;++n) {
+                            block.setNotClear(); block.clear(); empty.clear(); plugin->processBlock(block,empty);
+                        }
+                    } catch (...) { error=std::current_exception(); }
+                });
+                firstProcess.join();
+                if (error) {plugin->setPlayHead(nullptr);passed=false;break;}
+            }
+            if (preparationMs > 0)
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(preparationMs);
+            if (primeBlocks>0) plugin->reset();
+            const auto beforeParameters=parameterDigest(*plugin);
             std::thread worker([&] {
                 try {
                     juce::MidiBuffer midi;
@@ -83,6 +138,9 @@ inline juce::var checkVendorRenderDiagnostic()
             for(int channel=0;channel<2;++channel)for(int sample=0;sample<samples;++sample)finite=finite && std::isfinite(output.getSample(channel,sample));
             const bool written=finite && writeProbeWave(file,output,rate);passed=passed && written;
             auto* run=new juce::DynamicObject();run->setProperty("name",name);run->setProperty("file",file.getFullPathName());run->setProperty("pass",written);
+            run->setProperty("recapturedStateSha256",juce::SHA256(original).toHexString());
+            run->setProperty("beforeParametersSha256",beforeParameters);run->setProperty("afterParametersSha256",parameterDigest(*plugin));
+            run->setProperty("parameterCount",plugin->getParameters().size());
             run->setProperty("sampleRate",rate);run->setProperty("sdkMode",juce::openStudioVST3PreparedProcessMode(*plugin));
             if(!pass)first.makeCopyOf(output);
             else {

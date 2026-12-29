@@ -1246,6 +1246,22 @@
 }
 .nam-rack-design-port .premium-oversampling-selector[data-busy="true"] { opacity: .55; }
 
+@media (forced-colors: active) {
+  .nam-rack-design-port .premium-oversampling-track button[aria-checked=true] i {
+    forced-color-adjust: none;
+    border-color: ButtonText;
+    background: ButtonText;
+    box-shadow: none;
+  }
+  .nam-rack-design-port .premium-oversampling-track button[aria-checked=true] span,
+  .nam-rack-design-port .nav-item[aria-current=page] b,
+  .nam-rack-design-port .premium-output-instrument-switch[data-state=guitar] [data-label=gtr],
+  .nam-rack-design-port .premium-output-instrument-switch[data-state=bass] [data-label=bass] {
+    text-decoration: underline 2px;
+    text-underline-offset: 2px;
+  }
+}
+
 @media (max-width: 1263px) {
   .nam-rack-design-port .premium-doubler-utility {
     gap: 3px;

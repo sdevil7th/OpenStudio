@@ -15,7 +15,8 @@ import {
 interface MissingFile {
   originalPath: string;
   clipIds: string[];
-  kind: "media" | "nam";
+  kind: NonNullable<MissingMediaEntry["kind"]>;
+  affectedPictureChanged?: boolean;
   namTargets: NAMProjectAssetTarget[];
   resolved: boolean;
   newPath?: string;
@@ -25,9 +26,11 @@ interface MissingMediaResolverProps {
   isOpen: boolean;
   onClose: () => void;
   missingFiles: MissingMediaEntry[];
-  onResolve: (originalPath: string, newPath: string) => void;
+  onResolve: (originalPath: string, newPath: string) => Promise<boolean>;
   onResolveNAMAsset?: (target: NAMProjectAssetTarget, newPath: string) => Promise<boolean>;
   onResolveAll: () => void;
+  onRebuildLinkedAudio?: (originalPath:string)=>Promise<void>;
+  onOpenLinkedPicture?: (originalPath:string)=>void;
 }
 
 /**
@@ -41,6 +44,8 @@ export function MissingMediaResolver({
   onResolve,
   onResolveNAMAsset,
   onResolveAll,
+  onRebuildLinkedAudio,
+  onOpenLinkedPicture,
 }: MissingMediaResolverProps) {
   const [files, setFiles] = useState<MissingFile[]>(() => missingFiles.map(toMissingFile));
   const [searchDir, setSearchDir] = useState("");
@@ -62,12 +67,10 @@ export function MissingMediaResolver({
       const results = await Promise.all(file.namTargets.map((target) => onResolveNAMAsset(target, newPath)));
       if (!results.every(Boolean)) return false;
     } else {
-      onResolve(file.originalPath, newPath);
+      if(!await onResolve(file.originalPath, newPath)){setStatusMessage(file.kind==="linked-picture"?"A matching original picture could not be verified. To use different footage or a project without a saved fingerprint, open Replace footage.":file.kind==="linked-audio"?"The prepared audio does not match its saved identity. Rebuild it from the original picture.":"That audio source could not be relinked. Stop playback, check editing locks and choose a readable file.");return false;}
     }
 
-    const updated = [...files];
-    updated[index] = { ...updated[index], resolved: true, newPath };
-    setFiles(updated);
+    setFiles(previous=>previous.map(item=>item.originalPath===file.originalPath&&item.kind===file.kind?{...item,resolved:true,newPath}:item));
     return true;
   };
 
@@ -78,7 +81,7 @@ export function MissingMediaResolver({
         "Locate: " + getFileName(file.originalPath),
         file.kind === "nam"
           ? getNAMLocateFilter(file)
-          : "Audio Files|*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg",
+          : file.kind==="linked-picture" ? "Video files|*.mp4;*.mov;*.m4v;*.mkv;*.avi;*.webm;*.wmv;*.mpeg;*.mpg" : "Audio / Sampler Files|*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg;*.m4a;*.sf2",
       );
       if (!result) return;
 
@@ -187,7 +190,7 @@ export function MissingMediaResolver({
           <div className="flex items-center gap-2 bg-yellow-900/30 border border-yellow-700/50 rounded px-3 py-2">
             <AlertTriangle size={16} className="text-yellow-500 flex-shrink-0" />
             <span className="text-xs text-yellow-300">
-              {files.length} project asset{files.length !== 1 ? "s" : ""} could not be found. Locate or re-download them to restore playback and NAM racks.
+              {files.length} project asset{files.length !== 1 ? "s" : ""} need{files.length===1?"s":""} attention.
             </span>
           </div>
 
@@ -212,6 +215,7 @@ export function MissingMediaResolver({
             {files.map((file, index) => (
               <div
                 key={`${file.kind}:${file.originalPath}`}
+                data-missing-asset={file.kind}
                 className={`flex items-center gap-2 px-3 py-2 border-b border-daw-border last:border-b-0 ${
                   file.resolved ? "bg-green-900/10" : "bg-red-900/10"
                 }`}
@@ -223,7 +227,7 @@ export function MissingMediaResolver({
                 )}
                 <div className="flex-1 min-w-0">
                   <p className="text-xs text-daw-text truncate">
-                    {getFileName(file.originalPath)}
+                    {file.kind==="linked-picture"?(file.affectedPictureChanged?"Changed picture · ":"Missing picture · "):file.kind==="linked-audio"?"Linked source audio · ":""}{getFileName(file.originalPath)}
                   </p>
                   <p className="text-[10px] text-daw-text-muted truncate">
                     {file.kind === "nam" ? formatNAMTargets(file.namTargets) : file.originalPath}
@@ -246,6 +250,10 @@ export function MissingMediaResolver({
                 </span>
                 {!file.resolved && (
                   <div className="flex gap-2">
+                    {file.kind==="linked-audio" && onRebuildLinkedAudio && <Button size="sm" disabled={busyIndex!==null}
+                      onClick={async()=>{setBusyIndex(index);try{await onRebuildLinkedAudio(file.originalPath);}catch(e){setStatusMessage(e instanceof Error?e.message:String(e));}finally{setBusyIndex(null);}}}>Rebuild from picture</Button>}
+                    {file.kind==="linked-picture" && onOpenLinkedPicture && <Button size="sm" disabled={busyIndex!==null}
+                      onClick={()=>onOpenLinkedPicture(file.originalPath)}>Replace footage…</Button>}
                     {file.kind === "nam" && uniqueRelinkCandidate(file) && (
                       <Button
                         variant="default"
@@ -359,7 +367,8 @@ function toMissingFile(entry: MissingMediaEntry): MissingFile {
   return {
     originalPath: entry.path,
     clipIds: entry.clipIds || [],
-    kind: entry.kind === "nam" ? "nam" : "media",
+      kind: entry.kind ?? "media",
+      affectedPictureChanged: entry.affectedPictureChanged,
     namTargets: entry.namTargets || [],
     resolved: false,
   };

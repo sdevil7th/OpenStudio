@@ -102,6 +102,7 @@ namespace OpenStudio.Qualification
 
         IntPtr job;
         readonly Process child;
+        public int Id { get { return child.Id; } }
         public int ExitCode { get { return child.ExitCode; } }
         public bool WaitForExit(int milliseconds) { return child.WaitForExit(milliseconds); }
 

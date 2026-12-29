@@ -1,8 +1,9 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { placePopup } from "../utils/popupPlacement";
 import { ChevronRight } from "lucide-react";
 import { guardModalContextMenu, shouldSuppressWorkspaceContextMenu } from "../utils/modalEventGuards";
-import { useTransientOverlayShortcutScope } from "../utils/modalShortcutScope";
+import { routeModalShortcutEvent, useTransientOverlayShortcutScope } from "../utils/modalShortcutScope";
 import { activateShortcutContext } from "../utils/shortcutContext";
 
 export interface MenuItem {
@@ -28,7 +29,8 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const submenuCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [submenuOpen, setSubmenuOpen] = useState<number | null>(null);
-  const [adjustedPos, setAdjustedPos] = useState({ x, y });
+  const submenuRef = useRef<HTMLDivElement>(null);
+  const focusChild = useRef(false);
   useTransientOverlayShortcutScope(true, onClose);
 
   const clearSubmenuCloseTimer = () => {
@@ -46,26 +48,95 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
     }, 180);
   };
 
-  // Adjust position to stay within viewport
-  useEffect(() => {
-    if (menuRef.current) {
-      const rect = menuRef.current.getBoundingClientRect();
-      const viewportWidth = window.innerWidth;
-      const viewportHeight = window.innerHeight;
+  // A fixed child can escape the scroll region. Keep both panels within
+  // the viewport, including when the parent was opened beside an edge.
+  useLayoutEffect(() => {
+    const place = () => {
+      const menu = menuRef.current;
+      if (!menu) return;
+      const viewport = { width: window.innerWidth, height: window.innerHeight };
+      const position = placePopup(viewport, menu.getBoundingClientRect(), { x, y });
+      menu.style.left = position.left + "px";
+      menu.style.top = position.top + "px";
+      const submenu = submenuRef.current;
+      const anchor = submenu?.parentElement;
+      if (!submenu || !anchor) return;
+      const row = anchor.getBoundingClientRect();
+      const nested = placePopup(viewport, submenu.getBoundingClientRect(), {
+        x: row.right - 1, y: row.top - 4, flipAt: row.left + 1,
+      });
+      submenu.style.left = nested.left + "px";
+      submenu.style.top = nested.top + "px";
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [x, y, submenuOpen, items]);
 
-      let newX = x;
-      let newY = y;
-
-      if (x + rect.width > viewportWidth) {
-        newX = viewportWidth - rect.width - 8;
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    const previous = document.activeElement;
+    menu?.focus({ preventScroll: true });
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected && menu?.contains(document.activeElement)) {
+        previous.focus({ preventScroll: true });
       }
-      if (y + rect.height > viewportHeight) {
-        newY = viewportHeight - rect.height - 8;
-      }
+    };
+  }, []);
 
-      setAdjustedPos({ x: Math.max(8, newX), y: Math.max(8, newY) });
+  const focusSubmenu = () => {
+    const child = submenuRef.current;
+    if (!child) return;
+    focusChild.current = false;
+    (child.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])') ?? child).focus();
+  };
+
+  useLayoutEffect(() => {
+    if (focusChild.current) focusSubmenu();
+  }, [submenuOpen]);
+
+  const handleMenuKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || (event.shiftKey && event.key !== "Tab")
+        || event.nativeEvent.isComposing) return;
+    // Respect a custom Close Dialog binding before handling menu navigation.
+    if (routeModalShortcutEvent(event.nativeEvent).result !== "unmatched") {
+      event.stopPropagation();
+      return;
     }
-  }, [x, y]);
+    const current = event.target as HTMLElement;
+    const panel = current.closest<HTMLElement>('[role="menu"]');
+    if (!panel) return;
+    const nested = panel === submenuRef.current;
+    const key = event.key;
+    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) {
+      const rows = Array.from(panel.querySelectorAll<HTMLElement>(
+        ':scope > [role="menuitem"]:not([aria-disabled="true"])',
+      ));
+      const index = rows.indexOf(current);
+      if (!nested) setSubmenuOpen(null);
+      if (rows.length) {
+        const next = key === "Home" ? 0 : key === "End" ? rows.length - 1
+          : key === "ArrowDown" ? (index + 1) % rows.length
+          : (index <= 0 ? rows.length : index) - 1;
+        rows[next].focus();
+      }
+    } else if (key === "ArrowLeft" && nested) {
+      panel.parentElement?.focus({ preventScroll: true });
+      setSubmenuOpen(null);
+    } else if (current.getAttribute("role") === "menuitem" && current.getAttribute("aria-disabled") !== "true"
+        && (key === "Enter" || key === " " || (key === "ArrowRight" && current.hasAttribute("aria-haspopup")))) {
+      if (current.getAttribute("aria-expanded") === "true") focusSubmenu();
+      else {
+        focusChild.current = current.hasAttribute("aria-haspopup");
+        current.click();
+      }
+    } else if (key === "Tab") {
+      onClose();
+    } else return;
+    clearSubmenuCloseTimer();
+    event.preventDefault();
+    event.stopPropagation();
+  };
 
   // Close on click outside
   useEffect(() => {
@@ -95,11 +166,11 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
       ref={menuRef}
       data-context-menu="true"
       role="menu"
-      className="fixed z-[9999] min-w-[180px] py-1 bg-neutral-800 border border-neutral-600 rounded-md shadow-xl"
-      style={{
-        left: adjustedPos.x,
-        top: adjustedPos.y,
-      }}
+      aria-label="Context menu"
+      tabIndex={-1}
+      onKeyDown={handleMenuKey}
+      className="fixed z-[9999] max-h-[calc(100dvh-16px)] w-max min-w-[min(180px,calc(100vw-16px))] max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-lg border border-daw-border-light bg-daw-panel p-1 shadow-xl outline-none"
+      onScroll={() => setSubmenuOpen(null)}
       onContextMenu={guardModalContextMenu}
       onPointerDownCapture={() => activateShortcutContext({ kind: "modal" })}
       onFocusCapture={() => activateShortcutContext({ kind: "modal" })}
@@ -107,7 +178,7 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
       {items.map((item, index) => {
         if (item.divider) {
           return (
-            <div key={index} className="my-1 border-t border-neutral-600" />
+            <div key={index} className="my-1 border-t border-daw-border" />
           );
         }
 
@@ -115,20 +186,30 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
           <div
             key={index}
             role="menuitem"
+            tabIndex={-1}
+            aria-label={item.label}
             aria-disabled={item.disabled || undefined}
+            aria-haspopup={item.submenu ? "menu" : undefined}
+            aria-expanded={item.submenu ? submenuOpen === index : undefined}
             title={item.disabled ? item.disabledReason : undefined}
             className={`
-              relative px-3 py-1.5 flex items-center justify-between gap-4 cursor-pointer
-              ${item.disabled ? "text-neutral-500 cursor-not-allowed" : "text-neutral-200 hover:bg-neutral-700"}
+              relative rounded px-2 py-1.5 flex items-center justify-between gap-4 cursor-pointer
+              aria-expanded:bg-daw-selection focus-visible:bg-daw-selection focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-daw-accent
+              ${item.disabled ? "text-daw-text-muted cursor-not-allowed" : "text-daw-text hover:bg-daw-selection"}
             `}
-            onClick={() => handleItemClick(item)}
+            onClick={() => {
+              if (item.submenu && !item.disabled) setSubmenuOpen(index);
+              else handleItemClick(item);
+            }}
             onMouseEnter={() => {
               clearSubmenuCloseTimer();
-              setSubmenuOpen(item.submenu ? index : null);
+              setSubmenuOpen(item.submenu && !item.disabled ? index : null);
             }}
-            onMouseLeave={() => item.submenu && scheduleSubmenuClose()}
+            onMouseLeave={() => {
+              if (item.submenu && !submenuRef.current?.contains(document.activeElement)) scheduleSubmenuClose();
+            }}
           >
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2">
               {item.icon && <span className="w-4 h-4">{item.icon}</span>}
               {item.swatchColor && (
                 <span
@@ -136,13 +217,13 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
                   style={{ backgroundColor: item.swatchColor }}
                 />
               )}
-              <span className="flex flex-col text-sm">{item.label}
-                {item.disabled && item.disabledReason && <span className="max-w-64 text-xs text-daw-text-secondary">{item.disabledReason}</span>}
+              <span className="flex min-w-0 flex-col wrap-anywhere text-sm">{item.label}
+                {item.disabled && item.disabledReason && <span className="max-w-64 text-xs text-daw-text-muted">{item.disabledReason}</span>}
               </span>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2">
               {item.shortcut && (
-                <span className="text-xs text-neutral-500">
+                <span className="text-xs tabular-nums text-daw-text/70">
                   {item.shortcut}
                 </span>
               )}
@@ -152,16 +233,25 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
             {/* Submenu */}
             {item.submenu && submenuOpen === index && (
               <div
-                className="absolute left-full top-0 -ml-px min-w-[160px] py-1 bg-neutral-800 border border-neutral-600 rounded-md shadow-xl"
+                ref={submenuRef}
+                role="menu"
+                tabIndex={-1}
+                aria-label={item.label}
+                className="fixed z-10 max-h-[calc(100dvh-16px)] w-max min-w-[min(160px,calc(100vw-16px))] max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-lg border border-daw-border-light bg-daw-panel p-1 shadow-xl"
                 onMouseEnter={clearSubmenuCloseTimer}
-                onMouseLeave={scheduleSubmenuClose}
+                onClick={(event) => event.stopPropagation()}
               >
                 {item.submenu.map((subItem, subIndex) => (
                   <div
                     key={subIndex}
+                    role="menuitem"
+                    tabIndex={-1}
+                    aria-disabled={subItem.disabled || undefined}
+                    title={subItem.disabled ? subItem.disabledReason : undefined}
                     className={`
-                      px-3 py-1.5 text-sm cursor-pointer flex items-center justify-between gap-4
-                      ${subItem.disabled ? "text-neutral-500 cursor-not-allowed" : "text-neutral-200 hover:bg-neutral-700"}
+                      rounded px-2 py-1.5 text-sm wrap-anywhere cursor-pointer flex items-center justify-between gap-4
+                      focus-visible:bg-daw-selection focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-daw-accent
+                      ${subItem.disabled ? "text-daw-text-muted cursor-not-allowed" : "text-daw-text hover:bg-daw-selection"}
                     `}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -171,7 +261,7 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
                       }
                     }}
                   >
-                    <div className="flex items-center gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
                       {subItem.icon && <span className="w-4 h-4">{subItem.icon}</span>}
                       {subItem.swatchColor && (
                         <span
@@ -182,7 +272,7 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
                       <span>{subItem.label}</span>
                     </div>
                     {subItem.shortcut && (
-                      <span className="text-xs text-neutral-500">
+                      <span className="text-xs tabular-nums text-daw-text/70">
                         {subItem.shortcut}
                       </span>
                     )}

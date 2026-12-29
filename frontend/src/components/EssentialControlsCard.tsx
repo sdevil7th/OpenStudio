@@ -1,3 +1,5 @@
+import { useFirstSessionStore } from "../store/firstSessionStore";
+import { firstSessionComplete } from "../utils/firstSession";
 import { useMemo, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { BookOpen, HelpCircle, MousePointer2, X } from "lucide-react";
@@ -11,10 +13,13 @@ import { Button } from "./ui";
 
 const LS_KEY = "openstudio_essentialControlsDismissed";
 
-export function EssentialControlsCard() {
+export function EssentialControlsCard({ workspaceTop, bottomInset }: { workspaceTop: number; bottomInset: number }) {
   const {
     showContextualHelp,
     showGettingStarted,
+    showClipLauncher,
+    showRenderQueue,
+    editingPanelOpen,
     inputProfileOnboardingSeen,
     toggleContextualHelp,
     toggleGettingStarted,
@@ -25,6 +30,9 @@ export function EssentialControlsCard() {
     useShallow((state) => ({
       showContextualHelp: state.showContextualHelp,
       showGettingStarted: state.showGettingStarted,
+      showClipLauncher: state.showClipLauncher,
+      showRenderQueue: state.showRenderQueue,
+      editingPanelOpen: state.showPianoRoll || state.showPitchEditor || state.showClipProperties,
       inputProfileOnboardingSeen: state.inputProfileOnboardingSeen,
       toggleContextualHelp: state.toggleContextualHelp,
       toggleGettingStarted: state.toggleGettingStarted,
@@ -34,6 +42,7 @@ export function EssentialControlsCard() {
     })),
   );
 
+  const progress=useFirstSessionStore(s=>s.progress);
   const [dismissed, setDismissed] = useState(
     () => localStorage.getItem(LS_KEY) === "true",
   );
@@ -50,7 +59,10 @@ export function EssentialControlsCard() {
     [mouseBehaviorProfileId],
   );
 
-  if (!inputProfileOnboardingSeen || dismissed || showContextualHelp || showGettingStarted) {
+  if (
+    !inputProfileOnboardingSeen || dismissed || showContextualHelp || showGettingStarted ||
+    showClipLauncher || showRenderQueue || editingPanelOpen || (progress.goal && progress.remind && !firstSessionComplete(progress))
+  ) {
     return null;
   }
 
@@ -62,7 +74,8 @@ export function EssentialControlsCard() {
   return (
     <aside
       aria-labelledby="essential-controls-title"
-      className="fixed bottom-3 right-3 z-[120] max-h-[calc(100vh-1.5rem)] w-[min(21rem,calc(100%-1.5rem))] overflow-y-auto rounded-xl border border-daw-border bg-daw-panel/95 shadow-2xl backdrop-blur sm:bottom-4 sm:right-4"
+      className="fixed right-3 z-[120] w-[min(21rem,calc(100%-1.5rem))] overflow-y-auto overscroll-contain rounded-xl border border-daw-border bg-daw-panel shadow-2xl sm:right-4"
+      style={{ bottom: bottomInset + 8, maxHeight: `max(0px, calc(100dvh - ${workspaceTop + bottomInset + 16}px))` }}
     >
       <div className="flex items-start justify-between gap-3 border-b border-daw-border px-4 py-3">
         <div className="min-w-0">
@@ -85,7 +98,7 @@ export function EssentialControlsCard() {
       </div>
 
       <div className="space-y-3 px-4 py-3">
-        <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-xs text-neutral-300">
+        <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-xs text-daw-text-secondary">
           <MousePointer2 size={14} aria-hidden="true" className="mt-0.5 text-daw-accent" />
           <div>
             <p className="mb-1 font-medium text-daw-text">{wheelHelp.profileName} mouse profile</p>
@@ -100,10 +113,10 @@ export function EssentialControlsCard() {
         </div>
 
         <div className="rounded-lg border border-daw-border/70 bg-daw-dark/60 px-3 py-2">
-          <p className="text-[11px] uppercase tracking-[0.14em] text-neutral-500">
+          <p className="text-[11px] uppercase tracking-[0.14em] text-daw-text-muted">
             Core Hotkeys
           </p>
-          <p className="mt-1 text-xs text-neutral-300 leading-relaxed">
+          <p className="mt-1 text-xs text-daw-text-secondary leading-relaxed">
             {shortcuts.play}: Play, {shortcuts.record}: Record, {shortcuts.addTrack}: New audio
             track, {shortcuts.mixer}: Mixer, {shortcuts.help}: Help Reference
           </p>

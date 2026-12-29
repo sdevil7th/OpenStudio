@@ -53,14 +53,15 @@ export function RoutingMatrix({ isOpen, onClose }: RoutingMatrixProps) {
 
   const findSend = (sourceId: string, destId: string) => {
     const track = tracks.find((t) => t.id === sourceId);
-    if (!track) return { exists: false, index: -1, level: 0, preFader: false };
+    if (!track) return { exists: false, index: -1, level: 0, preFader: false, enabled: false };
     const idx = track.sends.findIndex((s) => s.destTrackId === destId);
-    if (idx < 0) return { exists: false, index: -1, level: 0, preFader: false };
+    if (idx < 0) return { exists: false, index: -1, level: 0, preFader: false, enabled: false };
     return {
       exists: true,
       index: idx,
       level: track.sends[idx].level,
       preFader: track.sends[idx].preFader || false,
+      enabled: track.sends[idx].enabled,
     };
   };
 
@@ -139,12 +140,12 @@ export function RoutingMatrix({ isOpen, onClose }: RoutingMatrixProps) {
 
   // Count active sends for summary
   const totalSends = tracks.reduce(
-    (acc, t) => acc + t.sends.length,
+    (acc, t) => acc + t.sends.filter((send) => send.enabled).length,
     0,
   );
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} size="lg">
+    <Modal isOpen={isOpen} onClose={onClose} size={tracks.length >= 8 ? "workspace" : tracks.length >= 6 ? "xl" : "lg"}>
       <ModalHeader title="Routing Matrix" onClose={onClose} />
       <ModalContent>
         {tracks.length === 0 ? (
@@ -154,7 +155,7 @@ export function RoutingMatrix({ isOpen, onClose }: RoutingMatrixProps) {
         ) : (
           <>
             {/* Legend */}
-            <div className="flex gap-3 mb-2 text-[10px] text-daw-text-muted">
+            <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-daw-text-muted">
               {Object.entries(TYPE_COLORS).map(([type, color]) => (
                 <span key={type} className="flex items-center gap-1">
                   <span
@@ -169,7 +170,7 @@ export function RoutingMatrix({ isOpen, onClose }: RoutingMatrixProps) {
               </span>
             </div>
 
-            <div className="overflow-auto max-h-96">
+            <div className="max-h-[62dvh] overflow-auto rounded border border-daw-border">
               <table className="text-xs border-collapse">
                 <thead>
                   <tr>
@@ -179,7 +180,7 @@ export function RoutingMatrix({ isOpen, onClose }: RoutingMatrixProps) {
                     {tracks.map((t) => (
                       <th
                         key={t.id}
-                        className="p-1 text-center text-daw-text-muted min-w-[60px] max-w-[80px]"
+                        className="p-1 text-center text-daw-text-muted min-w-[60px] max-w-[108px]"
                       >
                         <div className="truncate" title={t.name}>
                           <span
@@ -201,7 +202,10 @@ export function RoutingMatrix({ isOpen, onClose }: RoutingMatrixProps) {
                 <tbody>
                   {tracks.map((source) => (
                     <tr key={source.id} className="hover:bg-daw-surface/30">
-                      <td className="p-1 text-daw-text sticky left-0 bg-daw-panel z-10 border-r border-daw-border/50 truncate max-w-[100px]">
+                      <td
+                        className="p-1 text-daw-text sticky left-0 bg-daw-panel z-10 border-r border-daw-border/50 truncate max-w-[100px]"
+                        title={source.name}
+                      >
                         <span
                           className="inline-block w-2 h-2 rounded-full mr-1"
                           style={{
@@ -242,7 +246,7 @@ export function RoutingMatrix({ isOpen, onClose }: RoutingMatrixProps) {
                               isSelf
                                 ? "Cannot route to self"
                                 : info.exists
-                                  ? `Send: ${Math.round(info.level * 100)}% ${info.preFader ? "(pre)" : "(post)"} — Click to edit, right-click to remove`
+                                  ? `${info.enabled ? "Send" : "Muted send"}: ${Math.round(info.level * 100)}% ${info.preFader ? "(pre)" : "(post)"} — Click to edit, right-click to remove`
                                   : "Click to add send"
                             }
                           >
@@ -252,12 +256,12 @@ export function RoutingMatrix({ isOpen, onClose }: RoutingMatrixProps) {
                               </span>
                             ) : info.exists ? (
                               <div
-                                className="w-5 h-5 rounded mx-auto flex items-center justify-center text-[8px] text-white font-bold"
+                                className={`w-5 h-5 rounded mx-auto flex items-center justify-center text-[8px] font-bold ${info.enabled ? "text-white" : "border border-daw-border/30 text-daw-text-muted"}`}
                                 style={{
-                                  backgroundColor: getLevelColor(
+                                  backgroundColor: info.enabled ? getLevelColor(
                                     info.level,
                                     source.type,
-                                  ),
+                                  ) : undefined,
                                 }}
                               >
                                 {Math.round(info.level * 100)}
@@ -269,16 +273,17 @@ export function RoutingMatrix({ isOpen, onClose }: RoutingMatrixProps) {
                         );
                       })}
                       {/* Master column */}
-                      <td className="p-0.5 text-center border border-daw-border/20">
+                      <td className="p-0.5 text-center border border-daw-border/20"
+                        aria-label={source.masterSendEnabled ? "Routes to master" : "Master send off"}>
                         <div
-                          className="w-5 h-5 rounded mx-auto"
+                          className={`w-5 h-5 rounded mx-auto${source.masterSendEnabled ? "" : " border border-daw-border/30"}`}
                           style={{
-                            backgroundColor: getLevelColor(
+                            backgroundColor: source.masterSendEnabled ? getLevelColor(
                               1.0,
                               source.type,
-                            ),
+                            ) : undefined,
                           }}
-                          title="Routes to master"
+                          title={source.masterSendEnabled ? "Routes to master" : "Master send off"}
                         />
                       </td>
                     </tr>

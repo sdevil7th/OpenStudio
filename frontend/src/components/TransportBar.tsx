@@ -1,3 +1,4 @@
+import { createStateFieldSelector } from "../utils/stateFieldSelector";
 import { useState, useEffect, useMemo, memo } from "react";
 import classNames from "classnames";
 import { useShallow } from "zustand/shallow";
@@ -56,11 +57,11 @@ function formatMusicalPosition(
 }
 
 const DualTimeDisplay = memo(function DualTimeDisplay() {
-  const currentTime = useDAWStore((state) => state.transport.currentTime);
-  const tempo = useDAWStore((state) => state.transport.tempo);
-  const timeSignature = useDAWStore((state) => state.timeSignature);
-  const timecodeMode = useDAWStore((state) => state.timecodeMode);
-  const smpteFrameRate = useDAWStore((state) => state.smpteFrameRate);
+  const currentTime = useDAWStore(useShallow((state) => state.transport.currentTime));
+  const tempo = useDAWStore(useShallow((state) => state.transport.tempo));
+  const timeSignature = useDAWStore(useShallow((state) => state.timeSignature));
+  const timecodeMode = useDAWStore(useShallow((state) => state.timecodeMode));
+  const smpteFrameRate = useDAWStore(useShallow((state) => state.smpteFrameRate));
 
   const cycleTimecodeMode = () => {
     const modes: Array<"time" | "beats" | "smpte"> = [
@@ -111,6 +112,26 @@ const DualTimeDisplay = memo(function DualTimeDisplay() {
 });
 
 export function TransportBar() {
+  const [selectTransportBarControls] = useState(() => createStateFieldSelector<ReturnType<typeof useDAWStore.getState>>()({
+    tracks: (state) => state.tracks,
+    play: (state) => state.play,
+    toggleRecord: (state) => state.toggleRecord,
+    pause: (state) => state.pause,
+    stop: (state) => state.stop,
+    toggleLoop: (state) => state.toggleLoop,
+    setTempo: (state) => state.setTempo,
+    tapTempo: (state) => state.tapTempo,
+    goToStart: (state) => state.goToStart,
+    keyboardShortcutProfileId: (state) => state.keyboardShortcutProfileId,
+    customShortcuts: (state) => state.customShortcuts,
+    timeSignature: (state) => state.timeSignature,
+    setTimeSignature: (state) => state.setTimeSignature,
+  }));
+  const [selectTransportBarRecording] = useState(() => createStateFieldSelector<ReturnType<typeof useDAWStore.getState>>()({
+    isRecording: (state) => state.transport.isRecording,
+    isPreparingToRecord: (state) => state.isPreparingToRecord,
+  }));
+
   const {
     tracks,
     play,
@@ -126,32 +147,16 @@ export function TransportBar() {
     timeSignature,
     setTimeSignature,
   } = useDAWStore(
-    useShallow((state) => ({
-      tracks: state.tracks,
-      play: state.play,
-      toggleRecord: state.toggleRecord,
-      pause: state.pause,
-      stop: state.stop,
-      toggleLoop: state.toggleLoop,
-      setTempo: state.setTempo,
-      tapTempo: state.tapTempo,
-      goToStart: state.goToStart,
-      keyboardShortcutProfileId: state.keyboardShortcutProfileId,
-      customShortcuts: state.customShortcuts,
-      timeSignature: state.timeSignature,
-      setTimeSignature: state.setTimeSignature,
-    })),
+    useShallow(selectTransportBarControls),
   );
 
-  const isPlaying = useDAWStore((state) => state.transport.isPlaying);
-  const isPaused = useDAWStore((state) => state.transport.isPaused);
-  const { isRecording, isPreparingToRecord } = useDAWStore(useShallow(state => ({
-    isRecording: state.transport.isRecording, isPreparingToRecord: state.isPreparingToRecord,
-  })));
-  const tempo = useDAWStore((state) => state.transport.tempo);
-  const loopEnabled = useDAWStore((state) => state.transport.loopEnabled);
-  const recordMode = useDAWStore((state) => state.recordMode);
-  const rippleMode = useDAWStore((state) => state.rippleMode);
+  const isPlaying = useDAWStore(useShallow((state) => state.transport.isPlaying));
+  const isPaused = useDAWStore(useShallow((state) => state.transport.isPaused));
+  const { isRecording, isPreparingToRecord } = useDAWStore(useShallow(selectTransportBarRecording));
+  const tempo = useDAWStore(useShallow((state) => state.transport.tempo));
+  const loopEnabled = useDAWStore(useShallow((state) => state.transport.loopEnabled));
+  const recordMode = useDAWStore(useShallow((state) => state.recordMode));
+  const rippleMode = useDAWStore(useShallow((state) => state.rippleMode));
 
   const shortcuts = useMemo(() => ({
     start: getEffectiveShortcutLabel("transport.rewind", "1"),
@@ -354,6 +359,7 @@ export function TransportBar() {
                 variant="compact"
                 size="xs"
                 centerText
+                aria-label="Tempo in beats per minute"
                 value={tempTempo}
                 onChange={(e) => setTempTempo(e.target.value)}
                 onBlur={handleTempoBlur}

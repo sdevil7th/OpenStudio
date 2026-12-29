@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest.mock import patch
@@ -9,6 +10,40 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from ai_runtime_probe import resolve_music_gen_snapshot, get_music_generation_required_paths
 from ai_generation_preflight import resolve_root
+import install_ai_tools as installer
+
+
+class AceDownloadProgressTests(unittest.TestCase):
+    def test_partial_file_growth_reports_new_cache_bytes_without_guessing_a_total(self):
+        reports = []
+        updated = threading.Event()
+
+        def record(**fields):
+            reports.append(fields)
+            updated.set()
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(installer, "DOWNLOAD_HEARTBEAT_SECONDS", 0.01):
+            cache = Path(directory)
+            repo = cache / ("models--" + installer.DEFAULT_MUSIC_GEN_MODEL_REPO.replace("/", "--"))
+            blobs = repo / "blobs"
+            blobs.mkdir(parents=True)
+            partial = blobs / "weights.incomplete"
+            partial.write_bytes(b"x" * 8192)
+            with installer.monitor_ace_cache(cache, record):
+                with partial.open("ab") as output:
+                    output.write(b"y" * 16384)
+                self.assertTrue(updated.wait(3))
+                self.assertEqual(reports[-1]["bytesDownloaded"], 16384)
+                self.assertEqual(reports[-1]["bytesTotal"], 0)
+                updated.clear()
+                partial.rename(blobs / "weights")
+                (cache / "unrelated").write_bytes(b"other download")
+                self.assertFalse(updated.wait(0.1))
+                snapshot = repo / "snapshots" / "version"
+                snapshot.mkdir(parents=True)
+                (snapshot / "tokenizer.json").write_bytes(b"{}")
+                self.assertTrue(updated.wait(3))
+                self.assertEqual(reports[-1]["bytesDownloaded"], 16386)
 
 
 class ModelCacheTests(unittest.TestCase):

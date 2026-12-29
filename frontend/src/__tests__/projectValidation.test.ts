@@ -22,6 +22,21 @@ describe("project input boundary", () => {
     expect(() => parseValidatedProject('{"tracks":[],"tempo":1e999}')).toThrow(/non-finite/);
     expect(() => parseValidatedProject('{"tracks":[],"__proto__":{}}')).toThrow(/unsafe/);
   });
+  it("upgrades only an empty disabled 1.1.0 launcher placeholder", () => {
+    const legacy = { enabled: false, scenes: [], slots: {} };
+    const read = (clipLauncher: unknown) => parse({ version: "1.1.0", tracks: [track("legacy")], clipLauncher });
+    expect(read(legacy).clipLauncher).toMatchObject({ numTracks: 0, numSlots: 8, slots: [], quantize: "1bar" });
+    for (const changed of [{ enabled: true }, { slots: { key: "recording" } }, { scenes: ["saved"] }, { numTracks: 1 }])
+      expect(() => read({ ...legacy, ...changed })).toThrow(/Launcher/);
+  });
+  it("rejects invalid retained FX before replacing the active graph", () => {
+    const slot = { chain: "track", key: "old", originalIndex: 0, pluginPath: "absent.vst3", state: "original" };
+    const read = (unavailableFX: unknown[]) => parse({ tracks: [track("one", { unavailableFX })] });
+    expect(read([slot]).tracks[0].unavailableFX).toEqual([slot]);
+    expect(() => read([slot, slot])).toThrow(/unavailable FX/);
+    expect(() => read([{ ...slot, state: {} }])).toThrow(/state/);
+    expect(() => read(Array(513).fill(slot))).toThrow(/unavailableFX/);
+  });
   it("rejects negative/invalid clip timing and duplicate audio/MIDI IDs", () => {
     expect(() => parse({ tracks: [track("a", { clips: [{ id: "c", duration: -1 }] })] })).toThrow(/duration/);
     expect(() => parse({ tracks: [track("a", { clips: [{ id: "c" }], midiClips: [{ id: "c" }] })] })).toThrow(/duplicate/);

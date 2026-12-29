@@ -136,6 +136,31 @@ struct PeakCacheGenerationRegressionAccess
             "Late clipped-edge aggregates from a prior generation cannot be reused, including same-size sources with restored modification time.");
         cache.invalidate(audio);
         auto* report = new juce::DynamicObject();
+        {
+            PeakCache bounded;
+            juce::TemporaryFile second(".wav"), third(".wav");
+            const auto& secondFile = second.getFile(); const auto& thirdFile = third.getFile();
+            const bool sourcesReady = writeSource(secondFile, 0.125f, 4096) && writeSource(thirdFile, 0.875f, 4096);
+            bounded.generateSync(audio);
+            const auto firstEntry = bounded.memoryCache[audio.getFullPathName()];
+            bounded.residentLimitBytes = PeakCache::entryBytes(*firstEntry) * 2;
+            const bool secondReady = bounded.generateSync(secondFile);
+            const auto secondEntry = bounded.memoryCache[secondFile.getFullPathName()];
+            const bool firstTouched = peakEquals(bounded.getPeaks(audio, 64, 0, 1), 0.5f);
+            const bool thirdReady = bounded.generateSync(thirdFile);
+            check("peak_cache_resident_budget_evicts_least_recently_read", sourcesReady && secondReady && thirdReady && firstTouched
+                && bounded.getResidentBytes() <= bounded.residentLimitBytes && bounded.memoryCache.size() == 2
+                && bounded.memoryCache.count(audio.getFullPathName()) == 1 && bounded.memoryCache.count(secondFile.getFullPathName()) == 0,
+                "Total retained peak payloads stay within the cache budget; the most recently read file survives pressure.");
+            check("peak_cache_evicted_read_views_remain_valid", secondEntry && secondEntry->levels[0].data[0] == 0.125f,
+                "Readers retain immutable views safely even when the cache releases ownership.");
+            check("peak_cache_eviction_reloads_sidecar_without_rescan", peakEquals(bounded.getPeaks(secondFile, 64, 0, 1), 0.125f)
+                && bounded.getResidentBytes() <= bounded.residentLimitBytes,
+                "Evicted waveforms reload their existing validated sidecar and stay within the resident budget.");
+            bounded.invalidate(audio); bounded.invalidate(secondFile); bounded.invalidate(thirdFile);
+            check("peak_cache_invalidation_releases_budget", bounded.getResidentBytes() == 0 && bounded.memoryCache.empty(),
+                "Invalidation removes resident byte accounting as well as entries and their sidecars.");
+        }
         report->setProperty("checks", checks);
         report->setProperty("scope", "Deterministic production publication interleavings; no timed races, generation-job scheduling, hardware or audio-quality assertion.");
         return juce::var(report);

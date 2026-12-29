@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDefaultTrack, useDAWStore, type AutomationLane } from "../store/useDAWStore";
 import { nativeBridge } from "../services/NativeBridge";
 import { commandManager } from "../store/commands";
-import { compatibleAutomationMetadata, normalizeSavedSafeParameters, normalizeUnavailableFXSlots, resolveSavedSafeParameter, prepareUnavailableFXForLoad, type UnavailableFXSlot } from "../utils/automationRecovery";
+import { compatibleAutomationMetadata, normalizeSavedSafeParameters, normalizeUnavailableFXSlots, resolveSavedSafeParameter, prepareUnavailableFXForLoad, reserveUnavailableFXKey, type UnavailableFXSlot } from "../utils/automationRecovery";
 import { advanceProjectEpoch } from "../utils/projectLifetime";
 import type { MIDILearnMappingInfo } from "../services/NativeBridge";
 import { normalizeSavedMIDILearnMappings, resolveSavedMIDILearnParameter } from "../utils/midiLearnRecovery";
@@ -41,6 +41,93 @@ beforeEach(() => {
 afterEach(async () => { await vi.waitFor(() => expect(useDAWStore.getState().automationRecoveryBusy).toBeFalsy()); vi.restoreAllMocks(); commandManager.clear(); useDAWStore.setState(initial); });
 
 describe("unavailable FX load plans", () => {
+  it.each(["setAutomationMode", "setAutomationPoints"] as const)("rolls recovery back when %s rejects route suspension", async method => {
+    vi.mocked(nativeBridge[method]).mockResolvedValueOnce(false);
+    expect(await useDAWStore.getState().retryUnavailableFX("track", "missing")).toBe(false);
+    expect(slots).toHaveLength(1);
+    expect(useDAWStore.getState().tracks[0].unavailableFX).toHaveLength(1);
+    expect(commandManager.canUndo()).toBe(false);
+  });
+  it("restores active automation when recovered-FX removal throws", async () => {
+    expect(await useDAWStore.getState().retryUnavailableFX("track", "missing")).toBe(true);
+    vi.mocked(nativeBridge.setAutomationMode).mockClear();
+    vi.mocked(nativeBridge.removeTrackFX).mockRejectedValueOnce(new Error("bridge interrupted"));
+    commandManager.undo();
+    expect(await commandManager.whenIdle()).toBe(false);
+    expect(nativeBridge.setAutomationMode).toHaveBeenLastCalledWith("track", "builtin_track_1_mix", "read");
+    expect(slots).toHaveLength(2);
+    expect(commandManager.canRedo()).toBe(false);
+  });
+  it("reports incomplete restoration when both recovery and its rollback are rejected", async () => {
+    vi.mocked(nativeBridge.setAutomationMode).mockResolvedValue(false);
+    expect(await useDAWStore.getState().retryUnavailableFX("track", "missing")).toBe(false);
+    expect(useDAWStore.getState().projectRestoreError).toContain("automation");
+    expect(commandManager.canUndo()).toBe(false);
+    expect(useDAWStore.getState().tracks[0].unavailableFX).toHaveLength(1);
+  });
+  it("reinstalls the recovered processor when undo cannot restore automation", async () => {
+    expect(await useDAWStore.getState().retryUnavailableFX("track", "missing")).toBe(true);
+    vi.mocked(nativeBridge.setAutomationPoints).mockImplementationOnce(async () => true)
+      .mockImplementationOnce(async () => true).mockResolvedValueOnce(false);
+    commandManager.undo();
+    expect(await commandManager.whenIdle()).toBe(false);
+    expect(slots).toHaveLength(2);
+    expect(useDAWStore.getState().tracks[0].unavailableFX).toEqual([]);
+    expect(commandManager.canUndo()).toBe(true);
+  });
+  it("keeps history pending until native recovery undo completes", async () => {
+    expect(await useDAWStore.getState().retryUnavailableFX("track", "missing")).toBe(true);
+    const remove = vi.mocked(nativeBridge.removeTrackFX).getMockImplementation()!;
+    let complete!: () => void;
+    vi.mocked(nativeBridge.removeTrackFX).mockImplementationOnce(async (...args) => {
+      await new Promise<void>(resolve => { complete = resolve; });
+      return remove(...args);
+    });
+    const undo = commandManager.undo();
+    await vi.waitFor(() => expect(complete).toBeDefined());
+    const busy = commandManager.isBusy(), canRedo = commandManager.canRedo();
+    complete();
+    await undo;
+    await vi.waitFor(() => expect(useDAWStore.getState().automationRecoveryBusy).toBe(false));
+    expect(busy).toBe(true);
+    expect(canRedo).toBe(false);
+    expect(commandManager.canRedo()).toBe(true);
+  });
+  it("retains the undo position and restored FX when native removal is rejected", async () => {
+    expect(await useDAWStore.getState().retryUnavailableFX("track", "missing")).toBe(true);
+    vi.mocked(nativeBridge.removeTrackFX).mockResolvedValueOnce(false);
+    commandManager.undo();
+    const result = await commandManager.whenIdle();
+    await vi.waitFor(() => expect(useDAWStore.getState().automationRecoveryBusy).toBe(false));
+    expect(result).toBe(false);
+    expect(commandManager.canUndo()).toBe(true);
+    expect(commandManager.canRedo()).toBe(false);
+    expect(useDAWStore.getState().tracks[0].unavailableFX).toEqual([]);
+    expect(slots).toHaveLength(2);
+  });
+  it("retains the redo position when reloading a recovered FX fails", async () => {
+    expect(await useDAWStore.getState().retryUnavailableFX("track", "missing")).toBe(true);
+    commandManager.undo();
+    await commandManager.whenIdle();
+    await vi.waitFor(() => expect(useDAWStore.getState().tracks[0].unavailableFX).toHaveLength(1));
+    vi.mocked(nativeBridge.addTrackBuiltInFX).mockResolvedValueOnce(false);
+    commandManager.redo();
+    const result = await commandManager.whenIdle();
+    await vi.waitFor(() => expect(useDAWStore.getState().automationRecoveryBusy).toBe(false));
+    expect(result).toBe(false);
+    expect(commandManager.canRedo()).toBe(true);
+    expect(slots).toHaveLength(1);
+  });
+  it("requires stopped transport when undoing a recovered processor", async () => {
+    expect(await useDAWStore.getState().retryUnavailableFX("track", "missing")).toBe(true);
+    useDAWStore.setState({ transport: { ...initial.transport, isPlaying: true } });
+    commandManager.undo();
+    const result = await commandManager.whenIdle();
+    await vi.waitFor(() => expect(useDAWStore.getState().automationRecoveryBusy).toBe(false));
+    expect(result).toBe(false);
+    expect(nativeBridge.removeTrackFX).not.toHaveBeenCalled();
+    expect(commandManager.canUndo()).toBe(true);
+  });
   it("retains Safe contracts beyond a single plugin's SDK budget", () => {
     const contracts = Array.from({ length: 8193 }, (_, index) => ({ param: `plugin_track_${Math.floor(index / 4096)}_${index % 4096}`,
       metadata: { name: "Control", hostParamId: `sdk-${index}`, referenceGeneration: 3 } }));
@@ -80,6 +167,35 @@ describe("unavailable FX load plans", () => {
     const plan = prepareUnavailableFXForLoad({ trackFXPaths: ["Delay"], unavailableFX: [{ ...slot, key: "a", originalIndex: 0 }, { ...slot, key: "b", originalIndex: 0 }] });
     expect(plan.trackFXPaths).toHaveLength(3);
     expect([...plan.recoveryKeys.track]).toEqual([[1, "a"], [0, "b"]]);
+  });
+  it.each(["input", "track"] as const)("reserves earlier identities before allocating a new %s FX slot", chain => {
+    const path = "/A:B.vst3";
+    const base = `${chain}:1:%2FA%3AB.vst3`;
+    const used = new Set([base, `${base}:2`, `${base}:4`]);
+    expect(reserveUnavailableFXKey(used, chain, 1, path)).toBe(`${base}:3`);
+    expect(reserveUnavailableFXKey(used, chain, 1, path)).toBe(`${base}:5`);
+  });
+  it("groups legacy lanes by saved position and path even when the original key moved", () => {
+    const oldKey = "track:1:A.vst3";
+    const plan = prepareUnavailableFXForLoad({
+      unavailableFX: [{ ...slot, key: oldKey, pluginPath: "A.vst3", originalIndex: 0 }],
+      automationLanes: ["0_gain", "1_gain", "1_mix"].map((part): AutomationLane => ({
+        ...lane, id: part, unavailableParameter: { param: `plugin_track_${part}`, pluginPath: "A.vst3" },
+      })),
+    });
+    expect(plan.trackFXStates).toEqual(["saved", ""]);
+    expect(plan.automationLanes?.map(l => l.unavailableParameter?.fxKey)).toEqual([oldKey, oldKey + ":2", oldKey + ":2"]);
+    expect(plan.automationLanes?.map(l => l.param)).toEqual(["plugin_track_0_gain", "plugin_track_1_gain", "plugin_track_1_mix"]);
+  });
+  it("retains every slot in two full-sized offline chains", () => {
+    const unavailableFX = (["input", "track"] as const).flatMap(chain => Array.from({ length: 256 }, (_, originalIndex) => ({
+      ...slot, chain, originalIndex, key: chain + originalIndex, state: chain + originalIndex, safeParams: [],
+    })));
+    const plan = prepareUnavailableFXForLoad({ unavailableFX });
+    expect(plan.inputFXStates).toHaveLength(256);
+    expect(plan.trackFXStates).toHaveLength(256);
+    expect(plan.inputFXStates?.[255]).toBe("input255");
+    expect(plan.trackFXStates?.[255]).toBe("track255");
   });
   it("rejects malformed slots and changed parameter ranges or choices", () => {
     expect(normalizeUnavailableFXSlots([slot, slot, { ...slot, key: "bad", originalIndex: -1 }])).toEqual([expect.objectContaining({ key: "missing" })]);
@@ -159,6 +275,18 @@ describe("unavailable FX transactions", () => {
     useDAWStore.getState().redo();
     await vi.waitFor(() => expect(useDAWStore.getState().tracks[0].unavailableFX).toEqual([]));
     expect(slots.map(item => item.pluginPath)).toEqual([slot.pluginPath, "OpenStudio Delay"]);
+  });
+  it.each(["success", "bypass", "precision"])("keeps a processor bypassed and on float32 when retrying, including %s", async mode => {
+    const saved = { ...slot, bypassed: true, forceFloat: true };
+    useDAWStore.setState(state => ({ tracks: state.tracks.map(track => ({ ...track, unavailableFX: [saved] })) }));
+    const bypass = vi.spyOn(nativeBridge, "bypassTrackFX").mockResolvedValue(mode !== "bypass");
+    const precision = vi.spyOn(nativeBridge, "setTrackPluginPrecisionOverride").mockResolvedValue(mode !== "precision");
+    expect(await useDAWStore.getState().retryUnavailableFX("track", "missing")).toBe(mode === "success");
+    expect(bypass).toHaveBeenCalledExactlyOnceWith("track", 1, true);
+    if (mode !== "bypass") expect(precision).toHaveBeenCalledExactlyOnceWith("track", 1, false, "float32");
+    expect(useDAWStore.getState().tracks[0].unavailableFX).toEqual(mode === "success" ? [] : [saved]);
+    expect(slots).toHaveLength(mode === "success" ? 2 : 1);
+    expect(commandManager.canUndo()).toBe(mode === "success");
   });
   it.each(["rejected-state", "exception-state", "changed-parameter", "rejected-reorder"])("rolls back %s without losing saved data or adding history", async failure => {
     const before = structuredClone(useDAWStore.getState().tracks[0]);

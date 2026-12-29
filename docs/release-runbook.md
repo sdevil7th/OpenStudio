@@ -1,7 +1,29 @@
 # OpenStudio Release Runbook
 
-For the next application release, follow the [0.1.09 handoff](release-0.1.09-handoff.md)
-for the exact merge, tag, Store listing, website and recovery steps.
+## 0.1.10 release order
+
+1. Keep `OPENSTUDIO_SNAP_ENABLED=false` and `OPENSTUDIO_STORE_ENABLED=true`.
+   The [0.1.09 handoff](release-0.1.09-handoff.md) records the earlier plan.
+   The current [Snap decision](snap-store-release.md) supersedes its instructions
+   to enable both Stores. Unpublished Snap coverage in Verify can continue.
+2. Review [the release notes](releases/0.1.10.md), the Store summary and
+   the diff from v0.1.09. Run `python tools/validate-release-notes.py --version 0.1.10`.
+   Promote PR #42 through develop to main. Require Verify on the merged source.
+   Its upgrade checks use the pinned 0.1.09 installers. Windows exercises
+   reinstall after a missing frontend file and uninstall. Ubuntu upgrades
+   the DEB after a clean installation test. Mac swaps isolated app bundles,
+   verifies startup and restores the previous binary. Also complete the
+   [machine checks](release-smoke-checklist.md) including quarantine, audio
+   hardware, existing projects and user permissions.
+3. Keep catalog 0.0.16 with `ai-runtime-v0.0.16` for Windows and macOS and
+   `ai-runtime-linux-v0.0.14` for Linux. Check the Store publishing schedule.
+   The earlier Immediate overrides are tag-specific. Confirm website deployment
+   readiness and the updater key. The initial release check verifies that
+   both required secrets exist. Actual signing and dispatch must still succeed.
+4. Only tag the approved, verified main commit. The numeric tag starts
+   publication automatically. Check the tag-built MSIX, installed packages,
+   both update feeds, three appcasts and all download redirects after deployment.
+   Record Store acceptance independently of GitHub publication.
 
 Ubuntu App Center preparation and its tag-bound Snap qualification/submission
 chain are documented in [Snap Store release preparation](snap-store-release.md).
@@ -56,6 +78,21 @@ an existing published installer. Coordinate the website favicon/social/Store
 artwork separately; `RELEASE_SYNC.md` in the [website repository](https://github.com/sdevil7th/OpenStudioWebsite)
 lists its deployment checks. The approved source and generated assets are listed
 in `docs/branding.md`, not in ad hoc copies of the old SVG.
+
+## TONE3000 sign-in
+
+Set `TONE3000_PUBLISHABLE_KEY` to OpenStudio's registered public OAuth client
+ID. Use the repository variable to enable sign-in in Verify candidates as
+well. Pull requests never need the release secrets. The Release workflow
+also accepts the existing secret and Doppler fallbacks.
+
+On Windows, macOS and Linux, Release and `build.py prod` check that the
+configured ID is in the compiled app before archiving symbols. The check
+examines each architecture of a universal Mac app. If it fails, reconfigure
+CMake with the publishable ID and rebuild. Never substitute a personal access
+token or client secret. For a direct CMake build, run
+`python tools/verify_tone3000.py --build-dir build --app <path>` with the
+executable or Mac app bundle before packaging.
 
 ## Preferred public release path
 
@@ -178,7 +215,8 @@ Before publication, complete the real-machine matrix in
 `docs/release-smoke-checklist.md`: Windows 10 and 11 standard-user installs,
 Apple Silicon plus Intel macOS (including the oldest supported macOS), actual
 audio-device reconfiguration/record/render/sleep-wake checks, and available
-VST3/CLAP/AU editor lifecycle checks while audio is active.
+VST3/CLAP/LV2 editor lifecycle checks while audio is active. Include Mac CLAP
+bundles and recovery of projects that reference older Audio Units.
 
 ## Local Windows release flow
 
@@ -242,8 +280,11 @@ If you want one command for the guarded macOS path, use:
 3. Validate the app bundle: `./tools/validate-runtime-bundle.ps1 -Platform macos -BundlePath build-release-macos/<path-to-OpenStudio.app> -ExpectedVersion 1.0.0 -EnforceLeanBundle`
 4. Package the DMG:
    `./tools/package-macos-release.sh build-release-macos/<path-to-OpenStudio.app> 1.0.0`
-   If `MACOS_CODESIGN_IDENTITY` is set, the script verifies both the app bundle and DMG with `codesign`. If notarization credentials are present, it also staples and validates the notarized DMG and requires Gatekeeper (`spctl`) acceptance.
-   For the zero-cost v1 path, leave those signing variables unset, publish the generated SHA-256 checksum, and document Apple's per-app **Privacy & Security > Open Anyway** flow. Recursive quarantine removal is a diagnostic fallback, not the normal installation path.
+   The packager verifies both app bundles and the DMG. Without a certificate it
+   uses ad-hoc signing for integrity. This gives no trusted publisher identity
+   or permission continuity guarantee. Preserve quarantine for first-launch
+   testing. With Developer ID and complete notarization credentials, require
+   stapling, validation and Gatekeeper acceptance.
 5. Prepare and package the macOS AI runtime archive for Apple Silicon:
    `./tools/prepare-ai-runtime.ps1 -Platform macos -RuntimeRoot build-ai-runtime/macos-arm64 -Architecture arm64 -RequirementsFile tools/ai-runtime-requirements-macos.txt -ExpectedRuntimeVersion 1.0.0 -StandaloneReleaseTag 20260325 -StandalonePythonVersion 3.11.15`
    `./tools/package-ai-runtime.ps1 -Platform macos -RuntimeRoot build-ai-runtime/macos-arm64 -OutputPath dist/ai-runtime/OpenStudio-AI-Runtime-macos-arm64.zip -ExpectedRuntimeVersion 1.0.0`
@@ -380,7 +421,36 @@ Optional future additions:
 
 ### macOS field-test qualification
 
-`tools/package-macos-release.sh` retains the free unsigned path. For the planned
+The local **Apple Development** identity used by Debug is for development.
+For normal Gatekeeper acceptance on publicly downloaded builds, configure a
+**Developer ID Application** identity, its key and all three Apple notarization
+inputs. The packager checks the actual signing requirement, including the Apple
+team when supplied. The release test validates the stapled DMG and assesses
+both installed apps before exercising them. The [Apple certificate
+guide](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)
+explains this distinction.
+
+For a free release, leave the Mac signing and notarization inputs unset. The
+image includes [Start Here.txt](../packaging/macos/Start%20Here.txt). Publish
+the checksum and per-app approval instructions. Test both apps from a verified
+browser download on a fresh Mac account, preserving quarantine. Follow the
+[manual](USER_MANUAL.md#in-app-updates) and record what happens on relaunch.
+An automated integrity pass does not establish Gatekeeper acceptance. Do not
+approve warnings about malware, corruption or unexpected apps.
+
+Run `python3 tools/test-macos-candidate.py --dmg <image> --version <version> --output <new-directory>`
+to exercise a disposable installation. Add `--require-notarization` for a
+notarized release. The test supervises its own new LaunchServices instance.
+Support creates its diagnostic fixtures and a small report in a private
+macOS temporary folder. The test runner validates the report, saves it in
+the requested output directory and removes the temporary folder. To stage
+fixtures on a dedicated test volume, set `OPENSTUDIO_FINDER_QA_TEMP` to a
+private directory owned by the current user that Support can access.
+Only the runner needs access to the report destination.
+If launch times out, check the logged-in desktop for a macOS
+alert and retry with a fresh output directory. Earlier reports are preserved.
+
+`tools/package-macos-release.sh` uses ad-hoc signing by default when no identity is configured. For the planned
 zero-cost identity experiment only, set `MACOS_CODESIGN_KIND=self-signed` with an
 existing persistent `MACOS_CODESIGN_IDENTITY`. It disables timestamping, rejects
 notarization credentials in this mode and emits `OpenStudio-macOS.signing.txt`
@@ -772,6 +842,11 @@ the reviewed one-release config; subsequent releases require a published baselin
 
 ## Windows signing with SignPath
 
+For the step-by-step owner application/account work prepared on 16 November,
+see [SignPath owner setup](signpath-owner-setup.md). The installed OpenStudio
+`0.1.9.0` package on the review machine already reports `SignatureKind: Store`.
+That existing Store route and the direct-download EXE signing route are separate.
+
 Repository integration is implemented; SignPath Foundation enrollment, approval,
 account configuration and a successful production signing run are not confirmed.
 Adding this workflow does not sign existing downloads or establish SmartScreen
@@ -910,9 +985,11 @@ The release-notes gate applies before preparing an actual release.
   XML before signing a release; missing/untrusted helper signatures fail closed.
 - macOS: release CI assembles Apple Silicon and Intel runtimes inside the helper's
   universal `.app`, stored in `OpenStudio.app/Contents/Helpers`. The DMG also contains
-  **OpenStudio Support.app**, a small Finder launcher. Install both top-level apps
-  together. Sign nested helper code inside out before the main app, then notarize
-  through the existing release path. A local native-only support build does not
+  **OpenStudio Support.app** with its own sealed runtimes. Test this app alone
+  in a separate directory to catch failures under App Translocation. An in-app
+  upgrade replaces the main bundle only. Refresh standalone Support from the
+  matching DMG. Sign both apps from the inside out and notarize when configured.
+  A local native-only support build does not
   satisfy the universal DMG gate; assemble both native artifacts first.
 - Linux x86-64: DEB/RPM install a separate desktop entry and private runtime.
   AppImage distributions offer a `with-support.tar.gz` containing two independently

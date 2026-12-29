@@ -7,7 +7,8 @@
 
 juce::var runRecordingQualification(const juce::File& source,
                                    const juce::File& outputDirectory,
-                                   double seconds)
+                                   double seconds,
+                                   double sourceStartSeconds)
 {
     auto* root = new juce::DynamicObject();
     juce::Array<juce::var> checks;
@@ -23,8 +24,9 @@ juce::var runRecordingQualification(const juce::File& source,
     root->setProperty("electricalTiming", "not_asserted");
     root->setProperty("listeningAcceptance", "not_asserted");
     const auto finish = [&] { root->setProperty("success", success); root->setProperty("objectiveGateStatus", success ? "pass" : "fail"); root->setProperty("checks", checks); return juce::var(root); };
-    if (!std::isfinite(seconds) || seconds < 1.0 || seconds > 600.0)
-    { check("bounded_duration", false, "Expected 1..600 seconds"); return finish(); }
+    if (!std::isfinite(seconds) || seconds < 1.0 || seconds > 600.0
+        || !std::isfinite(sourceStartSeconds) || sourceStartSeconds < 0.0)
+    { check("bounded_duration", false, "Expected 1..600 seconds and a nonnegative source start"); return finish(); }
     if (!outputDirectory.createDirectory().wasOk())
     { check("output_directory", false, outputDirectory.getFullPathName()); return finish(); }
     juce::AudioFormatManager formats; formats.registerBasicFormats();
@@ -35,10 +37,20 @@ juce::var runRecordingQualification(const juce::File& source,
     const double rate = sourceReader->sampleRate;
     const int frames = static_cast<int>(std::llround(rate * seconds));
     const int channels = juce::jlimit(1, 2, static_cast<int>(sourceReader->numChannels));
-    juce::AudioBuffer<float> input(channels, frames);
-    if (sourceReader->lengthInSamples < frames || !sourceReader->read(&input, 0, frames, 0, true, channels > 1))
+    if (sourceReader->lengthInSamples < frames
+        || sourceStartSeconds > (sourceReader->lengthInSamples - frames) / rate)
     { check("source_pcm_loaded", false, "Source must contain the whole requested capture"); return finish(); }
+    const auto firstSourceFrame = static_cast<juce::int64>(std::llround(sourceStartSeconds * rate));
+    juce::AudioBuffer<float> input(channels, frames);
+    if (!sourceReader->read(&input, 0, frames, firstSourceFrame, true, channels > 1))
+    { check("source_pcm_loaded", false, "Source window could not be read"); return finish(); }
     input.applyGain(0.25f); // Keep the 16-bit production recorder comfortably below clipping.
+    const auto sourcePeak = input.getMagnitude(0, frames);
+    root->setProperty("sourceStartSeconds", firstSourceFrame / rate);
+    root->setProperty("sourceWindowPeak", sourcePeak);
+    check("source_window_has_signal", std::isfinite(sourcePeak) && sourcePeak > 0.0001f,
+        "Continuity qualification requires non-silent PCM; choose an audible source window");
+    if (!success) return finish();
     sourceReader.reset();
     AudioRecorder recorder(outputDirectory.getChildFile("recovery"));
     const auto destination = outputDirectory.getNonexistentChildFile("paced-project-capture", ".wav");
@@ -86,7 +98,7 @@ juce::var runRecordingQualification(const juce::File& source,
         float* pointers[2] { input.getWritePointer(0, position), input.getWritePointer(channels - 1, position) };
         juce::AudioBuffer<float> block(pointers, channels, count);
         const auto began = juce::Time::getMillisecondCounterHiRes();
-        recorder.writeBlock("qualification", block, count, 17.25 + position / rate);
+        recorder.writeBlock("qualification", block, count, 17.25 + position / rate, position);
         callbackTimes.push_back(juce::Time::getMillisecondCounterHiRes() - began);
         position += count;
         published.store(position, std::memory_order_release);
@@ -139,7 +151,12 @@ juce::var runRecordingQualification(const juce::File& source,
     };
     root->setProperty("writeBlockTiming", timing(callbackTimes));
     root->setProperty("peakQueryTiming", timing(queryTimes));
-    root->setProperty("timingClassification", "diagnostic_only: wall-clock timings depend on machine scheduling and Debug build");
+    root->setProperty("timingClassification", "diagnostic_only: wall-clock timings depend on machine scheduling and build configuration; no device deadline qualification");
+#if JUCE_DEBUG
+    root->setProperty("buildConfiguration", "Debug");
+#else
+    root->setProperty("buildConfiguration", "Release");
+#endif
     root->setProperty("sampleRate", rate); root->setProperty("channels", channels);
     root->setProperty("frames", frames); root->setProperty("source", source.getFullPathName());
     root->setProperty("capture", destination.getFullPathName()); root->setProperty("maxPCMError", maxError);

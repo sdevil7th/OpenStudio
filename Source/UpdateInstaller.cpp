@@ -441,9 +441,10 @@ static int runTransaction(const juce::File& transaction, const juce::String& tru
         if (line.startsWith("TeamIdentifier=") && line.fromFirstOccurrenceOf("=", false, false) != "not set")
         {
             const auto team = line.fromFirstOccurrenceOf("=", false, false).trim();
-            if (!team.containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+            // codesign reads -R as a filename unless the expression starts with =.
+            if (team.isEmpty() || !team.containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
                 || !command({ "/usr/bin/codesign", "--verify", "--deep", "--strict", "-R",
-                              "anchor apple generic and certificate leaf[subject.OU] = \"" + team + "\"", app.getFullPathName() }, output))
+                              "=anchor apple generic and certificate leaf[subject.OU] = \"" + team + "\"", app.getFullPathName() }, output))
                 return fail("The update does not preserve this installation's Apple signing identity.");
         }
     if (!command({ "/usr/bin/ditto", app.getFullPathName(), candidate.getFullPathName() }, output)) return fail("Could not copy the update app: " + output);

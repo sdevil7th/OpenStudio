@@ -1,0 +1,64 @@
+.project-editor { container-type: inline-size; container-name: project-editor; }
+.workflow-review-shortcuts {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  padding: .25rem;
+  background: var(--color-daw-panel);
+}
+.workflow-review-shortcuts:not(:focus-within) {
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  padding: 0;
+}
+.workflow-layout { display: flex; flex-direction: column; gap: 1.25rem; align-items: stretch; }
+.workflow-cues, .workflow-editor { min-width: 0; }
+.workflow-cues { display: flex; flex-direction: column; gap: .75rem; }
+.workflow-editor { flex: 1; }
+.workflow-cue-list { max-height: 22rem; overflow-y: auto; }
+.workflow-cue-row { width: 100%; text-align: left; white-space: normal; }
+.workflow-cue-row > span { display: block; width: 100%; min-width: 0; }
+.workflow-cue-row small { display: block; margin-top: .35rem; font-size: .65rem; opacity: .65; }
+.dialogue-cue-row { flex: none; }
+.dialogue-cue-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.workflow-cue-row .dialogue-cue-flags {
+  font-size: .75rem;
+  line-height: 1.35;
+  font-weight: 500;
+  opacity: 1;
+}
+.workflow-cue-list .workflow-cue-row { height: auto; min-height: 4rem; padding: .75rem; }
+@container project-editor (min-width: 800px) {
+  .workflow-layout { flex-direction: row; }
+  .workflow-cues {
+    flex: 0 0 30%;
+    max-width: 340px;
+    align-self: flex-start;
+    position: sticky;
+    top: .5rem;
+    max-height: calc(80dvh - 5rem);
+    overflow-y: auto;
+  }
+  .workflow-cue-list { max-height: 34rem; }
+}
+
+.workflow-cue-browser { display: flex; flex-direction: column; gap: .75rem; min-width: 0; }
+.workflow-cue-switcher { min-width: 0; border-bottom: 1px solid var(--color-daw-border); padding-bottom: .25rem; }
+@container project-editor (width < 800px) {
+  .workflow-cues[data-cue-collapsed="true"] .workflow-cue-browser { display: none; }
+}
+@container project-editor (min-width: 800px) {
+  .workflow-cue-switcher { display: none; }
+}

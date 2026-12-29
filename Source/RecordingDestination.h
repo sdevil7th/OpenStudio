@@ -1,7 +1,7 @@
 #pragma once
 #include <JuceHeader.h>
 
-// Called on the message thread only, when the user starts a take. MIDI takes
+// Called on the recording preparation worker when the user starts a take. MIDI takes
 // also need this directory when they are finalized. Never relocate user media.
 inline juce::Result prepareRecordingDirectory(const juce::File& directory)
 {

@@ -1,4 +1,4 @@
-import { nativeBridge, type MixerUISnapshotEnvelope } from "../services/NativeBridge";
+import { nativeBridge, type AudioMonitoringMode, type MixerUISnapshotEnvelope } from "../services/NativeBridge";
 import {
   useDAWStore,
   type AutomationLane,
@@ -6,6 +6,7 @@ import {
   type Track,
 } from "../store/useDAWStore";
 import { commandManager } from "../store/commands";
+import { useAudioMonitoring } from "../store/audioMonitoring";
 import { getRegisteredActions, type ActionDef } from "../store/actionRegistry";
 import {
   extractInputProfileWindowSnapshot,
@@ -13,11 +14,13 @@ import {
   type InputProfileWindowSnapshot,
 } from "./inputProfileWindowSync";
 import {
+  detachedProjectToken,
   getDetachedMainActionAvailability,
   isDetachedMainActionId,
   setDetachedMainActionAvailability,
 } from "./detachedMainActionRouting";
 import { windowRole } from "./windowEnvironment";
+import { withWorkspaceRegionAvailability } from "./workspaceNavigation";
 
 type MixerTrackState = Omit<Track, "meterLevel" | "peakLevel" | "clipping" | "clips" | "midiClips">;
 
@@ -32,6 +35,8 @@ type MixerPanelPosition = {
 };
 
 export interface MixerUISnapshot extends InputProfileWindowSnapshot {
+  projectToken?: string;
+  audioMonitoringMode?: AudioMonitoringMode;
   /** Detached CommandManager boundary: previews share a token, commit advances it. */
   editBoundaryToken: string;
   availableDetachedMainActionIds: string[];
@@ -77,6 +82,7 @@ interface MixerTrackControlState {
   soloed: boolean;
   soloSafe?: boolean;
   armed: boolean;
+  monitorAutoOff: boolean;
   fxBypassed: boolean;
 }
 
@@ -109,6 +115,7 @@ interface MixerEditPatch {
 }
 
 interface PendingRemoteMixerEdit {
+  projectToken?: string;
   boundaryToken: string;
   targetSignature: string;
   before: MixerEditPatch;
@@ -135,6 +142,7 @@ function extractMixerProjectSnapshot(
       soloed: track.soloed,
       soloSafe: !!track.soloSafe,
       armed: track.armed,
+      monitorAutoOff: !!track.monitorAutoOff,
       fxBypassed: track.fxBypassed,
     }])),
     trackGroups: state.trackGroups,
@@ -181,7 +189,7 @@ function buildMixerEdit(
       setTrackPatchValue(afterPatch, trackId, { volume: nextTrack.volume, volumeDB: nextTrack.volumeDB });
       targets.push(`track:${trackId}:volume`);
     }
-    for (const key of ["pan", "muted", "soloed", "soloSafe", "armed", "fxBypassed"] as const) {
+    for (const key of ["pan", "muted", "soloed", "soloSafe", "armed", "monitorAutoOff", "fxBypassed"] as const) {
       if (oldTrack[key] === nextTrack[key]) continue;
       setTrackPatchValue(beforePatch, trackId, { [key]: oldTrack[key] });
       setTrackPatchValue(afterPatch, trackId, { [key]: nextTrack[key] });
@@ -272,6 +280,7 @@ function applyMixerEditPatch(value: MixerEditPatch): void {
     if (controls.muted !== undefined) void nativeBridge.setTrackMute(trackId, controls.muted);
     if (controls.soloSafe !== undefined) void nativeBridge.setTrackSoloSafe(trackId, controls.soloSafe);
     if (controls.soloed !== undefined) void nativeBridge.setTrackSolo(trackId, controls.soloed);
+    if (controls.monitorAutoOff) void nativeBridge.setTrackInputMonitoring(trackId, track.monitorEnabled, true);
     if (controls.armed !== undefined) void nativeBridge.setTrackRecordArm(trackId, controls.armed);
     if (controls.fxBypassed !== undefined) {
       for (let index = 0; index < track.inputFxCount; index += 1) {
@@ -299,6 +308,7 @@ export function flushPendingMixerRemoteEdit(): boolean {
   if (!pending) return false;
   pendingRemoteMixerEdit = null;
   if (pending.timer) clearTimeout(pending.timer);
+  if (pending.projectToken !== detachedProjectToken()) return false;
   if (JSON.stringify(pending.before) === JSON.stringify(pending.after)) return false;
 
   const before = cloneValue(pending.before);
@@ -328,7 +338,8 @@ function queueRemoteMixerUndo(
   after: MixerProjectSnapshot,
   boundaryToken: string,
 ): void {
-  if (pendingRemoteMixerEdit && pendingRemoteMixerEdit.boundaryToken !== boundaryToken) {
+  if (pendingRemoteMixerEdit && (pendingRemoteMixerEdit.projectToken !== detachedProjectToken()
+    || pendingRemoteMixerEdit.boundaryToken !== boundaryToken)) {
     flushPendingMixerRemoteEdit();
   }
   const edit = buildMixerEdit(before, after);
@@ -340,7 +351,7 @@ function queueRemoteMixerUndo(
     flushPendingMixerRemoteEdit();
   }
   if (!pendingRemoteMixerEdit) {
-    pendingRemoteMixerEdit = { ...edit, boundaryToken, timer: null };
+    pendingRemoteMixerEdit = { ...edit, boundaryToken, projectToken: detachedProjectToken(), timer: null };
   } else {
     pendingRemoteMixerEdit.after = edit.after;
     if (pendingRemoteMixerEdit.timer) clearTimeout(pendingRemoteMixerEdit.timer);
@@ -373,9 +384,9 @@ function getAvailableDetachedMainActionIds(): string[] {
     isDetachedMainActionId(action.id)
   ));
   return windowRole === "main"
-    ? detachedMainActions.filter((action) => (
+    ? withWorkspaceRegionAvailability(() => detachedMainActions!.filter((action) => (
       !action.canHandleShortcut || action.canHandleShortcut()
-    )).map((action) => action.id)
+    )).map((action) => action.id))
     : [...getDetachedMainActionAvailability()];
 }
 
@@ -385,6 +396,14 @@ function actionAvailabilityEqual(left: readonly string[], right: readonly string
 }
 
 type MixerStoreState = ReturnType<typeof useDAWStore.getState>;
+const DISPLAY_ONLY_KEYS = new Set(["meterLevels", "peakLevels", "clippingStates", "midiInputLevels", "masterLevel", "automatedParamValues"]);
+function actionInputsChanged(state: MixerStoreState, previous: MixerStoreState): boolean {
+  for (const name in state) {
+    const key = name as keyof MixerStoreState;
+    if (Object.prototype.hasOwnProperty.call(state, key) && !DISPLAY_ONLY_KEYS.has(key) && state[key] !== previous[key]) return true;
+  }
+  return false;
+}
 type MixerUISyncDependencies = readonly unknown[];
 
 /**
@@ -396,6 +415,7 @@ type MixerUISyncDependencies = readonly unknown[];
 function selectMixerUISyncDependencies(state: MixerStoreState): MixerUISyncDependencies {
   return [
     // State carried by MixerUISnapshot.
+    detachedProjectToken(),
     state.keyboardShortcutProfileId,
     state.mouseBehaviorProfileId,
     state.customKeyboardProfiles,
@@ -559,6 +579,8 @@ export function extractMixerUISnapshot(state = useDAWStore.getState()): MixerUIS
 
   return {
     ...extractInputProfileWindowSnapshot(state),
+    projectToken: detachedProjectToken(),
+    audioMonitoringMode: useAudioMonitoring.getState().mode,
     editBoundaryToken: `${windowId}:${commandManager.getRevision()}`,
     availableDetachedMainActionIds: getAvailableDetachedMainActionIds(),
     tracks: state.tracks.map(serialiseTrack),
@@ -610,6 +632,7 @@ function mergeRemoteMixerControls(current: Track, remote: MixerTrackState): Trac
     soloed: remote.soloed,
     soloSafe: !!remote.soloSafe,
     armed: remote.armed,
+    monitorAutoOff: remote.armed && current.monitorAutoOff,
     fxBypassed: remote.fxBypassed,
   };
 }
@@ -619,7 +642,10 @@ export function applyMixerUISnapshot(
   options: ApplyMixerUISnapshotOptions = {},
 ): void {
   if (windowRole !== "main") {
-    setDetachedMainActionAvailability(snapshot.availableDetachedMainActionIds);
+    setDetachedMainActionAvailability(snapshot.availableDetachedMainActionIds, snapshot.projectToken);
+    const mode = snapshot.audioMonitoringMode;
+    if (mode === "automatic" || mode === "direct" || mode === "manual")
+      useAudioMonitoring.setState({ mode, status: "ready" });
   }
   useDAWStore.setState((state) => {
     // The main window owns profile selection. Detached windows may consume the
@@ -663,10 +689,15 @@ export function applyMixerUISnapshot(
     const selectedTrackIds = Array.isArray(snapshot.selectedTrackIds)
       ? snapshot.selectedTrackIds.filter((id) => typeof id === "string" && validTrackIds.has(id))
       : [];
+    // A fader preview echoes the mixer selection. It is not an explicit
+    // re-selection that should release a completed recording's Delete guard.
+    const sameSelection = options.preserveTrackStructure
+      && selectedTrackIds.length === state.selectedTrackIds.length
+      && selectedTrackIds.every((id, index) => state.selectedTrackIds[index] === id);
     return {
       ...(inputProfileState ?? {}),
       tracks,
-      selectedTrackIds,
+      selectedTrackIds: sameSelection ? state.selectedTrackIds : selectedTrackIds,
       selectedTrackId: selectedTrackIds[0] ?? null,
       lastSelectedTrackId:
         (snapshot.lastSelectedTrackId && validTrackIds.has(snapshot.lastSelectedTrackId)
@@ -704,6 +735,7 @@ export function applyMixerUISnapshot(
 
 /** Apply one detached mixer packet in main while collecting one idle-burst undo. */
 export function applyRemoteMixerUISnapshot(snapshot: MixerUISnapshot): void {
+  if (snapshot.projectToken !== detachedProjectToken()) return;
   const before = extractMixerProjectSnapshot();
   applyMixerUISnapshot(snapshot, { preserveTrackStructure: true });
   const after = extractMixerProjectSnapshot();
@@ -765,16 +797,21 @@ export function startMixerUISync(): () => void {
     publishIfChanged,
     { equalityFn: mixerUISyncDependenciesEqual },
   );
+  const unsubscribeMonitoring = windowRole === "main"
+    ? useAudioMonitoring.subscribe(publishIfChanged)
+    : () => {};
 
-  // This selector may run for hot store updates, but it compares only the
-  // compact set of currently executable action IDs. Full mixer serialisation
-  // and native publication happen only when that set actually changes.
+  // Meter/automation-display values cannot affect command availability. Keep
+  // all other state dependencies live, including position, locks and selection.
+  let lastAvailable = windowRole === "main" ? getAvailableDetachedMainActionIds() : [];
   const unsubscribeActionAvailability = windowRole === "main"
-    ? useDAWStore.subscribe(
-      () => getAvailableDetachedMainActionIds(),
-      publishIfChanged,
-      { equalityFn: actionAvailabilityEqual },
-    )
+    ? useDAWStore.subscribe((state, previous) => {
+      if (!actionInputsChanged(state, previous)) return;
+      const available = getAvailableDetachedMainActionIds();
+      if (actionAvailabilityEqual(lastAvailable, available)) return;
+      lastAvailable = available;
+      publishIfChanged();
+    })
     : () => {};
 
   const unsubscribeRemote = nativeBridge.subscribe("mixerUISync", (value) => {
@@ -798,6 +835,7 @@ export function startMixerUISync(): () => void {
 
   return () => {
     unsubscribeStore();
+    unsubscribeMonitoring();
     unsubscribeActionAvailability();
     unsubscribeRemote();
     if (windowRole === "main") flushPendingMixerRemoteEdit();

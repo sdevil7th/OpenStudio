@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { provisionalNAMPreviewMatchesState } from "../components/NAMExplorer";
+import { provisionalNAMPreviewMatchesState, waitForNAMPreviewRestore } from "../components/NAMExplorer";
 
 const baseline = {
   pedalModelPath: "",
@@ -56,6 +56,30 @@ function audition(overrides: Record<string, unknown> = {}) {
 }
 
 describe("NAM provisional preview recovery guard", () => {
+  it("waits for restored Cab routing without accepting a different restored asset", async () => {
+    const snapshot = { ...baseline, ampDeclaredCaptureType: "amp" as const, pedalDeclaredCaptureType: "unknown" as const };
+    const restored = {
+      modelState: {
+        ampModelPath: snapshot.ampModelPath,
+        hasAmpModel: true,
+        cabIRPath: snapshot.cabIRPath,
+        hasCabIR: true,
+        cabRequestedEnabled: snapshot.cabRequestedEnabled,
+      },
+      values: snapshot,
+    };
+    let reads = 0;
+    expect(await waitForNAMPreviewRestore(async () => {
+      reads += 1;
+      return reads === 1 ? { ...restored, values: { ...restored.values, cabEnabled: 0 } } : restored;
+    }, snapshot, () => true, 0)).toBe(true);
+    expect(reads).toBe(2);
+
+    expect(await waitForNAMPreviewRestore(async () => ({
+      ...restored, modelState: { ...restored.modelState, cabIRPath: "C:/IR/Another.wav" },
+    }), snapshot, () => true, 0)).toBe(false);
+  });
+
   it("requires amp-only effective Cab state to match the preserved request", () => {
     const state = {
       modelState: {

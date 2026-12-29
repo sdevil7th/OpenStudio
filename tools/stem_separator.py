@@ -34,11 +34,14 @@ from ai_runtime_probe import probe_runtime_capabilities
 
 EMIT_CONTEXT = {}
 LAST_PHASE = "startup"
+BS_ROFORMER = "BS-Roformer-SW.ckpt"
 
 
 def configure_process(acceleration_mode):
     """Apply child-only policy before importing any native ML libraries."""
     faulthandler.enable()
+    # audio-separator otherwise lets this override the pack selected by the app.
+    os.environ.pop("AUDIO_SEPARATOR_MODEL_DIR", None)
     for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         os.environ.setdefault(name, str(calculate_cpu_thread_cap()))
     if acceleration_mode == "cpu-only":
@@ -47,23 +50,70 @@ def configure_process(acceleration_mode):
         os.environ["ROCR_VISIBLE_DEVICES"] = "-1"
 
 
-def create_separator(separator_class, backend, **kwargs):
+def require_local_file(path):
+    try:
+        if os.path.isfile(path) and os.path.getsize(path) > 0:
+            return path
+    except OSError:
+        pass
+    raise FileNotFoundError(
+        f"Missing or incomplete {os.path.basename(path)}. Open AI Tools Setup and repair Stem Separation."
+    )
+
+
+def wav_without_ffmpeg(source_info, model_file, version):
+    """The pinned WAV reader, section splitter/merger and writer support SoundFile."""
+    import shutil
+    return (model_file == BS_ROFORMER and version == "0.41.1"
+            and source_info is not None and source_info.format in {"WAV", "WAVEX", "RF64"}
+            and source_info.subtype in {"PCM_16", "PCM_24", "PCM_32", "FLOAT", "DOUBLE"}
+            and source_info.channels in (1, 2) and shutil.which("ffmpeg") is None)
+
+
+def create_separator(separator_class, backend, *, soundfile_only=False, **kwargs):
     """Override the supported device-setup seam, before any model is loaded.
 
     CPU visibility variables alone do not disable Apple MPS or DirectML.
     Do not globally monkey-patch torch, or let dependency auto-detection undo
     the explicit CPU policy.
     """
+    if soundfile_only:
+        if kwargs.get("output_format") != "WAV":
+            raise ValueError("SoundFile-only output requires WAV processing.")
+        kwargs["use_soundfile"] = True
+
+    class LocalSeparator(separator_class):
+        def check_ffmpeg_installed(self):
+            # The dependency probes the pydub encoder even when its SoundFile
+            # writer is selected. No conversion subprocess is needed for WAV.
+            if not soundfile_only:
+                return super().check_ffmpeg_installed()
+
+        def download_file_if_not_exists(self, url, output_path):
+            # Never let inference fetch a missing file, including auxiliary metadata.
+            require_local_file(output_path)
+
+        def download_model_files(self, model_filename):
+            if model_filename != BS_ROFORMER:
+                return super().download_model_files(model_filename)
+            # 0.41.1's default lookup fetches a separate UVR download manifest
+            # even for an installed pair. Use its bundled MDXC mapping directly.
+            checkpoint = require_local_file(os.path.join(self.model_file_dir, model_filename))
+            config = require_local_file(os.path.splitext(checkpoint)[0] + ".yaml")
+            self.model_friendly_name = "Roformer Model: BS Roformer SW by jarredou"
+            self.model_is_uvr_vip = False
+            return model_filename, "MDXC", self.model_friendly_name, checkpoint, config
+
     if backend == "cpu":
-        class CpuSeparator(separator_class):
+        class CpuSeparator(LocalSeparator):
             def setup_torch_device(self, system_info):
                 import torch
                 self.torch_device_cpu = torch.device("cpu")
                 self.torch_device = self.torch_device_cpu
                 self.torch_device_mps = None
                 self.onnx_execution_provider = ["CPUExecutionProvider"]
-        separator_class = CpuSeparator
-    return separator_class(**kwargs)
+        return CpuSeparator(**kwargs)
+    return LocalSeparator(**kwargs)
 
 
 def runtime_versions():
@@ -101,7 +151,84 @@ class WorkerFailureCapture(logging.Handler):
             self.message = (self.message + "\n" + record.getMessage()).strip()[:4096]
 
 
-def configure_short_roformer_input(engine):
+def configure_pcm_input(engine):
+    """Read native-rate PCM WAV directly with librosa's own SoundFile backend.
+
+    The pinned writer also imports librosa just to log the input duration on
+    every stem. Keep its exact writer, normalization and bit-depth policy.
+    """
+    original = engine.prepare_mix
+    bit_depths = {"PCM_16": 16, "PCM_24": 24, "PCM_32": 32, "FLOAT": 32, "DOUBLE": 32}
+
+    def prepare_mix(mix):
+        import numpy as np
+        import soundfile as sf
+        if isinstance(mix, str):
+            try:
+                with sf.SoundFile(mix) as source:
+                    if (source.format in {"WAV", "WAVEX", "RF64"} and source.subtype in bit_depths
+                            and source.samplerate == engine.sample_rate and source.channels in (1, 2)):
+                        audio = source.read(dtype="float32", always_2d=True).T
+                        if not np.any(audio):
+                            raise ValueError("Audio file is empty or not valid")
+                        engine.input_subtype = source.subtype
+                        engine.input_bit_depth = bit_depths[source.subtype]
+                        if source.channels == 1:
+                            audio = np.asfortranarray([audio[0], audio[0]])
+                        return audio
+            except (OSError, sf.LibsndfileError):
+                pass
+        return original(mix)
+
+    engine.prepare_mix = prepare_mix
+
+
+def _demix_windows(engine, original, mix, window_size, reuse_tail):
+    """Re-use a clamped final window only within this call to 0.41.1 demix.
+
+    Use the original overlap-add loop, including repeated weights and additions.
+    The model is in eval mode and the final input must match byte for byte.
+    """
+    if not reuse_tail:
+        return original(mix)
+    frames = mix.shape[-1]
+    step = int(engine.overlap * engine.model_data_cfgdict.audio.sample_rate)
+    model = engine.model_run
+    if not 0 < step < window_size or model.training or engine.pitch_shift != 0:
+        return original(mix)
+    first_tail = (frames - window_size + step - 1) // step
+    if (first_tail + 1) * step >= frames:
+        return original(mix)
+
+    import torch
+
+    class TailPredictor:
+        def __init__(self):
+            self.index = 0
+            self.input = self.output = None
+
+        def parameters(self):
+            return model.parameters()
+
+        def __call__(self, part):
+            self.index += 1
+            if self.index <= first_tail:
+                return model(part)
+            raw = part.contiguous().view(torch.uint8)
+            if self.input is not None and torch.equal(self.input, raw):
+                return self.output
+            self.input = raw
+            self.output = model(part).cpu()
+            return self.output
+
+    engine.model_run = TailPredictor()
+    try:
+        return original(mix)
+    finally:
+        engine.model_run = model
+
+
+def configure_short_roformer_input(engine, *, reuse_tail=False):
     """Pad a partial inference window, then discard only the padded output.
 
     The pinned engine otherwise uses a negative overlap-add start when a file
@@ -120,9 +247,9 @@ def configure_short_roformer_input(engine):
         minimum = int(hop) * (int(segment) - 1)
         length = mix.shape[-1]
         if length >= minimum:
-            return original(mix)
+            return _demix_windows(engine, original, mix, minimum, reuse_tail)
         padded = np.pad(mix, [(0, 0)] * (mix.ndim - 1) + [(0, minimum - length)])
-        result = original(padded)
+        result = _demix_windows(engine, original, padded, minimum, reuse_tail)
         if isinstance(result, dict):
             return {name: audio[..., :length] for name, audio in result.items()}
         return result[..., :length]
@@ -130,7 +257,7 @@ def configure_short_roformer_input(engine):
     engine.demix = demix
 
 
-def configure_roformer_output(engine):
+def configure_roformer_output(engine, *, direct_writer=False):
     """Keep silent sections as real files so the chunk merger retains timing."""
     original = engine.write_audio
 
@@ -146,6 +273,9 @@ def configure_roformer_output(engine):
             # Preserve their samples and duration, rather than losing a section.
             os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
             sf.write(target, audio, engine.sample_rate, subtype="PCM_16")
+        elif direct_writer:
+            writer = engine.write_audio_soundfile if engine.use_soundfile else engine.write_audio_pydub
+            writer(stem_path, stem_source)
         else:
             original(stem_path, stem_source)
         if not os.path.isfile(target):
@@ -237,14 +367,11 @@ def find_model_file(model_name: str, models_dir: str) -> str:
     audio-separator uses model_file_dir to locate files, and needs the
     filename to match its internal registry for architecture lookup."""
     local_path = os.path.join(models_dir, model_name)
-    if os.path.isfile(local_path):
-        return model_name
-    # Check without extension variations
-    for ext in ['.ckpt', '.pth', '.onnx']:
-        if os.path.isfile(os.path.join(models_dir, model_name + ext)):
+    for ext in ["", ".ckpt", ".pth", ".onnx"]:
+        if os.path.isfile(local_path + ext):
+            require_local_file(local_path + ext)
             return model_name + ext
-    # Return the name as-is — audio-separator will try to download it
-    return model_name
+    raise FileNotFoundError(f"Missing {model_name}. Open AI Tools Setup and repair Stem Separation.")
 
 
 def detect_separator_backend(separator) -> str:
@@ -311,7 +438,7 @@ def main():
     parser = argparse.ArgumentParser(description="OpenStudio Stem Separator")
     parser.add_argument("--input", required=True, help="Input audio file path")
     parser.add_argument("--output-dir", required=True, help="Output directory for stem WAV files")
-    parser.add_argument("--model", default="BS-Roformer-SW.ckpt",
+    parser.add_argument("--model", default=BS_ROFORMER,
                         help="Model filename or path (default: BS-Roformer-SW.ckpt)")
     parser.add_argument("--models-dir", default="",
                         help="Directory containing model files")
@@ -351,7 +478,7 @@ def main():
     os.makedirs(args.output_dir, exist_ok=True)
     requested_stems = [s.strip().capitalize() for s in args.stems.split(",")]
 
-    # Ensure bundled ffmpeg is on PATH (audio-separator requires it)
+    # Prefer the bundled encoder. WAV processing can also use SoundFile.
     script_dir = os.path.dirname(os.path.abspath(__file__))
     parent_dir = os.path.dirname(script_dir)
     ffname = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
@@ -386,13 +513,15 @@ def main():
     measure = telemetry.measure if telemetry else nullcontext
     try:
         # Resolve model path
-        model_file = args.model
-        if args.models_dir:
-            model_file = find_model_file(args.model, args.models_dir)
+        models_dir, model_name = os.path.split(os.path.abspath(os.path.join(args.models_dir, args.model)))
+        model_file = find_model_file(model_name, models_dir)
+        model_path = os.path.join(models_dir, model_file)
+        if model_file == BS_ROFORMER:
+            require_local_file(os.path.splitext(model_path)[0] + ".yaml")
 
         emit("loading", phase="probe_runtime")
         capability_report = probe_runtime_capabilities(
-            models_dir=args.models_dir,
+            models_dir=models_dir,
             model_name=model_file,
             acceleration_mode=acceleration_mode,
         )
@@ -411,8 +540,8 @@ def main():
             duration, source_rate, channels = source_info.duration, source_info.samplerate, source_info.channels
         except (RuntimeError, OSError):
             # FFmpeg/audioread may support a format libsndfile cannot inspect.
+            source_info = None
             duration, source_rate, channels = None, args.sample_rate, 2
-        model_path = model_file if os.path.isfile(model_file) else os.path.join(args.models_dir, model_file)
         from stem_acceleration import qualified_fast_recipe, PROFILE as ROCM_FAST_PROFILE
         if args.performance_mode != "standard" and args.precision != "default":
             raise ValueError("Choose either a performance recipe or an experimental precision")
@@ -423,7 +552,7 @@ def main():
         import shutil
         streaming_disk = (int(max(0, duration or 0)*args.sample_rate)*112 + 1024**3)
         streaming_qualified = (sys.platform in {"win32", "linux"} and selected_backend in {"cpu", "cuda", "rocm"}
-            and os.path.basename(model_file) == "BS-Roformer-SW.ckpt" and channels in {1, 2}
+            and model_file == BS_ROFORMER and channels in {1, 2}
             and duration is not None and package_version("audio-separator") == "0.41.1"
             and shutil.disk_usage(args.output_dir).free >= streaming_disk)
         if args.memory_mode == "streaming-preview" and (sys.platform not in {"win32", "linux"}
@@ -437,7 +566,7 @@ def main():
             available_ram = min(available_ram, limit) if available_ram is not None else limit
         memory_plan = plan_stem_memory(backend=selected_backend, duration=duration,
             sample_rate=source_rate, channels=channels,
-            model_bytes=os.path.getsize(model_path) if os.path.isfile(model_path) else 700 * 1024 ** 2,
+            model_bytes=os.path.getsize(model_path),
             available_ram=available_ram,
             free_vram=device_budget(torch, "cuda:0") if selected_backend in {"cuda", "rocm"} else None,
             requested_sections=args.chunk_duration, precision=args.precision,
@@ -478,6 +607,7 @@ def main():
         # Initialize separator (hardware selection is handled by the managed runtime policy)
         emit("loading", phase="initialize_separator", backend=selected_backend)
         separator = create_separator(Separator, selected_backend,
+            soundfile_only=wav_without_ffmpeg(source_info, model_file, package_version("audio-separator")),
             output_dir=args.output_dir,
             output_format="WAV",
             output_single_stem=None,
@@ -485,8 +615,7 @@ def main():
             use_autocast=(selected_backend == "cuda" and args.precision == "default"),
             sample_rate=args.sample_rate,
             chunk_duration=memory_plan.chunk_duration or None,
-            # Store downloaded models in our models dir
-            model_file_dir=args.models_dir if args.models_dir else None,
+            model_file_dir=models_dir,
         )
         failure_capture = WorkerFailureCapture()
         separator.logger.addHandler(failure_capture)
@@ -525,8 +654,13 @@ def main():
             separator.load_model(model_filename=model_file)
         from ai_attention_policy import configure_roformer_attention
         loaded = getattr(separator, "model_instance", None)
-        configure_short_roformer_input(loaded)
-        configure_roformer_output(loaded)
+        pinned = (getattr(loaded, "is_roformer", False)
+                  and model_file == BS_ROFORMER
+                  and package_version("audio-separator") == "0.41.1")
+        if pinned:
+            configure_pcm_input(loaded)
+        configure_short_roformer_input(loaded, reuse_tail=pinned)
+        configure_roformer_output(loaded, direct_writer=pinned)
         if telemetry:
             telemetry.wrap(loaded, "prepare_mix", "decode")
             telemetry.wrap(loaded, "demix", "demix")

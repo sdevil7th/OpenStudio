@@ -10,6 +10,40 @@ constexpr int PeakCache::LEVEL_STRIDES[NUM_LEVELS];
 
 PeakCache::PeakCache() {}
 
+juce::int64 PeakCache::entryBytes(const CacheEntry& entry)
+{
+    juce::int64 bytes = 0;
+    for (const auto& level : entry.levels) bytes += static_cast<juce::int64>(level.data.size()) * sizeof(float);
+    return bytes;
+}
+
+void PeakCache::removeMemoryEntryLocked(const juce::String& key) const
+{
+    const auto found = memoryCache.find(key);
+    if (found != memoryCache.end())
+    {
+        residentBytes -= entryBytes(*found->second);
+        memoryCache.erase(found);
+    }
+    memoryAccess.erase(key);
+}
+
+void PeakCache::retainMemoryEntryLocked(const juce::String& key, std::shared_ptr<const CacheEntry> entry) const
+{
+    removeMemoryEntryLocked(key);
+    const auto bytes = entryBytes(*entry);
+    if (bytes > residentLimitBytes) return; // Caller can finish from its immutable view.
+    while (residentBytes > residentLimitBytes - bytes && !memoryAccess.empty())
+    {
+        const auto oldest = std::min_element(memoryAccess.begin(), memoryAccess.end(),
+            [](const auto& left, const auto& right) { return left.second < right.second; });
+        removeMemoryEntryLocked(oldest->first);
+    }
+    residentBytes += bytes;
+    memoryCache[key] = std::move(entry);
+    memoryAccess[key] = ++accessSerial;
+}
+
 PeakCache::~PeakCache()
 {
     stopping.store(true);
@@ -80,7 +114,7 @@ void PeakCache::invalidate(const juce::File& audioFile)
         {
             const juce::ScopedLock sl(cacheLock);
             ++sourceGenerations[key];
-            memoryCache.erase(key);
+            removeMemoryEntryLocked(key);
         }
         {
             const juce::ScopedLock sl(pendingLock);
@@ -102,7 +136,8 @@ PeakCache::SourceVersion PeakCache::captureSourceVersion(const juce::File& audio
     version.key = audioFile.getFullPathName();
     {
         const juce::ScopedLock sl(cacheLock);
-        version.generation = sourceGenerations[version.key];
+        const auto generation = sourceGenerations.find(version.key);
+        version.generation = generation == sourceGenerations.end() ? 0 : generation->second;
     }
     version.size = audioFile.getSize();
     version.modified = audioFile.getLastModificationTime().toMilliseconds();
@@ -132,9 +167,13 @@ std::shared_ptr<const PeakCache::CacheEntry> PeakCache::publishLoadedEntry(
     const juce::ScopedLock sl(cacheLock);
     // invalidate() uses publicationLock first, so generation cannot change
     // between validation and insertion. Prefer a current entry already loaded.
-    auto& current = memoryCache[version.key];
-    if (!current) current = std::move(loaded);
-    return current;
+    const auto current = memoryCache.find(version.key);
+    if (current != memoryCache.end()) {
+        memoryAccess[version.key] = ++accessSerial;
+        return current->second;
+    }
+    retainMemoryEntryLocked(version.key, loaded);
+    return loaded;
 }
 
 juce::var PeakCache::getPeaks(const juce::File& audioFile,
@@ -150,9 +189,13 @@ juce::var PeakCache::getPeaks(const juce::File& audioFile,
     sourceVersion.key = audioFile.getFullPathName();
     {
         const juce::ScopedLock sl(cacheLock);
-        sourceVersion.generation = sourceGenerations[sourceVersion.key];
+        const auto generation = sourceGenerations.find(sourceVersion.key);
+        sourceVersion.generation = generation == sourceGenerations.end() ? 0 : generation->second;
         const auto found = memoryCache.find(sourceVersion.key);
-        if (found != memoryCache.end()) entry = found->second;
+        if (found != memoryCache.end()) {
+            entry = found->second;
+            memoryAccess[sourceVersion.key] = ++accessSerial;
+        }
     }
     if (entry == nullptr)
     {
@@ -521,7 +564,7 @@ bool PeakCache::publishGeneratedEntry(const juce::File& audioFile, const SourceV
     const bool written = stagedReady && temporary.overwriteTargetFileWithTemporary();
     {
         const juce::ScopedLock sl(cacheLock);
-        memoryCache[version.key] = std::move(entry);
+        retainMemoryEntryLocked(version.key, std::move(entry));
     }
     return written;
 }

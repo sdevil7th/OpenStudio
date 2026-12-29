@@ -286,6 +286,30 @@ test("wide effects reveal useful secondary controls and retain compact collapse"
   expect(await page.evaluate(() => window.freeSuiteQA.writes)).toEqual([]);
 });
 
+test("EQ analyzer tools stay reachable through a compact resize and return focus without DSP edits", async ({ page }) => {
+  for (const label of ["View", "References", "Peaks", "Display"]) {
+    await page.setViewportSize({ width: 640, height: 480 });
+    const editor = await mountFreeSuiteEditor(page, "eq");
+    const more = editor.getByRole("button", { name: "More tools", exact: true });
+    if (await more.isVisible()) await more.click();
+    const summary = editor.locator("summary").filter({ hasText: new RegExp(`^${label}(?:\\s|$)`) });
+    await summary.click();
+    const panel = summary.locator("..").locator(":scope > div");
+    await expect(panel).toBeInViewport({ ratio: 0.99 });
+    await page.setViewportSize({ width: 604, height: 448 });
+    await expect(panel).toBeInViewport({ ratio: 0.99 });
+    if (label === "View") {
+      await panel.getByLabel("Frequency zoom").selectOption("2");
+      await panel.getByLabel("Pan frequency view").press("ArrowRight");
+      await panel.getByLabel("Gain display range").selectOption("6");
+    }
+    await page.keyboard.press("Escape");
+    await expect(summary).toBeFocused();
+    await expect(panel).toBeHidden();
+    expect(await page.evaluate(() => window.freeSuiteQA.writes)).toEqual([]);
+  }
+});
+
 test("Find reaches the Reverb machine control at compact and wide sizes", async ({ page }) => {
   for (const size of [{ width: 640, height: 480 }, { width: 1920, height: 1080 }]) {
     await page.setViewportSize(size);

@@ -5,6 +5,7 @@ struct CLAPAutomationFixture
     clap_plugin_t plugin {};
     clap_plugin_params_t parameters {};
     clap_plugin_timer_support_t timers {};
+    clap_plugin_audio_ports_t audioPorts {};
     double gain = 0.2, choice = 0, extra = 0;
     int topology = 0, activations = 0, deactivations = 0;
     bool renamed = false;
@@ -63,12 +64,18 @@ struct CLAPAutomationFixture
         plugin.deactivate = [](const clap_plugin_t* p) { ++fixture(p).deactivations; };
         plugin.start_processing = [](const clap_plugin_t*) { return true; };
         plugin.stop_processing = [](const clap_plugin_t*) {};
+        plugin.reset = [](const clap_plugin_t*) {};
         plugin.on_main_thread = [](const clap_plugin_t* p) { ++fixture(p).mainThreadCalls; };
         plugin.get_extension = [](const clap_plugin_t* p, const char* id) -> const void*
         {
             if (std::strcmp(id, CLAP_EXT_PARAMS) == 0) return &fixture(p).parameters;
             if (std::strcmp(id, CLAP_EXT_TIMER_SUPPORT) == 0) return &fixture(p).timers;
+            if (std::strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) return &fixture(p).audioPorts;
             return nullptr;
+        };
+        audioPorts.count = [](const clap_plugin_t*, bool) -> uint32_t { return 1; };
+        audioPorts.get = [](const clap_plugin_t*, uint32_t index, bool, clap_audio_port_info_t* info) {
+            *info = {}; info->channel_count = 2; info->in_place_pair = CLAP_INVALID_ID; return index == 0;
         };
         timers.on_timer = [](const clap_plugin_t* p, clap_id id) {
             ++fixture(p).timerCalls;
@@ -96,7 +103,8 @@ struct CLAPAutomationFixture
                 ++f.received;
                 }
                 for (uint32_t channel = 0; channel < process->audio_outputs[0].channel_count; ++channel)
-                    process->audio_outputs[0].data32[channel][sample] *= static_cast<float>(f.topology ? f.extra : f.gain);
+                    process->audio_outputs[0].data32[channel][sample] = process->audio_inputs[0].data32[channel][sample]
+                        * static_cast<float>(f.topology ? f.extra : f.gain);
             }
             f.emit(process->out_events);
             return CLAP_PROCESS_CONTINUE;
@@ -151,7 +159,7 @@ juce::var runOpenStudioCLAPAutomationRegression()
     auto* host = context.get();
     juce::PluginDescription description;
     description.name = "CLAP protocol fixture";
-    auto instance = std::make_shared<CLAPPluginInstance>(nullptr, &fixture.plugin, description, std::move(context));
+    auto instance = std::make_shared<CLAPPluginInstance>(nullptr, &fixture.plugin, description, context);
     const auto* timerExtension = static_cast<const clap_host_timer_support_t*>(
         host->host.get_extension(&host->host, CLAP_EXT_TIMER_SUPPORT));
     const auto* guiExtension = static_cast<const clap_host_gui_t*>(
@@ -308,16 +316,22 @@ juce::var runOpenStudioCLAPAutomationRegression()
     bool deliveryPass = deliverPluginAutomationPoints(instance->getParameters()[3], delivery, 20.0, 48000.0, 64, timedCapture.stateFor(3));
     for (int channel = 0; channel < audio.getNumChannels(); ++channel) juce::FloatVectorOperations::fill(audio.getWritePointer(channel), 1.0f, audio.getNumSamples());
     instance->processBlock(audio, midi);
+    double linearError = 0;
     for (int sample = 0; sample < 64; ++sample)
-        deliveryPass = deliveryPass && std::abs(audio.getSample(0, sample) - delivery.eval(20.0 + static_cast<double>(sample) / 48000.0)) < 1.0e-6f;
+        linearError = juce::jmax(linearError, static_cast<double>(std::abs(audio.getSample(0, sample) - delivery.eval(20.0 + static_cast<double>(sample) / 48000.0))));
+    deliveryPass = deliveryPass && linearError < 1.0e-6;
+    const auto linearPoints = fixture.hostPointCount;
     deliveryPass = deliveryPass && fixture.hostPointCount > 3 && fixture.validHostEvents;
     delivery.setInterpolation(AutomationInterpolation::Discrete);
     fixture.hostPointCount = 0;
     deliveryPass = deliverPluginAutomationPoints(instance->getParameters()[3], delivery, 20.0, 48000.0, 64, timedCapture.stateFor(3)) && deliveryPass;
     for (int channel = 0; channel < audio.getNumChannels(); ++channel) juce::FloatVectorOperations::fill(audio.getWritePointer(channel), 1.0f, audio.getNumSamples());
     instance->processBlock(audio, midi);
+    double discreteError = 0;
     for (int sample = 0; sample < 64; ++sample)
-        deliveryPass = deliveryPass && std::abs(audio.getSample(0, sample) - (sample < 17 ? .2f : sample < 49 ? .8f : .3f)) < 1.0e-6f;
+        discreteError = juce::jmax(discreteError, static_cast<double>(std::abs(audio.getSample(0, sample) - (sample < 17 ? .2f : sample < 49 ? .8f : .3f))));
+    deliveryPass = deliveryPass && discreteError < 1.0e-6;
+    const auto discretePoints = fixture.hostPointCount;
     deliveryPass = deliveryPass && fixture.hostPointCount == 4 && fixture.hostPoints[1].first == 17 && fixture.hostPoints[2].first == 49;
     const auto clearActivations = fixture.activations, clearDeactivations = fixture.deactivations;
     instance->getParameters()[3]->queueValueAtSampleOffset(.91f, 17);
@@ -448,6 +462,8 @@ juce::var runOpenStudioCLAPAutomationRegression()
     result->setProperty("sampleOffsetCapturePass", timingPass);
     result->setProperty("boundedQueuePass", boundedPass);
     result->setProperty("sampleOffsetDeliveryPass", deliveryPass);
+    result->setProperty("linearError", linearError); result->setProperty("discreteError", discreteError);
+    result->setProperty("linearPoints", static_cast<int>(linearPoints)); result->setProperty("discretePoints", static_cast<int>(discretePoints));
     result->setProperty("clearReferencesPass", clearPass);
     result->setProperty("concurrentCaptureQueuePass", concurrentPass);
     result->setProperty("juceParameterReplacementCapturePass", replacementPass);

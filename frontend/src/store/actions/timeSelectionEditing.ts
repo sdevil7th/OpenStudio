@@ -8,8 +8,9 @@
 
 import { logBridgeError } from "../../utils/bridgeErrorHandler";
 import { isMIDIClipboardClip } from "../../utils/timelineClipboard";
+import { windowRecordedTake } from "../../utils/takeComp";
 import { commandManager } from "../commands";
-import type { Marker, Region } from "../useDAWStore";
+import type { AudioClip, Marker, Region } from "../useDAWStore";
 import {
   buildPostDeleteMIDIEditorState,
   buildSafeUndoMIDIEditorState,
@@ -75,6 +76,11 @@ function clipOverlapsRange(clip: any, start: number, end: number) {
     && clipEnd > start + TIME_EDIT_EPSILON;
 }
 
+function trimRecordedPasses(clip: AudioClip, fragment: AudioClip, from: number, to: number) {
+  if (fragment.takes) fragment.takes = fragment.takes.map(take =>
+    windowRecordedTake(take, clip.startTime, from, to, fragment.startTime));
+}
+
 function cloneTimeSelectionClipboardFragment(clip: any, start: number, end: number) {
   const trimStart = Math.max(clip.startTime, start);
   const trimEnd = Math.min(clip.startTime + clip.duration, end);
@@ -88,6 +94,7 @@ function cloneTimeSelectionClipboardFragment(clip: any, start: number, end: numb
     offset: (clip.offset || 0) + sourceDelta,
   };
   if (!isMIDIClipboardClip(clip)) {
+    trimRecordedPasses(clip, fragment, start, end);
     fragment.fadeIn = trimStart > clip.startTime + TIME_EDIT_EPSILON ? 0 : clip.fadeIn;
     fragment.fadeOut = trimEnd < clip.startTime + clip.duration - TIME_EDIT_EPSILON
       ? 0
@@ -121,7 +128,10 @@ function createLeftFragment(clip: any, duration: number) {
     id: crypto.randomUUID(),
     duration,
   };
-  if (!isMIDIClipboardClip(clip)) fragment.fadeOut = 0;
+  if (!isMIDIClipboardClip(clip)) {
+    trimRecordedPasses(clip, fragment, 0, clip.startTime + duration);
+    fragment.fadeOut = 0;
+  }
   return fragment;
 }
 
@@ -134,7 +144,10 @@ function createRightFragment(clip: any, sourceStart: number, timelineStart: numb
     duration: clip.startTime + clip.duration - sourceStart,
     offset: (clip.offset || 0) + sourceDelta,
   };
-  if (!isMIDIClipboardClip(clip)) fragment.fadeIn = 0;
+  if (!isMIDIClipboardClip(clip)) {
+    trimRecordedPasses(clip, fragment, sourceStart, Infinity);
+    fragment.fadeIn = 0;
+  }
   return fragment;
 }
 

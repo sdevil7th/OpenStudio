@@ -37,10 +37,13 @@ describe("work recovery", () => {
     const pending = importRecoveredAudio(entry, "repair.wav");
     await flush();
     expect(nativeBridge.workRecovery).not.toHaveBeenCalled();
-    commandManager.undo(); commandManager.redo();
+    expect(commandManager.undo()).toBe(false); expect(commandManager.redo()).toBe(false);
+    expect(useDAWStore.getState().tracks.flatMap(track => track.clips)).toHaveLength(0);
     vi.mocked(nativeBridge.addPlaybackClip).mockResolvedValue(true);
     finish(true);
     await pending; await flush();
+    commandManager.undo(); await commandManager.whenIdle();
+    commandManager.redo(); await commandManager.whenIdle();
     expect(nativeBridge.addTrack).toHaveBeenCalledTimes(2);
     expect(nativeBridge.removeTrack).toHaveBeenCalledTimes(1);
     expect(nativeBridge.workRecovery).not.toHaveBeenCalled();
@@ -88,7 +91,7 @@ describe("work recovery", () => {
     await resumeRecoveredAIImport(ai);
     expect(nativeBridge.workRecovery).not.toHaveBeenCalled();
     expect(useDAWStore.getState().tracks[0].clips[1]).toMatchObject({ startTime: 8, duration: 1, recoveryJobId: entry.id });
-    commandManager.undo();
+    commandManager.undo(); await commandManager.whenIdle();
     expect(useDAWStore.getState().tracks[0].clips).toHaveLength(1);
   });
   it("blocks stale-source AI recovery without launching any worker", () => {

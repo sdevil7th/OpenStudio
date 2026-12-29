@@ -8,7 +8,18 @@ Purpose:
 - separate "we tried this in code" from "the literature actually supports this family"
 - guide the next queue using evidence instead of repeating near-duplicate shell experiments
 
-## Current repo truth
+## Historical status — reviewed November 16, 2026
+
+The April sections below are historical renderer evidence, not the current product
+branch selector. Current graphical Apply selects native
+`pitch_only_vocal_source_filter_hq`; see [supported pitch editing](pitch-editing.md).
+The adaptive-selector/alternate-family queue and numeric scores below describe
+that earlier checkout and remain diagnostic_only. They do not establish usable
+polyphonic separation. The [November polyphonic research](polyphonic-pitch-research.md)
+reviews those rejected approaches and stops after one separate ownership probe,
+with no production promotion. No April seam/HPSS/WSOLA/proxy loop was reopened.
+
+## Historical April checkout
 - 2026-04-28 Signalsmith pitch-only formant-contract correction: this is a DSP contract fix, not a renderer-family reopening.
   - Native pitch-only renders now use `setFormantFactor(1.0f, true)` for every pitch-only block, matching live preview and `OpenStudioPitchCorrector`.
   - The active adaptive selector no longer throws away detected F0 on its Signalsmith pitch-only carriers: detected F0 guidance goes through `setFormantBase(...)` when available and is never passed as a formant-ratio curve.
@@ -199,7 +210,7 @@ Source:
 - further HPSS shell variants without a stronger harmonic/timbre model
 - more seam-only local overlap tweaks
 
-## Recommended next queue
+## Recommended next queue (historical April proposal)
 1. Keep `pitch_only_adaptive_selector` as the production editor while alternatives remain benchmark-only.
 2. `FAM-PVDR`
    - proper phase-coherent phase-vocoder family

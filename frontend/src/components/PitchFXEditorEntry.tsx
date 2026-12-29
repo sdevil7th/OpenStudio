@@ -77,7 +77,7 @@ export function PitchFXEditorEntry({ origin, onCancel, onOpened }: Props) {
         <p>{origin.chain === "track"
           ? "Choose an audio clip on this track to open the existing pitch editor."
           : "Graphical pitch editing needs recorded audio. Choose a clip below; incoming audio and realtime FX settings stay unchanged."}</p>
-        <p className="text-xs text-daw-text-secondary">Pitch edits apply only to the chosen clip. Realtime settings and presets remain available from the FX chain’s parameter and preset buttons.</p>
+        <p className="text-xs text-daw-text-secondary">Pitch edits apply only to the chosen clip. Use Open realtime controls on the FX slot to adjust the live processor.</p>
         <div className="flex max-h-72 flex-col gap-2 overflow-y-auto" aria-label="Available audio clips">
           {choices.map(clip => <button key={`${clip.trackId}:${clip.clipId}`} type="button" disabled={busy || !captured.current}
             onClick={() => void choose(clip)} className="flex flex-col gap-1 rounded border border-daw-border p-3 text-left hover:bg-white/5 focus-visible:outline-2 focus-visible:outline-daw-accent disabled:opacity-50">

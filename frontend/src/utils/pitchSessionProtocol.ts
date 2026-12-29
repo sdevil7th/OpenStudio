@@ -15,7 +15,7 @@ export interface PitchSessionCommand extends PitchSessionIdentity {
 
 const noArgs = new Set(["selectAll", "deselectAll", "endInteractivePreview", "commitNoteEdit",
   "correctSelectedToScale", "correctAllToScale", "undo", "redo", "applyCorrection", "previewCorrection",
-  "autoDetectScale", "toggleInspector", "toggleCorrectPitchModal", "beginDrawPitch", "commitDrawPitch", "toggleABCompare", "cancelEdit", "dock"]);
+  "autoDetectScale", "toggleInspector", "toggleCorrectPitchModal", "beginDrawPitch", "commitDrawPitch", "toggleABCompare", "restoreOriginalAudio", "cancelEdit", "dock"]);
 const numeric = new Set(["setScrollX", "setScrollY", "setZoomX", "setZoomY", "moveSelectedPitch", "setGlobalFormantCents"]);
 const noteNumeric = new Set(["splitNote", "setNoteFormant", "setNoteGain", "setNoteModulation", "setNoteDrift", "setNoteTransition"]);
 const noteFields = new Set(["correctedPitch", "startTime", "endTime", "effectiveStartTime", "effectiveEndTime",

@@ -1,0 +1,121 @@
+{
+  "version": 1,
+  "providers": {
+    "indicf5-local": {
+      "repository": "ai4bharat/IndicF5",
+      "revision": "b82d286220e3070e171f4ef4b4bd047b9a447c9a",
+      "languages": [
+        "Hindi",
+        "Bengali"
+      ],
+      "policy": "indicf5-reference-text-v1",
+      "modelBytes": 1460000000,
+      "files": [
+        "model.safetensors",
+        "checkpoints/vocab.txt",
+        "f5_tts/__init__.py",
+        "f5_tts/infer/__init__.py",
+        "f5_tts/infer/utils_infer.py",
+        "f5_tts/model/*.py"
+      ],
+      "required": [
+        "model.safetensors",
+        "checkpoints/vocab.txt",
+        "f5_tts/model/cfm.py",
+        "f5_tts/infer/utils_infer.py",
+        "vocos/config.yaml",
+        "vocos/pytorch_model.bin"
+      ],
+      "vocoder": {
+        "repository": "charactr/vocos-mel-24khz",
+        "revision": "0feb3fdd929bcd6649e0e7c5a688cf7dd012ef21",
+        "files": [
+          "config.yaml",
+          "pytorch_model.bin"
+        ]
+      },
+      "torch": "2.6.0",
+      "packages": [
+        "accelerate==1.6.0",
+        "datasets==3.5.0",
+        "ema-pytorch==0.7.7",
+        "numpy==1.26.4",
+        "librosa==0.11.0",
+        "matplotlib==3.9.4",
+        "pydub==0.25.1",
+        "pypinyin==0.54.0",
+        "safetensors==0.5.3",
+        "soundfile==0.13.1",
+        "torchdiffeq==0.2.5",
+        "transformers==4.49.0",
+        "vocos==0.1.0",
+        "wandb==0.19.9",
+        "x-transformers==1.44.4"
+      ],
+      "sources": {
+        "jieba==0.42.1": "055ca12f62674fafed09427f176506079bc135638a14e23e25be909131928db2",
+        "encodec==0.1.1": "36dde98ccfe6c51a15576476cadfcb3b35a63507b8b8555abd69889a6fba6772"
+      }
+    },
+    "banglabox-local": {
+      "repository": "Banglabox/chatterbox-bangla-tts",
+      "revision": "7c3bf8b129050c2c3f3feacd3c90d60dd5e973fc",
+      "languages": [
+        "Bengali"
+      ],
+      "policy": "banglabox-reference-audio-v1",
+      "modelBytes": 3485000000,
+      "files": [
+        "inference/infer.py",
+        "inference/bn_norm.py",
+        "inference/src/__init__.py",
+        "inference/src/config.py",
+        "inference/src/model.py",
+        "inference/src/utils.py",
+        "inference/src/chatterbox_/*.py",
+        "checkpoint/adapter/adapter_config.json",
+        "checkpoint/adapter/adapter_model.safetensors",
+        "checkpoint/NEW_VOCAB_SIZE.txt",
+        "pretrained_models/ve.safetensors",
+        "pretrained_models/t3_cfg.safetensors",
+        "pretrained_models/s3gen.safetensors",
+        "pretrained_models/tokenizer.json"
+      ],
+      "required": [
+        "inference/infer.py",
+        "inference/bn_norm.py",
+        "inference/src/model.py",
+        "adapter/adapter_config.json",
+        "adapter/adapter_model.safetensors",
+        "NEW_VOCAB_SIZE.txt",
+        "pretrained_models/ve.safetensors",
+        "pretrained_models/t3_cfg.safetensors",
+        "pretrained_models/s3gen.safetensors",
+        "pretrained_models/tokenizer.json"
+      ],
+      "torch": "2.6.0",
+      "packages": [
+        "accelerate==1.14.0",
+        "conformer==0.3.2",
+        "diffusers==0.29.0",
+        "einops==0.8.2",
+        "librosa==0.11.0",
+        "numpy==2.1.2",
+        "omegaconf==2.3.0",
+        "peft==0.17.1",
+        "s3tokenizer==0.3.0",
+        "safetensors==0.5.3",
+        "soundfile==0.13.1",
+        "tokenizers==0.20.3",
+        "transformers==4.46.3",
+        "bnunicodenormalizer==0.1.7",
+        "resemble-perth==1.0.1",
+        "huggingface-hub==0.34.4"
+      ],
+      "sources": {
+        "bnnumerizer==0.0.2": "41df6fd0b7b51aa4ec4776b6643cedebee5fd11e335d7d56d4a20c08515e5f0d",
+        "antlr4-python3-runtime==4.9.3": "f224469b4168294902bb1efa80a8bf7855f24c99aef99cbefc1bcd3cce77881b"
+      }
+    }
+  }
+}

@@ -4,13 +4,14 @@
 #include <array>
 #include <type_traits>
 #include <cmath>
+#include <chrono>
 #include "PluginAutomationEventQueue.h"
 
 // Same-executable, same-user crash containment, NOT a security sandbox. No
 // pointers cross the process boundary. The parent never trusts worker geometry.
 namespace IsolatedPluginProtocol
 {
-constexpr uint32_t magic = 0x4f534950, version = 3;
+constexpr uint32_t magic = 0x4f534950, version = 4;
 constexpr int slots = 4, channels = 32, frames = 8192, parameters = 8192;
 constexpr int midiEvents = 128, midiBytes = 2048, metadataBytes = 2 * 1024 * 1024;
 constexpr int maxStateBytes = 64 * 1024 * 1024;
@@ -35,15 +36,16 @@ struct MidiPacket
     bool valid(int block) const noexcept
     {
         if (count > midiEvents || bytes > midiBytes) return false;
-        uint32_t previous = 0;
+        uint32_t previous = 0, offset = 0;
         for (uint32_t i = 0; i < count; ++i)
         {
             const auto& event = events[i];
             if (event.sample >= static_cast<uint32_t>(block) || (i && event.sample < previous)
-                || event.size == 0 || event.offset > bytes || event.size > bytes - event.offset) return false;
+                || event.size == 0 || event.offset != offset || event.size > bytes - offset) return false;
             previous = event.sample;
+            offset += event.size;
         }
-        return true;
+        return offset == bytes;
     }
 };
 struct Parameter
@@ -93,6 +95,11 @@ struct CaptureClock
     }
 };
 struct UnhandledKey { int code = 0, modifiers = 0; uint32_t character = 0, focusGeneration = 0; uint64_t ticks = 0; bool repeat = false; };
+inline uint64_t keyTimestampMs() noexcept
+{
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
 struct Slot
 {
     // 0 free (parent owns), 1 input ready, 2 processing, 3 output ready.
@@ -109,6 +116,8 @@ struct Slot
 struct Shared
 {
     uint32_t magicValue = magic, protocolVersion = version;
+    uint32_t parentPid = 0;
+    std::atomic<uint32_t> wakePending { 0 };
     std::atomic<uint32_t> request { 0 }, response { 0 }, command { idle }, success { 0 }, fault { healthy };
     std::atomic<uint32_t> editorVisible { 0 }, editorFocused { 0 }, resetRequested { 0 }, parameterChanges { 0 };
     std::atomic<uint32_t> parameterPresentationRevision { 0 };
@@ -127,8 +136,17 @@ struct Shared
     PluginAutomationEventQueue editorQueue;
     std::atomic<uint64_t> editorDropped { 0 };
     Slot packets[slots];
+
+    // Only read a control payload after the peer publishes its sequence.
+    juce::String controlText() const
+    {
+        const auto length = textBytes;
+        return length > 0 && length < metadataBytes ? juce::String::fromUTF8(text, static_cast<int>(length))
+                                                     : juce::String();
+    }
 };
 static_assert(std::atomic<uint32_t>::is_always_lock_free && std::atomic<uint64_t>::is_always_lock_free
-    && std::atomic<float>::is_always_lock_free);
+    && std::atomic<float>::is_always_lock_free && std::atomic<double>::is_always_lock_free
+    && std::atomic<bool>::is_always_lock_free && std::atomic<size_t>::is_always_lock_free);
 static_assert(std::is_trivially_copyable_v<juce::AudioPlayHead::PositionInfo>);
 }

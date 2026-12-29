@@ -95,7 +95,7 @@ test("packed waveform tiles are shared, remain stable during playback, and refet
   await ready(page);
   await expect.poll(() => page.evaluate(() => {
     const stage = window.Konva.stages.find((item) => item.height() > 50 && item.container().closest(".workspace"));
-    return stage?.find("Line").filter((node) => node instanceof window.Konva.Line && node.closed()).length ?? 0;
+    return stage?.find(".clip-waveform").filter((node) => node.isVisible() && node.width() > 0 && node.height() > 0).length ?? 0;
   })).toBeGreaterThanOrEqual(4);
   const before = await page.evaluate(() => window.__packedWaveformQA.calls.length);
   await page.evaluate(() => {
@@ -137,7 +137,7 @@ test("late packed responses cannot publish a retired source generation or releas
   }, firstBatch);
   await expect.poll(() => page.evaluate(() => {
     const stage = window.Konva.stages.find((item) => item.height() > 50 && item.container().closest(".workspace"));
-    return stage?.find("Line").filter((node) => node instanceof window.Konva.Line && node.closed() && node.opacity() === 0.6).length ?? 0;
+    return stage?.find(".clip-waveform").filter((node) => node.isVisible() && node.width() > 0 && node.height() > 0 && node.opacity() === 0.6).length ?? 0;
   })).toBe(0);
   const heldCalls = await page.evaluate(() => window.__packedWaveformQA.calls.length);
   await page.evaluate(() => {
@@ -153,6 +153,6 @@ test("late packed responses cannot publish a retired source generation or releas
   });
   await expect.poll(() => page.evaluate(() => {
     const stage = window.Konva.stages.find((item) => item.height() > 50 && item.container().closest(".workspace"));
-    return stage?.find("Line").filter((node) => node instanceof window.Konva.Line && node.closed() && node.opacity() === 0.6).length ?? 0;
+    return stage?.find(".clip-waveform").filter((node) => node.isVisible() && node.width() > 0 && node.height() > 0 && node.opacity() === 0.6).length ?? 0;
   })).toBe(4);
 });

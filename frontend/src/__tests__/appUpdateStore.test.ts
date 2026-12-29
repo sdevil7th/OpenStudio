@@ -3,11 +3,38 @@ import { nativeBridge, type AppUpdateStatus } from "../services/NativeBridge";
 import { useAppUpdateStore } from "../store/appUpdateStore";
 import { useDAWStore } from "../store/useDAWStore";
 import { advanceProjectEpoch } from "../utils/projectLifetime";
+import { commandManager } from "../store/commands";
 
 const initial = useAppUpdateStore.getState();
 const dawInitial = useDAWStore.getState();
 const offer: AppUpdateStatus = { status: "update-available", message: "Version 2 available", version: "2.0.0", platform: "windows" };
 describe("in-app update workflow", () => {
+  it.each(["isProjectLoading", "automationRecoveryBusy", "projectRestoreError"] as const)("blocks installation while %s is active", async flag => {
+    useAppUpdateStore.getState().acceptStatus({ ...offer, status: "download-ready" });
+    useDAWStore.setState({ [flag]: flag === "projectRestoreError" ? "Restore incomplete" : true });
+    await useAppUpdateStore.getState().install();
+    expect(nativeBridge.installDownloadedUpdate).not.toHaveBeenCalled();
+    expect(useAppUpdateStore.getState().downloaded).toBe(true);
+  });
+  it("rechecks recovery activity after saving before launching the installer", async () => {
+    useAppUpdateStore.getState().acceptStatus({ ...offer, status: "download-ready" });
+    useDAWStore.setState({ isModified: true, saveProject: vi.fn(async () => {
+      useDAWStore.setState({ isModified: false, isProjectLoading: true }); return true;
+    }) });
+    await useAppUpdateStore.getState().install();
+    expect(nativeBridge.installDownloadedUpdate).not.toHaveBeenCalled();
+  });
+  it.each(["macos", "linux"] as const)("postpones %s commit when recovery starts during preparation", async platform => {
+    useAppUpdateStore.getState().acceptStatus({ ...offer, platform, status: "download-ready" });
+    vi.mocked(nativeBridge.installDownloadedUpdate).mockImplementationOnce(async () => {
+      useDAWStore.setState({ automationRecoveryBusy: true });
+      return { ...offer, platform, status: "install-started" };
+    });
+    await useAppUpdateStore.getState().install();
+    expect(nativeBridge.cancelUpdateDownload).toHaveBeenCalledOnce();
+    expect(useDAWStore.getState().requestQuit).not.toHaveBeenCalled();
+    expect(useAppUpdateStore.getState().downloaded).toBe(true);
+  });
   it("incompatible updates remove stale download and install actions", () => {
     useAppUpdateStore.getState().acceptStatus({ ...offer, status: "download-ready" });
     useAppUpdateStore.getState().acceptStatus({ ...offer, status: "incompatible", message: "A newer OS is required." });
@@ -219,11 +246,28 @@ describe("update-specific quit consent", () => {
     expect(await useDAWStore.getState().requestQuit(true)).toBe(true);
     expect(nativeBridge.quitApplication).toHaveBeenCalledWith(true);
   });
-  it.each(["modified", "playing", "recording"])("declines update quit when %s without deferring consent", async (reason) => {
+  it.each(["modified", "playing", "recording", "loading", "recovering", "restore-error"])("declines update quit when %s without deferring consent", async (reason) => {
     useDAWStore.setState({ isModified: reason === "modified",
+      isProjectLoading: reason === "loading", automationRecoveryBusy: reason === "recovering",
+      projectRestoreError: reason === "restore-error" ? "Restore incomplete" : "",
       transport: { ...dawInitial.transport, isPlaying: reason === "playing", isRecording: reason === "recording" } });
     expect(await useDAWStore.getState().requestQuit(true)).toBe(false);
     expect(nativeBridge.quitApplication).not.toHaveBeenCalled();
     expect(useDAWStore.getState().showUnsavedChangesDialog).toBe(false);
+  });
+  it("declines installation and update quit until native history finishes", async () => {
+    commandManager.clear();
+    let finish!: () => void;
+    commandManager.push({type:"NATIVE_PENDING",description:"Pending native edit",timestamp:0,
+      execute:()=>{},undo:()=>new Promise<void>(resolve=>{finish=resolve;})});
+    commandManager.undo();
+    useAppUpdateStore.setState({...initial,downloaded:true,offer:{...offer,status:"download-ready"},pending:false});
+    const install = vi.spyOn(nativeBridge,"installDownloadedUpdate").mockResolvedValue({...offer,status:"install-started"});
+    try {
+      await useAppUpdateStore.getState().install();
+      expect(install).not.toHaveBeenCalled();
+      expect(await useDAWStore.getState().requestQuit(true)).toBe(false);
+      expect(nativeBridge.quitApplication).not.toHaveBeenCalled();
+    } finally { finish(); await commandManager.whenIdle(); commandManager.clear(); useAppUpdateStore.setState(initial); }
   });
 });

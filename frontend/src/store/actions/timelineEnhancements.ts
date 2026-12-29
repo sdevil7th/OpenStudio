@@ -25,6 +25,7 @@ export type ClipCrossfadeOptions = CrossfadeSettings;
 
 function selectedEntries(state: Store) {
   const selected = new Set(state.selectedClipIds.length ? state.selectedClipIds : state.selectedClipId ? [state.selectedClipId] : []);
+  if (!selected.size) return [];
   return state.tracks.flatMap(track => [
     ...track.clips.filter(clip => selected.has(clip.id)).map(clip => ({ clip, track, kind: "audio" as const })),
     ...track.midiClips.filter(clip => selected.has(clip.id)).map(clip => ({ clip, track, kind: "midi" as const })),

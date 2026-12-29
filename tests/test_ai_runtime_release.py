@@ -12,6 +12,7 @@ from unittest import mock
 import yaml
 
 from tools import ai_runtime_release as release
+from tools import release_publication as publication
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,7 +67,7 @@ class AiRuntimeReleaseTests(unittest.TestCase):
             "ai_runtime_release.py", "--version", version, "--git-ref", git_ref,
             "--repository", "sdevil7th/OpenStudio", "--source-sha", SHA,
             "--github-output", str(output),
-        ]), mock.patch.object(release.subprocess, "run", side_effect=[remote, api]), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        ]), mock.patch.object(publication.subprocess, "run", side_effect=[remote, api]), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             release.main()
 
     def test_branch_dispatch_and_matching_tag_share_canonical_output(self):
@@ -123,44 +124,44 @@ class AiRuntimeReleaseTests(unittest.TestCase):
     def test_lightweight_and_annotated_tags_must_resolve_to_the_reviewed_source(self):
         for refs in ("", f"{SHA}\trefs/tags/{TAG}\n", f"{TAG_OBJECT}\trefs/tags/{TAG}\n{SHA}\trefs/tags/{TAG}^{{}}\n"):
             with self.subTest(refs=refs):
-                release.validate_tag_source(TAG, SHA, refs)
+                publication.validate_tag_source(TAG, SHA, refs)
         for refs in (f"{OTHER_SHA}\trefs/tags/{TAG}\n", f"{SHA}\trefs/tags/{TAG}\n{OTHER_SHA}\trefs/tags/{TAG}^{{}}\n"):
             with self.subTest(refs=refs), self.assertRaisesRegex(ValueError, "different source"):
-                release.validate_tag_source(TAG, SHA, refs)
+                publication.validate_tag_source(TAG, SHA, refs)
 
     def test_malformed_or_ambiguous_remote_tag_identity_fails_closed(self):
         for refs in (f"{SHA}\trefs/tags/{TAG}^{{}}\n", f"{SHA}\trefs/tags/other\n", f"{SHA}\trefs/tags/{TAG}\n" * 2, f"bad\trefs/tags/{TAG}\n", "unexpected response", "\n"):
             with self.subTest(refs=refs), self.assertRaises(ValueError):
-                release.validate_tag_source(TAG, SHA, refs)
+                publication.validate_tag_source(TAG, SHA, refs)
         for source in ("main", "a" * 39, SHA + "\nother=value"):
             with self.subTest(source=source), self.assertRaises(ValueError):
-                release.validate_tag_source(TAG, source, "")
+                publication.validate_tag_source(TAG, source, "")
 
     def test_missing_release_and_unpublished_draft_can_proceed(self):
         for response in (api_response("404 Not Found", {"message": "Not Found"}, 1), api_response("200 OK", {"tag_name": TAG, "draft": True, "published_at": None})):
             with self.subTest(response=response.stdout):
-                release.validate_release_response(response.returncode, response.stdout, TAG)
+                publication.validate_release_response(response.returncode, response.stdout, TAG)
 
     def test_published_releases_cannot_be_replaced_even_from_the_same_source(self):
         for draft in (False, True):
             response = api_response("200 OK", {"tag_name": TAG, "draft": draft, "published_at": "2026-10-08T00:00:00Z"})
             with self.subTest(draft=draft), self.assertRaisesRegex(ValueError, "already published"):
-                release.validate_release_response(response.returncode, response.stdout, TAG)
+                publication.validate_release_response(response.returncode, response.stdout, TAG)
 
     def test_auth_network_malformed_and_wrong_identity_responses_cannot_bypass_the_gate(self):
         cases = [api_response("401 Unauthorized", {"message": "Bad credentials"}, 1), api_response("403 Forbidden", {"message": "Forbidden"}, 1), api_response("429 Too Many Requests", {}, 1), api_response("404 Not Found", {"message": "Not Found"}), api_response("404 Not Found", {"message": "Authentication failed"}, 1), api_response("200 OK", {"tag_name": "ai-runtime-v0.0.14", "draft": True}), api_response("200 OK", {"tag_name": TAG, "draft": "true"}), api_response("200 OK", []), subprocess.CompletedProcess([], 1, "", "network failure"), subprocess.CompletedProcess([], 0, "HTTP/2.0 200 OK\n\nnot JSON", "")]
         for response in cases:
             with self.subTest(response=response.stdout), self.assertRaises(ValueError):
-                release.validate_release_response(response.returncode, response.stdout, TAG)
+                publication.validate_release_response(response.returncode, response.stdout, TAG)
 
     def test_publication_lookup_uses_only_exact_read_only_commands(self):
         responses = [subprocess.CompletedProcess([], 0, f"{TAG_OBJECT}\trefs/tags/{TAG}\n{SHA}\trefs/tags/{TAG}^{{}}\n", ""), api_response("404 Not Found", {"message": "Not Found"}, 1)]
-        with mock.patch.object(release.subprocess, "run", side_effect=responses) as run:
-            release.validate_publication_identity("sdevil7th/OpenStudio", TAG, SHA, self.root)
+        with mock.patch.object(publication.subprocess, "run", side_effect=responses) as run:
+            publication.validate_publication_identity("sdevil7th/OpenStudio", TAG, SHA, self.root)
         self.assertEqual(run.call_args_list, [mock.call(["git", "ls-remote", "origin", f"refs/tags/{TAG}", f"refs/tags/{TAG}^{{}}"], cwd=self.root, capture_output=True, text=True, timeout=60), mock.call(["gh", "api", "--hostname", "github.com", "--method", "GET", "--include", f"repos/sdevil7th/OpenStudio/releases/tags/{TAG}"], cwd=self.root, capture_output=True, text=True, timeout=60)])
         for failure in (subprocess.CompletedProcess([], 1, "", "secret must not be printed"), FileNotFoundError("git unavailable"), subprocess.TimeoutExpired("git", 60)):
-            with self.subTest(failure=failure), mock.patch.object(release.subprocess, "run", side_effect=[failure]), self.assertRaises(ValueError) as error:
-                release.validate_publication_identity("sdevil7th/OpenStudio", TAG, SHA, self.root)
+            with self.subTest(failure=failure), mock.patch.object(publication.subprocess, "run", side_effect=[failure]), self.assertRaises(ValueError) as error:
+                publication.validate_publication_identity("sdevil7th/OpenStudio", TAG, SHA, self.root)
             self.assertNotIn("secret", str(error.exception))
 
     def test_remote_publication_failures_leave_actions_outputs_untouched(self):

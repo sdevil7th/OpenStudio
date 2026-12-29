@@ -125,6 +125,12 @@ reserved for transport; unbinding or remapping it releases Space back to that
 control. Native plug-in editors receive keys before permitted host forwarding.
 An open but unfocused editor must never claim another window's undo context.
 
+The November 12 development checkout gives Space to a focused
+button/checkbox inside a dialog, so its native activation is usable by keyboard;
+the transport exception still applies outside dialogs. The new workspace-focus
+actions are unbound by default and therefore do not replace vendor F6 bindings.
+Use View > Navigate Workspace & Clips or assign a binding in the action editor.
+
 The same key may be valid in different editors. OpenStudio resolves bindings by
 action scope, including global, Timeline/ruler, track controls, Mixer, Piano
 Roll, Pitch Editor, automation, browser, plug-in, modal, and contextual
@@ -132,9 +138,10 @@ surfaces. Ordinary typing, native text-editing shortcuts, input-method compositi
 and active shortcut capture take precedence. Recognized global modifier shortcuts
 can still run while a text field is focused; focus does not disable every command.
 
-The action list is the authoritative view of the selected profile. Use
-**Print** to generate a cheat sheet for the current profile and platform; static
-shortcut examples in the manual show the OpenStudio default profile only.
+The action list uses the selected profile and platform. In the desktop app,
+choose **Export Cheat Sheet** to save an HTML file with your current bindings.
+Open the file in a browser to print or save it as a PDF. The browser app offers
+**Print Cheat Sheet**. Shortcut examples in the manual use the OpenStudio default profile.
 
 ## Mouse and wheel safety
 

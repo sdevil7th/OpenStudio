@@ -1,5 +1,7 @@
 #include "RecoveryJournal.h"
 #include "JsonEnvelope.h"
+#include "ProductionDataRoot.h"
+#include "ProjectFileStore.h"
 #include <mutex>
 #include <set>
 
@@ -23,13 +25,28 @@ juce::var read(const juce::File& file)
     const auto value = juce::JSON::parse(text);
     const auto kind = value.getProperty("kind", "").toString();
     return value.isObject() && static_cast<int>(value.getProperty("version", 0)) == 1
-        && (kind == "recording" || kind == "ai") ? value : juce::var();
+        && (kind == "recording" || kind == "ai" || kind == "stem") ? value : juce::var();
 }
+bool protectsCompletedStem(const juce::var& data, const juce::String& field, const juce::var& payload)
+{
+    return data["kind"].toString() == "stem" && data["status"].toString() == "completed"
+        && data["stemFiles"].isArray() && data["stemFiles"].size() > 0
+        && payload["status"].toString() != "completed" && (field == "status" || field == "stemFiles");
+}
+}
+
+juce::File RecoveryJournal::recordingReviewDirectory()
+{
+    const auto path = juce::SystemStats::getEnvironmentVariable("OPENSTUDIO_RECORDING_CONTINUITY_DIRECTORY", {});
+    if (juce::File::isAbsolutePath(path) && juce::File(path).getChildFile("audio_device_settings.xml").existsAsFile())
+        return juce::File(path);
+    return {};
 }
 
 juce::File RecoveryJournal::defaultRoot()
 {
-    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("OpenStudio/WorkRecovery");
+    if (auto review = recordingReviewDirectory(); review != juce::File()) return review.getChildFile("WorkRecovery");
+    return OpenStudioProductionData::directory("WorkRecovery");
 }
 RecoveryJournal::RecoveryJournal(const juce::File& directory) : root(directory), liveLock("OpenStudio-Work-" + sessionId)
 {
@@ -64,11 +81,18 @@ bool RecoveryJournal::write(const juce::File& file, const juce::var& payload)
     const bool ok = written && output->getStatus().wasOk()
         && output->getPosition() == static_cast<juce::int64>(text.getNumBytesAsUTF8());
     output.reset();
+   #if JUCE_WINDOWS
     return ok && temporary.overwriteTargetFileWithTemporary();
+   #else
+    // Never fall back to copying over the old journal when rename fails.
+    // Do not call saveJsonDocument here: its publication lock is acquired in
+    // the opposite order by explicit project Save -> journal acknowledgement.
+    return ok && ProjectFileStore::detail::renameTemporaryFile(temporary.getFile(), file);
+   #endif
 }
 juce::String RecoveryJournal::create(const juce::String& kind, const juce::var& payload)
 {
-    if (!locked || !payload.isObject() || (kind != "recording" && kind != "ai")) return {};
+    if (!locked || !payload.isObject() || (kind != "recording" && kind != "ai" && kind != "stem")) return {};
     const auto id = sessionId + "/" + juce::Uuid().toString();
     auto data = payload.clone();
     auto* object = data.getDynamicObject();
@@ -83,7 +107,8 @@ bool RecoveryJournal::update(const juce::String& id, const juce::var& payload)
     auto data = read(entryFile(id));
     if (!data.isObject()) data = payload.clone();
     else for (const auto& property : payload.getDynamicObject()->getProperties())
-        if (property.name.toString() != "id" && property.name.toString() != "kind" && property.name.toString() != "version" && property.name.toString() != "createdAt")
+        if (property.name.toString() != "id" && property.name.toString() != "kind" && property.name.toString() != "version" && property.name.toString() != "createdAt"
+            && !protectsCompletedStem(data, property.name.toString(), payload))
             data.getDynamicObject()->setProperty(property.name, property.value);
     data.getDynamicObject()->setProperty("id", id);
     data.getDynamicObject()->setProperty("updatedAt", juce::Time::currentTimeMillis());
@@ -97,43 +122,102 @@ void RecoveryJournal::markClean()
     // remain discoverable after a deliberate quit/restart as well as a crash.
     session.getChildFile("clean").replaceWithText("Normal recording shutdown\n");
 }
-juce::var RecoveryJournal::readInactive(const juce::String& id, const juce::File& directory)
+namespace
 {
-    const auto values = parts(id);
-    if (values.size() != 2) return {};
-    {
-        const std::lock_guard<std::recursive_mutex> guard(journalMutex);
-        if (liveJournals.count(values[0])) return {};
-    }
-    const auto session = directory.getChildFile(values[0]);
-    const auto entry = session.getChildFile(values[1]);
-    if (session.isSymbolicLink() || entry.isSymbolicLink() || entry.getChildFile("dismissed").exists()) return {};
-    juce::InterProcessLock probe("OpenStudio-Work-" + values[0]);
-    if (!probe.enter(0)) return {};
+bool sessionIsLive(const juce::String& id)
+{
+    const std::lock_guard<std::recursive_mutex> guard(journalMutex);
+    return liveJournals.count(id) != 0;
+}
+
+juce::var readInactiveEntry(const juce::File& entry, const juce::String& id, bool clean)
+{
+    if (entry.isSymbolicLink() || entry.getChildFile("dismissed").exists()) return {};
     const auto value = read(entry.getChildFile("job.json"));
-    probe.exit();
     if (value.getProperty("id", "").toString() != id) return {};
     const auto status = value.getProperty("status", "").toString();
     if (status == "cancelled" || status == "imported" || status == "dismissed") return {};
-    if (value.getProperty("kind", "").toString() == "recording" && session.getChildFile("clean").exists()
-        && static_cast<int>(value.getProperty("writeFault", 0)) == 0) return {};
+    if (clean && value.getProperty("kind", "").toString() == "recording"
+        && static_cast<int>(value.getProperty("writeFault", 0)) == 0
+        && static_cast<juce::int64>(value.getProperty("droppedSamples", 0)) == 0) return {};
     return value;
 }
+}
+
+juce::var RecoveryJournal::readInactive(const juce::String& id, const juce::File& directory)
+{
+    const auto values = parts(id);
+    if (values.size() != 2 || sessionIsLive(values[0])) return {};
+    const auto session = directory.getChildFile(values[0]);
+    if (session.isSymbolicLink()) return {};
+    juce::InterProcessLock probe("OpenStudio-Work-" + values[0]);
+    if (!probe.enter(0)) return {};
+    const juce::ScopeGuard unlock { [&] { probe.exit(); } };
+    return readInactiveEntry(session.getChildFile(values[1]), id, session.getChildFile("clean").exists());
+}
+
 juce::var RecoveryJournal::discover(const juce::File& directory)
 {
     juce::Array<juce::var> results;
     for (const auto& session : juce::RangedDirectoryIterator(directory, false, "*", juce::File::findDirectories))
     {
-        const auto sessionName = session.getFile().getFileName();
-        if (!validId(sessionName)) continue;
-        for (const auto& entry : juce::RangedDirectoryIterator(session.getFile(), false, "*", juce::File::findDirectories))
+        const auto folder = session.getFile();
+        const auto sessionName = folder.getFileName();
+        if (!validId(sessionName) || folder.isSymbolicLink() || sessionIsLive(sessionName)) continue;
+        juce::InterProcessLock probe("OpenStudio-Work-" + sessionName);
+        if (!probe.enter(0)) continue;
+        // Session IDs are minted once. Release the probe before scanning so
+        // another window never mistakes this read for a live journal writer.
+        probe.exit();
+        const bool clean = folder.getChildFile("clean").exists();
+        for (const auto& entry : juce::RangedDirectoryIterator(folder, false, "*", juce::File::findDirectories))
         {
             if (results.size() >= 1000) return results;
-            const auto value = readInactive(sessionName + "/" + entry.getFile().getFileName(), directory);
+            const auto file = entry.getFile();
+            if (!validId(file.getFileName())) continue;
+            const auto value = readInactiveEntry(file, sessionName + "/" + file.getFileName(), clean);
             if (value.isObject()) results.add(value);
         }
     }
     return results;
+}
+juce::var RecoveryJournal::aiHistory(const juce::String& projectId, const juce::String& kind) const
+{
+    auto* report = new juce::DynamicObject();
+    const juce::var response(report);
+    juce::Array<juce::var> entries;
+    bool truncated = false;
+    int scanned = 0;
+    size_t bytes = 0;
+    if (projectId.isNotEmpty() && projectId.length() <= 256 && !root.isSymbolicLink())
+    {
+        for (const auto& session : juce::RangedDirectoryIterator(root, false, "*", juce::File::findDirectories))
+        {
+            const auto name = session.getFile().getFileName();
+            if (!validId(name) || session.getFile().isSymbolicLink()) continue;
+            juce::InterProcessLock probe("OpenStudio-Work-" + name);
+            const bool own = name == sessionId;
+            { const std::lock_guard<std::recursive_mutex> guard(journalMutex); if (!own && liveJournals.count(name)) continue; }
+            if (!own && !probe.enter(0)) continue;
+            for (const auto& item : juce::RangedDirectoryIterator(session.getFile(), false, "*", juce::File::findDirectories))
+            {
+                if (++scanned > 10000 || entries.size() >= 1000 || bytes >= 16 * 1024 * 1024) { truncated = true; break; }
+                if (!validId(item.getFile().getFileName()) || item.getFile().isSymbolicLink()) continue;
+                const auto data = read(item.getFile().getChildFile("job.json"));
+                if (data["kind"].toString() != kind || data["projectId"].toString() != projectId
+                    || data["id"].toString() != name + "/" + item.getFile().getFileName()) continue;
+                // Reminder dismissal/explicit saving never deletes generation history.
+                // Another process's live session remains private until it closes.
+                bytes += juce::JSON::toString(data).getNumBytesAsUTF8();
+                if (bytes > 16 * 1024 * 1024) { truncated = true; break; }
+                entries.add(data);
+            }
+            if (!own) probe.exit();
+            if (truncated) break;
+        }
+    }
+    report->setProperty("entries", entries); report->setProperty("truncated", truncated);
+    return response;
 }
 bool RecoveryJournal::dismiss(const juce::String& id, const juce::File& directory)
 {
@@ -150,6 +234,18 @@ void RecoveryJournal::acknowledgeSavedProject(const juce::var& document, const j
     const auto* trackList = tracks.getArray();
     if (trackList == nullptr) return;
     std::set<juce::String> ids;
+    const auto history = document.getProperty("aiGenerationHistory", {});
+    const auto stemHistory = document.getProperty("stemSeparations", {});
+    if (const auto* records = stemHistory.getArray())
+        for (const auto& record : *records)
+            if (record["projectId"].toString() == document["projectPersistentId"].toString()
+                && record["status"].toString() == "ready" && record["files"].isArray() && record["files"].size() > 0)
+                if (const auto id = record["id"].toString(); parts(id).size() == 2) ids.insert(id);
+    if (const auto* records = history.getArray())
+        for (const auto& record : *records)
+            if (record["projectId"].toString() == document["projectPersistentId"].toString()
+                && record["artifact"]["filePath"].toString().isNotEmpty())
+                if (const auto id = record["id"].toString(); parts(id).size() == 2) ids.insert(id);
     for (const auto& track : *trackList)
     {
         const auto clips = track.getProperty("clips", {});
@@ -189,9 +285,11 @@ bool RecoveryJournal::updateOwnedAI(const juce::String& id, const juce::var& fie
     }
     const auto file = directory.getChildFile(values[0]).getChildFile(values[1]).getChildFile("job.json");
     auto data = read(file);
-    if (data.getProperty("kind", "").toString() != "ai" || data.getProperty("id", "").toString() != id) return false;
+    const auto kind = data.getProperty("kind", "").toString();
+    if ((kind != "ai" && kind != "stem") || data.getProperty("id", "").toString() != id) return false;
     for (const auto& property : fields.getDynamicObject()->getProperties())
-        if (property.name.toString() != "id" && property.name.toString() != "kind" && property.name.toString() != "version")
+        if (property.name.toString() != "id" && property.name.toString() != "kind" && property.name.toString() != "version"
+            && !protectsCompletedStem(data, property.name.toString(), fields))
             data.getDynamicObject()->setProperty(property.name, property.value);
     data.getDynamicObject()->setProperty("updatedAt", juce::Time::currentTimeMillis());
     return write(file, data);

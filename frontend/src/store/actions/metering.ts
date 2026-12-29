@@ -135,25 +135,16 @@ export const meteringActions = (set: SetFn, get: GetFn) => ({
     const nextTrackIds = Object.keys(next);
     let changed = prevTrackIds.length !== nextTrackIds.length;
 
-    if (!changed) {
       for (const trackId of nextTrackIds) {
         const prevTrackValues = prev[trackId] ?? {};
         const nextTrackValues = next[trackId] ?? {};
         const prevParams = Object.keys(prevTrackValues);
         const nextParams = Object.keys(nextTrackValues);
-        if (prevParams.length !== nextParams.length) {
-          changed = true;
-          break;
-        }
-        for (const param of nextParams) {
-          if (prevTrackValues[param] !== nextTrackValues[param]) {
-            changed = true;
-            break;
-          }
-        }
-        if (changed) break;
+        const same = prevParams.length === nextParams.length
+          && nextParams.every(param => prevTrackValues[param] === nextTrackValues[param]);
+        if (same) next[trackId] = prevTrackValues;
+        else changed = true;
       }
-    }
 
     if (changed) set({ automatedParamValues: next });
   },

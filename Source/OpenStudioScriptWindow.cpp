@@ -72,7 +72,6 @@ OpenStudioScriptWindow::OpenStudioScriptWindow(const juce::String& title, int wi
     toFront(true);
 
     ensureFramebuffer();
-    startTimerHz(30);
 }
 
 OpenStudioScriptWindow::~OpenStudioScriptWindow()
@@ -97,14 +96,22 @@ void OpenStudioScriptWindow::ensureFramebuffer()
 
     if (!framebuffer.isValid() || framebuffer.getWidth() != w || framebuffer.getHeight() != h)
     {
-        framebuffer = juce::Image(juce::Image::ARGB, w, h, true);
+        fbGraphics.reset();
+        framebuffer = juce::Image(juce::Image::ARGB, w, h, true, juce::SoftwareImageType{});
+    }
+
+    // Batch script commands into one CPU frame. An idle window needs no timer.
+    if (!fbGraphics)
+    {
         fbGraphics = std::make_unique<juce::Graphics>(framebuffer);
+        startTimerHz(30);
     }
 }
 
 void OpenStudioScriptWindow::timerCallback()
 {
-    ensureFramebuffer();
+    stopTimer();
+    fbGraphics.reset();
     if (auto* content = getContentComponent())
         content->repaint();
 }

@@ -29,11 +29,8 @@ bool VideoReader::openFile(const juce::String& filePath, const juce::File& audio
     info.filePath = filePath;
 
     // Extract audio to WAV
-    juce::String baseName = juce::File(filePath).getFileNameWithoutExtension();
-    juce::File audioFile = audioOutputDir.getChildFile(baseName + "_audio.wav");
-    audioOutputDir.createDirectory();
-
-    if (extractAudio(filePath, audioFile))
+    const auto audioFile = audioOutputDir.getChildFile(juce::Uuid().toString() + ".wav");
+    if (audioOutputDir.createDirectory() && !audioOutputDir.isSymbolicLink() && extractAudio(filePath, audioFile))
         info.audioPath = audioFile.getFullPathName();
 
     fileOpen = true;
@@ -141,11 +138,10 @@ bool VideoReader::extractAudio(const juce::String& videoPath, const juce::File& 
     if (! ffmpegExe.existsAsFile())
         return false;
 
-    if (outputWav.existsAsFile())
-        outputWav.deleteFile();
+    if (outputWav.exists()) return false;
 
-    juce::StringArray args;
-    args.add(ffmpegExe.getFullPathName());
+    const juce::TemporaryFile staged(outputWav);
+    juce::StringArray args { ffmpegExe.getFullPathName(), "-nostdin", "-v", "error" };
     args.add("-i");
     args.add(videoPath);
     args.add("-vn");
@@ -153,11 +149,11 @@ bool VideoReader::extractAudio(const juce::String& videoPath, const juce::File& 
     args.add("pcm_s24le");
     args.add("-ar");
     args.add("48000");
-    args.add("-y");
-    args.add(outputWav.getFullPathName());
+    args.add("-n");
+    args.add(staged.getFile().getFullPathName());
 
     juce::ChildProcess proc;
-    if (! proc.start(args))
+    if (! proc.start(args, 0))
         return false;
 
     if (! proc.waitForProcessToFinish(60000))
@@ -165,7 +161,8 @@ bool VideoReader::extractAudio(const juce::String& videoPath, const juce::File& 
         proc.kill();
         return false;
     }
-    return outputWav.existsAsFile();
+    return proc.getExitCode() == 0 && staged.getFile().getSize() > 0
+        && !outputWav.exists() && staged.getFile().moveFileTo(outputWav);
 }
 
 juce::String VideoReader::getFrameAtTime(double timeSeconds, int outputWidth, int outputHeight)
@@ -177,8 +174,8 @@ juce::String VideoReader::getFrameAtTime(double timeSeconds, int outputWidth, in
         return {};
 
     // Extract a single frame as JPEG to a temp file
-    juce::File tempFile = juce::File::getSpecialLocation(juce::File::tempDirectory)
-                              .getChildFile("openstudio_frame_" + juce::String(juce::Random::getSystemRandom().nextInt()) + ".jpg");
+    const juce::TemporaryFile frame(".jpg");
+    const auto& tempFile = frame.getFile();
 
     juce::String timeStr = juce::String(timeSeconds, 3);
     juce::String scaleFilter = "scale=" + juce::String(outputWidth) + ":" + juce::String(outputHeight);
@@ -195,11 +192,12 @@ juce::String VideoReader::getFrameAtTime(double timeSeconds, int outputWidth, in
     args.add("1");
     args.add("-q:v");
     args.add("2");
-    args.add("-y");
+    args.add("-nostdin");
+    args.add("-n");
     args.add(tempFile.getFullPathName());
 
     juce::ChildProcess proc;
-    if (! proc.start(args))
+    if (! proc.start(args, 0))
         return {};
 
     if (! proc.waitForProcessToFinish(5000))
@@ -208,13 +206,12 @@ juce::String VideoReader::getFrameAtTime(double timeSeconds, int outputWidth, in
         return {};
     }
 
-    if (!tempFile.existsAsFile())
+    if (proc.getExitCode() != 0 || !tempFile.existsAsFile())
         return {};
 
     // Read the JPEG and convert to base64
     juce::MemoryBlock data;
     tempFile.loadFileAsData(data);
-    tempFile.deleteFile();
 
     if (data.getSize() == 0)
         return {};

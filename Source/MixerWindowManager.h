@@ -26,6 +26,7 @@ public:
     bool hide();
     bool close();
     bool isOpen() const;
+    juce::String getWindowId() const { return windowId; }
     bool isFrontendReady() const;
     juce::String getFrontendStartupStateDescription() const;
     juce::String getStateDescription() const;
@@ -81,6 +82,7 @@ private:
     ComponentFactory componentFactory;
     ClosedCallback closedCallback;
     juce::String windowTitle;
+    juce::String windowId;
     juce::Rectangle<int> defaultBounds;
     int minWidth = 900;
     int minHeight = 380;

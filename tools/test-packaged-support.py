@@ -62,7 +62,11 @@ def main():
         audio = json.loads((root / 'audio-report/report.json').read_text())
         assert next(c for c in audio['checks'] if c['id'] == 'decode')['status'] == 'pass'
         (root / 'export.mid').write_bytes(midi_bytes())
-        (root / 'project.osproj').write_text(json.dumps(project()))
+        # Even a new project saves empty histories. Exercise their UTF-8
+        # validation in the embedded engine, where Web APIs are unavailable.
+        saved = project()
+        saved.update(stemSeparations=[], aiGenerationHistory=[])
+        (root / 'project.osproj').write_text(json.dumps(saved))
         invoke('midi', root / 'export.mid', '--project', root / 'project.osproj', '--output', root / 'midi-report')
         midi = json.loads((root / 'midi-report/report.json').read_text())
         assert midi['comparison']['status'] == 'pass', midi

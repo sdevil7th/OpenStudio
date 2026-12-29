@@ -115,3 +115,38 @@
   background: linear-gradient(#606c72 0 45%, #d4dbde 45% 53%, #343f46 53%);
   box-shadow: 0 3px 5px #0007;
 }
+
+/* Forced colors remove the gradients that carry position. Only the small
+   indicators opt out, and they still use the user's system palette. */
+@media (forced-colors: active) {
+  .builtin-plugin-panel .suite-knob::before {
+    border: 2px solid ButtonText;
+    background: Canvas;
+  }
+  .builtin-plugin-panel .suite-knob[role=slider]::after {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  .builtin-plugin-panel .suite-fader::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    left: 50%;
+    border-left: 2px solid CanvasText;
+  }
+  .builtin-plugin-panel .suite-fader::after {
+    forced-color-adjust: none;
+    border: 2px solid CanvasText;
+    background: linear-gradient(Canvas 44%, CanvasText 44% 56%, Canvas 56%);
+  }
+  .builtin-plugin-panel :is(button[aria-pressed=true], [role=tab][aria-selected=true]) {
+    text-decoration: underline 2px;
+    text-underline-offset: 3px;
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
+  }
+  .builtin-plugin-panel :is(button, [role=slider], input, select):focus-visible {
+    outline: 2px dashed CanvasText;
+    outline-offset: 1px;
+  }
+}

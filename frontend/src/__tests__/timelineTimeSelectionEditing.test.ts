@@ -8,6 +8,7 @@ import {
   useDAWStore,
 } from "../store/useDAWStore";
 import { serializeMIDIClipsForBackend } from "../utils/midiClipSerialization";
+import { createTakeComp } from "../utils/takeComp";
 
 const originalState = useDAWStore.getState();
 
@@ -97,6 +98,30 @@ afterEach(() => {
 });
 
 describe("atomic time-selection editing", () => {
+  it.each(["cutWithinTimeSelection", "deleteWithinTimeSelection", "insertSilenceAtTimeSelection"] as const)(
+    "windows recorded passes before moving fragments during %s and retains Undo/Redo", action => {
+      const state = useDAWStore.getState;
+      const track = createDefaultTrack("audio", "Audio", "#38bdf8", "audio", []);
+      const stack = audioClip("main", { startTime: 4, offset: 2, takes: [
+        audioClip("partial", { startTime: 6, takeStartOffset: 2, duration: 2, offset: 0 }),
+        audioClip("full", { startTime: 4, takeStartOffset: 0, offset: 6 }),
+      ] });
+      track.clips = [stack];
+      useDAWStore.setState({ tracks: [track], timeSelection: { start: 5, end: 7 } });
+      const windows = (c: AudioClip) => createTakeComp(c).sources.map(t => [t.startTime, t.offset, t.duration]);
+      state().copyWithinTimeSelection();
+      expect(windows(state().clipboard.clip as AudioClip)).toEqual([[5, 3, 2], [6, 0, 1], [5, 7, 2]]);
+      state()[action]();
+      const fragments = state().tracks[0].clips;
+      expect(fragments).toHaveLength(2);
+      expect(windows(fragments[0])).toEqual([[4, 2, 1], [4, 6, 1]]);
+      const rightStart = action === "deleteWithinTimeSelection" ? 5 : 7;
+      expect(windows(fragments[1])).toEqual(action === "insertSilenceAtTimeSelection"
+        ? [[7, 3, 3], [8, 0, 2], [7, 7, 3]]
+        : [[rightStart, 5, 1], [rightStart, 1, 1], [rightStart, 9, 1]]);
+      state().undo(); expect(state().tracks[0].clips).toEqual([stack]);
+      state().redo(); expect(state().tracks[0].clips).toEqual(fragments);
+    });
   it("deep-copies and cuts MIDI source windows with correct note/CC playback visibility", () => {
     const track = createDefaultTrack("midi", "MIDI", "#f72585", "midi", []);
     const source = sourceMIDIClip();

@@ -1,3 +1,4 @@
+import { DialogTitle } from '@headlessui/react';
 import { X } from 'lucide-react';
 import { ModalHeaderProps } from './Modal.types';
 import { Button } from '../Button';
@@ -21,14 +22,16 @@ export function ModalHeader({
   showCloseButton = true,
 }: ModalHeaderProps) {
   return (
-    <div className="flex shrink-0 items-center justify-between p-4 border-b border-daw-border">
-      <h2 className="text-lg font-semibold text-daw-text">{title}</h2>
+    <div className="flex shrink-0 items-center justify-between gap-3 border-b border-daw-border-light bg-daw-lighter px-4 py-2.5">
+      <DialogTitle className="min-w-0 wrap-anywhere text-base leading-6 font-semibold text-daw-text">{title}</DialogTitle>
       {showCloseButton && onClose && (
         <Button
           variant="ghost"
           size="icon-sm"
           onClick={onClose}
           title="Close modal"
+          aria-label="Close modal"
+          className="shrink-0 text-daw-text hover:bg-daw-selection"
         >
           <X size={16} />
         </Button>

@@ -3,18 +3,37 @@
 
 namespace OpenStudioAI
 {
+// Desktop launchers may omit AMD's SDK from PATH. Keep PATH precedence
+// and retry only a failed launch, never a nonzero exit or a timeout.
+template <typename Start>
+inline bool startHardwareProbe(const juce::StringArray& arguments, Start start)
+{
+    if (start(arguments)) return true;
+   #if JUCE_LINUX
+    if (!arguments.isEmpty() && (arguments[0] == "rocminfo" || arguments[0] == "rocm-smi"))
+    {
+        auto fallback = arguments;
+        fallback.set(0, "/opt/rocm/bin/" + arguments[0]);
+        return start(fallback);
+    }
+   #endif
+    return false;
+}
+
 // A failed command may print the GPU name in its error. Only successful stdout
 // is hardware evidence. Use argv directly, never a quoted shell command string.
 inline bool readCommandOutput(const juce::StringArray& arguments, juce::String& output,
                               const juce::StringPairArray& environment = {}, double timeoutMs = 8000.0,
-                              std::intptr_t inputHandle = -1)
+                              std::intptr_t inputHandle = -1, const std::atomic<bool>* stop = nullptr)
 {
     OwnedChildProcess process;
-    if (!process.start(arguments, 1, environment, inputHandle)) return false;
+    if (!startHardwareProbe(arguments, [&](const juce::StringArray& command)
+        { return process.start(command, 1, environment, inputHandle); })) return false;
     output.clear();
     const auto deadline = juce::Time::getMillisecondCounterHiRes() + timeoutMs;
     for (;;)
     {
+        if (stop != nullptr && stop->load()) return false;
         const bool running = process.isRunning();
         char buffer[4096];
         for (int block = 0; block < 16; ++block)
@@ -94,5 +113,15 @@ inline juce::String rocmGpuArchitecture(const juce::String& output)
     }
     finishAgent();
     return gpuCount == 1 ? architecture : juce::String();
+}
+
+// This choice is specific to the Diffusers torch 2.10.0 wheel. ROCm 7.1
+// can crash at first tensor transfer on gfx1151. The qualified 7.2 stem
+// runtimes are independent and continue to use their own install plans.
+inline juce::String linuxDiffusersTorchBackend(bool nvidia, bool rocm, const juce::String& rocminfo)
+{
+    if (nvidia) return "cu128";
+    if (rocm && rocmGpuArchitecture(rocminfo) != "gfx1151") return "rocm7.1";
+    return "cpu";
 }
 }

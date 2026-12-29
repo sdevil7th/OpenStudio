@@ -40,9 +40,10 @@ describe("source clip jobs share app-owned, request-bound generation", () => {
     await vi.advanceTimersByTimeAsync(250);
     expect(useDAWStore.getState().tracks.flatMap(track => track.clips)).toHaveLength(2);
     expect(commandManager.canUndo()).toBe(true);
+    expect(useDAWStore.getState().aiGenerationHistory[0]).toMatchObject({ sourceClipId: "clip", startTime: workflowId === "continue-clip" ? 5 : 1 });
     await vi.advanceTimersByTimeAsync(1000);
     expect(nativeBridge.importMediaFile).toHaveBeenCalledTimes(1);
-    commandManager.undo();
+    commandManager.undo(); await commandManager.whenIdle();
     expect(useDAWStore.getState().tracks.flatMap(track => track.clips)).toHaveLength(1);
   });
   it.each(["filePath", "offset", "duration", "startTime", "playbackRate", "reversed"])("cancels on a source %s edit", async property => {
@@ -64,12 +65,21 @@ describe("source clip jobs share app-owned, request-bound generation", () => {
     const pending = deferred<{ started: boolean; requestId: string }>();
     vi.mocked(nativeBridge.startAIGeneration).mockReturnValue(pending.promise);
     const start = startAIClipJob(request);
+    await flush();
+    expect(nativeBridge.startAIGeneration).toHaveBeenCalledTimes(1);
     const cancel = cancelAIClipJob(owner);
     await flush();
     expect(nativeBridge.cancelAIGeneration).not.toHaveBeenCalled();
     pending.resolve({ started: true, requestId: "late" });
     await start; await cancel;
     expect(nativeBridge.cancelAIGeneration).toHaveBeenCalledWith("late");
+  });
+  it("does not launch a worker when cancellation precedes request dispatch", async () => {
+    const start = startAIClipJob(request);
+    await cancelAIClipJob(owner); await start;
+    expect(nativeBridge.startAIGeneration).not.toHaveBeenCalled();
+    expect(nativeBridge.cancelAIGeneration).not.toHaveBeenCalled();
+    expect(useDAWStore.getState().aiGenerationHistory[0].status).toBe("cancelled");
   });
   it("shares exclusivity with AI tracks and never lets an old modal cancel a track job", async () => {
     await startAIClipJob(request); await startAITrackJob("ai");

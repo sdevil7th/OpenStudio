@@ -7,6 +7,7 @@ import { MemoizedPlayhead as Playhead } from "./Playhead";
 import { snapToGrid } from "../utils/snapToGrid";
 import { getRulerClickSnapTime } from "../utils/rulerClickSnap";
 import { getTimelineRulerDensity } from "../utils/timelineRulerDensity";
+import { useRulerFollowHold } from "../hooks/useRulerFollowHold";
 import { getRulerDragZoom, resolveRulerDragAxis } from "../utils/timelineRulerDrag";
 import type { TimelineDragAxisLock } from "../utils/timelineDragAxisLock";
 import { getMouseBehaviorProfile, toMouseBehaviorPlatform } from "../utils/mouseBehaviorProfiles";
@@ -38,7 +39,7 @@ export function TimelineRuler() {
       axisLock: TimelineDragAxisLock | null;
     };
   } | null>(null);
-  const [, setRulerDragging] = useState(false);
+  const setRulerHeld = useRulerFollowHold();
   const [zoomSelection, setZoomSelection] = useState<{ x: number; width: number } | null>(null);
 
   const {
@@ -253,6 +254,7 @@ export function TimelineRuler() {
     if (!pointerPos) return;
 
     flushZoom();
+    setRulerHeld(true);
     const view = useDAWStore.getState();
     const rawClickedTime = Math.max(0, (pointerPos.x + view.scrollX) / view.pixelsPerSecond);
     const clickedTime = getRulerClickSnapTime({
@@ -277,7 +279,6 @@ export function TimelineRuler() {
         startX: pointerPos.x,
         startTime: clickedTime,
       };
-      setRulerDragging(true);
       return;
     }
     if (action === "seek" && inHandleZone && Math.abs(pointerPos.x - startX) < RANGE_HANDLE_HIT_PX) {
@@ -288,7 +289,6 @@ export function TimelineRuler() {
         startX: pointerPos.x,
         startTime: clickedTime,
       };
-      setRulerDragging(true);
       return;
     }
 
@@ -413,7 +413,6 @@ export function TimelineRuler() {
         } else {
           setProjectRange(range.start, Math.max(time, range.start));
         }
-        setRulerDragging(true);
       } else if (drag.type === "pending") {
         if (Math.abs(pointerX - drag.startX) > DRAG_THRESHOLD_PX) {
           drag.type = drag.action === "time_select" ? "time-select"
@@ -431,7 +430,6 @@ export function TimelineRuler() {
           if (drag.type === "time-select") setTimeSelection(Math.min(startTime, time), Math.max(startTime, time));
           else if (drag.type === "zoom-create") setZoomSelection({ x: Math.min(drag.startX, pointerX), width: Math.abs(pointerX - drag.startX) });
           else setProjectRange(Math.min(startTime, time), Math.max(startTime, time));
-          setRulerDragging(true);
         }
       } else if (drag.type === "range-create") {
         setProjectRange(
@@ -470,7 +468,7 @@ export function TimelineRuler() {
       rulerDragRef.current = null;
       finishRulerZoom();
       setZoomSelection(null);
-      setRulerDragging(false);
+      setRulerHeld(false);
     };
 
     const cancelRulerDrag = () => {
@@ -478,7 +476,7 @@ export function TimelineRuler() {
       rulerDragRef.current = null;
       finishRulerZoom();
       setZoomSelection(null);
-      setRulerDragging(false);
+      setRulerHeld(false);
     };
 
     window.addEventListener("mousemove", handleGlobalMouseMove);
@@ -491,7 +489,7 @@ export function TimelineRuler() {
       window.removeEventListener("blur", cancelRulerDrag);
       window.removeEventListener("pointercancel", cancelRulerDrag);
     };
-  }, [finishRulerZoom, flushZoom, scheduleZoom, seekTo, setProjectRange, setTimeSelection]);
+  }, [finishRulerZoom, flushZoom, scheduleZoom, seekTo, setProjectRange, setRulerHeld, setTimeSelection]);
 
   const rulerDensity = useMemo(() => getTimelineRulerDensity(
     pixelsPerSecond, tempo, timeSignature, scrollX, width,

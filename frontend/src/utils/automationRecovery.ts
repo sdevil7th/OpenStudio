@@ -30,26 +30,39 @@ export interface UnavailableFXSlot {
   originalIndex: number;
   state: string;
   sidechain?: string;
+  bypassed?: boolean;
+  forceFloat?: boolean;
   safeParams?: string[];
   safeParameters?: SavedSafeParameter[];
   midiLearnMappings?: SavedMIDILearnMapping[];
 }
 
-export function unavailableFXKey(chain: "input" | "track", index: number, path: string) {
-  return `${chain}:${index}:${encodeURIComponent(path)}`;
+// A retained processor keeps its identity when the chain moves. Its former
+// position can subsequently hold another instance of the very same plug-in.
+export function reserveUnavailableFXKey(used: Set<string>, chain: "input" | "track", index: number, path: string) {
+  const base = `${chain}:${index}:${encodeURIComponent(path)}`;
+  let key = base;
+  for (let suffix = 2; used.has(key); ++suffix) key = `${base}:${suffix}`;
+  used.add(key);
+  return key;
 }
 
 export function normalizeUnavailableFXSlots(value: unknown): UnavailableFXSlot[] {
   if (!Array.isArray(value)) return [];
   const keys = new Set<string>();
-  return value.slice(0, 128).flatMap(slot => {
+  // A valid project can contain 256 input and 256 track processors. Never
+  // truncate their saved states just because the host could not load them.
+  if (value.length > 512) throw new Error("Too many unavailable FX slots to restore safely");
+  return value.flatMap(slot => {
     if (!slot || !["input", "track"].includes(slot.chain) || typeof slot.key !== "string" || !slot.key
       || keys.has(slot.key) || typeof slot.pluginPath !== "string" || !slot.pluginPath
-      || !Number.isInteger(slot.originalIndex) || slot.originalIndex < 0 || slot.originalIndex > 128) return [];
+      || !Number.isInteger(slot.originalIndex) || slot.originalIndex < 0 || slot.originalIndex > 511) return [];
     keys.add(slot.key);
     return [{ key: slot.key, chain: slot.chain, pluginPath: slot.pluginPath, originalIndex: slot.originalIndex,
       pluginType: typeof slot.pluginType === "string" ? slot.pluginType : "plugin",
       state: typeof slot.state === "string" ? slot.state : "", sidechain: typeof slot.sidechain === "string" ? slot.sidechain : "",
+      ...(slot.bypassed === true ? { bypassed: true } : {}),
+      ...(slot.forceFloat === true ? { forceFloat: true } : {}),
       safeParams: Array.isArray(slot.safeParams) ? slot.safeParams.filter((param: unknown): param is string => typeof param === "string") : [],
       ...(slot.safeParameters ? { safeParameters: normalizeSavedSafeParameters(slot.safeParameters) } : {}),
       ...(slot.midiLearnMappings ? { midiLearnMappings: normalizeSavedMIDILearnMappings(slot.midiLearnMappings) } : {}) }];
@@ -77,7 +90,9 @@ export function resolveSavedPluginParameter(lane: AutomationLane, parameters: Pl
 /** Reinsert saved missing slots into the load plan, without changing the saved document. */
 export interface RecoverableFXTrack {
   inputFXPaths?: string[]; inputFXTypes?: string[]; inputFXStates?: string[];
+  inputFXBypassed?: boolean[]; inputFXForceFloat?: boolean[];
   trackFXPaths?: string[]; trackFXTypes?: string[]; trackFXStates?: string[]; trackFXSidechains?: string[];
+  trackFXBypassed?: boolean[]; trackFXForceFloat?: boolean[];
   automationLanes?: AutomationLane[]; automationSafeParams?: string[]; automationSafeParameters?: SavedSafeParameter[]; unavailableFX?: UnavailableFXSlot[];
 }
 export function prepareUnavailableFXForLoad<T extends RecoverableFXTrack>(track: T): T & RecoverableFXTrack & {
@@ -86,13 +101,15 @@ export function prepareUnavailableFXForLoad<T extends RecoverableFXTrack>(track:
 } {
   const lanes = (Array.isArray(track.automationLanes) ? track.automationLanes : []).map(lane => ({ ...lane }));
   const pendingSlots = normalizeUnavailableFXSlots(track.unavailableFX);
+  const usedKeys = new Set(pendingSlots.map(slot => slot.key));
   for (const lane of lanes) {
     const pending = lane.unavailableParameter;
     const match = pending && /^(builtin|plugin)_(input|track)_(\d+)_(.+)$/.exec(pending.param);
     if (!pending?.pluginPath || !match || pending.fxKey || pending.parameterOnly) continue;
     const chain = match[2] as "input" | "track", index = Number(match[3]);
-    const key = unavailableFXKey(chain, index, pending.pluginPath);
-    if (!pendingSlots.some(slot => slot.key === key)) pendingSlots.push({ key, chain, originalIndex: index,
+    const existing = pendingSlots.find(slot => slot.chain === chain && slot.originalIndex === index && slot.pluginPath === pending.pluginPath);
+    const key = existing?.key ?? reserveUnavailableFXKey(usedKeys, chain, index, pending.pluginPath);
+    if (!existing) pendingSlots.push({ key, chain, originalIndex: index,
       pluginPath: pending.pluginPath, pluginType: match[1] === "builtin" ? "builtin" : /\.jsfx$/i.test(pending.pluginPath) ? "jsfx" : "plugin", state: "" });
     lane.unavailableParameter = { ...pending, fxKey: key };
   }
@@ -114,6 +131,8 @@ export function prepareUnavailableFXForLoad<T extends RecoverableFXTrack>(track:
     const types = paths.map((_, index) => savedTypes?.[index] ?? "");
     const states = paths.map((_, index) => savedStates?.[index] ?? "");
     const sidechains = paths.map((_, index) => track.trackFXSidechains?.[index] ?? "");
+    const bypassed = paths.map((_, index) => (chain === "input" ? track.inputFXBypassed : track.trackFXBypassed)?.[index] === true);
+    const forceFloat = paths.map((_, index) => (chain === "input" ? track.inputFXForceFloat : track.trackFXForceFloat)?.[index] === true);
     const indices = paths.map((_, index) => index);
     for (const slot of slots) {
       const position = Math.max(0, Math.min(paths.length, Math.floor(slot.originalIndex)));
@@ -124,6 +143,8 @@ export function prepareUnavailableFXForLoad<T extends RecoverableFXTrack>(track:
       paths.splice(position, 0, slot.pluginPath);
       types.splice(position, 0, slot.pluginType);
       states.splice(position, 0, slot.state);
+      bypassed.splice(position, 0, slot.bypassed === true);
+      forceFloat.splice(position, 0, slot.forceFloat === true);
       if (chain === "track") sidechains.splice(position, 0, slot.sidechain ?? "");
       result.recoveryKeys[chain].set(position, slot.key);
     }
@@ -161,8 +182,10 @@ export function prepareUnavailableFXForLoad<T extends RecoverableFXTrack>(track:
         if (match?.[2] === chain) safeParameters.push({ ...entry, param: `${match[1]}_${chain}_${index}_${match[3]}` });
       }
     }
-    if (chain === "input") Object.assign(result, { inputFXPaths: paths, inputFXTypes: types, inputFXStates: states });
-    else Object.assign(result, { trackFXPaths: paths, trackFXTypes: types, trackFXStates: states, trackFXSidechains: sidechains });
+    if (chain === "input") Object.assign(result, { inputFXPaths: paths, inputFXTypes: types, inputFXStates: states,
+      inputFXBypassed: bypassed, inputFXForceFloat: forceFloat });
+    else Object.assign(result, { trackFXPaths: paths, trackFXTypes: types, trackFXStates: states, trackFXSidechains: sidechains,
+      trackFXBypassed: bypassed, trackFXForceFloat: forceFloat });
   }
   result.automationSafeParams = [...new Set(safe)];
   result.automationSafeParameters = safeParameters;

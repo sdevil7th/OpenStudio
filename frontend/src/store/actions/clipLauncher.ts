@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { nativeBridge } from "../../services/NativeBridge";
+import { commandManager } from "../commands";
 import { logBridgeError } from "../../utils/bridgeErrorHandler";
 import { normalizeNAMCaptureType } from "../../utils/namCaptureType";
 
@@ -10,147 +11,12 @@ type SetFn = (...args: any[]) => void;
 type GetFn = () => any;
 
 export const clipLauncherActions = (set: SetFn, get: GetFn) => ({
-    triggerSlot: (trackIndex, slotIndex) => {
-      nativeBridge.triggerSlot(trackIndex, slotIndex).catch((err) => {
-        console.error("[Store] Failed to trigger slot:", err);
-      });
-
-      // Optimistically update local state
-      set((s) => {
-        const slots = s.clipLauncher.slots.map((trackSlots, ti) =>
-          trackSlots.map((slot, si) => {
-            if (ti === trackIndex && si === slotIndex) {
-              return { ...slot, isPlaying: true, isQueued: false };
-            }
-            // Stop other slots on the same track
-            if (ti === trackIndex && si !== slotIndex && slot.isPlaying) {
-              return { ...slot, isPlaying: false, isQueued: false };
-            }
-            return slot;
-          }),
-        );
-        return { clipLauncher: { ...s.clipLauncher, slots } };
-      });
-    },
-
-    stopSlot: (trackIndex, slotIndex) => {
-      nativeBridge.stopSlot(trackIndex, slotIndex).catch((err) => {
-        console.error("[Store] Failed to stop slot:", err);
-      });
-
-      set((s) => {
-        const slots = s.clipLauncher.slots.map((trackSlots, ti) =>
-          trackSlots.map((slot, si) =>
-            ti === trackIndex && si === slotIndex
-              ? { ...slot, isPlaying: false, isQueued: false }
-              : slot,
-          ),
-        );
-        return { clipLauncher: { ...s.clipLauncher, slots } };
-      });
-    },
-
-    triggerScene: (slotIndex) => {
-      nativeBridge.triggerScene(slotIndex).catch((err) => {
-        console.error("[Store] Failed to trigger scene:", err);
-      });
-
-      // Trigger all slots in this row
-      set((s) => {
-        const slots = s.clipLauncher.slots.map((trackSlots) =>
-          trackSlots.map((slot, si) => {
-            if (si === slotIndex && slot.filePath) {
-              return { ...slot, isPlaying: true, isQueued: false };
-            }
-            if (si !== slotIndex && slot.isPlaying) {
-              return { ...slot, isPlaying: false };
-            }
-            return slot;
-          }),
-        );
-        return { clipLauncher: { ...s.clipLauncher, slots } };
-      });
-    },
-
-    stopAllSlots: () => {
-      nativeBridge.stopAllSlots().catch((err) => {
-        console.error("[Store] Failed to stop all slots:", err);
-      });
-
-      set((s) => {
-        const slots = s.clipLauncher.slots.map((trackSlots) =>
-          trackSlots.map((slot) => ({ ...slot, isPlaying: false, isQueued: false })),
-        );
-        return { clipLauncher: { ...s.clipLauncher, slots } };
-      });
-    },
-
-    setSlotClip: (trackIndex, slotIndex, filePath, name, duration) => {
-      nativeBridge.setSlotClip(trackIndex, slotIndex, filePath, duration).catch((err) => {
-        console.error("[Store] Failed to set slot clip:", err);
-      });
-
-      set((s) => {
-        // Ensure the slots array is large enough
-        const numTracks = Math.max(s.clipLauncher.numTracks, trackIndex + 1);
-        const numSlots = Math.max(s.clipLauncher.numSlots, slotIndex + 1);
-        const slots = Array.from({ length: numTracks }, (_, ti) =>
-          Array.from({ length: numSlots }, (_, si) => {
-            const existing = s.clipLauncher.slots[ti]?.[si] || {};
-            if (ti === trackIndex && si === slotIndex) {
-              return { ...existing, filePath, name, duration, isPlaying: false, isQueued: false };
-            }
-            return existing;
-          }),
-        );
-        return {
-          clipLauncher: { ...s.clipLauncher, slots, numTracks, numSlots },
-          isModified: true,
-        };
-      });
-    },
-
-    clearSlot: (trackIndex, slotIndex) => {
-      nativeBridge.clearSlot(trackIndex, slotIndex).catch((err) => {
-        console.error("[Store] Failed to clear slot:", err);
-      });
-
-      set((s) => {
-        const slots = s.clipLauncher.slots.map((trackSlots, ti) =>
-          trackSlots.map((slot, si) =>
-            ti === trackIndex && si === slotIndex
-              ? { isPlaying: false, isQueued: false }
-              : slot,
-          ),
-        );
-        return { clipLauncher: { ...s.clipLauncher, slots }, isModified: true };
-      });
-    },
-
-    setClipLauncherQuantize: (quantize) => {
-      set((s) => ({
-        clipLauncher: { ...s.clipLauncher, quantize },
-      }));
-    },
-
-    toggleClipLauncher: () =>
-      set((s) => ({ showClipLauncher: !s.showClipLauncher })),
-
     toggleTimecodeSettings: () =>
       set((s) => ({ showTimecodeSettings: !s.showTimecodeSettings })),
 
     // Missing Media Resolver
     resolveMissingMedia: (originalPath: string, newPath: string) => {
-      // Update all clips that reference the original path
-      set((s) => ({
-        tracks: s.tracks.map((track) => ({
-          ...track,
-          clips: track.clips.map((clip) =>
-            clip.filePath === originalPath ? { ...clip, filePath: newPath } : clip,
-          ),
-        })),
-        isModified: true,
-      }));
+      return get().relinkProjectMedia([{originalPath,newPath}]);
     },
     resolveMissingNAMAsset: async (target: any, newPath: string) => {
       const slotPathKey =
@@ -213,7 +79,7 @@ export const clipLauncherActions = (set: SetFn, get: GetFn) => ({
       }
       return Boolean(ok);
     },
-    closeMissingMedia: () => set({ showMissingMedia: false, missingMediaFiles: [] }),
+    closeMissingMedia: () => set({ showMissingMedia: false }),
 
     // Sprint 17: Visual Improvements
     addRecentColor: (color) => {
@@ -241,8 +107,6 @@ export const clipLauncherActions = (set: SetFn, get: GetFn) => ({
       });
     },
 
-    toggleDrumEditor: () =>
-      set((s) => ({ showDrumEditor: !s.showDrumEditor })),
 
     selectAllMIDINotes: () => {
       const { pianoRollClipId, tracks } = get();

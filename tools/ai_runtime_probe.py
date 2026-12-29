@@ -124,6 +124,14 @@ def _is_music_generation_python_compatible() -> bool:
     return (3, 11) <= sys.version_info[:2] < (3, 13)
 
 
+def supports_ace_metal_host() -> bool:
+    """Host eligibility for the Original model, before installing PyTorch."""
+    if platform.system() != "Darwin" or platform.machine().lower() != "arm64":
+        return False
+    major = platform.mac_ver()[0].partition(".")[0]
+    return major.isdecimal() and int(major) >= 14
+
+
 def _get_dist_version(package_name: str) -> str | None:
     try:
         return metadata.version(package_name)
@@ -622,16 +630,16 @@ def probe_runtime_capabilities(
     else:
         bridge_import_ok, bridge_import_error = _can_import_music_generation_bridge()
         if bridge_import_ok:
-            cuda_available = torch.cuda.is_available()
-            report["musicGenerationComputeBackend"] = ("rocm" if cuda_available and torch.version.hip
-                                                       else "cuda" if cuda_available else "cpu")
             from ai_execution_policy import select_device
             selected = select_device(torch)
             report["musicGenerationComputeBackend"] = selected.family
-            report["musicGenerationPerformanceReady"] = cuda_available
+            accelerated = selected.family in {"cuda", "rocm"} or (
+                selected.family == "mps" and supports_ace_metal_host()
+            )
+            report["musicGenerationPerformanceReady"] = accelerated
             report["musicGenerationPerformanceStatusMessage"] = (
                 f"ACE-Step uses {selected.name}. "
-                + (f"{selected.family.upper()} runtime is available." if cuda_available else
+                + (f"{selected.family.upper()} runtime is available." if accelerated else
                    "This device route requires model and performance qualification."))
             _set_music_generation_status(report, ready=True, message="ACE-Step Diffusers backend is ready.")
         else:

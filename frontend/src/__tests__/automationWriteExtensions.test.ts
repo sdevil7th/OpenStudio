@@ -88,6 +88,23 @@ describe("advanced automation writing",()=>{
     rolling(8.02);state.recordAutomationWriteTick(Date.now()+3000);expect(curve()).toContainEqual(expect.objectContaining({time:8,value:norm(-18)}));
     expect(useDAWStore.getState().automationJoinSession).toBeNull();
   });
+  it("commits an audible AutoJoin at native Stop even when no animation frame observed the join",async()=>{
+    const id=volume(),state=useDAWStore.getState();state.setAutomationAutoJoin(true);
+    rolling(6);await state.beginAutomationPreview("track",id);await state.setAutomationPreviewValue("track","volume",norm(-18));await state.punchAutomationPreview();
+    state.endAutomationWriteSession(8);await state.cancelAutomationPreview();
+    useDAWStore.setState(current=>({transport:{...current.transport,isPlaying:false,currentTime:6}}));
+    expect(await state.prepareAutomationAutoJoin(6)).toBe(true);
+    const before=structuredClone(curve());commandManager.clear();
+    rolling(6);
+    // Native audio crosses 8 s, but the UI is backgrounded until Stop at 8.5 s.
+    useDAWStore.setState(current=>({transport:{...current.transport,isPlaying:false,currentTime:6}}));
+    state.endAutomationWriteSession(8.5);
+    expect(envelopeValue(curve(),8.25)).toBeCloseTo(norm(-18));
+    expect(useDAWStore.getState().automationJoinSession?.time).toBe(8.5);
+    expect(curve()).toContainEqual(expect.objectContaining({time:8.5,value:norm(-18)}));
+    state.undo();expect(curve()).toEqual(before);expect(commandManager.canUndo()).toBe(false);
+    state.redo();expect(envelopeValue(curve(),8.25)).toBeCloseTo(norm(-18));
+  });
   it("does not AutoJoin Touch controls or a manually changed captured curve",async()=>{
     const id=volume(),state=useDAWStore.getState();state.setAutomationAutoJoin(true);state.setTrackAutomationWrite("track",true);
     rolling(6);state.beginAutomationParamTouch("track","volume");state.setAutomationWriteValue("track","volume",norm(-18));state.recordAutomationWriteTick(Date.now()+1000);

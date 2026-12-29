@@ -25,6 +25,9 @@ cmake_install.cmake
 node_modules
 /frontend/node_modules
 /frontend/dist
+/frontend/*.tsbuildinfo
+/frontend/vite.config.js
+/frontend/vite.config.d.ts
 /dist/
 
 # JUCE
@@ -45,6 +48,7 @@ get-pip.py
 /tools/ffmpeg.exe
 /tools/ffprobe.exe
 /tools/ffmpeg-runtime/
+/tools/ffmpeg-runtime-development/
 /tools/ffmpeg-download.zip
 /tools/ffmpeg-extract/
 /tools/sox/

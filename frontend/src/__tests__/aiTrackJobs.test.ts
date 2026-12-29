@@ -54,6 +54,8 @@ describe("application-owned AI track jobs", () => {
     const pending = deferred<{ started: boolean; requestId: string }>();
     vi.mocked(nativeBridge.startAIGeneration).mockReturnValue(pending.promise);
     const start = startAITrackJob("ai");
+    await flush();
+    expect(nativeBridge.startAIGeneration).toHaveBeenCalledTimes(1);
     const cancel = cancelAITrackJob("ai");
     expect(nativeBridge.cancelAIGeneration).not.toHaveBeenCalled();
     pending.resolve({ started: true, requestId: "request-a" });

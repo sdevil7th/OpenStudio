@@ -712,7 +712,8 @@ PlaybackEngine::runOuterLockContinuityRegression()
     return result;
 }
 
-PlaybackEngine::PlaybackEngine()
+PlaybackEngine::PlaybackEngine(bool runStreamingMaintenance)
+    : automaticStreamingMaintenance(runStreamingMaintenance)
 {
     formatManager.registerBasicFormats();
     streamingReadAheadThread.startThread(juce::Thread::Priority::normal);
@@ -726,14 +727,20 @@ PlaybackEngine::PlaybackEngine()
     reusableTrackPlaybackBuffer.setSize(
         2, 65536, false, true, false);
     pitchShiftWorkBuffer.setSize(2, 65536, false, true, false);
+    streamingTimeline.store(0.0); // Prefetch the initial stopped cursor before the first Play callback.
 }
 
 PlaybackEngine::~PlaybackEngine()
 {
-    streamingReadAheadThread.stopThread(-1); // Final-quit watchdog bounds an unresponsive storage call.
-    juce::ScopedLock sl(lock);
-    readers.clear();
+    stopStreamingMaintenance.store(true, std::memory_order_release);
+    if (streamingMaintenance.joinable()) streamingMaintenance.join();
+    while (streamingPreparation && streamingPreparation->getNumJobs() != 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     streamingContinuityStates.clear();
+    readers.clear();
+    while (streamingRetirement && streamingRetirement->getNumJobs() != 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    streamingReadAheadThread.stopThread(-1); // Final-quit watchdog bounds an unresponsive storage call.
+    streamingReadAheadThread2.stopThread(-1);
+    juce::ScopedLock sl(lock);
     refreshStreamingReaderDiagnosticsLocked();
     fullyDecodedSources.clear();
     fullyDecodedSourceAccessTimes.clear();
@@ -800,20 +807,30 @@ bool PlaybackEngine::primeStreamingReader(juce::BufferingAudioReader& reader,
                                           double offsetSeconds,
                                           int maxWaitMilliseconds)
 {
+    if (!std::isfinite(offsetSeconds) || offsetSeconds < 0.0
+        || !std::isfinite(reader.sampleRate) || reader.sampleRate <= 0.0) return false;
+    const auto position = static_cast<long double>(offsetSeconds) * reader.sampleRate;
+    if (position < 0 || position >= static_cast<long double>(reader.lengthInSamples)) return false;
+    const auto samplePosition = static_cast<juce::int64>(position);
+    // Include interpolation's preceding sample and a small audible window, not
+    // just one frame which can report ready immediately before a cold page edge.
+    const auto start = std::max<juce::int64>(0, samplePosition - 1);
+    const int count = static_cast<int>(std::min<juce::int64>(1024, reader.lengthInSamples - start));
     const int channels = juce::jmax(1, static_cast<int>(reader.numChannels));
-    juce::AudioBuffer<float> scratch(channels, 1);
+    juce::AudioBuffer<float> scratch(channels, count);
     scratch.clear();
-    const auto samplePosition = static_cast<juce::int64>(
-        juce::jmax(0.0, offsetSeconds) * reader.sampleRate);
-    if (maxWaitMilliseconds > 0)
-        reader.setReadTimeout(maxWaitMilliseconds);
-    const bool ready = reader.read(&scratch, 0, 1, samplePosition, true, true);
-    if (maxWaitMilliseconds > 0)
-        reader.setReadTimeout(0);
-    return ready;
+    reader.requestReadAhead(start); // Control thread only; never in fillTrackBuffer.
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + juce::jlimit(0, 250, maxWaitMilliseconds);
+    // Never change a shared reader's timeout: a simultaneous callback would
+    // inherit that wait. Only this control-side caller may poll for readiness.
+    for (;;) {
+        if (reader.read(&scratch, 0, count, start, true, true)) return true;
+        if (juce::Time::getMillisecondCounterHiRes() >= deadline) return false;
+        juce::Thread::sleep(1);
+    }
 }
 
-void PlaybackEngine::preloadReader(const juce::File& file,
+bool PlaybackEngine::preloadReader(const juce::File& file,
                                    const juce::String& readerKey,
                                    double initialOffsetSeconds,
                                    int maxWaitMilliseconds)
@@ -826,33 +843,54 @@ void PlaybackEngine::preloadReader(const juce::File& file,
     {
         // This engine belongs exclusively to the export worker. Do not decode
         // whole files or run export ahead of a realtime read-ahead thread.
-        if (offlineReaders.find(cacheKey) != offlineReaders.end()) return;
+        if (offlineReaders.find(cacheKey) != offlineReaders.end()) return true;
         std::unique_ptr<juce::AudioFormatReader> source(formatManager.createReaderFor(file));
         if (source == nullptr)
         {
             offlineSourceReadFailure.store(true);
-            return;
+            return false;
         }
         offlineReaders.emplace(cacheKey,
             std::make_unique<StereoStreamingSourceReader>(std::move(source)));
         invalidatePreparedSources();
-        return;
+        return true;
     }
+    const auto decodedKey = filePath + "|size:" + juce::String(file.getSize())
+        + "|mtime:" + juce::String(file.getLastModificationTime().toMilliseconds());
+    std::vector<std::shared_ptr<juce::BufferingAudioReader>> retiredReaders;
+    const auto retireSupersededStreamLocked = [&] {
+        if (streamingSources.erase(cacheKey) != 0) invalidatePreparedSources();
+        const auto old = readers.find(cacheKey);
+        if (old == readers.end()) return;
+        retiredReaders.push_back(std::move(old->second)); readers.erase(old);
+        streamingContinuityStates.erase(cacheKey); readerAccessTimes.erase(cacheKey);
+        invalidatePreparedSources(); refreshStreamingReaderDiagnosticsLocked();
+    };
     std::shared_ptr<juce::BufferingAudioReader> existingReader;
     {
         const juce::ScopedLock sl(lock);
-        auto decoded = fullyDecodedSources.find(cacheKey);
-        if (decoded != fullyDecodedSources.end()
-            && decoded->second != nullptr)
+        if (getFullyDecodedSource(cacheKey) != nullptr)
         {
-            fullyDecodedSourceAccessTimes[cacheKey] =
+            fullyDecodedSourceAccessTimes[decodedSourceAliases.at(cacheKey)] =
                 juce::Time::currentTimeMillis();
-            return;
+            retireSupersededStreamLocked();
+            return true;
+        }
+
+        if (fullyDecodedSources.count(decodedKey) != 0)
+        {
+            decodedSourceAliases[cacheKey] = decodedKey;
+            fullyDecodedSourceAccessTimes[decodedKey] = juce::Time::currentTimeMillis();
+            invalidatePreparedSources();
+            retireSupersededStreamLocked();
+            return true;
         }
 
         auto existing = readers.find(cacheKey);
         if (existing != readers.end() && existing->second != nullptr)
         {
+            if (const auto request = streamingSources.find(cacheKey); request != streamingSources.end())
+                request->second->prepareUntilEpoch = streamingEpoch + 12;
             readerAccessTimes[cacheKey] = juce::Time::currentTimeMillis();
             existingReader = existing->second;
         }
@@ -862,14 +900,15 @@ void PlaybackEngine::preloadReader(const juce::File& file,
         // Published readers always keep timeout=0. This call only moves the
         // background thread's requested position and cannot wait for decoding.
         primeStreamingReader(*existingReader, initialOffsetSeconds, 0);
-        return;
+        return true;
     }
 
     std::unique_ptr<juce::AudioFormatReader> sourceReader(formatManager.createReaderFor(file));
-    if (sourceReader == nullptr)
+    if (sourceReader == nullptr || sourceReader->numChannels == 0 || sourceReader->lengthInSamples <= 0
+        || !(sourceReader->sampleRate > 0.0))
     {
         juce::Logger::writeToLog("PlaybackEngine: Failed to create streaming reader for: " + filePath);
-        return;
+        return false;
     }
 
     const int decodedChannels = juce::jlimit(
@@ -890,8 +929,34 @@ void PlaybackEngine::preloadReader(const juce::File& file,
             <= MAX_FULLY_DECODED_SOURCE_BYTES
                 / bytesPerFrame;
 
+    struct DecodeReservation
+    {
+        PlaybackEngine& engine;
+        juce::int64 bytes = 0;
+        void releaseLocked() { engine.reservedDecodedBytes -= bytes; bytes = 0; }
+        ~DecodeReservation() { const juce::ScopedLock guard(engine.lock); releaseLocked(); }
+    } reservation { *this };
     if (eligibleForFullDecode)
     {
+        std::vector<std::unique_ptr<FullyDecodedSource>> retiredSources;
+        const auto required = sourceLength * bytesPerFrame;
+        {
+            const juce::ScopedLock guard(lock);
+            if (evictFullyDecodedSourcesToFitLocked(required, decodedKey, retiredSources))
+            {
+                reservation.bytes = required;
+                reservedDecodedBytes += required;
+            }
+        }
+        // Retire evicted PCM before allocating its replacement. A full pinned
+        // cache goes straight to streaming, without decoding then discarding.
+        retiredSources.clear();
+        if (reservation.bytes == 0) fullyDecodedSourceBudgetFallbackCount.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    if (reservation.bytes > 0)
+    {
+        fullDecodeAttemptCount.fetch_add(1, std::memory_order_relaxed);
         auto decodedSource =
             std::make_unique<FullyDecodedSource>();
         decodedSource->sampleRate = sourceReader->sampleRate;
@@ -921,8 +986,9 @@ void PlaybackEngine::preloadReader(const juce::File& file,
                 retiredSources;
             {
                 const juce::ScopedLock sl(lock);
+                reservation.releaseLocked();
                 auto existingDecoded =
-                    fullyDecodedSources.find(cacheKey);
+                    fullyDecodedSources.find(decodedKey);
                 decodedSourceAlreadyPublished =
                     existingDecoded
                         != fullyDecodedSources.end()
@@ -931,23 +997,26 @@ void PlaybackEngine::preloadReader(const juce::File& file,
                 if (! decodedSourceAlreadyPublished
                     && evictFullyDecodedSourcesToFitLocked(
                         decodedSource->decodedBytes,
-                        cacheKey,
+                        decodedKey,
                         retiredSources))
                 {
                     fullyDecodedBytesInUse +=
                         decodedSource->decodedBytes;
                     fullyDecodedSources.emplace(
-                        cacheKey,
+                        decodedKey,
                         std::move(decodedSource));
+                    decodedSourceAliases[cacheKey] = decodedKey;
                     invalidatePreparedSources();
-                    fullyDecodedSourceAccessTimes[cacheKey] =
+                    fullyDecodedSourceAccessTimes[decodedKey] =
                         juce::Time::currentTimeMillis();
                     refreshFullyDecodedSourceDiagnosticsLocked();
                     publishedDecodedSource = true;
                 }
                 else if (decodedSourceAlreadyPublished)
                 {
-                    fullyDecodedSourceAccessTimes[cacheKey] =
+                    decodedSourceAliases[cacheKey] = decodedKey;
+                    invalidatePreparedSources();
+                    fullyDecodedSourceAccessTimes[decodedKey] =
                         juce::Time::currentTimeMillis();
                 }
             }
@@ -965,7 +1034,7 @@ void PlaybackEngine::preloadReader(const juce::File& file,
                         sourceLength * bytesPerFrame)
                     + " bytes): "
                     + filePath);
-                return;
+                return true;
             }
 
             fullyDecodedSourceBudgetFallbackCount.fetch_add(
@@ -973,40 +1042,27 @@ void PlaybackEngine::preloadReader(const juce::File& file,
         }
     }
 
-    // Large sources, corrupt/partial decodes, and decoded-cache budget misses
-    // retain the bounded streaming path. Its timeout remains zero once
-    // published, so the callback reports a cache miss rather than waiting.
-    auto stereoReader = std::make_unique<StereoStreamingSourceReader>(std::move(sourceReader));
-    auto bufferedReader = std::make_shared<juce::BufferingAudioReader>(
-        stereoReader.release(),
-        streamingReadAheadThread,
-        STREAMING_READ_AHEAD_SAMPLES);
-    bufferedReader->setReadTimeout(0);
-    primeStreamingReader(*bufferedReader, initialOffsetSeconds, maxWaitMilliseconds);
-
-    StreamingContinuityState preparedContinuity;
-    preparedContinuity.readWindow = std::make_unique<RealtimeSourceReadWindow>(
-        static_cast<int>(bufferedReader->numChannels));
-#if OPENSTUDIO_ENABLE_CALLBACK_DIAGNOSTICS
-    preparedContinuity.readWindow->collectInto(streamingWindowCounters);
-#endif
-
-    std::shared_ptr<juce::BufferingAudioReader> concurrentlyPublishedReader;
+    // Retain a lightweight reload descriptor even when admission is exhausted.
+    // A later playhead/demand update can admit it without another import.
+    std::shared_ptr<StreamingSourceRequest> request;
     {
-        const juce::ScopedLock sl(lock);
-        auto [it, inserted] = readers.emplace(cacheKey, bufferedReader);
-        if (!inserted && it->second != nullptr)
-            concurrentlyPublishedReader = it->second;
-        streamingContinuityStates.try_emplace(cacheKey, std::move(preparedContinuity));
+        const juce::ScopedLock guard(lock);
+        auto& slot = streamingSources[cacheKey];
+        if (!slot) { slot = std::make_shared<StreamingSourceRequest>(); slot->file = file; slot->offset = initialOffsetSeconds; slot->channels = decodedChannels; }
+        slot->prepareUntilEpoch = streamingEpoch + 12;
+        slot->desired = true;
+        slot->preparing = true;
+        request = slot;
         invalidatePreparedSources();
-        readerAccessTimes[cacheKey] = juce::Time::currentTimeMillis();
-        evictOldReaders(cacheKey);
     }
-    if (concurrentlyPublishedReader != nullptr)
-        primeStreamingReader(*concurrentlyPublishedReader, initialOffsetSeconds, 0);
-
-    juce::Logger::writeToLog("PlaybackEngine: Prepared bounded streaming reader for: " + filePath);
+    prepareStreamingReader(cacheKey, request, std::move(sourceReader), initialOffsetSeconds, maxWaitMilliseconds);
+    const juce::ScopedLock guard(lock);
+    request->preparing = false;
+    // A validated source can remain in the working set while the reader budget is full.
+    return streamingSources.count(cacheKey) != 0 || getFullyDecodedSource(cacheKey) != nullptr;
 }
+
+#include "PlaybackStreamingWorkingSet.inc"
 
 juce::int64 PlaybackEngine::getStreamingReadAheadCapacityBytes() const
 {
@@ -1015,6 +1071,8 @@ juce::int64 PlaybackEngine::getStreamingReadAheadCapacityBytes() const
 
 void PlaybackEngine::requestReadAheadAtTime(double timelineTimeSeconds)
 {
+    if (!std::isfinite(timelineTimeSeconds) || timelineTimeSeconds < 0.0) return;
+    streamingTimeline.store(timelineTimeSeconds, std::memory_order_relaxed);
     struct ReadAheadRequest
     {
         std::shared_ptr<juce::BufferingAudioReader> reader;
@@ -1083,7 +1141,9 @@ const PlaybackEngine::FullyDecodedSource*
 PlaybackEngine::getFullyDecodedSource(
     const juce::String& readerKey) const noexcept
 {
-    auto it = fullyDecodedSources.find(readerKey);
+    const auto alias = decodedSourceAliases.find(readerKey);
+    if (alias == decodedSourceAliases.end()) return nullptr;
+    auto it = fullyDecodedSources.find(alias->second);
     if (it != fullyDecodedSources.end()
         && it->second != nullptr)
     {
@@ -1104,6 +1164,8 @@ const PlaybackEngine::PreparedSourceBinding& PlaybackEngine::resolvePreparedSour
     binding.decoded = getFullyDecodedSource(readerKey);
     binding.reader = binding.decoded == nullptr ? getCachedReader(readerKey) : nullptr;
     binding.continuity = nullptr;
+    const auto request = streamingSources.find(readerKey);
+    binding.request = request != streamingSources.end() && binding.decoded == nullptr ? request->second.get() : nullptr;
     if (binding.reader != nullptr)
     {
         const auto state = streamingContinuityStates.find(readerKey);
@@ -1126,7 +1188,7 @@ bool PlaybackEngine::evictFullyDecodedSourcesToFitLocked(
         return false;
     }
 
-    if (fullyDecodedBytesInUse
+    if (fullyDecodedBytesInUse + reservedDecodedBytes
             <= MAX_FULLY_DECODED_CACHE_BYTES
                 - requiredBytes)
     {
@@ -1147,7 +1209,8 @@ bool PlaybackEngine::evictFullyDecodedSourcesToFitLocked(
     for (const auto& [clipId, segments] :
          renderedPreviewSegments)
     {
-        juce::ignoreUnused(clipId);
+        if (std::none_of(clips.begin(), clips.end(), [&id = clipId](const auto& clip)
+            { return clip.isActive && clip.clipId == id; })) continue;
         for (const auto& segment : segments)
         {
             if (segment.readerKey.isNotEmpty())
@@ -1159,11 +1222,11 @@ bool PlaybackEngine::evictFullyDecodedSourcesToFitLocked(
     const auto isReferenced =
         [&] (const juce::String& key)
     {
-        return key == protectedKey
-            || std::find(
-                referencedKeys.begin(),
-                referencedKeys.end(),
-                key) != referencedKeys.end();
+        return key == protectedKey || std::any_of(referencedKeys.begin(), referencedKeys.end(),
+            [&](const auto& logicalKey) {
+                const auto alias = decodedSourceAliases.find(logicalKey);
+                return alias != decodedSourceAliases.end() && alias->second == key;
+            });
     };
 
     std::vector<
@@ -1185,7 +1248,7 @@ bool PlaybackEngine::evictFullyDecodedSourcesToFitLocked(
          candidates)
     {
         juce::ignoreUnused(accessTime);
-        if (fullyDecodedBytesInUse
+        if (fullyDecodedBytesInUse + reservedDecodedBytes
                 <= MAX_FULLY_DECODED_CACHE_BYTES
                     - requiredBytes)
         {
@@ -1208,6 +1271,8 @@ bool PlaybackEngine::evictFullyDecodedSourcesToFitLocked(
         retiredSources.push_back(
             std::move(source->second));
         fullyDecodedSources.erase(source);
+        for (auto alias = decodedSourceAliases.begin(); alias != decodedSourceAliases.end();)
+            if (alias->second == key) alias = decodedSourceAliases.erase(alias); else ++alias;
         invalidatePreparedSources();
         fullyDecodedSourceAccessTimes.erase(key);
         ++evicted;
@@ -1220,19 +1285,14 @@ bool PlaybackEngine::evictFullyDecodedSourcesToFitLocked(
         refreshFullyDecodedSourceDiagnosticsLocked();
     }
 
-    return fullyDecodedBytesInUse
+    return fullyDecodedBytesInUse + reservedDecodedBytes
         <= MAX_FULLY_DECODED_CACHE_BYTES
             - requiredBytes;
 }
 
-void PlaybackEngine::evictOldReaders(const juce::String& protectedKey)
+void PlaybackEngine::evictOldReaders(const juce::String& protectedKey,
+    std::vector<std::shared_ptr<juce::BufferingAudioReader>>& retiredReaders)
 {
-    if ((int)readers.size() <= MAX_CACHED_READERS)
-    {
-        refreshStreamingReaderDiagnosticsLocked();
-        return;
-    }
-
     std::vector<juce::String> referencedKeys;
     referencedKeys.reserve(clips.size() + renderedPreviewSegments.size());
     for (const auto& clip : clips)
@@ -1242,7 +1302,8 @@ void PlaybackEngine::evictOldReaders(const juce::String& protectedKey)
     }
     for (const auto& [clipId, segments] : renderedPreviewSegments)
     {
-        juce::ignoreUnused(clipId);
+        if (std::none_of(clips.begin(), clips.end(), [&id = clipId](const auto& clip)
+            { return clip.isActive && clip.clipId == id; })) continue;
         for (const auto& segment : segments)
         {
             if (segment.readerKey.isNotEmpty())
@@ -1256,41 +1317,16 @@ void PlaybackEngine::evictOldReaders(const juce::String& protectedKey)
             || std::find(referencedKeys.begin(), referencedKeys.end(), key) != referencedKeys.end();
     };
 
-    // Collect entries sorted by access time (oldest first)
-    std::vector<std::pair<juce::int64, juce::String>> entries;
-    for (const auto& [path, accessTime] : readerAccessTimes)
+    for (auto it = streamingSources.begin(); it != streamingSources.end();)
+        if (!isReferenced(it->first)) { it = streamingSources.erase(it); invalidatePreparedSources(); }
+        else ++it;
+    for (auto it = readers.begin(); it != readers.end();)
     {
-        if (!isReferenced(path))
-            entries.push_back({ accessTime, path });
-    }
-
-    std::sort(entries.begin(), entries.end());
-
-    const int desiredEvictions = static_cast<int>(readers.size()) - MAX_CACHED_READERS;
-    const int numToEvict = juce::jmin(desiredEvictions, static_cast<int>(entries.size()));
-    for (int i = 0; i < numToEvict; ++i)
-    {
-        const auto& path = entries[i].second;
-        readers.erase(path);
-        streamingContinuityStates.erase(path);
+        if (isReferenced(it->first)) { ++it; continue; }
+        streamingContinuityStates.erase(it->first); readerAccessTimes.erase(it->first);
+        retiredReaders.push_back(std::move(it->second)); it = readers.erase(it);
+        streamingReaderEvictionCount.fetch_add(1, std::memory_order_relaxed);
         invalidatePreparedSources();
-        readerAccessTimes.erase(path);
-    }
-
-    if (numToEvict > 0)
-        streamingReaderEvictionCount.fetch_add(numToEvict, std::memory_order_relaxed);
-
-    if (static_cast<int>(readers.size()) > MAX_CACHED_READERS)
-    {
-        streamingReaderBudgetOvercommitCount.fetch_add(1, std::memory_order_relaxed);
-        juce::Logger::writeToLog(
-            "PlaybackEngine: Read-ahead target overcommitted to preserve active clips; readers="
-            + juce::String(static_cast<int>(readers.size())));
-    }
-    else if (numToEvict > 0)
-    {
-        juce::Logger::writeToLog("PlaybackEngine: Evicted " + juce::String(numToEvict)
-                                 + " inactive streaming readers");
     }
 
     refreshStreamingReaderDiagnosticsLocked();
@@ -1332,15 +1368,34 @@ void PlaybackEngine::setClipGainEnvelope(const juce::String& trackId, const juce
         gainEnvelopes[key] = std::move(sorted);
 }
 
-void PlaybackEngine::addClip(const juce::File& audioFile, double startTime, double duration, const juce::String& trackId,
+bool PlaybackEngine::addClip(const juce::File& audioFile, double startTime, double duration, const juce::String& trackId,
                               double offset, double volumeDB, double fadeIn, double fadeOut, const juce::String& clipId,
                               const juce::File& sourceAudioFile, double sourceOffset, int fadeInCurve, int fadeOutCurve)
 {
+    return addClipIfCurrent(audioFile,startTime,duration,trackId,offset,volumeDB,fadeIn,fadeOut,clipId,sourceAudioFile,sourceOffset,fadeInCurve,fadeOutCurve,{});
+}
+
+bool PlaybackEngine::addClipIfCurrent(const juce::File& audioFile,double startTime,double duration,const juce::String& trackId,
+    double offset,double volumeDB,double fadeIn,double fadeOut,const juce::String& clipId,const juce::File& sourceAudioFile,
+    double sourceOffset,int fadeInCurve,int fadeOutCurve,const juce::var& expected)
+{
+    juce::uint64 expectedSerial=0;
+    if(!expected.isVoid()){
+        const juce::ScopedLock sl(lock);
+        const auto old=std::find_if(clips.begin(),clips.end(),[&](const auto& item){
+            return item.trackId==trackId && item.clipId==clipId && item.audioFile.getFullPathName()==expected["filePath"].toString()
+                && std::abs(item.offset-static_cast<double>(expected["offset"]))<1e-8
+                && std::abs(item.startTime-static_cast<double>(expected["startTime"]))<1e-8
+                && std::abs(item.duration-static_cast<double>(expected["duration"]))<1e-8;
+        });
+        if(old==clips.end())return false;
+        expectedSerial=old->publicationSerial;
+    }
     if (!audioFile.existsAsFile())
     {
         if (offlineSourceReads) offlineSourceReadFailure.store(true);
         juce::Logger::writeToLog("PlaybackEngine: Cannot add clip - file does not exist: " + audioFile.getFullPathName());
-        return;
+        return false;
     }
 
     juce::File effectiveFile = audioFile;
@@ -1383,7 +1438,8 @@ void PlaybackEngine::addClip(const juce::File& audioFile, double startTime, doub
 
     // Decoder construction and initial read-ahead occur without holding the
     // clip publication lock.
-    preloadReader(effectiveFile, clipReaderKey, effectiveOffset);
+    if (!preloadReader(effectiveFile, clipReaderKey, effectiveOffset))
+        return false;
     for (const auto& segment : segmentsToPreload)
     {
         if (segment.audioFile.existsAsFile())
@@ -1402,9 +1458,21 @@ void PlaybackEngine::addClip(const juce::File& audioFile, double startTime, doub
     int totalClipCount = 0;
     {
         const juce::ScopedLock sl(lock);
+
+        // Project recall and the queued frontend synchroniser can publish the
+        // same logical item. Named IDs are replacements, never extra voices.
+        const auto existing = clipId.isNotEmpty() ? std::find_if(clips.begin(), clips.end(), [&](const auto& item) {
+            return item.trackId == trackId && item.clipId == clipId;
+        }) : clips.end();
+        if(expectedSerial && (existing==clips.end() || existing->publicationSerial!=expectedSerial || effectiveFile!=audioFile))return false;
         clip.publicationSerial = ++nextClipPublicationSerial;
-        clips.push_back(clip);
-        clipIndicesByTrack[trackId].push_back(clips.size() - 1);
+        missingProjectClips.erase({trackId,clipId});
+        if (existing != clips.end()) *existing = clip;
+        else
+        {
+            clips.push_back(clip);
+            clipIndicesByTrack[trackId].push_back(clips.size() - 1);
+        }
         totalClipCount = static_cast<int>(clips.size());
     }
 
@@ -1422,25 +1490,33 @@ void PlaybackEngine::addClip(const juce::File& audioFile, double startTime, doub
         + " offset=" + juce::String(effectiveOffset, 3)
         + " totalClips=" + juce::String(totalClipCount));
     juce::ignoreUnused(totalClipCount); // The diagnostic macro is disabled in Release.
+    return true;
 }
 
 bool PlaybackEngine::replaceClipSourcePreservingTimeline(const juce::String& trackId, const juce::String& clipId,
     const juce::File& expectedFile, const juce::File& replacement, const juce::File& immutableSource,
     double immutableOffset, const std::function<bool()>& keepRunning,
-    const std::function<std::shared_ptr<void>()>& publicationLeaseFactory)
+    const std::function<std::shared_ptr<void>()>& publicationLeaseFactory,
+    std::optional<double> replacementOffset, std::optional<double> expectedOffset,
+    std::optional<juce::uint64> expectedPublicationSerial)
 {
     const auto active = [&] { return !keepRunning || keepRunning(); };
-    if (!active() || !replacement.existsAsFile() || !immutableSource.existsAsFile()) return false;
+    if (!active() || !replacement.existsAsFile() || !immutableSource.existsAsFile() || !std::isfinite(immutableOffset) || immutableOffset < 0.0
+        || (replacementOffset && (!std::isfinite(*replacementOffset) || *replacementOffset < 0.0))
+        || (expectedOffset && (!std::isfinite(*expectedOffset) || *expectedOffset < 0.0))) return false;
     juce::uint64 serial = 0; double offset = 0.0;
     {
         const juce::ScopedLock sl(lock);
         for (const auto& clip : clips)
-            if (clip.trackId == trackId && clip.clipId == clipId && clip.audioFile == expectedFile)
+            if (clip.trackId == trackId && clip.clipId == clipId && clip.audioFile == expectedFile
+                && (!expectedPublicationSerial || clip.publicationSerial == *expectedPublicationSerial)
+                && (!expectedOffset || std::abs(clip.offset - *expectedOffset) < 1.0e-9))
             { serial = clip.publicationSerial; offset = clip.offset; break; }
     }
     if (serial == 0) return false;
     const auto readerKey = "clip|" + clipId + "|" + replacement.getFullPathName();
-    preloadReader(replacement, readerKey, offset);
+    const double nextOffset = replacementOffset.value_or(offset);
+    preloadReader(replacement, readerKey, nextOffset);
     std::shared_ptr<juce::BufferingAudioReader> preparedReader;
     {
         const juce::ScopedLock sl(lock);
@@ -1448,21 +1524,33 @@ bool PlaybackEngine::replaceClipSourcePreservingTimeline(const juce::String& tra
         if (reader != readers.end()) preparedReader = reader->second;
         if (getFullyDecodedSource(readerKey) == nullptr && getCachedReader(readerKey) == nullptr) return false;
     }
-    if (preparedReader != nullptr && !primeStreamingReader(*preparedReader, offset, 250)) return false;
+    if (preparedReader != nullptr && !primeStreamingReader(*preparedReader, nextOffset, 250)) return false;
     if (!active()) return false;
     const auto publicationLease = publicationLeaseFactory ? publicationLeaseFactory() : std::shared_ptr<void>();
     if (publicationLeaseFactory && publicationLease == nullptr) return false;
     const juce::ScopedLock sl(lock);
+    // Priming retains the reader itself, but an unrelated clip removal can
+    // retire its registration while the replacement has no published clip.
+    // Never switch a live clip to an evicted source or an unprimed reader.
+    if (getFullyDecodedSource(readerKey) == nullptr)
+    {
+        const auto* currentReader = getCachedReader(readerKey);
+        if (currentReader == nullptr || (!offlineSourceReads && currentReader != preparedReader.get()))
+            return false;
+    }
     for (auto& clip : clips)
     {
-        if (clip.trackId != trackId || clip.clipId != clipId || clip.audioFile != expectedFile || clip.publicationSerial != serial) continue;
+        if (clip.trackId != trackId || clip.clipId != clipId || clip.audioFile != expectedFile || clip.publicationSerial != serial
+            || (expectedOffset && std::abs(clip.offset - *expectedOffset) >= 1.0e-9)) continue;
         // A source representation change retains all musical geometry and gain.
-        clip.audioFile = replacement; clip.readerKey = readerKey;
+        clip.audioFile = replacement; clip.readerKey = readerKey; clip.offset = nextOffset;
         clip.preparedSource = {};
         clip.originalAudioFile = immutableSource; clip.originalOffset = immutableOffset;
         clip.publicationSerial = ++nextClipPublicationSerial;
         clearAllPitchPreviewRoutes(clipId);
         pitchCorrectedFiles.erase(clipId);
+        if (replacementOffset && replacement != immutableSource && nextOffset == 0.0)
+            pitchCorrectedFiles[clipId] = replacement;
         deferredClipSwaps.erase(clipId);
         return true;
     }
@@ -1471,7 +1559,11 @@ bool PlaybackEngine::replaceClipSourcePreservingTimeline(const juce::String& tra
 
 void PlaybackEngine::removeClip(const juce::String& trackId, const juce::String& filePath)
 {
+    std::vector<std::shared_ptr<juce::BufferingAudioReader>> retiredReaders;
     juce::ScopedLock sl(lock);
+    for(auto it=missingProjectClips.begin();it!=missingProjectClips.end();)
+        if(it->second.trackId==trackId&&it->second.audioFile.getFullPathName()==filePath)it=missingProjectClips.erase(it);
+        else ++it;
     
     clips.erase(
         std::remove_if(clips.begin(), clips.end(),
@@ -1482,13 +1574,16 @@ void PlaybackEngine::removeClip(const juce::String& trackId, const juce::String&
         clips.end()
     );
     rebuildClipIndicesLocked();
+    evictOldReaders({}, retiredReaders);
     
     juce::Logger::writeToLog("PlaybackEngine: Removed clip from track " + trackId);
 }
 
 void PlaybackEngine::removeClipById(const juce::String& trackId, const juce::String& clipId)
 {
+    std::vector<std::shared_ptr<juce::BufferingAudioReader>> retiredReaders;
     juce::ScopedLock sl(lock);
+    missingProjectClips.erase({trackId,clipId});
 
     clips.erase(
         std::remove_if(clips.begin(), clips.end(),
@@ -1499,6 +1594,7 @@ void PlaybackEngine::removeClipById(const juce::String& trackId, const juce::Str
     );
     rebuildClipIndicesLocked();
     gainEnvelopes.erase(trackId + "::" + clipId);
+    evictOldReaders({}, retiredReaders);
 
     juce::Logger::writeToLog("PlaybackEngine: Removed clip " + clipId + " from track " + trackId);
 }
@@ -1867,6 +1963,10 @@ void PlaybackEngine::clearPitchCorrectionFile(const juce::String& clipId)
 
 void PlaybackEngine::clearAllClips()
 {
+    decltype(readers) retiredReaders;
+    decltype(offlineReaders) retiredOfflineReaders;
+    decltype(fullyDecodedSources) retiredDecodedSources;
+    {
     juce::ScopedLock sl(lock);
 #if OPENSTUDIO_AUDIO_PLAYBACK_DEBUG
     const int previousClipCount = static_cast<int>(clips.size());
@@ -1874,15 +1974,21 @@ void PlaybackEngine::clearAllClips()
     const int preservedCorrectedCount = static_cast<int>(pitchCorrectedFiles.size());
 #endif
     clips.clear();
+    missingProjectClips.clear();
     clipIndicesByTrack.clear();
     invalidatePreparedSources();
-    readers.clear();
-    offlineReaders.clear();
+    retiredReaders.swap(readers);
+    streamingSources.clear();
+    ++streamingDocumentSerial;
+    streamingTimeline.store(0.0);
+    if (streamingCapacityPending.exchange(0) != 0) streamingCapacityChanged.store(true);
+    retiredOfflineReaders.swap(offlineReaders);
     offlineSourceReadFailure.store(false);
     streamingContinuityStates.clear();
     readerAccessTimes.clear();
     refreshStreamingReaderDiagnosticsLocked();
-    fullyDecodedSources.clear();
+    retiredDecodedSources.swap(fullyDecodedSources);
+    decodedSourceAliases.clear();
     fullyDecodedSourceAccessTimes.clear();
     fullyDecodedBytesInUse = 0;
     refreshFullyDecodedSourceDiagnosticsLocked();
@@ -1898,11 +2004,30 @@ void PlaybackEngine::clearAllClips()
     OPENSTUDIO_LOG_AUDIO_PLAYBACK("clearAllClips previousClipCount=" + juce::String(previousClipCount)
         + " preservedPreviews=" + juce::String(preservedPreviewCount)
         + " preservedCorrectedFiles=" + juce::String(preservedCorrectedCount));
+    }
+    // BufferingAudioReader waits for its time-slice client to finish. Never
+    // keep the publication guard while waiting for a slow/blocked decoder.
 }
 
 void PlaybackEngine::clearTrackClips(const juce::String& trackId)
 {
+    std::vector<std::shared_ptr<juce::BufferingAudioReader>> retiredReaders;
     juce::ScopedLock sl(lock);
+    for (auto it = missingProjectClips.lower_bound({ trackId, {} });
+         it != missingProjectClips.end() && it->first.first == trackId;)
+    {
+        gainEnvelopes.erase(trackId + "::" + it->first.second);
+        it = missingProjectClips.erase(it);
+    }
+
+    const auto trackClips = clipIndicesByTrack.find(trackId);
+    if (trackClips == clipIndicesByTrack.end())
+        return;
+
+    // Recalled projects can reuse these IDs. Retire the departing gain data
+    // so a clip without an envelope plays at its saved level after recall.
+    for (const auto index : trackClips->second)
+        gainEnvelopes.erase(clips[index].envelopeKey);
 
     clips.erase(
         std::remove_if(clips.begin(), clips.end(),
@@ -1912,6 +2037,7 @@ void PlaybackEngine::clearTrackClips(const juce::String& trackId)
         clips.end()
     );
     rebuildClipIndicesLocked();
+    evictOldReaders({}, retiredReaders);
 
     lagrangeInterpolatorL.reset();
     lagrangeInterpolatorR.reset();
@@ -1930,10 +2056,23 @@ int PlaybackEngine::getNumClipsForTrack(const juce::String& trackId) const
     return count;
 }
 
-std::vector<PlaybackEngine::ClipInfo> PlaybackEngine::getClipSnapshot() const
+bool PlaybackEngine::rememberMissingClip(ClipInfo clip)
+{
+    if(clip.clipId.isEmpty()||clip.trackId.isEmpty()||clip.audioFile.existsAsFile())return false;
+    const juce::ScopedLock guard(lock);
+    const auto found=clipIndicesByTrack.find(clip.trackId);
+    if(found!=clipIndicesByTrack.end())
+        for(const auto index:found->second)if(clips[index].clipId==clip.clipId)return false;
+    const auto key=std::make_pair(clip.trackId,clip.clipId);
+    missingProjectClips.insert_or_assign(key,std::move(clip));
+    return true;
+}
+
+std::vector<PlaybackEngine::ClipInfo> PlaybackEngine::getClipSnapshot(bool includeMissing) const
 {
     juce::ScopedLock sl(lock);
     auto snapshot = clips;
+    if(includeMissing)for(const auto& entry:missingProjectClips)snapshot.push_back(entry.second);
     for (auto& clip : snapshot)
     {
         const auto envelope = gainEnvelopes.find(clip.envelopeKey);
@@ -2042,6 +2181,27 @@ void PlaybackEngine::setClipPitchPreview (const juce::String& clipId,
         preloadReader(originalFileToPreload,
                       originalReaderKey,
                       originalOffsetToPreload);
+
+    // FFT plans and their storage belong to publication, never to the first
+    // callback (or a seek). A source-format mismatch is rejected on playback
+    // until a control-side preview publication prepares that format.
+    const juce::ScopedLock guard(lock);
+    const auto previewState = clipPitchPreviews.find(clipId);
+    if (previewState == clipPitchPreviews.end()) return;
+    for (auto& clip : clips) if (clip.clipId == clipId) {
+        const auto& source = resolvePreparedSource(clip.readerKey, clip.preparedSource);
+        const int channels = source.decoded ? source.decoded->numChannels : source.reader ? static_cast<int>(source.reader->numChannels) : 0;
+        const double rate = source.decoded ? source.decoded->sampleRate : source.reader ? source.reader->sampleRate : 0;
+        auto& state = *previewState->second;
+        const juce::ScopedLock previewGuard(state.clipLock);
+        if (channels < 1 || channels > 2 || !std::isfinite(rate) || rate < 8000 || rate > 384000) { state.prepared = false; break; }
+        if (!state.prepared || state.preparedChannels != channels || state.preparedRate != rate) {
+            state.stretcher.presetCheaper(channels, static_cast<float>(rate));
+            state.preparedChannels = channels; state.preparedRate = rate;
+            state.prepared = true; state.lastPlaybackTime = -1;
+        }
+        break;
+    }
 }
 
 void PlaybackEngine::clearClipPitchPreview (const juce::String& clipId)
@@ -2057,13 +2217,13 @@ bool PlaybackEngine::hasClipPitchPreview (const juce::String& clipId) const
     return clipPitchPreviews.find (clipId) != clipPitchPreviews.end();
 }
 
-void PlaybackEngine::setPitchScrubPreview (const PitchScrubPreviewData& preview)
+void PlaybackEngine::setPitchScrubPreview (const PitchScrubPreviewData& preview, double outputSampleRate)
 {
     juce::ScopedLock sl (lock);
     pitchScrubPreview = preview;
     pitchScrubPreview.active = preview.loopBuffer.getNumSamples() > 8
-        && preview.loopBuffer.getNumChannels() > 0
-        && preview.pitchRatio > 0.0f;
+        && preview.loopBuffer.getNumChannels() > 0 && preview.loopBuffer.getNumChannels() <= 2
+        && std::isfinite(preview.pitchRatio) && preview.pitchRatio > 0.0f;
     pitchScrubPreviewMayRender.store(
         pitchScrubPreview.active,
         std::memory_order_release);
@@ -2096,9 +2256,11 @@ void PlaybackEngine::setPitchScrubPreview (const PitchScrubPreviewData& preview)
     pitchScrubPreviewStatus.loopDurationMs = 1000.0 * std::max (0.0, pitchScrubPreview.loopEndSec - pitchScrubPreview.loopStartSec);
     pitchScrubPreviewStatus.renderMethod = "formant_preserving_stretch";
 
-    const int preloadSamples = juce::jmax (512, preview.loopBuffer.getNumSamples());
-    pitchScrubInputBuffer.setSize (juce::jmax (1, preview.loopBuffer.getNumChannels()), preloadSamples, false, true, true);
-    pitchScrubOutputBuffer.setSize (juce::jmax (1, preview.loopBuffer.getNumChannels()), preloadSamples, false, true, true);
+    // Reserve the same maximum callback geometry as normal playback. Short
+    // source loops must not cause allocation when a larger device block arrives.
+    pitchScrubInputBuffer.setSize (2, 65536, false, true, true);
+    pitchScrubOutputBuffer.setSize (2, 65536, false, true, true);
+    preparePitchScrubPlayback(outputSampleRate > 0 ? outputSampleRate : preview.sourceSampleRate);
 
     refreshPitchPreviewRoutingDiagnosticsLocked();
     OPENSTUDIO_LOG_AUDIO_PLAYBACK("setPitchScrubPreview clip=" + preview.clipId
@@ -2108,6 +2270,21 @@ void PlaybackEngine::setPitchScrubPreview (const PitchScrubPreviewData& preview)
         + " pitchRatio=" + juce::String (preview.pitchRatio, 3)
         + " basePitchHz=" + juce::String (preview.basePitchHz, 2)
         + " active=" + juce::String (pitchScrubPreview.active ? "true" : "false"));
+}
+
+void PlaybackEngine::preparePitchScrubPlayback(double outputSampleRate)
+{
+    const juce::ScopedLock guard(lock);
+    if (!pitchScrubPreview.active && !pitchScrubPreview.releasePending) return;
+    if (!std::isfinite(outputSampleRate) || outputSampleRate < 8000 || outputSampleRate > 384000) {
+        pitchScrubStretcherPrepared = false;
+        return;
+    }
+    if (!pitchScrubStretcherPrepared || outputSampleRate != pitchScrubPreparedRate) {
+        pitchScrubStretcher.presetCheaper(pitchScrubPreview.loopBuffer.getNumChannels(), static_cast<float>(outputSampleRate));
+        pitchScrubPreparedRate = outputSampleRate;
+        pitchScrubStretcherPrepared = true;
+    }
 }
 
 bool PlaybackEngine::updatePitchScrubPreview (const juce::String& clipId, float pitchRatio)
@@ -2172,16 +2349,9 @@ void PlaybackEngine::renderPitchScrubPreview (juce::AudioBuffer<float>& buffer, 
         : juce::jlimit(0, buffer.getNumSamples(), activeSampleCount);
     if (numSamples == 0)
         return;
-    if (pitchScrubInputBuffer.getNumChannels() < loopChannels
-        || pitchScrubInputBuffer.getNumSamples() < numSamples)
-    {
-        pitchScrubInputBuffer.setSize (loopChannels, numSamples, false, true, true);
-    }
-    if (pitchScrubOutputBuffer.getNumChannels() < loopChannels
-        || pitchScrubOutputBuffer.getNumSamples() < numSamples)
-    {
-        pitchScrubOutputBuffer.setSize (loopChannels, numSamples, false, true, true);
-    }
+    if (!pitchScrubStretcherPrepared || sampleRate != pitchScrubPreparedRate || loopChannels > 2
+        || pitchScrubInputBuffer.getNumSamples() < numSamples || pitchScrubOutputBuffer.getNumSamples() < numSamples)
+        return; // Reconfiguration is a control-thread responsibility.
     pitchScrubInputBuffer.clear (0, numSamples);
     pitchScrubOutputBuffer.clear (0, numSamples);
 
@@ -2206,12 +2376,6 @@ void PlaybackEngine::renderPitchScrubPreview (juce::AudioBuffer<float>& buffer, 
             pitchScrubPreview.readPosition = std::fmod (pitchScrubPreview.readPosition, loopLength);
     }
 
-    if (! pitchScrubStretcherPrepared)
-    {
-        pitchScrubStretcher.presetCheaper (loopChannels, static_cast<float> (sampleRate));
-        pitchScrubStretcherPrepared = true;
-    }
-
     const float pitchRatio = juce::jlimit (0.25f, 4.0f, pitchScrubPreview.pitchRatio);
     const float tonalityLimitNorm = static_cast<float> (
         sampleRate > 0.0
@@ -2220,11 +2384,6 @@ void PlaybackEngine::renderPitchScrubPreview (juce::AudioBuffer<float>& buffer, 
     pitchScrubStretcher.setTransposeFactor (pitchRatio, tonalityLimitNorm);
     pitchScrubStretcher.setFormantFactor (1.0f, true);
 
-    if (static_cast<int> (pitchPreviewInPtrs.size()) < loopChannels)
-    {
-        pitchPreviewInPtrs.resize (static_cast<size_t> (loopChannels));
-        pitchPreviewOutPtrs.resize (static_cast<size_t> (loopChannels));
-    }
     for (int ch = 0; ch < loopChannels; ++ch)
     {
         pitchPreviewInPtrs[static_cast<size_t> (ch)] = pitchScrubInputBuffer.getReadPointer (ch);
@@ -2384,13 +2543,14 @@ void PlaybackEngine::fillTrackBuffer(const juce::String& trackId,
                                      bool foldStereoSourceToMono,
                                      juce::int64 preparedContinuityKey)
 {
-    if (numSamples <= 0
-        || sampleRate <= 0.0
+    if (numSamples <= 0 || numSamples > buffer.getNumSamples()
+        || !std::isfinite(sampleRate) || sampleRate <= 0.0 || !std::isfinite(currentTime)
         || buffer.getNumChannels() <= 0)
     {
         return;
     }
 
+    if (!offlineSourceReads) streamingTimeline.store(juce::jmax(0.0, currentTime), std::memory_order_relaxed);
     const int playbackOutputChannels =
         juce::jmin(
             buffer.getNumChannels(),
@@ -2635,9 +2795,8 @@ void PlaybackEngine::fillTrackBuffer(const juce::String& trackId,
             if (reusableFileBuffer.getNumChannels() < readerChannels
                 || reusableFileBuffer.getNumSamples() < fileSamplesToRead)
             {
-                reusableFileBuffer.setSize (juce::jmax (readerChannels, reusableFileBuffer.getNumChannels()),
-                                            juce::jmax (fileSamplesToRead, reusableFileBuffer.getNumSamples()));
                 fileBufferResizeCount.fetch_add (1, std::memory_order_relaxed);
+                return false; // The outer loop must split to prepared capacity.
             }
             reusableFileBuffer.clear (0, fileSamplesToRead);
             bool allReadAheadReady = true;
@@ -2731,6 +2890,7 @@ void PlaybackEngine::fillTrackBuffer(const juce::String& trackId,
                             && blockMidTime <= previewData.previewEndSec;
                         const float pitchRatio = lookupPitchRatio (previewData.pitchSegments, blockMidTime);
                         const bool pitchPreviewActive = allowLivePitchPreviewForChunk
+                            && preview.prepared && preview.preparedChannels == readerChannels && preview.preparedRate == fileSampleRate
                             && withinPreviewWindow
                             && std::abs (pitchRatio - 1.0f) > 0.001f;
 
@@ -2740,15 +2900,10 @@ void PlaybackEngine::fillTrackBuffer(const juce::String& trackId,
                         }
                         else
                         {
-                            if (! preview.prepared)
-                            {
-                                preview.stretcher.presetCheaper (readerChannels, static_cast<float> (fileSampleRate));
-                                preview.prepared = true;
-                            }
                             if (preview.lastPlaybackTime < 0.0
                                 || std::abs (chunkClipStart - preview.lastPlaybackTime) > 0.1)
                             {
-                                preview.stretcher.presetCheaper (readerChannels, static_cast<float> (fileSampleRate));
+                                preview.stretcher.reset(); // Reuse the prepared FFT plan/storage.
                             }
                             preview.lastPlaybackTime = chunkClipStart + (outputSamples / sampleRate);
 
@@ -2759,10 +2914,10 @@ void PlaybackEngine::fillTrackBuffer(const juce::String& trackId,
                             preview.stretcher.setTransposeFactor (pitchRatio, tonalityLimitNorm);
                             preview.stretcher.setFormantFactor (1.0f, true);
 
-                            if (pitchShiftWorkBuffer.getNumSamples() < fileSamplesToRead)
+                            if (pitchShiftWorkBuffer.getNumSamples() < fileSamplesToRead || pitchShiftWorkBuffer.getNumChannels() < readerChannels)
                             {
-                                pitchShiftWorkBuffer.setSize (readerChannels, fileSamplesToRead);
                                 pitchShiftWorkBufferResizeCount.fetch_add (1, std::memory_order_relaxed);
+                                return false;
                             }
                             for (int ch = 0; ch < readerChannels; ++ch)
                             {
@@ -2926,11 +3081,28 @@ void PlaybackEngine::fillTrackBuffer(const juce::String& trackId,
                     && playbackFile == correctedIt->second;
             }
 
-            mixedAnyChunk = mixChunk (chunkStart, chunkEnd - chunkStart, playbackFile,
-                                      *readerKey, activeSegment != nullptr ? activeSegment->preparedSource : clip.preparedSource,
-                                      playbackOffset,
-                                      usingRenderedPreviewSegment, usingCorrectedSource)
-                || mixedAnyChunk;
+            auto& binding = activeSegment != nullptr ? activeSegment->preparedSource : clip.preparedSource;
+            const auto& source = resolvePreparedSource(*readerKey, binding);
+            if (source.request != nullptr) {
+                source.request->demandEpoch = streamingEpoch;
+                source.request->offset = playbackOffset;
+            }
+            const double sourceRate = source.decoded ? source.decoded->sampleRate : source.reader ? source.reader->sampleRate : sampleRate;
+            const double ratio = sourceRate / sampleRate;
+            if (!std::isfinite(ratio) || ratio <= 0) continue;
+            // Cubic interpolation needs one preceding and three following
+            // samples. Split large/high-rate source windows without resizing
+            // or truncating the requested output interval.
+            const int sourceCapacity = !offlineSourceReads && source.decoded == nullptr
+                ? juce::jmin(reusableFileBuffer.getNumSamples(), STREAMING_READ_AHEAD_SAMPLES)
+                : reusableFileBuffer.getNumSamples();
+            const double boundedOutput = std::floor((juce::jmin(sourceCapacity, pitchShiftWorkBuffer.getNumSamples()) - 5.0) / ratio);
+            if (boundedOutput < 1) { fileBufferResizeCount.fetch_add(1, std::memory_order_relaxed); continue; }
+            const int maximumOutput = static_cast<int>(juce::jmin(static_cast<double>(chunkEnd - chunkStart), boundedOutput));
+            for (int cursor = chunkStart; cursor < chunkEnd; cursor += maximumOutput)
+                mixedAnyChunk = mixChunk(cursor, juce::jmin(maximumOutput, chunkEnd - cursor), playbackFile,
+                    *readerKey, binding, playbackOffset + static_cast<double>(cursor - chunkStart) / sampleRate,
+                    usingRenderedPreviewSegment, usingCorrectedSource) || mixedAnyChunk;
         }
         if (mixedAnyChunk)
             ++mixedClipCount;
@@ -2998,3 +3170,5 @@ void PlaybackEngine::fillTrackBuffer(const juce::String& trackId,
  #pragma warning(pop)
 #endif
 #undef OPENSTUDIO_LOG_AUDIO_PLAYBACK
+#include "PlaybackRealtimeRegression.inc"
+#include "PlaybackStreamingRegression.inc"

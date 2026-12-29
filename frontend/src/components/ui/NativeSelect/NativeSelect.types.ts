@@ -1,3 +1,4 @@
+import type { SelectHTMLAttributes } from "react";
 /**
  * NativeSelect component types
  *
@@ -14,7 +15,7 @@ export interface NativeSelectOption {
   disabled?: boolean;
 }
 
-export interface NativeSelectProps {
+export interface NativeSelectProps extends Omit<SelectHTMLAttributes<HTMLSelectElement>, "onChange"|"value"|"size"|"className"> {
   /**
    * Select options - can be:
    * - Array of strings (auto-transformed to {value, label})

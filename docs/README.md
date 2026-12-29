@@ -21,8 +21,12 @@ that an existing installer contains those changes.
 - [Automation and plugin state](automation-host-review.md) - supported targets, writing/history, persistence, recovery and remaining native qualification.
 - [Runtime hardening](runtime-hardening.md) - audio-device, window/session, recording and failure-recovery contracts.
 - [NAM Rack](nam-rack.md) — Guitar/Bass capture workflow, multi-capture selection, DSP/state contract, TONE3000 integration, and release acceptance.
+- [NAM optimization history](nam-optimization-history.md) — Prior crackle investigations, retained changes, rejected approaches and the [live test index](nam-monitoring-runs.csv).
 - [Keyboard and mouse profiles](input-profiles.md) — built-in DAW profiles, independent keyboard/mouse selection, scoped bindings, and custom profile import/export.
 - [MIDI editor](midi-editor.md) — supported editing contract and manual acceptance.
+- [Local collaboration prototype](realtime-collaboration.md) — two-member shared placement board, explicit native application, retained conflicts/queues, roles, TLS and production no-go scope.
+- [Local speech and experimental cloning](speech-synthesis.md) — Windows installed voices, one pinned local cloning model, protected permitted references, retained requests/audio and cue insertion.
+- [Polyphonic pitch research](polyphonic-pitch-research.md) — earlier attempts, bounded ownership probe and no-promotion decision.
 - [Audio and runtime QA](testing.md) — deterministic checks and manual release acceptance.
 - [Release roadmap](roadmap.md) — only work that is still open or deliberately deferred.
 - [Release runbook](release-runbook.md) — packaging and publication.

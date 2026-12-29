@@ -26,7 +26,7 @@ Close OpenStudio first, then use the launcher for your platform:
 | Platform | Launcher |
 | --- | --- |
 | Windows installer / MSIX | **OpenStudio Support** in the Start menu. A portable folder also has `OpenStudioSupport.exe`. |
-| macOS | Drag both **OpenStudio.app** and **OpenStudio Support.app** from the DMG into the same Applications folder. Open **OpenStudio Support** in Finder. The small launcher uses the matching support runtime inside OpenStudio.app, so app updates replace that runtime too. Intel and Apple silicon runtimes are both included. |
+| macOS | Drag **OpenStudio.app** and **OpenStudio Support.app** from the DMG into Applications. Open **OpenStudio Support** in Finder. It includes its own Intel and Apple silicon runtimes so it works when macOS isolates the app. To update Support after an in-app upgrade, copy it from the matching DMG. |
 | Linux DEB / RPM | **OpenStudio Support** in the desktop application menu. No login item or service is installed. |
 | Linux AppImage | Extract the `with-support.tar.gz` download in a file manager. Open the separate **OpenStudioSupport-…AppImage** after closing the DAW AppImage. Both launchers are independent. |
 
@@ -125,7 +125,9 @@ modification time is not treated as the time of an incident.
 
 The window also offers optional **App executable**, **Symbol archive** and
 **OS crash report** fields. The installed app is found beside the frozen companion
-or in its enclosing macOS app when possible. Separate AppImages cannot inspect an
+or in its enclosing macOS app when possible. In the standalone Mac companion,
+choose **OpenStudio.app** in **App executable (optional)** to include its
+build identity. Separate AppImages cannot inspect an
 unmounted sibling image: use an extracted app executable to identify its payload.
 Source launches and other portable layouts can also select the app explicitly.
 Equivalent developer flags are `--app`, `--symbols` and repeatable `--crash-report`.
@@ -356,9 +358,9 @@ That check alone does not qualify installation, OS trust or subjective audio qua
 No release or upload is performed by these checks.
 
 The reusable `support-qualification.yml` workflow builds on Windows, Ubuntu 22.04,
-Apple silicon and Intel macOS. macOS assembly retains two native runtimes behind
-one universal launcher without requiring Rosetta. Release packaging signs
-nested code from the inside out and includes the Finder launcher in the DMG.
+Apple silicon and Intel macOS. Each Mac companion contains both native runtimes
+and a universal launcher. Rosetta is not required. Release packaging signs
+nested code from the inside out and includes standalone Support in the DMG.
 Linux installers copy the private runtime and a separate desktop entry; RPM must
 preserve frozen runtime bytes while retaining dependency scanning. The AppImage
 bundle includes separate DAW and support AppImages without modifying the DAW launcher.
@@ -368,7 +370,7 @@ production installer validation and the production support shortcut with the rea
 support payload; MSIX tests pack/unpack, register, activate via the Start menu app ID,
 check package identity and unregister. Linux tests execute support after DEB/RPM
 round trips and inside its companion AppImage. macOS tests mount a read-only DMG
-and activate the Finder launcher. These are support-distribution tests; they do not
+and launch standalone Support with no adjacent DAW. These distribution tests do not
 claim Store certification, notarization, clean-machine full-DAW readiness, hardware
 recording performance or subjective audio quality. These tests isolate support
 distribution; the complete candidate also changes the DAW and requires its separate

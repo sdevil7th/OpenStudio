@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { AudioLines } from "lucide-react";
 import { nativeBridge, type AudioDeviceDraft } from "../services/NativeBridge";
 
 export function AudioDeviceStatus({ onOpen }: { onOpen: () => void }) {
@@ -24,9 +25,10 @@ export function AudioDeviceStatus({ onOpen }: { onOpen: () => void }) {
   const active = device && device.audioDeviceRunning !== false && (device.inputDevice || device.outputDevice) && device.sampleRate > 0 && device.bufferSize > 0;
   const label = active ? `${device.sampleRate / 1000} kHz · ${device.bufferSize} spl` : "Audio unavailable";
   return <button type="button" onClick={onOpen}
-    className="shrink-0 rounded px-1 py-1 text-xs tabular-nums text-daw-text-muted hover:text-daw-text focus-visible:outline-2 focus-visible:outline-daw-accent"
+    className="flex min-w-0 items-center gap-1 rounded px-1 py-1 text-xs tabular-nums text-daw-text-muted hover:text-daw-text focus-visible:outline-2 focus-visible:outline-daw-accent"
     aria-label={`Audio Settings: ${label}`}
     title={active ? `${device.audioDeviceType}\nInput: ${device.inputDevice || "None"}\nOutput: ${device.outputDevice || "None"}\n${label}` : label}>
-    {label}
+    <AudioLines size={14} className="shrink-0 sm:hidden" aria-hidden="true" />
+    <span className="hidden truncate sm:inline">{label}</span>
   </button>;
 }

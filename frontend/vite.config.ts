@@ -45,8 +45,14 @@ export default defineConfig({
     },
   ],
   server: {
+    // Automated pages never edit source. Avoid a refresh client and
+    // websocket per page on runners with limited loopback resources.
+    hmr: process.env.OPENSTUDIO_E2E_SERVER === '1' ? false : undefined,
     port: 5183,
     strictPort: true,
+    headers: process.env.OPENSTUDIO_VITE_DEV_SESSION
+      ? { 'X-OpenStudio-Dev-Session': process.env.OPENSTUDIO_VITE_DEV_SESSION }
+      : undefined,
   },
   build: {
     sourcemap: 'hidden',

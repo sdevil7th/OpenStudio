@@ -1,4 +1,7 @@
+import { aiFailureGuidance, aiModelReadiness } from "../utils/aiReadiness";
+import { AIReadinessPanel } from "./AIReadinessPanel";
 import { AIModelVariantSelector } from "./AIModelVariantSelector";
+import { ArrangementGenerationControls, useArrangementGenerationPreview } from "./ArrangementGenerationControls";
 import { AIGenerationProgressBar, formatGenerationStageProgress } from "./AIGenerationProgressBar";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, ChevronDown, Music2, Settings2, WandSparkles } from "lucide-react";
@@ -25,8 +28,6 @@ import {
   Input,
   Modal,
   ModalContent,
-  ModalFooter,
-  ModalHeader,
   Select,
   Textarea,
 } from "./ui";
@@ -80,7 +81,9 @@ export function buildAIClipGenerationRequestParams({
   timeSignature: { numerator: number; denominator: number };
 }) {
   const requestParams: Record<string, unknown> = { ...params };
-  if (modelId === ACE_STEP_MODEL_ID) {
+  if (workflowRange) Object.assign(requestParams, { repainting_start: workflowRange.start, repainting_end: workflowRange.end,
+    inpaint_start: workflowRange.start, inpaint_end: workflowRange.end });
+  if (modelId === ACE_STEP_MODEL_ID && params.useArrangementContext !== true) {
     requestParams.bpm = Math.round(Number.isFinite(transportTempo) ? transportTempo : 120);
     requestParams.timesignature = `${timeSignature.numerator}/${timeSignature.denominator}`;
   }
@@ -253,32 +256,17 @@ export default function AIClipGenerationModal() {
     () => mergeWorkflowParams(workflow.id, aiClipGenerationParams, aiClipGenerationModelId),
     [aiClipGenerationModelId, aiClipGenerationParams, workflow.id],
   );
-  const selectedModelStatus = aiToolsStatus.musicModels?.[aiClipGenerationModelId];
-  const isModelReady = Boolean(
-    (params.modelVariant === "int8" ? (aiToolsStatus.hardware?.gpuBackend?.toLowerCase() === "cuda" && selectedModelStatus?.variants?.int8?.ready) ?? false : selectedModelStatus?.ready)
-    ?? (
-      aiClipGenerationModelId === ACE_STEP_MODEL_ID
-        ? (
-            aiToolsStatus.features?.audioGeneration?.ready
-            ?? (
-              aiToolsStatus.musicGenerationReady
-              && aiToolsStatus.musicGenerationLayoutValid
-            )
-          )
-        : false
-    ),
-  );
-  const modelBlockedMessage =
-    (params.modelVariant === "int8" ? (aiToolsStatus.hardware?.gpuBackend?.toLowerCase() === "cuda" ? "Set up the INT8 version in AI Runtime Setup." : "Choose Original on this device. INT8 requires an NVIDIA GPU.") : selectedModelStatus?.message)
-    || selectedModelStatus?.blockReason
-    || aiToolsStatus.features?.audioGeneration?.message
-    || aiToolsStatus.musicGenerationStatusMessage
-    || aiToolsStatus.message
-    || `${model.label} is not set up yet.`;
+  const readiness = aiModelReadiness(aiToolsStatus, aiClipGenerationModelId, params.modelVariant === "int8" ? "int8" : "original");
+  const isModelReady = readiness.ready;
+  const modelBlockedMessage = readiness.message;
 
   const currentInpaintRange = sourceClip
     ? getClipInpaintRange(useDAWStore.getState().timeSelection, sourceClip)
     : null;
+  const arrangement = useArrangementGenerationPreview(params, aiClipGenerationModelId, sourceClip ? {
+    clip: sourceClip, mode: workflow.id as "variation" | "inpaint-selection" | "continue-clip",
+    range: currentInpaintRange, extensionDuration: Number(params.extension_duration ?? 20),
+  } : undefined);
 
   useEffect(() => {
     if (!showAIClipGeneration || !sourceClip) return;
@@ -336,7 +324,7 @@ export default function AIClipGenerationModal() {
   const primaryParamGroups = paramsBySection.filter((group) => !ADVANCED_SECTIONS.has(group.section));
   const advancedParamGroups = paramsBySection.filter((group) => ADVANCED_SECTIONS.has(group.section));
   const advancedControlCount = advancedParamGroups.reduce((count, group) => count + group.params.length, 0);
-  const inpaintSelectionMissing = workflow.id === "inpaint-selection" && !aiClipGenerationRange;
+  const inpaintSelectionMissing = workflow.id === "inpaint-selection" && !currentInpaintRange;
   const stableSourcePromptMissing =
     aiClipGenerationModelId === STABLE_AUDIO_3_MODEL_ID
     && STABLE_SOURCE_WORKFLOW_IDS.has(workflow.id)
@@ -381,12 +369,13 @@ export default function AIClipGenerationModal() {
 
   const handleGenerate = async () => {
     if (isGenerating) return;
+    if (arrangement.error) { setAIClipGenerationError(arrangement.error); return; }
     if (!sourceTrack || !sourceClip || !aiClipGenerationWorkflowId) {
       setAIClipGenerationError("Source clip is no longer available.");
       return;
     }
     if (!isModelReady) {
-      openAiToolsSetup("audioGeneration", aiClipGenerationModelId);
+      openAiToolsSetup("audioGeneration", aiClipGenerationModelId, params.modelVariant === "int8" ? "int8" : "original");
       return;
     }
     if (stableSourcePromptMissing) {
@@ -407,20 +396,21 @@ export default function AIClipGenerationModal() {
       modelId: aiClipGenerationModelId,
       sourceTrack,
       sourceClip,
-      workflowRange: aiClipGenerationRange,
+      workflowRange: workflow.id === "inpaint-selection" ? currentInpaintRange : null,
       extensionDuration,
       transportTempo,
       timeSignature,
     });
 
-    await startAIClipJob({
+    try { await startAIClipJob({
       trackId: sourceTrack.id, clipId: sourceClip.id,
       modelId: aiClipGenerationModelId, workflowId: workflow.id,
       params: requestParams, extensionDuration,
-    });
+    }); } catch (error) { setAIClipGenerationError(error instanceof Error ? error.message : String(error)); }
   };
 
   const renderParam = (param: AIWorkflowParam) => {
+    if (arrangement.context?.musical && ["bpm", "timesignature", "keyscale"].includes(param.key)) return null;
     const value = params[param.key];
     const isRangeParam = RANGE_PARAM_KEYS.has(param.key);
 
@@ -531,12 +521,26 @@ export default function AIClipGenerationModal() {
       : "Full clip duration";
 
   return (
-    <Modal isOpen={showAIClipGeneration} onClose={() => void handleCancel()} size="xl">
-      <ModalHeader title={workflow.label} onClose={() => void handleCancel()} />
+    <Modal
+      isOpen={showAIClipGeneration} onClose={() => void handleCancel()} size="workspace" title={workflow.label} fullHeight
+      footer={<>
+        <Button onClick={() => { closeAIClipGeneration(); useDAWStore.getState().toggleAIHistory(); }}>Alternatives & history</Button>
+        <Button variant="ghost" onClick={() => void handleCancel()}>
+          {isGenerating ? "Cancel" : "Close"}
+        </Button>
+        {!isGenerating && <Button
+          variant={isModelReady ? "primary" : "secondary"}
+          onClick={() => void handleGenerate()}
+          disabled={!sourceClip || (isModelReady && (inpaintSelectionMissing || stableSourcePromptMissing || !!arrangement.error))}
+        >
+          {isModelReady ? "Generate" : `Set Up ${model.shortLabel}`}
+        </Button>}
+      </>}
+    >
       <ModalContent ref={contentRef}>
         <div className="space-y-4">
-          <section className="rounded border border-neutral-800 bg-neutral-950/60 p-4">
-            <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
+          <section className="@container rounded border border-neutral-800 bg-neutral-950/60 p-4">
+            <div className="grid gap-4 @min-[800px]:grid-cols-[minmax(0,1fr)_300px]">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center gap-2 rounded-full border border-neutral-700 bg-neutral-900 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-daw-text-muted">
@@ -551,7 +555,7 @@ export default function AIClipGenerationModal() {
                   ) : null}
                 </div>
                 <p className="mt-3 text-sm leading-6 text-daw-text-secondary">{workflow.description}</p>
-                <div className="mt-4 grid gap-3 text-sm sm:grid-cols-2 xl:grid-cols-4">
+                <div className="mt-4 grid gap-3 text-sm @min-[420px]:grid-cols-2">
                   <div className="min-w-0">
                     <p className="text-xs uppercase tracking-[0.16em] text-daw-text-muted">Source Clip</p>
                     <p className="mt-1 truncate text-daw-text" title={sourceClip?.name}>
@@ -575,7 +579,7 @@ export default function AIClipGenerationModal() {
                 </div>
               </div>
 
-              <div className="grid content-start gap-3 sm:grid-cols-2 xl:grid-cols-1">
+              <div className="grid min-w-0 content-start gap-3 @min-[560px]:grid-cols-2 @min-[800px]:grid-cols-1">
                 <Select
                   label="Model"
                   value={aiClipGenerationModelId}
@@ -601,13 +605,16 @@ export default function AIClipGenerationModal() {
           <AIModelVariantSelector modelId={aiClipGenerationModelId} value={params.modelVariant === "int8" ? "int8" : "original"}
             status={aiToolsStatus} disabled={isGenerating}
             onChange={(value) => setAIClipGenerationParams({ ...params, modelVariant: value })} />
+          <AIReadinessPanel modelId={aiClipGenerationModelId} variant={params.modelVariant === "int8" ? "int8" : "original"} status={aiToolsStatus}
+            onOpenSetup={() => openAiToolsSetup("audioGeneration", aiClipGenerationModelId, params.modelVariant === "int8" ? "int8" : "original")} />
+          <ArrangementGenerationControls params={params} preview={arrangement} source disabled={isGenerating} onChange={setAIClipGenerationParams} />
           <AIGenerationHardwareCheck modelId={aiClipGenerationModelId} workflowId={workflow.id}
             params={sourceTrack && sourceClip ? buildAIClipGenerationRequestParams({
-              params, modelId: aiClipGenerationModelId, sourceTrack, sourceClip,
-              workflowRange: aiClipGenerationRange, extensionDuration: Number(params.extension_duration ?? 20),
+              params: arrangement.params, modelId: aiClipGenerationModelId, sourceTrack, sourceClip,
+              workflowRange: workflow.id === "inpaint-selection" ? currentInpaintRange : null, extensionDuration: Number(params.extension_duration ?? 20),
               transportTempo, timeSignature,
             }) : params}
-            enabled={showAIClipGeneration && isModelReady && !isGenerating && !!sourceClip} />
+            enabled={showAIClipGeneration && isModelReady && !isGenerating && !!sourceClip && !arrangement.error} />
 
           {model.attribution ? (
             <div className="rounded border border-neutral-800 bg-neutral-950/50 px-4 py-2 text-xs text-daw-text-secondary">
@@ -622,7 +629,7 @@ export default function AIClipGenerationModal() {
                 <div>
                   <p className="text-sm font-semibold text-yellow-200">{model.shortLabel} needs setup</p>
                   <p className="mt-1 text-sm leading-6 text-daw-text-secondary">{modelBlockedMessage}</p>
-                  <Button className="mt-3" variant="secondary" size="sm" onClick={() => openAiToolsSetup("audioGeneration", aiClipGenerationModelId)}>
+                  <Button className="mt-3" variant="secondary" size="sm" onClick={() => openAiToolsSetup("audioGeneration", aiClipGenerationModelId, params.modelVariant === "int8" ? "int8" : "original")}>
                     Set Up {model.shortLabel}
                   </Button>
                 </div>
@@ -645,6 +652,7 @@ export default function AIClipGenerationModal() {
           {(aiClipGenerationError || progress.error) ? (
             <div className="rounded border border-red-700/40 bg-red-950/30 px-4 py-3 text-sm text-red-200">
               {aiClipGenerationError || progress.error}
+              <p className="mt-2 text-xs leading-5 text-daw-text-secondary">{aiFailureGuidance(aiClipGenerationError || progress.error || "", progress.phase)}</p>
             </div>
           ) : null}
 
@@ -750,20 +758,6 @@ export default function AIClipGenerationModal() {
           </div>
         </div>
       </ModalContent>
-      <ModalFooter>
-        <Button variant="ghost" onClick={() => void handleCancel()}>
-          {isGenerating ? "Cancel" : "Close"}
-        </Button>
-        {!isGenerating ? (
-          <Button
-            variant={isModelReady ? "primary" : "secondary"}
-            onClick={() => void handleGenerate()}
-            disabled={!sourceClip || (isModelReady && (inpaintSelectionMissing || stableSourcePromptMissing))}
-          >
-            {isModelReady ? "Generate" : `Set Up ${model.shortLabel}`}
-          </Button>
-        ) : null}
-      </ModalFooter>
     </Modal>
   );
 }

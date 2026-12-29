@@ -11,6 +11,7 @@ function reference(events: MIDIEvent[]) {
     let offIndex = -1;
     events.forEach((off, index) => {
       if (used.has(index) || off.type !== "noteOff" || off.note !== on.note
+        || off.notePairId !== on.notePairId
         || (off.channel ?? on.channel ?? 1) !== (on.channel ?? off.channel ?? 1)
         || off.timestamp <= on.timestamp) return;
       if (offIndex < 0 || off.timestamp < events[offIndex].timestamp) offIndex = index;
@@ -28,6 +29,7 @@ describe("indexed MIDI note pairing", () => {
       const events: MIDIEvent[] = Array.from({ length: 240 }, () => ({
         type: random(3) === 0 ? "noteOn" : "noteOff", timestamp: random(25) / 10,
         note: 60 + random(4), channel: [undefined, 1, 2, 3][random(4)], velocity: random(128),
+        notePairId: [undefined, undefined, "", "[60,null]", "joined\"note"][random(5)],
       }));
       const before = structuredClone(events);
       const pairs = parseMIDINotePairs(events, "fixture");

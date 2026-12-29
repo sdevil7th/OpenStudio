@@ -9,12 +9,14 @@ import {
 } from "./meterConfig";
 
 interface MasterPeakMeterClusterProps {
+  visibility?: boolean;
   level: number;
   clipping: boolean;
   onReset?: () => void;
 }
 
 export function MasterPeakMeterCluster({
+  visibility,
   level,
   clipping,
   onReset,
@@ -48,6 +50,7 @@ export function MasterPeakMeterCluster({
       onClick={handleReset}
     >
       <PeakMeter
+        visibility={visibility}
         level={level}
         stereo={true}
         clipping={clipping}
@@ -58,6 +61,7 @@ export function MasterPeakMeterCluster({
       />
       <div className="absolute inset-y-px left-1/2 -translate-x-1/2 pointer-events-none">
         <PeakMeter
+          visibility={visibility}
           level={level}
           stereo={true}
           clipping={clipping}

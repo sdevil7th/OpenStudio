@@ -17,6 +17,7 @@ export type SyncedPlaybackClip = {
   clipId: string;
   pitchCorrectionSourceFilePath?: string;
   pitchCorrectionSourceOffset?: number;
+  missingProjectMedia?: true;
 };
 
 // Diff-based sync cache: retains the identity needed to remove one logical clip.
@@ -156,4 +157,23 @@ export function requireClipBridgeSuccess(result: boolean, operation: string) {
   if (result !== true) {
     throw new Error(`${AUDIO_PLAYBACK_LOG_PREFIX} ${operation} returned false`);
   }
+}
+
+/** Multi-track stem publication shares the clip queue with ordinary sync. */
+export async function runClipGraphTransaction<T>(
+  operation: () => Promise<T>,
+  audioGraph: "changed" | "unchanged" = "changed",
+): Promise<T> {
+  const epoch = _clipSyncEpoch;
+  const pending = _clipSyncTail.then(async () => {
+    if (epoch !== _clipSyncEpoch) throw new Error("The project changed before audio publication.");
+    try { return await operation(); }
+    finally {
+      // The operation publishes directly. A later diff must rebuild from the
+      // document rather than adding duplicate logical clips over these bindings.
+      if (epoch === _clipSyncEpoch && audioGraph === "changed") { clipSyncCache.clips.clear(); clipSyncCache.envelopes.clear(); }
+    }
+  });
+  _clipSyncTail = pending.then(() => undefined, () => undefined);
+  return pending;
 }

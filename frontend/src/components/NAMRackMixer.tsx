@@ -343,6 +343,12 @@ export function NAMRackMixerView({
       data-control-count={selectedStage?.params.length ?? 0}
       role="dialog"
       aria-label={`${selectedStage.label} advanced controls`}
+      onKeyDown={(event) => {
+        if (!onClose || event.key !== "Escape" || event.defaultPrevented) return;
+        event.stopPropagation();
+        event.preventDefault();
+        onClose();
+      }}
     >
       <div className="nam-rack-mixer-header">
         <SlidersHorizontal size={15} />
@@ -352,7 +358,7 @@ export function NAMRackMixerView({
           <small>Controls not exposed on the hardware faceplate.</small>
         </div>
         {onClose && (
-          <button type="button" data-qa="nam-mixer-back" onClick={onClose} aria-label="Close advanced controls">
+          <button type="button" autoFocus data-qa="nam-mixer-back" onClick={onClose} aria-label="Close advanced controls">
             <X size={15} aria-hidden="true" />
           </button>
         )}

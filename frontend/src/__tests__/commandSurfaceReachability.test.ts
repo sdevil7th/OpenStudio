@@ -329,6 +329,19 @@ describe("visible component command reachability", () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])("routes dialog Close to its modal owner with an automation editor focused (allowed=%s)", (allowed) => {
+    const outerClose = vi.fn(), close = vi.fn();
+    cleanup.push(registerModalShortcutScope(outerClose));
+    cleanup.push(registerModalShortcutScope(close, { canClose: () => allowed }));
+    // Envelope Manager keeps envelope commands active inside the dialog.
+    activateShortcutContext({ kind: "automation" });
+    expect(routeModalShortcutEvent({ key: "Escape", code: "Escape" }, "windows").result)
+      .toBe(allowed ? "handled" : "claimed_noop");
+    expect(close).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    expect(outerClose).not.toHaveBeenCalled();
+    expect(getActiveShortcutContext().kind).toBe("automation");
+  });
+
   it("preserves an editable unmatched Escape and suppresses Headless UI raw close", () => {
     const close = vi.fn();
     cleanup.push(registerModalShortcutScope(close));

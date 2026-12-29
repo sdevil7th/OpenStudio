@@ -7,10 +7,12 @@ class RecoveryJournal
 {
 public:
     static juce::File defaultRoot();
+    static juce::File recordingReviewDirectory();
     explicit RecoveryJournal(const juce::File& root = defaultRoot());
     ~RecoveryJournal();
     juce::String create(const juce::String& kind, const juce::var& payload);
     bool update(const juce::String& id, const juce::var& payload);
+    juce::var aiHistory(const juce::String& projectId, const juce::String& kind = "ai") const;
     juce::File entryFile(const juce::String& id) const;
     void markClean();
     static juce::var discover(const juce::File& root = defaultRoot());

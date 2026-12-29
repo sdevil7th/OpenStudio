@@ -15,9 +15,9 @@ test("armed raw MIDI draws mirrored light input lanes and audio output takes pre
 
   const meter = page.getByRole("meter", { name: "Harness track meter" });
   await expect(meter).toHaveAttribute("data-meter-source", "midi_input");
-  await page.waitForTimeout(120);
+  await meter.scrollIntoViewIfNeeded();
 
-  const pixels = await meter.evaluate((canvas) => {
+  await expect.poll(() => meter.evaluate((canvas) => {
     const element = canvas as HTMLCanvasElement;
     const context = element.getContext("2d");
     if (!context) throw new Error("Meter canvas has no 2D context");
@@ -26,9 +26,7 @@ test("armed raw MIDI draws mirrored light input lanes and audio output takes pre
       left: Array.from(context.getImageData(2, y, 1, 1).data),
       right: Array.from(context.getImageData(13, y, 1, 1).data),
     };
-  });
-  expect(pixels.left).toEqual([103, 232, 249, 255]);
-  expect(pixels.right).toEqual(pixels.left);
+  })).toEqual({ left: [103, 232, 249, 255], right: [103, 232, 249, 255] });
 
   await page.evaluate(() => window.setHarnessMeterState({
     audioLevel: 0.2,

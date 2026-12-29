@@ -2,7 +2,8 @@ param(
     [ValidateSet('Debug', 'Release', 'ASan')] [string]$Configuration = 'Debug',
     [string]$AppPath = '',
     [switch]$SkipBuild,
-    [switch]$SkipCrashTests
+    [switch]$SkipCrashTests,
+    [switch]$AllowRestrictedLoopback
 )
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -26,6 +27,15 @@ function Invoke-Fixture([string]$Name, [string]$Arguments, [bool]$ExpectedCrash 
     $start.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
+    if ($Name -eq 'contracts') {
+        # The recorder contract creates a real recovery journal. Use a disposable
+        # review profile so the test can run without write access to user settings.
+        $recordingProfile = Join-Path $directory 'recording-profile'
+        New-Item -ItemType Directory -Path $recordingProfile | Out-Null
+        [IO.File]::WriteAllText((Join-Path $recordingProfile 'audio_device_settings.xml'), '<DEVICESETUP/>')
+        $start.EnvironmentVariables['OPENSTUDIO_RECORDING_CONTINUITY_DIRECTORY'] = $recordingProfile
+        $start.EnvironmentVariables['OPENSTUDIO_QA_ALLOW_RESTRICTED_LOOPBACK'] = if ($AllowRestrictedLoopback) { '1' } else { '0' }
+    }
     $process = [System.Diagnostics.Process]::new()
     $process.StartInfo = $start
     if (-not $process.Start()) { throw "Could not start $Name" }
@@ -64,6 +74,9 @@ if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -and
 }
 if ($Configuration -eq 'ASan' -and -not $report.addressSanitizer) { throw 'ASan build was not instrumented.' }
 Write-Host "Native checks: $($report.checks.Count) passed; ASan=$($report.addressSanitizer)"
+if ($report.aiCancellationTcp -like 'not_asserted*') {
+    Write-Host "Cancellation used local Windows pipes. TCP qualification: $($report.aiCancellationTcp)."
+}
 if (-not $SkipCrashTests) {
     $interrupted = Invoke-Fixture 'untitled-crash' '--recovery-session-fixture "{directory}" --simulate-crash' $true
     $discovered = Invoke-Fixture 'untitled-discovery' ('--recovery-discovery-fixture "' + $interrupted + '" --report "{directory}/recovery.json"')
@@ -113,6 +126,6 @@ if (-not $SkipCrashTests) {
 $binary = Get-Item -LiteralPath $app
 @{ configuration = $Configuration; executable = $app; executableSha256 = (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash;
    executableWriteTimeUtc = $binary.LastWriteTimeUtc.ToString('o'); fixtures = $results;
-   subjectiveAudio = 'not_asserted'; hardwareDrivers = 'not_asserted' } |
+   subjectiveAudio = 'not_asserted'; hardwareDrivers = 'not_asserted'; aiCancellationTcp = $report.aiCancellationTcp } |
     ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $run 'qualification.json')
 Write-Host "Runtime safety evidence: $run"

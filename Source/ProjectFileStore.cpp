@@ -1,10 +1,22 @@
 #include "ProjectFileStore.h"
 #include "JsonEnvelope.h"
+#include "ProductionDataRoot.h"
 #include "RecoveryJournal.h"
 #include <json.hpp>
 #include <cstdio>
+#include <filesystem>
 #include <mutex>
 #include <set>
+#if JUCE_WINDOWS
+ #include <windows.h>
+#elif JUCE_LINUX
+ #include <sys/syscall.h>
+ #include <fcntl.h>
+ #include <unistd.h>
+#elif JUCE_MAC
+ #include <stdio.h>
+ #include <unistd.h>
+#endif
 
 namespace
 {
@@ -18,7 +30,33 @@ bool validRecoveryId(const juce::String& id)
     return id.length() == 32 && id.containsOnly("0123456789abcdef");
 }
 
-juce::Result checkedReplaceBytes(const juce::File& target, const void* bytes, size_t size)
+juce::var parseProjectDocument(const juce::String& json)
+{
+    if (!hasBoundedJsonEnvelope(json, static_cast<size_t>(maximumProjectBytes))) return {};
+    const auto* utf8 = json.toRawUTF8();
+    if (!nlohmann::json::accept(utf8, utf8 + json.getNumBytesAsUTF8())) return {};
+    const auto data = juce::JSON::parse(json);
+    return data.isObject() && data.getProperty("tracks", {}).isArray() ? data : juce::var();
+}
+
+bool publishNewVersion(const juce::File& temporary, const juce::File& target)
+{
+    // A file picker or an earlier existence check cannot reserve a version name.
+   #if JUCE_WINDOWS
+    return MoveFileW(temporary.getFullPathName().toWideCharPointer(), target.getFullPathName().toWideCharPointer()) != 0;
+   #elif JUCE_LINUX
+    return syscall(SYS_renameat2, AT_FDCWD, temporary.getFullPathName().toRawUTF8(),
+                   AT_FDCWD, target.getFullPathName().toRawUTF8(), 1u /* RENAME_NOREPLACE */) == 0;
+   #elif JUCE_MAC
+    return renamex_np(temporary.getFullPathName().toRawUTF8(), target.getFullPathName().toRawUTF8(), RENAME_EXCL) == 0;
+   #else
+    juce::ignoreUnused(temporary, target);
+    return false;
+   #endif
+}
+
+juce::Result checkedReplaceBytes(const juce::File& target, const void* bytes, size_t size,
+                                const ProjectFileStore::SaveOptions& options = {})
 {
     juce::TemporaryFile temporary(target, juce::TemporaryFile::useHiddenFile);
     auto stream = temporary.getFile().createOutputStream();
@@ -32,6 +70,11 @@ juce::Result checkedReplaceBytes(const juce::File& target, const void* bytes, si
     if (!written || status.failed()
         || temporary.getFile().getSize() != static_cast<juce::int64>(size))
         return juce::Result::fail("Document write/flush failed; the previous file was retained.");
+    if (ProjectFileStore::findPathConflict(target.getFullPathName(), options.otherPaths) != -1)
+        return juce::Result::fail("Cannot confirm exclusive project tab ownership.");
+    if (options.createOnly)
+        return publishNewVersion(temporary.getFile(), target) ? juce::Result::ok()
+            : juce::Result::fail("Cannot create this version without overwriting an existing file.");
    #if JUCE_WINDOWS
     const bool published = temporary.overwriteTargetFileWithTemporary();
    #else
@@ -65,6 +108,42 @@ juce::File nextRecovery(const juce::File& target, int maxVersions)
 
 namespace ProjectFileStore
 {
+int findPathConflict(const juce::String& path, const juce::StringArray& otherPaths)
+{
+    namespace fs = std::filesystem;
+    if (path.isEmpty() || otherPaths.isEmpty()) return -1;
+    const auto target = fs::u8path(path.toRawUTF8());
+    if (!target.is_absolute()) return -1;
+    std::error_code error;
+    // Resolve directory aliases even for a missing leaf (Save As, relocated
+    // projects). Use file identity as well, including hard links and native
+    // case folding. Never guess case sensitivity from the operating system.
+    const auto resolved = fs::weakly_canonical(target, error);
+    if (error) return -2;
+    const bool exists = fs::exists(target, error);
+    if (error) return -2;
+    for (int i = 0; i < otherPaths.size(); ++i)
+    {
+        const auto other = fs::u8path(otherPaths[i].toRawUTF8());
+        if (!other.is_absolute()) continue;
+        const auto candidate = fs::weakly_canonical(other, error);
+        if (error) return -2;
+        if (candidate == resolved) return i;
+        if (exists && fs::exists(other, error) && fs::equivalent(target, other, error)) return i;
+        if (error) return -2;
+       #if JUCE_MAC
+        // A missing leaf has no file ID. Ask the volume, since APFS can be
+        // either case-sensitive or case-insensitive on the very same Mac.
+        if (!exists && candidate.parent_path() == resolved.parent_path()
+            && juce::String::fromUTF8(candidate.filename().c_str()).equalsIgnoreCase(
+                juce::String::fromUTF8(resolved.filename().c_str()))
+            && ::pathconf(resolved.parent_path().c_str(), _PC_CASE_SENSITIVE) == 0)
+            return i;
+       #endif
+    }
+    return -1;
+}
+
 #if !JUCE_WINDOWS
 bool detail::renameTemporaryFile(const juce::File& temporary, const juce::File& target)
 {
@@ -93,8 +172,7 @@ juce::Result saveJsonDocument(const juce::File& target, const juce::String& json
 
 juce::File RecoverySession::defaultRoot()
 {
-    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-        .getChildFile("OpenStudio/Recovery");
+    return OpenStudioProductionData::directory("Recovery");
 }
 
 RecoverySession::RecoverySession(const juce::File& rootDirectory)
@@ -118,8 +196,8 @@ juce::Result RecoverySession::write(const juce::String& documentId, const juce::
     if (!lockHeld || !validRecoveryId(documentId)) return juce::Result::fail("Invalid recovery session identity.");
     if (!hasBoundedJsonEnvelope(json, static_cast<size_t>(maximumProjectBytes)))
         return juce::Result::fail("Recovery document exceeds the size limit.");
-    auto document = juce::JSON::parse(json);
-    if (!document.isObject() || !document.getProperty("tracks", {}).isArray())
+    auto document = parseProjectDocument(json);
+    if (!document.isObject())
         return juce::Result::fail("Invalid recovery document.");
     auto metadata = std::make_unique<juce::DynamicObject>();
     metadata->setProperty("sourcePath", sourcePath);
@@ -141,10 +219,11 @@ juce::Result RecoverySession::write(const juce::String& documentId, const juce::
 juce::var RecoverySession::discover() const
 {
     juce::Array<juce::var> candidates;
+    if (root.isSymbolicLink()) return candidates;
     for (const auto& session : root.findChildFiles(juce::File::findDirectories, false))
     {
         const auto id = session.getFileName();
-        if (!validRecoveryId(id) || session.getChildFile("clean").exists()) continue;
+        if (!validRecoveryId(id) || session.isSymbolicLink() || session.getChildFile("clean").exists()) continue;
         {
             const std::lock_guard<std::mutex> guard(recoveryMutex);
             if (liveSessions.count(id) != 0) continue;
@@ -153,15 +232,14 @@ juce::var RecoverySession::discover() const
         if (!probe.enter(0)) continue;
         for (const auto& document : session.findChildFiles(juce::File::findDirectories, false))
         {
-            if (!validRecoveryId(document.getFileName()) || document.getChildFile("dismissed").exists()) continue;
+            if (!validRecoveryId(document.getFileName()) || document.isSymbolicLink() || document.getChildFile("dismissed").exists()) continue;
             juce::File latest;
             juce::var latestData;
             for (const auto& file : recoveryFiles(document.getChildFile("snapshot.osproj"), 20))
             {
-                if (!file.existsAsFile() || file.getSize() > maximumProjectBytes) continue;
+                if (!file.existsAsFile() || file.isSymbolicLink() || file.getSize() > maximumProjectBytes) continue;
                 const auto json = file.loadFileAsString();
-                if (!hasBoundedJsonEnvelope(json)) continue;
-                const auto data = juce::JSON::parse(json);
+                const auto data = parseProjectDocument(json);
                 if (!data.isObject() || !data.getProperty("tracks", {}).isArray()
                     || !data.getProperty("_openStudioRecovery", {}).isObject()) continue;
                 if (latest == juce::File() || file.getLastModificationTime() >= latest.getLastModificationTime())
@@ -223,28 +301,31 @@ juce::Array<juce::File> recoveryFiles(const juce::File& target, int maxVersions)
 }
 
 juce::Result save(const juce::File& target, const juce::String& json, bool recoveryOnly, int maxVersions,
-                  const juce::File& workRecoveryRoot)
+                  const juce::File& workRecoveryRoot, const SaveOptions& options)
 {
     const std::lock_guard<std::mutex> guard(publicationMutex);
     if (!hasBoundedJsonEnvelope(json, static_cast<size_t>(maximumProjectBytes)))
         return juce::Result::fail("Project exceeds the safe file-size limit.");
-    const auto document = juce::JSON::parse(json);
-    if (!document.isObject() || !document.getProperty("tracks", {}).isArray())
+    const auto document = parseProjectDocument(json);
+    if (!document.isObject())
         return juce::Result::fail("Invalid project document; no file was replaced.");
     if (!target.getParentDirectory().isDirectory() || target.isDirectory())
         return juce::Result::fail("Project destination is not a writable file location.");
     if (recoveryOnly) return checkedReplace(nextRecovery(target, maxVersions), json);
+    if (findPathConflict(target.getFullPathName(), options.otherPaths) != -1)
+        return juce::Result::fail("Cannot confirm exclusive project tab ownership.");
     if (target.existsAsFile())
     {
+        if (options.createOnly) return juce::Result::fail("This project version already exists.");
         if (target.getSize() > maximumProjectBytes)
             return juce::Result::fail("Existing project exceeds the safe backup-size limit.");
         juce::MemoryBlock previous;
         if (!target.loadFileAsData(previous))
             return juce::Result::fail("Cannot read the existing project for recovery.");
-        const auto backup = checkedReplaceBytes(nextRecovery(target, maxVersions), previous.getData(), previous.getSize());
+        const auto backup = checkedReplaceBytes(nextRecovery(target, maxVersions), previous.getData(), previous.getSize(), options);
         if (backup.failed()) return backup;
     }
-    const auto result = checkedReplace(target, json);
+    const auto result = checkedReplaceBytes(target, json.toRawUTF8(), json.getNumBytesAsUTF8(), options);
     if (result.wasOk())
         RecoveryJournal::acknowledgeSavedProject(document, workRecoveryRoot == juce::File()
             ? RecoveryJournal::defaultRoot() : workRecoveryRoot);

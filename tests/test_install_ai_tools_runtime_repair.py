@@ -1,6 +1,7 @@
 import sys
 import tempfile
 import unittest
+import venv
 from pathlib import Path
 from subprocess import CompletedProcess
 from unittest.mock import Mock, patch
@@ -22,6 +23,20 @@ class FailCalled(Exception):
 
 
 class AutomaticBackendValidationTests(unittest.TestCase):
+    @unittest.skipIf(sys.platform == "win32", "POSIX virtual environments use a symlinked interpreter")
+    def test_venv_and_bootstrap_share_a_binary_but_need_separate_imports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "stem-runtime"
+            venv.EnvBuilder(symlinks=True, with_pip=False).create(root)
+            runtime = installer.resolve_runtime_python(root)
+            bootstrap = runtime.resolve()
+            self.assertTrue(runtime.is_symlink())
+            with patch.object(sys, "executable", str(bootstrap)):
+                self.assertFalse(installer.is_current_python(runtime))
+                self.assertTrue(installer.is_current_python(bootstrap))
+            with patch.object(sys, "executable", str(runtime)):
+                self.assertTrue(installer.is_current_python(runtime))
+
     def test_native_maintenance_arguments_are_accepted_by_real_cli(self):
         class ParsedArguments(Exception):
             pass

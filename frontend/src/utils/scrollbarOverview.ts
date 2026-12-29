@@ -1,4 +1,4 @@
-import type { WaveformPeak } from "../services/NativeBridge";
+import { waveformChannels, waveformValue, type WaveformData } from "./waveformData";
 import type { AudioClip, Track } from "../store/useDAWStore";
 
 export const SCROLLBAR_OVERVIEW_BIN_COUNT = 1024;
@@ -16,7 +16,7 @@ export interface ScrollbarOverview {
 interface CachedWaveformTile {
   cacheSpp: number;
   startSample: number;
-  peaks: WaveformPeak[];
+  peaks: WaveformData;
 }
 
 function clamp01(value: number) {
@@ -117,10 +117,10 @@ function addAudioWaveformDetail(
 
       const localTime = timelineTime - clip.startTime;
       const fade = getFadeMultiplier(localTime, clip);
-      const peak = tile.peaks[peakIndex];
       let amplitude = 0;
-      for (const channel of peak.channels) {
-        amplitude = Math.max(amplitude, Math.abs(channel.min), Math.abs(channel.max));
+      for (let channel = 0; channel < waveformChannels(tile.peaks); channel++) {
+        amplitude = Math.max(amplitude, Math.abs(waveformValue(tile.peaks, peakIndex, channel, false) ?? 0),
+          Math.abs(waveformValue(tile.peaks, peakIndex, channel, true) ?? 0));
       }
 
       const shapedLevel = clamp01(
@@ -182,7 +182,7 @@ function addMidiDensity(
 export function buildScrollbarOverview(
   tracks: Track[],
   duration: number,
-  waveformCache: ReadonlyMap<string, WaveformPeak[]>,
+  waveformCache: ReadonlyMap<string, WaveformData>,
 ): ScrollbarOverview | undefined {
   if (duration <= 0) return undefined;
 

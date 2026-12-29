@@ -606,6 +606,76 @@ private:
     std::shared_ptr<PluginProbeState> state;
     juce::File searchPathsFile;
 };
+
+// A damaged catalog must never clear the live list or displace the last readable
+// copy. A missing primary means the user may have intentionally reset the cache.
+std::unique_ptr<juce::XmlElement> readCatalog(const juce::File& file)
+{
+    if (!file.existsAsFile()) return {};
+    auto xml = juce::parseXML(file);
+    if (xml == nullptr || !xml->hasTagName("KNOWNPLUGINS")) return {};
+    for (const auto* item : xml->getChildIterator())
+    {
+        if (item->hasTagName("BLACKLISTED") && item->getStringAttribute("id").isNotEmpty()) continue;
+        if (!item->hasTagName("PLUGIN") || item->getStringAttribute("format").isEmpty()
+            || item->getStringAttribute("file").isEmpty()) return {};
+    }
+    return xml;
+}
+
+juce::File previousCatalogFile(const juce::File& file)
+{
+    return file.getSiblingFile(file.getFileName() + ".previous");
+}
+
+bool loadCatalog(const juce::File& file, juce::KnownPluginList& list)
+{
+    auto xml = readCatalog(file);
+    if (xml == nullptr && file.existsAsFile())
+    {
+        xml = readCatalog(previousCatalogFile(file));
+        if (xml != nullptr)
+            juce::Logger::writeToLog("PluginManager: Recovered the previous plugin catalog. Rescan to refresh.");
+    }
+    if (xml == nullptr) return false;
+    list.recreateFromXml(*xml);
+    return true;
+}
+
+bool writeCatalog(const juce::File& file, const juce::XmlElement& xml)
+{
+    juce::TemporaryFile pending(file);
+    if (!xml.writeTo(pending.getFile()) || readCatalog(pending.getFile()) == nullptr) return false;
+    if (auto previous = readCatalog(file))
+    {
+        juce::TemporaryFile backup(previousCatalogFile(file));
+        if (!previous->writeTo(backup.getFile()) || !backup.overwriteTargetFileWithTemporary()) return false;
+    }
+    return pending.overwriteTargetFileWithTemporary();
+}
+
+bool testCatalogRecovery(const juce::KnownPluginList& original)
+{
+    juce::TemporaryFile fixture(".xml");
+    const auto file = fixture.getFile();
+    const auto backup = previousCatalogFile(file);
+    const juce::ScopeGuard cleanup { [&] { backup.deleteFile(); } };
+    const auto xml = original.createXml();
+    juce::KnownPluginList recovered;
+    if (xml == nullptr || !writeCatalog(file, *xml)
+        || !writeCatalog(file, juce::XmlElement("KNOWNPLUGINS"))
+        || !loadCatalog(file, recovered) || recovered.getNumTypes() != 0) return false;
+    for (const auto* damage : { "<KNOWNPLUGINS>", "<OTHER/>", "<KNOWNPLUGINS><PLUGIN/></KNOWNPLUGINS>" })
+    {
+        recovered.clear();
+        if (!file.replaceWithText(damage) || !loadCatalog(file, recovered)
+            || recovered.getNumTypes() != original.getNumTypes()) return false;
+    }
+    if (writeCatalog(file, juce::XmlElement("OTHER")) || !writeCatalog(file, *xml)
+        || !file.replaceWithText("<broken") || !loadCatalog(file, recovered)) return false;
+    return backup.replaceWithText("<broken") && !loadCatalog(file, recovered)
+        && recovered.getNumTypes() == original.getNumTypes() && file.loadFileAsString() == "<broken";
+}
 }
 
 juce::var PluginManager::runDiscoveryIdentityRegression()
@@ -692,21 +762,23 @@ juce::var PluginManager::runDiscoveryIdentityRegression()
         && files.contains(normaliseCandidateIdentifier("/fixtures/other.lv2"))
         && vst3.metadataReads == 0 && vst3.instanceCreations == 0;
     auto* result = new juce::DynamicObject();
+    const auto catalogRecovery = testCatalogRecovery(catalog);
     result->setProperty("plugin", "Plugin discovery catalog identities");
+    result->setProperty("catalogRecovery", catalogRecovery);
     result->setProperty("pass", stableUris && boundedMetadata && catalogMatches
-        && caseSensitiveRemoval && fileFormatsUnchanged);
+        && caseSensitiveRemoval && fileFormatsUnchanged && catalogRecovery);
     result->setProperty("stableLV2Uris", stableUris);
     result->setProperty("oneMetadataReadPerBundle", boundedMetadata);
     result->setProperty("catalogEntriesMatchActiveCandidates", catalogMatches);
     result->setProperty("caseSensitiveUriRemoval", caseSensitiveRemoval);
     result->setProperty("fileFormatDiscoveryUnchanged", fileFormatsUnchanged);
-    result->setProperty("scope", "Metadata-only multi-plugin LV2 bundle discovery, stable case-sensitive URI catalog matching/removal and unchanged filesystem format isolation. Actual module processing/editor behavior is not asserted.");
+    result->setProperty("scope", "Metadata-only multi-plugin LV2 bundle discovery, stable case-sensitive URI matching/removal, disk catalog recovery and unchanged filesystem format isolation. Actual module processing/editor behavior is not asserted.");
     return juce::var(result);
 }
 
 PluginManager::PluginManager()
 {
-    // Add default formats (VST3, LV2, AU, etc.)
+    // Only the shared VST3 and LV2 hosts are enabled in JUCE.
     juce::addDefaultFormatsToManager(formatManager);
 
     // Add CLAP hosting (not built into JUCE — custom format)
@@ -789,10 +861,9 @@ bool PluginManager::loadSettingsIfNeeded()
     return true;
 }
 
-PluginManager::~PluginManager()
-{
-    if (settingsLoaded) savePluginList();
-}
+// Both scan paths persist at commit. A read-only or stale instance must never
+// overwrite a newer catalog (or an unreadable file) during shutdown.
+PluginManager::~PluginManager() = default;
 
 juce::var PluginManager::scanForPlugins(bool forceRescan)
 {
@@ -1145,7 +1216,10 @@ juce::Array<juce::PluginDescription> PluginManager::getAvailablePlugins() const
     
     for (const auto& type : knownPluginList.getTypes())
     {
-        plugins.add(type);
+        // An older Mac catalog may retain AU descriptions. Keep the catalog
+        // intact for recall, but offer only formats this build actually hosts.
+        if (type.pluginFormatName != "AudioUnit")
+            plugins.add(type);
     }
     
     return plugins;
@@ -1193,10 +1267,8 @@ bool PluginManager::setIsolatedHosting(const juce::String& identifier, bool enab
 {
     if (!ensureSettingsLoaded()) return false;
     const juce::ScopedLock lock(pluginManagerLock);
-#if ! JUCE_WINDOWS
-    if (enabled) return false;
-#endif
-    if (!knownPluginList.getTypeForIdentifierString(identifier)) return false;
+    const auto type = knownPluginList.getTypeForIdentifierString(identifier);
+    if (!type || (enabled && type->pluginFormatName == "AudioUnit")) return false;
     auto updated = isolatedPluginIds;
     if (enabled) updated.addIfNotAlreadyThere(identifier); else updated.removeString(identifier);
     juce::Array<juce::var> values;
@@ -1220,6 +1292,8 @@ std::unique_ptr<juce::AudioProcessor> PluginManager::loadPlugin(const juce::Plug
     if (!ensureSettingsLoaded()) return nullptr;
     const juce::ScopedLock managerLock(pluginManagerLock);
 
+    // Preserve the project's normal missing-plugin path for prior AU tracks.
+    if (description.pluginFormatName == "AudioUnit") return nullptr;
     // Refuse to load blacklisted plugins (previously crashed)
     if (isPluginBlacklisted(description.fileOrIdentifier))
     {
@@ -1369,10 +1443,7 @@ bool PluginManager::savePluginList()
     if (auto xml = knownPluginList.createXml())
     {
         pluginListFile.getParentDirectory().createDirectory();
-        juce::TemporaryFile temporaryFile(pluginListFile);
-
-        if (xml->writeTo(temporaryFile.getFile())
-            && temporaryFile.overwriteTargetFileWithTemporary())
+        if (writeCatalog(pluginListFile, *xml))
         {
             juce::Logger::writeToLog("PluginManager: Saved plugin list to " + pluginListFile.getFullPathName());
             return true;
@@ -1391,12 +1462,13 @@ void PluginManager::loadPluginList()
 {
     if (pluginListFile.existsAsFile())
     {
-        if (auto xml = juce::parseXML(pluginListFile))
+        if (loadCatalog(pluginListFile, knownPluginList))
         {
-            knownPluginList.recreateFromXml(*xml);
             juce::Logger::writeToLog("PluginManager: Loaded " + juce::String(knownPluginList.getNumTypes()) +
                                    " plugins from " + pluginListFile.getFullPathName());
         }
+        else
+            juce::Logger::writeToLog("PluginManager: Cannot read the plugin catalog. Rescan to rebuild it.");
     }
     else
     {
@@ -1479,9 +1551,7 @@ juce::var PluginManager::getPluginScanConfiguration() const
     unsupportedFormats.add("AAX");
     unsupportedFormats.add("32-bit plug-ins in this 64-bit build");
     unsupportedFormats.add("Standalone applications");
-   #if !JUCE_MAC
     unsupportedFormats.add("Audio Unit (AU/AUv3)");
-   #endif
 
     auto* configuration = new juce::DynamicObject();
     configuration->setProperty("settingsError", settingsError);
@@ -1685,11 +1755,11 @@ juce::StringArray PluginManager::getBlacklistedPlugins() const
 
 bool PluginManager::isARAPlugin(const juce::PluginDescription& description) const
 {
-    // ARA plugins are VST3 or AU plugins that expose an ARA factory.
+    // ARA plugins are VST3 plugins that expose an ARA factory.
     // We detect this by loading the plugin and checking for ARA support.
     // For efficiency, we check the description's hasARAExtension flag
     // (available since JUCE 7 for scanned plugins).
-    return description.hasARAExtension;
+    return description.pluginFormatName != "AudioUnit" && description.hasARAExtension;
 }
 
 juce::Array<juce::PluginDescription> PluginManager::getARAPlugins() const
@@ -1699,7 +1769,7 @@ juce::Array<juce::PluginDescription> PluginManager::getARAPlugins() const
     juce::Array<juce::PluginDescription> araPlugins;
     for (const auto& desc : knownPluginList.getTypes())
     {
-        if (desc.hasARAExtension)
+        if (isARAPlugin(desc))
             araPlugins.add(desc);
     }
     return araPlugins;

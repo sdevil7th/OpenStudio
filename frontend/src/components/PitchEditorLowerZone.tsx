@@ -18,6 +18,7 @@ import { resolveWheelGesture } from "../utils/wheelGestureResolver";
 import { usePitchEditorStore, PitchEditorTool, PitchSnapMode, PITCH_EDITOR_FORMANT_EDITING_ENABLED, isCurrentPitchEditorClipEditable } from "../store/pitchEditorStore";
 import { GripHorizontal, X, Scissors, MousePointer, Activity, Waves, ChevronRight, Pencil } from "lucide-react";
 import { NoteInspector } from "./NoteInspector";
+import { PitchSessionControls } from "./PitchSessionControls";
 import { CorrectPitchModal } from "./CorrectPitchModal";
 import {
   renderPitchEditor,
@@ -247,8 +248,9 @@ export function PitchEditorLowerZone({ height, onCanvasReady }: { height?: numbe
   const clipInfoRef = useRef(clipInfo);
   useEffect(() => { clipInfoRef.current = clipInfo; }, [clipInfo]);
 
-  const { currentTime, isPlaying, bpm, timeSignature } = useDAWStore(useShallow(s => ({
+  const { currentTime, isPlaying, bpm, timeSignature, canUndo, canRedo, historyBusy } = useDAWStore(useShallow(s => ({
     currentTime: s.transport.currentTime, isPlaying: s.transport.isPlaying, bpm: s.transport.tempo, timeSignature: s.timeSignature,
+    canUndo: s.canUndo, canRedo: s.canRedo, historyBusy: s.historyBusy,
   })));
   const { pixelsPerSecond, pitchScrollX, setZoom } = usePitchEditorStore(useShallow(s => ({
     pixelsPerSecond: s.zoomX, pitchScrollX: s.scrollX, setZoom: s.setZoomX,
@@ -275,7 +277,7 @@ export function PitchEditorLowerZone({ height, onCanvasReady }: { height?: numbe
 
   const {
     contour, notes, isAnalyzing, analysisPhase, selectedNoteIds, tool, snapMode, progressPercent, progressLabel,
-    applyState, applyMessage,
+    applyState, applyMessage, analysisError, sessionProblem,
     scrollY, zoomY,
     clipStartTime: pitchClipStartTime, clipDuration: pitchClipDuration,
     analyze, setTool, setSnapMode,
@@ -285,16 +287,17 @@ export function PitchEditorLowerZone({ height, onCanvasReady }: { height?: numbe
     correctSelectedToScale, correctAllToScale,
     undo, redo, pushUndo,
     setScrollY,
-    undoStack, redoStack,
+    undoStack,
     scaleKey, scaleType, scaleNotes, setScale, autoDetectScale,
     mergeNotes, toggleCorrectPitchModal,
-    abCompareMode, toggleABCompare,
+    toggleABCompare,
     drawPitchOnNote, beginDrawPitch, commitDrawPitch,
     renderCoverage,
   } = usePitchEditorStore(
     useShallow((s) => ({
       contour: s.contour, notes: s.notes, isAnalyzing: s.isAnalyzing, analysisPhase: s.analysisPhase, progressPercent: s.progressPercent, progressLabel: s.progressLabel,
       applyState: s.applyState, applyMessage: s.applyMessage,
+      analysisError: s.analysisError, sessionProblem: s.sessionProblem,
       selectedNoteIds: s.selectedNoteIds, tool: s.tool, snapMode: s.snapMode,
       scrollY: s.scrollY, zoomY: s.zoomY,
       clipStartTime: s.clipStartTime, clipDuration: s.clipDuration,
@@ -362,7 +365,7 @@ export function PitchEditorLowerZone({ height, onCanvasReady }: { height?: numbe
 
   // Auto-analyze on mount
   useEffect(() => {
-    if (pitchEditorTrackId && pitchEditorClipId && !contour && !isAnalyzing) {
+    if (pitchEditorTrackId && pitchEditorClipId && !contour && !isAnalyzing && !analysisError && !sessionProblem) {
       if (clipInfo) {
         const openingWindow = getOpeningViewportWindow(clipInfo, currentTime);
         const clipStart = openingWindow.clipStart;
@@ -381,7 +384,7 @@ export function PitchEditorLowerZone({ height, onCanvasReady }: { height?: numbe
         analyze();
       }
     }
-  }, [pitchEditorTrackId, pitchEditorClipId, contour, isAnalyzing, analyze, clipInfo, dawScrollX, pixelsPerSecond, canvasSize.width, currentTime]);
+  }, [pitchEditorTrackId, pitchEditorClipId, contour, isAnalyzing, analysisError, sessionProblem, analyze, clipInfo, dawScrollX, pixelsPerSecond, canvasSize.width, currentTime]);
 
   // Re-analyze when scrolling into unanalyzed territory (debounced)
   const analyzeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1079,13 +1082,13 @@ export function PitchEditorLowerZone({ height, onCanvasReady }: { height?: numbe
 
     if (matchesActionShortcut(event, "edit.undo")) {
       if (event.repeat) return "claimed_noop";
-      if (usePitchEditorStore.getState().undoStack.length === 0) return "claimed_noop";
+      if (!useDAWStore.getState().canUndo || useDAWStore.getState().historyBusy) return "claimed_noop";
       undo();
       return "handled";
     }
     if (matchesActionShortcut(event, "edit.redo")) {
       if (event.repeat) return "claimed_noop";
-      if (usePitchEditorStore.getState().redoStack.length === 0) return "claimed_noop";
+      if (!useDAWStore.getState().canRedo || useDAWStore.getState().historyBusy) return "claimed_noop";
       redo();
       return "handled";
     }
@@ -1338,6 +1341,7 @@ export function PitchEditorLowerZone({ height, onCanvasReady }: { height?: numbe
             </div>
 
             {/* Note Inspector */}
+            <PitchSessionControls />
             <NoteInspector />
 
             {/* Undo / Redo */}
@@ -1345,7 +1349,7 @@ export function PitchEditorLowerZone({ height, onCanvasReady }: { height?: numbe
               <div className="flex gap-0.5">
                 <button
                   onClick={undo}
-                  disabled={undoStack.length === 0}
+                  disabled={!canUndo || historyBusy}
                   className="flex-1 px-2 py-1 text-[10px] rounded bg-neutral-800 text-neutral-300 hover:bg-neutral-700 disabled:opacity-30 transition-colors"
                   title={`Undo (${formatShortcut("Ctrl+Z")})`}
                 >
@@ -1353,7 +1357,7 @@ export function PitchEditorLowerZone({ height, onCanvasReady }: { height?: numbe
                 </button>
                 <button
                   onClick={redo}
-                  disabled={redoStack.length === 0}
+                  disabled={!canRedo || historyBusy}
                   className="flex-1 px-2 py-1 text-[10px] rounded bg-neutral-800 text-neutral-300 hover:bg-neutral-700 disabled:opacity-30 transition-colors"
                   title={`Redo (${formatShortcut("Ctrl+Y")})`}
                 >
@@ -1362,20 +1366,6 @@ export function PitchEditorLowerZone({ height, onCanvasReady }: { height?: numbe
               </div>
             </div>
 
-            {/* A/B Compare */}
-            <div className="px-2 py-1.5 border-b border-neutral-800/60 shrink-0">
-              <button
-                onClick={toggleABCompare}
-                className={`w-full px-2 py-1 text-[10px] rounded transition-colors font-semibold ${
-                  abCompareMode
-                    ? "bg-amber-700/80 text-amber-100 ring-1 ring-amber-500/40"
-                    : "bg-neutral-800 text-neutral-400 hover:bg-neutral-700 hover:text-neutral-200"
-                }`}
-                title="A = corrected state, B = original/raw clip"
-              >
-                {abCompareMode ? "B (Original)" : "A (Corrected)"}
-              </button>
-            </div>
           </div>
 
           {/* Status footer */}

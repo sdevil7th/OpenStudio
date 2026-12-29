@@ -2280,6 +2280,16 @@
     height: 692px;
     min-height: 692px;
     margin: 4px;
+    /* Clip the artwork without becoming the footer's scroll container. */
+    overflow: clip;
+  }
+  .nam-rack-design-port:not(.nam-rack-source-flow-design-port) {
+    scroll-padding-bottom: 56px;
+  }
+  .nam-rack-design-port:not(.nam-rack-source-flow-design-port) .premium-nam-shell > .footer {
+    position: sticky;
+    bottom: 0;
+    box-shadow: 0 -4px 12px rgb(0 0 0 / 28%);
   }
   .nam-rack-design-port .hardware-stage,
 .nam-rack-design-port .premium-stage-canvas {

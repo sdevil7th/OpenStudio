@@ -14,7 +14,7 @@ import venv
 import struct
 import plistlib
 import ast
-from support_package import write_inventory
+from support_package import MACOS_EXTERNAL_FILES, write_inventory
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -157,7 +157,8 @@ StringStruct('OriginalFilename','OpenStudioSupport.exe')])]), VarFileInfo([VarSt
             plist = target / 'Contents/Info.plist'
             info = plistlib.loads(plist.read_bytes())
             info.update(CFBundleShortVersionString=args.version, CFBundleVersion=args.version,
-                        CFBundleDisplayName='OpenStudio Support')
+                        CFBundleDisplayName='OpenStudio Support',
+                        NSRemovableVolumesUsageDescription=MACOS_EXTERNAL_FILES)
             plist.write_bytes(plistlib.dumps(info))
         write_inventory(target, args.version)
         if sys.platform == 'darwin':
