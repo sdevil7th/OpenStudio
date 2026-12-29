@@ -22800,9 +22800,11 @@ juce::String OpenStudioNAMRack::getCabIRPath() const
 bool OpenStudioNAMRack::hasCabIR() const
 {
     const juce::ScopedLock lock(cabIRLock);
+    // Report the prepared slot, like hasAmpModel(). During a combined restore
+    // the audio thread adopts the new IR with the amp on a processing block.
+    // An idle track may not receive that block until monitoring starts.
     return cabIRLoaded.load(std::memory_order_acquire)
         && cabIR != nullptr
-        && activeCabIR.load(std::memory_order_seq_cst) == cabIR.get()
         && cabIR->preparedIRSize > 0;
 }
 

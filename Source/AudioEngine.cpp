@@ -47162,6 +47162,22 @@ juce::var AudioEngine::runNAMRackRegression()
             juce::MemoryBlock embeddedBaseline;
             recallRack.getTonePresetStateInformation(embeddedBaseline);
 
+            // A new, stopped track must show a prepared cabinet before its
+            // first callback, even when the amp temporarily bypasses the IR.
+            {
+                auto idle = std::make_unique<OpenStudioNAMRack>();
+                idle->prepareToPlay(fixtureSampleRate, fixtureBlockSize);
+                if (idle->hasCabIR()
+                    || ! idle->restoreTonePresetStateInformation(
+                        embeddedBaseline.getData(), static_cast<int>(embeddedBaseline.getSize()))
+                    || ! idle->hasCabIR()
+                    || idle->getCabIRPath() != irFile.getFullPathName())
+                    return false;
+                idle->clearCabIR();
+                if (idle->hasCabIR())
+                    return false;
+            }
+
             const bool firstAmpOnlyLoaded =
                 recallRack.loadAmpModel(
                     a2ModelFile.getFullPathName());
