@@ -366,6 +366,9 @@ def main():
         run_command(validation, shell=False)
         build_frontend("prod")
         build_backend("release", app_version=version)
+        app = Path(get_cpp_exe_path("Release"))
+        run_command([sys.executable, "tools/verify_tone3000.py", "--build-dir", "build",
+                     "--app", str(app.parents[2] if platform.system() == "Darwin" else app)], shell=False)
         if platform.system() in ("Windows", "Linux", "Darwin"):
             with tempfile.TemporaryDirectory(prefix="openstudio-support-") as support_output:
                 run_command([sys.executable, "tools/build-support-tool.py", "--version", version,

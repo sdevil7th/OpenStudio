@@ -79,6 +79,21 @@ artwork separately; `RELEASE_SYNC.md` in the [website repository](https://github
 lists its deployment checks. The approved source and generated assets are listed
 in `docs/branding.md`, not in ad hoc copies of the old SVG.
 
+## TONE3000 sign-in
+
+Set `TONE3000_PUBLISHABLE_KEY` to OpenStudio's registered public OAuth client
+ID. Use the repository variable to enable sign-in in Verify candidates as
+well. Pull requests never need the release secrets. The Release workflow
+also accepts the existing secret and Doppler fallbacks.
+
+On Windows, macOS and Linux, Release and `build.py prod` check that the
+configured ID is in the compiled app before archiving symbols. The check
+examines each architecture of a universal Mac app. If it fails, reconfigure
+CMake with the publishable ID and rebuild. Never substitute a personal access
+token or client secret. For a direct CMake build, run
+`python tools/verify_tone3000.py --build-dir build --app <path>` with the
+executable or Mac app bundle before packaging.
+
 ## Preferred public release path
 
 For normal public releases, do not draft a GitHub release manually and do not upload installer assets by hand.

@@ -309,8 +309,17 @@ Linux Xvfb/Openbox evidence as X11/XWayland, not native Wayland qualification.
 - Confirm no FFmpeg binary is bundled. Test one FFmpeg-backed operation both
   without `ffmpeg` on `PATH` (actionable failure) and with the supported system
   package installed (successful operation).
-- Test local NAM loading without a keyring. When TONE3000 sign-in is enabled,
-  also test token persistence with `secret-tool` and an active Secret Service.
+- Test local NAM loading without a keyring. On Linux, test token persistence
+  with `secret-tool` and an active Secret Service.
+
+## NAM Rack on Windows, macOS and Linux
+
+- Open a saved amp and cabinet on a stopped track with monitoring off.
+  Confirm the cabinet appears before playback. Check that a genuinely missing
+  file still offers recovery.
+- In the installed release, choose **Open Capture Library → Connect TONE3000**.
+  Confirm sign-in opens without entering a developer ID, completes in the
+  app and survives a restart. Check that the signed-in library loads.
 
 ## Updater And Release Metadata
 

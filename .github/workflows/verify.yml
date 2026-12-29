@@ -78,6 +78,7 @@ jobs:
           tests.test_render_metadata_verification
           tools.test_session_interchange
           tests.test_release_build_policy
+          tests.test_tone3000_release
           tests.test_support_identity
           tests.test_build_process_lifecycle
           tests.test_macos_debug_signing
@@ -429,9 +430,12 @@ jobs:
             -Name "Microsoft Edge WebView2 Runtime"
 
       - name: Configure CMake
+        env:
+          TONE3000_PUBLISHABLE_KEY: ${{ vars.TONE3000_PUBLISHABLE_KEY }}
         shell: pwsh
         run: |
           cmake -S . -B $env:BUILD_DIR -A x64 `
+            "-DOPENSTUDIO_TONE3000_CLIENT_ID_VALUE=$env:TONE3000_PUBLISHABLE_KEY" `
             "-DOPENSTUDIO_APP_VERSION=$env:VERSION" `
             "-DJUCE_ASIOSDK_PATH=$env:GITHUB_WORKSPACE/$env:ASIO_SDK_DIR" `
             "-DOPENSTUDIO_REQUIRE_ASIO=ON" `
@@ -441,6 +445,10 @@ jobs:
       - name: Build OpenStudio
         shell: pwsh
         run: cmake --build $env:BUILD_DIR --config Release --target OpenStudio
+
+      - name: Verify TONE3000 in the candidate binary
+        if: vars.TONE3000_PUBLISHABLE_KEY != ''
+        run: python tools/verify_tone3000.py --app "$env:BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio.exe" --build-dir "$env:BUILD_DIR"
 
       - name: Qualify standalone offline support
         shell: pwsh
@@ -831,11 +839,14 @@ jobs:
           npm run build
 
       - name: Configure CMake
+        env:
+          TONE3000_PUBLISHABLE_KEY: ${{ vars.TONE3000_PUBLISHABLE_KEY }}
         shell: bash
         run: |
           cmake -S . -B "$BUILD_DIR" \
             -DCMAKE_BUILD_TYPE=Release \
             -DOPENSTUDIO_ENABLE_CALLBACK_DIAGNOSTICS="$CALLBACK_DIAGNOSTICS" \
+            -DOPENSTUDIO_TONE3000_CLIENT_ID_VALUE="$TONE3000_PUBLISHABLE_KEY" \
             -DOPENSTUDIO_APP_VERSION="$VERSION" \
             -DOPENSTUDIO_ENABLE_EXTERNAL_PYTHON_AI_FALLBACK=OFF \
             -DFETCHCONTENT_UPDATES_DISCONNECTED=ON
@@ -843,6 +854,10 @@ jobs:
       - name: Build OpenStudio
         shell: bash
         run: cmake --build "$BUILD_DIR" --config Release --target OpenStudio --parallel 2
+
+      - name: Verify TONE3000 in the candidate binary
+        if: vars.TONE3000_PUBLISHABLE_KEY != ''
+        run: python tools/verify_tone3000.py --app "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio.app" --build-dir "$BUILD_DIR"
 
       - name: Find app bundle
         shell: bash
@@ -1090,10 +1105,13 @@ jobs:
           tar -xzf onnxruntime.tgz --strip-components=1 -C thirdparty/onnxruntime
 
       - name: Configure CMake
+        env:
+          TONE3000_PUBLISHABLE_KEY: ${{ vars.TONE3000_PUBLISHABLE_KEY }}
         shell: bash
         run: |
           cmake -S . -B "$BUILD_DIR" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DOPENSTUDIO_TONE3000_CLIENT_ID_VALUE="$TONE3000_PUBLISHABLE_KEY" \
             -DOPENSTUDIO_APP_VERSION="$VERSION" \
             -DOPENSTUDIO_UPDATE_MANIFEST_URL_VALUE="https://openstudio.org.in/releases/stable/latest.json" \
             -DOPENSTUDIO_UPDATE_APPCAST_URL_VALUE="https://openstudio.org.in/appcast/linux-stable.xml" \
@@ -1105,6 +1123,10 @@ jobs:
       - name: Build OpenStudio
         shell: bash
         run: cmake --build "$BUILD_DIR" --config Release --target OpenStudio
+
+      - name: Verify TONE3000 in the candidate binary
+        if: vars.TONE3000_PUBLISHABLE_KEY != ''
+        run: python tools/verify_tone3000.py --app "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio" --build-dir "$BUILD_DIR"
 
       - name: Verify and archive Linux native/frontend symbol matches
         run: |
