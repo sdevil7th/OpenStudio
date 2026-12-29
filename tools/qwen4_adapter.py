@@ -121,11 +121,27 @@ def _publish_runner(stage: Path, directory: Path):
     except BaseException:
         previous.rename(directory)
         raise
+    _prune_runner_backup(previous, directory)
 
+
+def retire_llama(root: Path, replacement: Path):
+    """Retire the previous slot only after the Hub has published its replacement."""
+    directory = llama_cli(root).parent
+    if (directory.is_symlink() or not directory.is_dir()
+            or directory.resolve() != root.resolve() / "llama"):
+        return
+    previous = directory.with_name("llama-preserved-" + uuid.uuid4().hex)
+    directory.rename(previous)
+    _prune_runner_backup(previous, llama_cli(replacement).parent)
+
+
+def _prune_runner_backup(previous: Path, directory: Path):
     # Discard only byte-identical copies of verified files. Anything unknown,
     # modified, linked, or unreadable stays outside the runtime search path.
     try:
         for verified in directory.iterdir():
+            if verified.name in _METADATA or verified.is_symlink() or not verified.is_file():
+                continue
             old = previous / verified.name
             if (not old.is_symlink() and old.is_file()
                     and filecmp.cmp(old, verified, shallow=False)):

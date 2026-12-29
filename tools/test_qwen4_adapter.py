@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import io
+import json
 import os
 import subprocess
 import tarfile
@@ -10,6 +11,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
+import hub_models as hub
 import qwen4_adapter as qwen
 
 
@@ -129,6 +131,65 @@ class RunnerTests(unittest.TestCase):
         (exe.parent / "ggml-cpu-foreign.dll").write_bytes(b"extra")
         with self.assertRaises(ValueError):
             qwen._runner(self.root, archive)
+
+    def _legacy_hub(self):
+        exe, archive = self.prepare("win32")
+        manifest = {archive.name: qwen._runtime()}
+        for name in self.shards:
+            data = (self.root / name).read_bytes()
+            manifest[name] = ("https://example.invalid/" + name, hashlib.sha256(data).hexdigest(), len(data))
+        marker = self.root / "installed.json"
+        hub.atomic_json(marker, {"format": 1, "model": "qwen4",
+                                 "sizes": {name: entry[2] for name, entry in manifest.items()}})
+        for stub in (patch.object(hub, "assets", return_value=manifest),
+                     patch.object(hub, "check_install_space"),
+                     patch("urllib.request.urlopen", side_effect=AssertionError("unexpected network"))):
+            stub.start()
+            self.addCleanup(stub.stop)
+        return exe, archive, marker
+
+    def test_hub_preserves_foreign_files_through_legacy_repair_and_slot_reuse(self):
+        exe, archive, marker = self._legacy_hub()
+        extra = exe.parent / "ggml-cpu-foreign.dll"
+        extra.write_bytes(b"unknown")
+        exe.write_bytes(b"changed")
+        (exe.parent / "other").mkdir()
+        (exe.parent / "other" / "note").write_bytes(b"preserve")
+        with patch.object(subprocess, "run") as launch:
+            for index, slot in enumerate(("pack-a", "pack-b", "pack-a")):
+                hub.install(self.root, "qwen4", lambda *args: None)
+                current = hub.active_pack(self.root, json.loads(marker.read_bytes()))
+                self.assertEqual(current, self.root / slot)
+                clean = qwen._runner(current, current / archive.name)
+                self.assertEqual(launch.call_args.args[0], [str(clean), "--version"])
+                self.assertFalse((clean.parent / extra.name).exists())
+                if index == 0:
+                    (clean.parent / extra.name).write_bytes(b"second")
+        legacy, = self.root.glob("llama-preserved-*")
+        retired, = (self.root / "pack-a").glob("llama-preserved-*")
+        self.assertEqual((legacy / extra.name).read_bytes(), b"unknown")
+        self.assertEqual((legacy / exe.name).read_bytes(), b"changed")
+        self.assertEqual((legacy / "other" / "note").read_bytes(), b"preserve")
+        self.assertEqual((retired / extra.name).read_bytes(), b"second")
+        self.assertFalse((legacy / "libomp.dll").exists())
+        self.assertFalse(list((self.root / "pack-b").glob("llama-preserved-*")))
+
+    def test_hub_cancelled_repair_keeps_unknowns_from_interrupted_slot(self):
+        exe, archive, marker = self._legacy_hub()
+        before = marker.read_bytes()
+        stage = self.root / "pack-a"
+        abandoned = stage / "llama"
+        abandoned.mkdir(parents=True)
+        (abandoned / "other.txt").write_bytes(b"keep")
+        with patch.object(subprocess, "run", side_effect=KeyboardInterrupt()), self.assertRaises(KeyboardInterrupt):
+            hub.install(self.root, "qwen4", lambda *args: None)
+        self.assertEqual(marker.read_bytes(), before)
+        self.assertEqual(qwen._runner(self.root, archive), exe)
+        with patch.object(subprocess, "run"):
+            hub.install(self.root, "qwen4", lambda *args: None)
+        backup, = stage.glob("llama-preserved-*")
+        self.assertEqual((backup / "other.txt").read_bytes(), b"keep")
+        self.assertEqual(qwen._runner(stage, stage / archive.name), qwen.llama_cli(stage))
 
     def test_repair_installs_clean_directory_and_preserves_unknowns(self):
         exe, archive = self.prepare("win32")

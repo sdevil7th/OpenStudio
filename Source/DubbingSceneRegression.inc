@@ -53,9 +53,10 @@ static juce::var runDubbingScene(const juce::File& fixture, const juce::File& re
         preview.getDynamicObject()->setProperty("end",18.0);
         const auto audio=ProductionTools::run("dubPreview",preview,work,stop,render);
         const juce::File previewFile(audio["filePath"].toString());
-        const bool rendered=static_cast<bool>(audio["success"]) && previewFile.getSize()>44;
+        const auto routeReport = previewFile.getSiblingFile(previewFile.getFileNameWithoutExtension() + "_render_route_report.json");
+        const bool rendered=static_cast<bool>(audio["success"]) && previewFile.getSize()>44 && !routeReport.exists();
         ProductionTools::library("dubPreviewRelease",audio);
-        const bool previewPassed=rendered && !previewFile.existsAsFile();
+        const bool previewPassed=rendered && !previewFile.exists() && !routeReport.exists();
         report.setProperty("scopedPreviewReleased",previewPassed);
         bool identityPassed = true;
         if (spec.hasProperty("changedSourceSha256")) {

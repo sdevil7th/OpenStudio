@@ -76799,8 +76799,14 @@ bool AudioEngine::renderProject(const juce::String& source, double startTime, do
 
     // A cancelled or failed render leaves the previous output and its report
     // intact. Diagnostics are optional once the completed audio is published.
-    try { writeRenderRouteReport(); }
-    catch (...) { logToDisk("renderProject: could not write the route report"); }
+    // Scoped dub renders are internal. Their preview token owns a temporary
+    // WAV only. A sibling route report would retain private media paths after
+    // release, even when playback is cancelled or the preview is rejected.
+    if (!expectedItems.isArray())
+    {
+        try { writeRenderRouteReport(); }
+        catch (...) { logToDisk("renderProject: could not write the route report"); }
+    }
     return true;
 }
 

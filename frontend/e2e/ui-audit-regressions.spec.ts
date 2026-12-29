@@ -1,3 +1,4 @@
+import { openWorkspace } from './support/openWorkspace';
 import { expect, test } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -11,10 +12,10 @@ for (const [name, filename] of [
 ]) {
   test(name, async ({ page }, testInfo) => {
     test.setTimeout(90_000);
-    await page.goto('/');
+    await openWorkspace(page);
     const source = readFileSync(resolve(testInfo.config.rootDir, '../../tools', filename), 'utf8');
-    const run = new Function(`return (${source}\n);`)() as (page: import('@playwright/test').Page) => Promise<{ status: string; checks: number }>;
-    const report = await run(page);
+    const run = new Function(`return (${source}\n);`)() as (page: import('@playwright/test').Page, workspaceReady: boolean) => Promise<{ status: string; checks: number }>;
+    const report = await run(page, true);
     await testInfo.attach('browser-regression-report', { body: JSON.stringify(report, null, 2), contentType: 'application/json' });
     expect(report.status).toBe('pass');
     expect(report.checks).toBeGreaterThan(0);

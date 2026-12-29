@@ -303,7 +303,9 @@ def active_pack(root, receipt):
 
 
 def _clear_runtime(pack, model):
-    for directory in {"qwen4": ("llama",), "deformer": ("env", "deformer"), "yue2": ("env",)}[model]:
+    # prepare_llama replaces its entire directory and preserves foreign files.
+    # Never recursively discard a Qwen4 runner, even in an interrupted slot.
+    for directory in {"qwen4": (), "deformer": ("env", "deformer"), "yue2": ("env",)}[model]:
         path = checked_file(pack, directory)
         if path.is_dir():
             shutil.rmtree(path)
@@ -378,7 +380,11 @@ def install(root, model, report):
     # supplied by an old receipt. Failure here cannot undo publication.
     if previous:
         try:
-            _clear_runtime(active, model)
+            if model == "qwen4":
+                from qwen4_adapter import retire_llama
+                retire_llama(active, stage)
+            else:
+                _clear_runtime(active, model)
             for name in manifest:
                 checked_file(active, name).unlink(missing_ok=True)
         except (OSError, ValueError):

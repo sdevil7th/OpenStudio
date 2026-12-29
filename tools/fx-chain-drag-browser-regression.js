@@ -1,6 +1,6 @@
 // Run with playwright-cli run-code --filename in a disposable Vite App browser.
-async page => {
-  await page.reload();
+async (page, workspaceReady = false) => {
+  if (!workspaceReady) await page.reload();
   await page.getByRole('menubar', { name: 'Main menu' }).waitFor();
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.evaluate(async () => {
