@@ -440,10 +440,15 @@ approve warnings about malware, corruption or unexpected apps.
 
 Run `python3 tools/test-macos-candidate.py --dmg <image> --version <version> --output <new-directory>`
 to exercise a disposable installation. Add `--require-notarization` for a
-notarized release. When using an external disk, respond to the Support
-removable drive request to let it save the Finder report. If that step times
-out, check the report and the access decision before retrying. The test
-supervises its own new LaunchServices instance and preserves earlier results.
+notarized release. The test supervises its own new LaunchServices instance.
+Support creates its diagnostic fixtures and a small report in a private
+macOS temporary folder. The test runner validates the report, saves it in
+the requested output directory and removes the temporary folder. To stage
+fixtures on a dedicated test volume, set `OPENSTUDIO_FINDER_QA_TEMP` to a
+private directory owned by the current user that Support can access.
+Only the runner needs access to the report destination.
+If launch times out, check the logged-in desktop for a macOS
+alert and retry with a fresh output directory. Earlier reports are preserved.
 
 `tools/package-macos-release.sh` uses ad-hoc signing by default when no identity is configured. For the planned
 zero-cost identity experiment only, set `MACOS_CODESIGN_KIND=self-signed` with an

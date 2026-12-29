@@ -26,7 +26,11 @@ let previous = Set(workspace.runningApplications.map(\.processIdentifier))
 let options = NSWorkspace.OpenConfiguration()
 options.createsNewApplicationInstance = true
 options.arguments = ["--self-test", args[2]]
-let expiry = "Support timed out. Check the removable drive permission and retry in a fresh output directory."
+// A LaunchServices child can inherit the build's removable-volume TMPDIR.
+// Keep the diagnostic fixtures with the report, even for an external build.
+let scratch = URL(fileURLWithPath: args[2]).deletingLastPathComponent().path
+options.environment = ["TMPDIR": scratch, "TMP": scratch, "TEMP": scratch]
+let expiry = "OpenStudio Support did not exit within \(seconds) seconds. Check the logged-in desktop for a launch alert."
 // Keep the exact verified LaunchServices handle alive until exit. KVO of
 // isTerminated can outlive the observed app when a privacy prompt times out.
 func waitForExit(_ app: NSRunningApplication, until deadline: DispatchTime) {
