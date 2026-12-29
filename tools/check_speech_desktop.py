@@ -72,13 +72,13 @@ with tempfile.TemporaryDirectory(prefix="openstudio-speech-") as root:
             os.environ["PATH"]+=os.pathsep+str(directory)
         # Non-interactive SSH shells don't always have a Node runtime.
         if not (shutil.which("node") and shutil.which("npm")):
-            name="node-v24.12.0-darwin-arm64"
+            name="node-v26.15.1-darwin-arm64"
             archive=physical/(name+".tar.gz")
             print("Downloading temporary Node.js for macOS arm64",flush=True)
             subprocess.run(["/usr/bin/curl","-q","--fail","--silent","--show-error","--max-time","180",
-                            "-o",str(archive),"https://nodejs.org/dist/v24.12.0/"+archive.name],check=True)
-            # SHA-256 from the official v24.12.0 release checksums.
-            if hashlib.sha256(archive.read_bytes()).hexdigest()!="319f221adc5e44ff0ed57e8a441b2284f02b8dc6fc87b8eb92a6a93643fd8080":
+                            "-o",str(archive),"https://nodejs.org/dist/v26.15.1/"+archive.name],check=True)
+            # SHA-256 from the official v26.15.1 release checksums.
+            if hashlib.sha256(archive.read_bytes()).hexdigest()!="61736b6519adcc3142aba5a7cffe0763cd750f96b58a27ea4c95f109d9fe6515":
                 raise ValueError("Unexpected Node.js archive")
             subprocess.run(["/usr/bin/tar","-xzf",str(archive),"-C",str(physical)],check=True)
             archive.unlink()

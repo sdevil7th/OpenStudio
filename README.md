@@ -338,8 +338,8 @@ The backend owns audio I/O, recording, playback, plugin processing, MIDI, meteri
 - macOS release packaging support for app/DMG builds
 - CMake 3.22 or newer
 - Visual Studio 2022 with C++ workload on Windows
-- Node.js 22.12+ on the Node 22 LTS line, or Node.js 24+
-- npm 10.9.8 when updating the committed lockfile
+- Node.js 24 or later. CI and release builds use Node.js 26.15.1 LTS from `frontend/.nvmrc`.
+- npm 11.21.3 when updating the committed lockfile
 - Python 3.10 or newer
 - NASM in `PATH` for YSFX builds
 - ARA SDK and supported third-party SDK/runtime assets as documented in the repo

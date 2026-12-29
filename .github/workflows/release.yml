@@ -39,7 +39,7 @@ jobs:
     environment: snap-store
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: snap-candidate
           path: candidate
@@ -55,7 +55,7 @@ jobs:
           SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_LISTING_CREDENTIALS }}
           APP_VERSION: ${{ needs.validate-release-notes.outputs.app_version }}
         run: /snap/snapcraft/current/bin/python3 tools/sync_snap_listing.py --directory candidate --version "$APP_VERSION" --tag "$GITHUB_REF_NAME" --report output/snap-listing-preflight.json
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: snap-store-readiness-${{ github.run_attempt }}
@@ -79,7 +79,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: snap-candidate
           path: candidate
@@ -90,7 +90,7 @@ jobs:
           APP_VERSION: ${{ needs.validate-release-notes.outputs.app_version }}
           APPROVAL_URL: ${{ vars.OPENSTUDIO_SNAP_CLASSIC_APPROVAL_URL }}
         run: /snap/snapcraft/current/bin/python3 tools/submit_snap_release.py --directory candidate --version "$APP_VERSION" --tag "$GITHUB_REF_NAME" --approval-url "$APPROVAL_URL" --report output/snap-submission.json --submit
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: snap-store-submission-${{ github.run_attempt }}
@@ -111,7 +111,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: snap-candidate
           path: candidate
@@ -122,7 +122,7 @@ jobs:
           APP_VERSION: ${{ needs.validate-release-notes.outputs.app_version }}
           CRAFT_STORE_RETRIES: '0'
         run: /snap/snapcraft/current/bin/python3 tools/sync_snap_listing.py --directory candidate --version "$APP_VERSION" --tag "$GITHUB_REF_NAME" --report output/snap-listing.json --apply
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: snap-store-listing-${{ github.run_attempt }}
@@ -226,7 +226,7 @@ jobs:
           $aiRuntimeVersion = "${env:AI_RUNTIME_VERSION}" -replace '^v', ''
           "AI_RUNTIME_VERSION=$aiRuntimeVersion" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: frontend/.nvmrc
           cache: npm
@@ -275,7 +275,7 @@ jobs:
 
       - name: Install Doppler CLI
         if: env.DOPPLER_CONFIGURED == 'true'
-        uses: dopplerhq/cli-action@014df23b1329b615816a38eb5f473bb9000700b1 # v3
+        uses: dopplerhq/cli-action@4819d808ab99e5cde19a0637a16536a4038fad73 # v4
 
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
@@ -340,7 +340,7 @@ jobs:
 
       - name: Archive matching native and frontend symbols (windows)
         run: python tools/build-symbols.py archive --app "$env:BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio.exe" --build-dir $env:BUILD_DIR --output output/symbols
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-debug-symbols
           path: output/symbols/
@@ -402,7 +402,7 @@ jobs:
       - name: Upload unsigned Windows payload
         if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
         id: signpath-payload
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signpath-payload-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/signpath-payload-unsigned/*
@@ -520,7 +520,7 @@ jobs:
       - name: Upload unsigned Windows installer
         if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
         id: signpath-installer
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signpath-installer-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/signpath-installer-unsigned/*
@@ -598,7 +598,7 @@ jobs:
 
       - name: Retain installed Windows qualification evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-installed-qualification
           path: ${{ runner.temp }}/OpenStudio-installed-qualification-evidence/
@@ -625,7 +625,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Store submission preflight failed.' }
 
       - name: Retain Microsoft Store submission artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: microsoft-store-package
           path: |
@@ -636,7 +636,7 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-release
           path: |
@@ -664,7 +664,7 @@ jobs:
         run: |
           echo "AI_RUNTIME_VERSION=${AI_RUNTIME_VERSION#v}" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: frontend/.nvmrc
           cache: npm
@@ -690,7 +690,7 @@ jobs:
 
       - name: Install Doppler CLI
         if: env.DOPPLER_CONFIGURED == 'true'
-        uses: dopplerhq/cli-action@014df23b1329b615816a38eb5f473bb9000700b1 # v3
+        uses: dopplerhq/cli-action@4819d808ab99e5cde19a0637a16536a4038fad73 # v4
 
       - name: Prepare macOS signing certificate
         shell: bash
@@ -796,14 +796,14 @@ jobs:
 
       - name: Archive matching native and frontend symbols (macos)
         run: python tools/build-symbols.py archive --app "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio.app" --build-dir "$BUILD_DIR" --output output/symbols
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-debug-symbols
           path: output/symbols/
           retention-days: 90
           if-no-files-found: error
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: support-macos-universal
           path: output/support-universal
@@ -891,7 +891,7 @@ jobs:
 
       - name: Retain packaged macOS qualification evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-packaged-qualification
           path: |
@@ -910,7 +910,7 @@ jobs:
         shell: bash
         run: security delete-keychain "$KEYCHAIN_PATH" || true
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-release
           path: dist/macos/OpenStudio-macOS.dmg
@@ -939,7 +939,7 @@ jobs:
           sudo apt-get install -y xvfb xauth openbox
 
 
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: frontend/.nvmrc
           cache: npm
@@ -969,7 +969,7 @@ jobs:
 
       - name: Install Doppler CLI
         if: env.DOPPLER_CONFIGURED == 'true'
-        uses: dopplerhq/cli-action@014df23b1329b615816a38eb5f473bb9000700b1 # v3
+        uses: dopplerhq/cli-action@4819d808ab99e5cde19a0637a16536a4038fad73 # v4
 
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
@@ -1023,14 +1023,14 @@ jobs:
 
       - name: Archive matching native and frontend symbols (Linux)
         run: python tools/build-symbols.py archive --app "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio" --build-dir "$BUILD_DIR" --output output/symbols
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-debug-symbols
           path: output/symbols/
           retention-days: 90
           if-no-files-found: error
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: support-linux-x64
           path: output/support-native
@@ -1105,7 +1105,7 @@ jobs:
 
       - name: Retain Linux qualification evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-qualification
           path: |
@@ -1113,7 +1113,7 @@ jobs:
             dist/linux/*-abi.json
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-release
           path: |
@@ -1131,7 +1131,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: microsoft-store-package
           path: dist/store
@@ -1143,7 +1143,7 @@ jobs:
           $expected = (Get-Content dist/store/package-report.json -Raw | ConvertFrom-Json).sha256
           if ((Get-FileHash $packages[0].FullName -Algorithm SHA256).Hash -ine $expected) { throw 'Release MSIX hash mismatch.' }
           ./tools/run-windows-certification.ps1 -PackagePath $packages[0].FullName -OutputDirectory "$env:RUNNER_TEMP/tag-wack"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: tag-windows-certification-${{ github.run_attempt }}
@@ -1165,7 +1165,7 @@ jobs:
       RELEASE_NOTES_FILE: ${{ needs.validate-release-notes.outputs.notes_file }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: microsoft-store-package
           path: dist/store
@@ -1184,7 +1184,7 @@ jobs:
           --report output/store-prepublish.json --preflight
       - name: Retain sanitized readiness evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: microsoft-store-readiness-${{ github.run_attempt }}
           path: output/store-prepublish.json
@@ -1253,17 +1253,17 @@ jobs:
           python3 tools/release_ai_runtime.py verify \
             --plan dist/ai-runtime/selection.json --releases-dir dist/ai-runtime/releases
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-release
           path: dist/windows
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-release
           path: dist/macos
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-release
           path: dist/linux
@@ -1410,7 +1410,7 @@ jobs:
             --git-ref "$GITHUB_REF" --repository "$GITHUB_REPOSITORY" --source-sha "$SOURCE_SHA"
 
       - name: Publish GitHub release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           tag_name: ${{ needs.validate-release-notes.outputs.tag }}
           target_commitish: ${{ needs.validate-release-notes.outputs.source_sha }}
@@ -1457,7 +1457,7 @@ jobs:
           fi
 
       - name: Trigger website release publish
-        uses: peter-evans/repository-dispatch@ff45666b9427631e3450c54a1bcbee4d9ff4d7c0 # v3
+        uses: peter-evans/repository-dispatch@3f40440ec41d4ddbb8d5547227de8c83cd0ca85d # v4.0.2
         with:
           token: ${{ secrets.OPENSTUDIO_WEBSITE_DISPATCH_TOKEN }}
           repository: ${{ env.WEBSITE_REPO }}
@@ -1487,7 +1487,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: microsoft-store-package
           path: dist/store
@@ -1526,7 +1526,7 @@ jobs:
 
       - name: Retain sanitized submission status
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: microsoft-store-submission-${{ github.run_attempt }}
           path: |
