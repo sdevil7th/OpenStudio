@@ -789,7 +789,12 @@ export const transportActions = (set: SetFn, get: GetFn, subscribe: SubscribeToR
             // The visible item and the backend must both use the last pass.
             // Other passes remain immutable alternate sources for comping.
             const mainClip = recordedClips[recordedClips.length - 1];
-            mainClip.takes = recordedClips.slice(0, -1);
+            // A rolling punch-in can start part-way through the first cycle.
+            // Store that delay on the take so moving the stack preserves it.
+            mainClip.takes = recordedClips.slice(0, -1).map(take =>
+              take.filePath === mainClip.filePath
+                ? { ...take, takeStartOffset: take.startTime - mainClip.startTime }
+                : take);
             addClip(trackId, mainClip);
             recordedClipIds.push(mainClip.id);
           } else if (recordedClips.length === 1) {

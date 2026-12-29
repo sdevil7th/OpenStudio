@@ -12,6 +12,126 @@ import prepare_diffusers_audio as converter
 
 
 class HubModelTest(unittest.TestCase):
+    def test_gpu_repair_requests_cuda_wheels_even_with_matching_cpu_version(self):
+        for model in ("deformer", "yue2"):
+            pins = hub.torch_packages(model, "cu128")
+            self.assertEqual(pins[0], "torch==2.10.0+cu128")
+            self.assertEqual("torchaudio==2.10.0+cu128" in pins, model == "deformer")
+            self.assertEqual(pins[-1], "https://download.pytorch.org/whl/cu128")
+            with patch.object(hub.sys, "platform", "linux"), patch.object(hub.platform, "machine", return_value="x86_64"):
+                self.assertEqual(hub.torch_packages(model, "cpu")[0], "torch==2.10.0+cpu")
+
+    def _installed(self, root, model):
+        data = b"verified model weights"
+        assets = {"weights": ("https://huggingface.co/", hashlib.sha256(data).hexdigest(), len(data))}
+        (root / "weights").write_bytes(data)
+        executable = root / "llama/llama-completion" if model == "qwen4" else hub.python_exe(root)
+        executable.parent.mkdir(parents=True)
+        executable.write_bytes(b"previous working runtime")
+        receipt = {"format": 1, "model": model, "sizes": {"weights": len(data)}}
+        hub.atomic_json(root / "installed.json", receipt)
+        return assets, executable
+
+    def test_failed_or_cancelled_repairs_leave_legacy_pack_usable_offline(self):
+        for model in hub.MODELS:
+            with self.subTest(model=model), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                manifest, exe = self._installed(root, model)
+                marker = root / "installed.json"
+                before = marker.read_bytes()
+                with patch.object(hub, "assets", return_value=manifest), \
+                        patch.object(hub, "check_install_space"), patch.object(hub, "torch_backend", return_value="cpu"), \
+                        patch("urllib.request.urlopen", side_effect=AssertionError("unexpected network")), \
+                        patch.object(hub, "setup_runtime", side_effect=[RuntimeError("pip failed"), KeyboardInterrupt()]):
+                    for failure in (RuntimeError, KeyboardInterrupt):
+                        with self.assertRaises(failure):
+                            hub.install(root, model, lambda *a: None)
+                        self.assertEqual(marker.read_bytes(), before)
+                        self.assertEqual(hub.active_pack(root, json.loads(marker.read_bytes())), root)
+                        self.assertEqual(exe.read_bytes(), b"previous working runtime")
+                        self.assertEqual((root / "weights").read_bytes(), b"verified model weights")
+
+    def test_repair_switches_verified_slot_only_after_success_and_preserves_outputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "deformer-v1"
+            root.mkdir()
+            manifest, legacy = self._installed(root, "deformer")
+            marker = root / "installed.json"
+            outputs = root.parent / "outputs"
+            outputs.mkdir()
+            (outputs / "old.wav").write_bytes(b"retain")
+            def current():
+                return hub.active_pack(root, json.loads(marker.read_bytes()))
+            def provision(stage, *args):
+                self.assertNotEqual(stage, current())
+                self.assertTrue(hub.python_exe(current()).exists())
+                self.assertFalse(hub.python_exe(stage).exists())
+                hub.python_exe(stage).parent.mkdir(parents=True)
+                hub.python_exe(stage).write_bytes(b"new runtime")
+                return "cu128"
+            verified = {"torchBackend": "cu128", "gpuVerified": True}
+            with patch.object(hub, "assets", return_value=manifest), patch.object(hub, "check_install_space"), \
+                    patch.object(hub, "torch_backend", return_value="cu128"), \
+                    patch("urllib.request.urlopen", side_effect=AssertionError("unexpected network")), \
+                    patch.object(hub, "setup_runtime", side_effect=provision), patch.object(hub, "unpack_deformer"), \
+                    patch.object(hub, "probe_runtime", return_value=verified) as probe:
+                hub.install(root, "deformer", lambda *a: None)
+                first = current()
+                self.assertFalse(legacy.exists())
+                self.assertEqual(hub.python_exe(first).read_bytes(), b"new runtime")
+                self.assertTrue(json.loads(marker.read_bytes())["gpuVerified"])
+                before = marker.read_bytes()
+                probe.return_value = {"torchBackend": "cpu", "gpuVerified": False}
+                with self.assertRaisesRegex(RuntimeError, "CUDA"):
+                    hub.install(root, "deformer", lambda *a: None)
+                self.assertEqual(marker.read_bytes(), before)
+                probe.return_value = verified
+                with patch.object(hub, "atomic_json", side_effect=OSError("full disk")), self.assertRaises(OSError):
+                    hub.install(root, "deformer", lambda *a: None)
+                self.assertEqual(marker.read_bytes(), before)
+                self.assertTrue(hub.python_exe(first).exists())
+                hub.install(root, "deformer", lambda *a: None)
+                self.assertNotEqual(current(), first)
+                self.assertEqual((current()/"weights").read_bytes(), b"verified model weights")
+                self.assertEqual((outputs/"old.wav").read_bytes(), b"retain")
+                self.assertFalse(hub.python_exe(first).exists())
+
+    def test_interrupted_stage_does_not_reuse_a_partly_installed_venv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest, old = self._installed(root, "yue2")
+            stage = root/"pack-a"
+            interrupted = hub.python_exe(stage)
+            interrupted.parent.mkdir(parents=True)
+            interrupted.write_bytes(b"partial")
+            with patch.object(hub, "assets", return_value=manifest), patch.object(hub, "check_install_space"), \
+                    patch.object(hub, "torch_backend", return_value="cpu"), \
+                    patch.object(hub, "setup_runtime", side_effect=RuntimeError("stop")):
+                with self.assertRaisesRegex(RuntimeError, "stop"):
+                    hub.install(root, "yue2", lambda *a: None)
+                self.assertFalse(interrupted.exists())
+                self.assertTrue(old.exists())
+
+    def test_receipt_cannot_choose_an_arbitrary_model_or_interpreter_location(self):
+        for slot in ("", "env", "pack-a/..", "../other", "/tmp", None):
+            with self.assertRaises(ValueError):
+                hub.active_pack(Path("pack"), {"format": 2, "slot": slot})
+
+    def test_repair_reserves_space_for_runtime_and_all_copies_before_copying(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest, original = self._installed(root, "yue2")
+            (root / "more").write_bytes((root / "weights").read_bytes())
+            manifest["more"] = manifest["weights"]
+            available = 7 * hub.GIB + manifest["weights"][2]
+            with patch.object(hub, "assets", return_value=manifest), patch.object(hub, "torch_backend", return_value="cpu"), \
+                    patch.object(Path, "hardlink_to", side_effect=OSError("unsupported")), \
+                    patch.object(hub.shutil, "disk_usage", return_value=SimpleNamespace(free=available)), \
+                    patch.object(hub.shutil, "copyfile", side_effect=AssertionError("copied without space")):
+                with self.assertRaisesRegex(ValueError, "free space"):
+                    hub.install(root, "yue2", lambda *a: None)
+                self.assertTrue(original.exists())
+
     def test_manifests(self):
         for model in hub.MODELS:
             manifest = hub.assets(model)

@@ -21,6 +21,7 @@ import { createAutomationPointId } from "./automation";
 import { planClipDeletion } from "../../utils/rippleDeletion";
 import { isClipEditLocked } from "../../utils/clipEditLock";
 import { createTimelineClipCopyAction } from "./timelineClipCopy";
+import { visibleTake } from "../../utils/takeComp";
 import { cloneCrossfadeLayers, forkCopiedCrossfades, reconcileCrossfadeMembers, reconcileCrossfadeTracks, scaleCrossfadeLayers, windowCrossfadeLayers } from "../../utils/clipCrossfades";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -971,26 +972,27 @@ function splitAudioTakes(
 ) {
   if (!Array.isArray(takes)) return takes;
   const parentDuration = splitOffset + rightDuration;
-  return takes.map((take: any) => {
-    if (!take || typeof take !== "object") return take;
+  return takes.map((original: any) => {
+    if (!original || typeof original !== "object") return original;
+    const take = visibleTake(original, originalStartTime);
     const takeOffset = Number.isFinite(Number(take.offset)) ? Number(take.offset) : 0;
+    const timedPass = Number.isFinite(take.takeStartOffset);
+    const delay = timedPass ? take.takeStartOffset : 0;
     const declaredDuration = Number.isFinite(Number(take.duration))
       ? Math.max(0, Number(take.duration))
-      : parentDuration;
+      : parentDuration - delay;
     const sourceLength = Number(take.sourceLength);
     const sourceAvailableDuration = Number.isFinite(sourceLength) && sourceLength > 0
       ? Math.max(0, sourceLength - takeOffset)
-      : parentDuration;
-    // Imploded/imported takes are not guaranteed to span the parent item. Keep
-    // each take slot, but intersect its content with the two child windows so a
-    // right-hand take never advances beyond its own source.
-    const availableDuration = Math.min(parentDuration, declaredDuration, sourceAvailableDuration);
-    const takeSplitOffset = Math.min(splitOffset, availableDuration);
+      : declaredDuration;
+    // A final pass can stop before another pass even begins. Split recorded
+    // lanes at the cut, retaining the whole tail on the right-hand child.
+    // Aligned imported takes still follow the parent item's trim bounds.
+    const availableDuration = Math.max(0, Math.min(timedPass ? declaredDuration : parentDuration, declaredDuration, sourceAvailableDuration));
+    const takeSplitOffset = Math.max(0, Math.min(splitOffset - delay, availableDuration));
     const leftDuration = takeSplitOffset;
-    const boundedRightDuration = Math.min(
-      rightDuration,
-      Math.max(0, availableDuration - splitOffset),
-    );
+    const rightDelay = Math.max(0, delay - splitOffset);
+    const boundedRightDuration = availableDuration - takeSplitOffset;
     const fadeIn = Math.max(0, Number(take.fadeIn) || 0);
     const fadeOut = Math.max(0, Number(take.fadeOut) || 0);
     const envelopes = splitGainEnvelope(take.gainEnvelope, takeSplitOffset);
@@ -999,7 +1001,7 @@ function splitAudioTakes(
       left: {
         ...take,
         id: crypto.randomUUID(),
-        startTime: originalStartTime,
+        startTime: originalStartTime + delay,
         duration: leftDuration,
         offset: takeOffset,
         fadeIn: Math.min(fadeIn, leftDuration),
@@ -1010,13 +1012,14 @@ function splitAudioTakes(
       right: {
         ...take,
         id: crypto.randomUUID(),
-        startTime: splitTime,
+        startTime: splitTime + rightDelay,
+        takeStartOffset: timedPass ? rightDelay : undefined,
         duration: boundedRightDuration,
         offset: takeOffset + takeSplitOffset,
         pitchCorrectionSourceOffset: Number.isFinite(take.pitchCorrectionSourceOffset)
           ? take.pitchCorrectionSourceOffset + takeSplitOffset
           : take.pitchCorrectionSourceOffset,
-        fadeIn: 0,
+        fadeIn: takeSplitOffset === 0 ? Math.min(fadeIn, boundedRightDuration) : 0,
         fadeOut: Math.min(fadeOut, boundedRightDuration),
         gainEnvelope: envelopes.right,
         crossfadeLayers: windowCrossfadeLayers(take.crossfadeLayers, takeSplitOffset, boundedRightDuration),
@@ -1549,10 +1552,17 @@ export const clipEditingActions = (set: SetFn, get: GetFn) => ({
       if (!found || isClipEditLocked(state, found.clip)) return;
 
       const isMidi = found.kind === "midi";
+      const startDelta = Math.max(0, newStartTime) - found.clip.startTime;
+      // A left trim changes the active pass's origin, not the beats on
+      // which the other passes were recorded. Keep their full source ranges
+      // so extending the edge again restores the original alignment.
+      const rebaseTakes = !isMidi && startDelta !== 0
+        && found.clip.takes?.some(take => take.takeStartOffset !== undefined);
       const oldValues = {
         startTime: found.clip.startTime,
         duration: found.clip.duration,
         offset: found.clip.offset || 0,
+        ...(rebaseTakes ? { takes: found.clip.takes } : {}),
         ...(!isMidi ? { crossfadeLayers: cloneCrossfadeLayers(found.clip.crossfadeLayers) } : {}),
         ...(isMidi ? { loopLength: found.clip.loopLength, sourceLength: found.clip.sourceLength } : {}),
       };
@@ -1563,8 +1573,10 @@ export const clipEditingActions = (set: SetFn, get: GetFn) => ({
         startTime: Math.max(0, newStartTime),
         duration: Math.max(0.01, newDuration),
         offset: Math.max(0, newOffset || 0),
+        ...(rebaseTakes ? { takes: found.clip.takes.map(take => take.takeStartOffset === undefined
+          ? take : { ...take, takeStartOffset: take.takeStartOffset - startDelta }) } : {}),
         ...(!isMidi ? { crossfadeLayers: windowCrossfadeLayers(found.clip.crossfadeLayers,
-          Math.max(0, newStartTime) - found.clip.startTime, Math.max(0.01, newDuration)) } : {}),
+          startDelta, Math.max(0.01, newDuration)) } : {}),
         ...(isMidi ? { loopLength: midiLoopLength, sourceLength: midiLoopLength } : {}),
       };
 

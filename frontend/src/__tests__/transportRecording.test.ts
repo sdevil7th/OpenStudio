@@ -8,6 +8,8 @@ import { advanceProjectEpoch } from "../utils/projectLifetime";
 import { createDetachedMainActionRequest, executeDetachedMainActionRequest } from "../utils/detachedMainActionRouting";
 import { getRegisteredAction } from "../store/actionRegistry";
 import { beginRenderBatch } from "../utils/renderBatch";
+import { createTakeComp, takeSourceWindow } from "../utils/takeComp";
+import { parseValidatedProject } from "../utils/projectValidation";
 import { applyRemoteMixerUISnapshot, extractMixerUISnapshot, cancelPendingMixerRemoteEdit } from "../utils/mixerWindowSync";
 import {
   activateShortcutContext,
@@ -133,6 +135,42 @@ describe("transport recording", () => {
     expect(clip.takes?.map(take => take.filePath)).toEqual(["C:/first.wav"]);
     expect(useDAWStore.getState().selectedClipIds).toEqual([clip.id]);
     expect(vi.mocked(nativeBridge.addPlaybackClip).mock.calls.some(call => call[1] === clip.filePath && call[4] === 4 && call[8] === clip.id)).toBe(true);
+  });
+
+  it("keeps the first partial pass on its own beats through stop, comp, playlist recall and undo", async () => {
+    const state = useDAWStore.getState;
+    const track = { ...createDefaultTrack("audio", "Audio", "#fff", "audio"), armed: true };
+    useDAWStore.setState({ tracks: [track], syncClipsWithBackend: vi.fn(async () => undefined),
+      transport: { ...initialState.transport, isPlaying: true, isRecording: true, loopEnabled: true, loopStart: 4, loopEnd: 8 } });
+    vi.mocked(nativeBridge.getLastCompletedClips).mockResolvedValue([
+      { trackId: "audio", filePath: "C:/cycle.wav", startTime: 6, duration: 2, sourceOffset: 0 },
+      { trackId: "audio", filePath: "C:/cycle.wav", startTime: 4, duration: 4, sourceOffset: 2 },
+    ]);
+    await state().stop();
+    const stack = state().tracks[0].clips[0];
+    expect(stack.takes![0]).toMatchObject({ startTime: 6, offset: 0, duration: 2, takeStartOffset: 2 });
+    const moved = createTakeComp({ ...stack, startTime: 14 });
+    expect(moved.sources[1].startTime).toBe(16);
+    expect(takeSourceWindow(14, moved.sources[1], 0, 2)).toBeUndefined();
+    expect(takeSourceWindow(14, moved.sources[1], 2.5, 5)).toEqual({ start: 2.5, end: 4, fileStart: .5, fileEnd: 2 });
+    state().openTakeCompEditor(stack.id);
+    state().swipeTakeComp(1, 0, 2);
+    expect(state().tracks[0].clips).toEqual([stack]);
+    state().swipeTakeComp(1, 0, 4, 0);
+    const windows = () => state().tracks[0].clips.map(c => [c.startTime, c.duration, c.offset]);
+    expect(windows()).toEqual([[4, 2, 2], [6, 2, 0]]);
+    state().undo(); expect(state().tracks[0].clips).toEqual([stack]);
+    state().redo(); expect(windows()).toEqual([[4, 2, 2], [6, 2, 0]]);
+    state().saveTakeCompPlaylist("Partial");
+    const roundTrip = parseValidatedProject(JSON.stringify({ tracks: state().tracks })).tracks as unknown as Track[];
+    useDAWStore.setState({ tracks: roundTrip });
+    state().swipeTakeComp(0, 0, 4);
+    expect(windows()).toEqual([[4, 4, 2]]);
+    state().selectTakeCompPlaylist(roundTrip[0].takeComps![0].playlists![0].id);
+    expect(windows()).toEqual([[4, 2, 2], [6, 2, 0]]);
+    const invalid = structuredClone(roundTrip);
+    invalid[0].takeComps![0].playlists![0].regions = [{ id: "too-early", source: 1, start: 0, end: 2 }];
+    expect(() => parseValidatedProject(JSON.stringify({ tracks: invalid }))).toThrow(/region range/);
   });
 
   it("lets the bottom transport record button toggle recording", () => {

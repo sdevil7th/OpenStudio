@@ -1,4 +1,4 @@
-import { captionCues } from "./dialogueVariants";
+import { captionRange } from "./dialogueVariants";
 import { deliveryAudio } from "./dialoguePlacement";
 import type { VocalSource } from "./productionDocument";
 import type { Track } from "../store/useDAWStore";
@@ -28,6 +28,14 @@ export function copyablePicture(tracks: Track[], start: number, end: number) {
 export function supportedDeliveryRate(video: LinkedVideo) {
   const {numerator,denominator} = video.frameRate;
   return numerator <= 60000 && denominator <= 1001 && numerator/denominator >= 1 && numerator/denominator <= 60;
+}
+
+// Keep the user's edit range for switching back to encode mode. In copy mode
+// validation, audition and publication must all use the full source bounds.
+export function videoDeliveryRange(tracks: Track[], mode: VideoExportOptions["pictureMode"], start: number, end: number) {
+  const copySource = copyablePicture(tracks, start, end);
+  const range = mode === "copy" && copySource ? copySource : {start, end};
+  return {copySource, start: range.start, end: range.end};
 }
 
 export function supportedEncodedCanvas(width:number,height:number,duration:number,fps:number) {
@@ -112,18 +120,24 @@ export function planVideoExport(tracks: Track[], cues: LyricCue[], options: Vide
   }
   if (new Set(o.stemIds).size !== o.stemIds.length || o.stemIds.length > 16 || o.stemIds.some(id=>!tracks.some(t=>t.id===id))) throw new Error("Choose at most 16 existing track stems.");
   const frames = Math.ceil((o.end-o.start)*fps-1e-7), duration = frames/fps;
-  const captions=(scope?:string)=>{
-    const inRange=cues.filter(c=>c.end>o.start&&c.start<o.end);
-    // Include source lines for revision checks, even when their timings moved outside the range.
-    const relevant=cues.filter(c=>!c.translation||inRange.includes(c));
-    const selected=scope?captionCues(relevant,scope):inRange;
-    const clipped=selected.filter(c=>c.end>o.start&&c.start<o.end).map(c=>({...c,start:Math.max(0,c.start-o.start),end:Math.min(o.end,c.end)-o.start}));
-    return clipped.length?exportSubtitles(clipped):"";
-  };
-  const subtitles=o.subtitles?captions(o.captionScope):"";
-  const sidecars=o.subtitles?(o.additionalCaptions??[]).filter(scope=>scope!==o.captionScope).map(scope=>({scope,text:captions(scope)})).filter(s=>s.text):[];
   if(o.audioLanguage && o.stemIds.length)throw Error("Track stems include the arrangement. Clear them for target-language delivery.");
   const selection=o.audioLanguage?deliveryAudio(tracks,cues,voices,o.audioLanguage,o.bedTrackIds??[],o.start,o.end,o.partialPreview):undefined;
+  const captions=(scope?:string)=>{
+    const partialDub = !!o.partialPreview && !!selection && scope === o.audioLanguage;
+    const selected = scope ? captionRange(cues,scope,o.start,o.end,partialDub).lines
+      : cues.filter(c=>c.end>o.start&&c.start<o.end);
+    const clipped=selected.filter(c=>!partialDub || selection?.selectedCueIds.has(c.id))
+      .map(c=>({...c,start:Math.max(0,c.start-o.start),end:Math.min(o.end,c.end)-o.start}));
+    return clipped.length?exportSubtitles(clipped):"";
+  };
+  const captionScope=o.captionScope || o.audioLanguage;
+  const subtitles=o.subtitles?captions(captionScope):"";
+  const sidecars=o.subtitles?(o.additionalCaptions??[]).filter(scope=>scope!==captionScope).map(scope=>({scope,text:captions(scope)})).filter(s=>s.text):[];
   const {stemIds: _ids, subtitles: _subtitles, ...settings} = o;
-  return {...settings,...(sidecars.length?{sidecars}:{}),...(selection?{deliveryItems:selection.items,missingLines:selection.missing}:{}),pictures,stems:o.stemIds.map(id=>({id,name:tracks.find(t=>t.id===id)!.name})),subtitles,frames,duration};
+  return {
+    ...settings, ...(o.subtitles && captionScope ? {captionScope} : {}),
+    ...(sidecars.length ? {sidecars} : {}),
+    ...(selection ? {deliveryItems:selection.items, missingLineCount:selection.missing.length} : {}),
+    pictures, stems:o.stemIds.map(id=>({id,name:tracks.find(t=>t.id===id)!.name})), subtitles, frames, duration,
+  };
 }

@@ -116,6 +116,7 @@ describe("production task ownership and delivery planning", () => {
 describe("named version restore uses the existing guarded project transaction", () => {
   beforeEach(() => {
     vi.useRealTimers();
+    advanceProjectEpoch();
     for (const key of Object.getOwnPropertyNames(Object.getPrototypeOf(nativeBridge)))
       if (/^(set|add|remove|bypass|restore|reset|close|stop|panic)/.test(key) && typeof (nativeBridge as any)[key] === "function" && !vi.isMockFunction((nativeBridge as any)[key])) vi.spyOn(nativeBridge as any, key).mockResolvedValue(true);
     vi.mocked(nativeBridge.addTrack).mockImplementation(async id => { nativeTracks.set(id!, new Set()); return id!; });
@@ -123,7 +124,98 @@ describe("named version restore uses the existing guarded project transaction", 
     vi.spyOn(nativeBridge, "getTrackInputFX").mockResolvedValue([]); vi.spyOn(nativeBridge, "getTrackFX").mockResolvedValue([]); vi.spyOn(nativeBridge, "getMasterFX").mockResolvedValue([]);
     vi.spyOn(nativeBridge, "getFXStageState").mockResolvedValue([]); vi.spyOn(nativeBridge, "getMIDILearnMappings").mockResolvedValue([]);
     vi.spyOn(nativeBridge, "saveProjectToFile").mockResolvedValue(true); vi.spyOn(nativeBridge, "fileExists").mockResolvedValue(true);
-    useDAWStore.setState({ captureProjectSnapshot: initial.captureProjectSnapshot, restoreProjectVersion: initial.restoreProjectVersion, projectPath: "C:/current.osproj", projectNotes: "Current notes", productionDocument: emptyProductionDocument() });
+    useDAWStore.setState({ captureProjectSnapshot: initial.captureProjectSnapshot, restoreProjectVersion: initial.restoreProjectVersion, projectPath: "C:/current.osproj", projectNotes: "Current notes", productionDocument: emptyProductionDocument(), isModified: false });
+  });
+  const olderVersion = async () => JSON.stringify({ ...JSON.parse(await state().captureProjectSnapshot()), projectNotes: "Older notes" });
+  it("does not label an immutable version clean after saving newer native plug-in controls", async () => {
+    const slot = { automationKey: "vst", name: "Vendor", type: "plugin" as const, pluginPath: "vendor.vst3",
+      pluginFormat: "VST3", state: "old-controls", bypassed: false, forceFloat: false };
+    const older = { ...JSON.parse(await olderVersion()), masterFXStageState: [slot] };
+    expect(await state().restoreProjectVersion(JSON.stringify(older))).toBe(true);
+    vi.mocked(nativeBridge.getFXStageState).mockImplementation(async chain =>
+      chain === "master" ? [{ ...slot, state: "changed-controls" }] : []);
+    state().setModified(true);
+    expect(await state().saveProject()).toBe(true);
+    const disk = JSON.parse(vi.mocked(nativeBridge.saveProjectToFile).mock.lastCall![1]);
+    expect(disk.masterFXStageState[0].state).toBe("changed-controls");
+    expect(await undo()).toBe(true);
+    expect(state().isModified).toBe(true);
+    expect(await redo()).toBe(true);
+    const master = vi.mocked(nativeBridge.setFXStageState).mock.calls.filter(([chain]) => chain === "master");
+    expect(master[master.length - 1][1][0].state).toBe("old-controls");
+    expect(state().isModified).toBe(true);
+    // Saving the replayed state should establish a new clean baseline.
+    vi.mocked(nativeBridge.getFXStageState).mockImplementation(async chain => chain === "master" ? [slot] : []);
+    expect(await state().saveProject()).toBe(true);
+    expect(await undo()).toBe(true);
+    expect(await redo()).toBe(true);
+    expect(state().isModified).toBe(false);
+  });
+  it("prompts on quit after undoing a saved restore and returns to clean on Redo", async () => {
+    useDAWStore.setState({ projectTabsEnabled: false });
+    vi.spyOn(nativeBridge, "quitApplication").mockResolvedValue(undefined);
+    expect(await state().restoreProjectVersion(await olderVersion())).toBe(true);
+    expect(await state().saveProject()).toBe(true);
+    const saved = vi.mocked(nativeBridge.saveProjectToFile).mock.lastCall!;
+    expect(JSON.parse(saved[1]).projectNotes).toBe("Older notes");
+    expect(await undo()).toBe(true);
+    expect(state()).toMatchObject({ projectNotes: "Current notes", isModified: true });
+    await state().requestQuit();
+    expect(state().showUnsavedChangesDialog).toBe(true);
+    expect(nativeBridge.quitApplication).not.toHaveBeenCalled();
+    state().dismissUnsavedChangesDialog();
+    expect(await redo()).toBe(true);
+    expect(state()).toMatchObject({ projectNotes: "Older notes", isModified: false });
+  });
+  it("retains Save As destinations through Undo, Save and Redo", async () => {
+    vi.spyOn(nativeBridge, "showSaveDialog").mockResolvedValue("C:/newcopy.osproj");
+    expect(await state().restoreProjectVersion(await olderVersion())).toBe(true);
+    expect(await state().saveProject(true)).toBe(true);
+    expect(await undo()).toBe(true);
+    expect(state()).toMatchObject({ projectPath: "C:/newcopy.osproj", isModified: true });
+    expect(await state().saveProject()).toBe(true);
+    expect(vi.mocked(nativeBridge.saveProjectToFile).mock.lastCall![0]).toBe("C:/newcopy.osproj");
+    expect(await redo()).toBe(true);
+    expect(state()).toMatchObject({ projectPath: "C:/newcopy.osproj", isModified: true });
+    expect(await undo()).toBe(true);
+    expect(state()).toMatchObject({ projectPath: "C:/newcopy.osproj", isModified: false });
+  });
+  it("does not transfer the savepoint for failed saves or recovery-only writes", async () => {
+    expect(await state().restoreProjectVersion(await olderVersion())).toBe(true);
+    vi.mocked(nativeBridge.saveProjectToFile).mockResolvedValueOnce(false);
+    expect(await state().saveProject()).toBe(false);
+    expect(await state().saveProject(false, true)).toBe(true);
+    expect(await undo()).toBe(true);
+    expect(state()).toMatchObject({ projectNotes: "Current notes", isModified: false });
+    expect(await redo()).toBe(true);
+    expect(state().isModified).toBe(true);
+  });
+  it("rejects version restoration and history replay until a pending Save As has settled", async () => {
+    const version = await olderVersion();
+    expect(await state().restoreProjectVersion(version)).toBe(true);
+    let choose!: (path: string) => void;
+    const destination = new Promise<string>(resolve => { choose = resolve; });
+    vi.spyOn(nativeBridge, "showSaveDialog").mockReturnValue(destination);
+    const save = state().saveProject(true);
+    const blockedRestore = await state().restoreProjectVersion(version);
+    const blockedUndo = await undo();
+    choose("C:/pending.osproj");
+    expect(await save).toBe(true);
+    expect(blockedRestore).toBe(false);
+    expect(blockedUndo).toBe(false);
+    expect(state()).toMatchObject({ projectNotes: "Older notes", projectPath: "C:/pending.osproj", isModified: false });
+    expect(await undo()).toBe(true);
+    expect(state()).toMatchObject({ projectNotes: "Current notes", projectPath: "C:/pending.osproj", isModified: true });
+  });
+  it("does not roll back over an edit made while preparing Undo", async () => {
+    expect(await state().restoreProjectVersion(await olderVersion())).toBe(true);
+    const priorEpoch = getProjectEpoch();
+    const pending = undo();
+    useDAWStore.setState({ projectNotes: "Last-minute edit", isModified: true });
+    expect(await pending).toBe(false);
+    expect(getProjectEpoch()).toBe(priorEpoch);
+    expect(state().projectNotes).toBe("Last-minute edit");
+    expect(commandManager.canUndo()).toBe(true);
   });
   it("restores the complete production document with recovery, same project identity/path and Undo/Redo", async () => {
     const projectId = state().projectPersistentId, data = JSON.parse(await state().captureProjectSnapshot()); data.productionDocument = document(); data.projectNotes = "Older notes";

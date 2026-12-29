@@ -426,7 +426,10 @@ async function exportDub(fixture) {
   const manifest = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
   check('selected-language export includes only the current placement',
     manifest.audioLanguage === cue.dialogue.language.toLowerCase()
-    && manifest.includedItems.length === 1 && manifest.includedItems[0].clipId === fixture.dub.id);
+    && manifest.includedItems.length === 1 && manifest.includedItems[0].role === 'dialogue'
+    && manifest.includedItems[0].start === fixture.dub.startTime
+    && Math.abs(manifest.includedItems[0].duration - fixture.dub.duration) < 1e-6
+    && !('filePath' in manifest.includedItems[0]) && !('sourceSha256' in manifest.includedItems[0]));
 }
 
 async function selectSavedVoice(tag) {

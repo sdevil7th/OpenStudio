@@ -4,9 +4,9 @@ import { commandManager } from "../store/commands";
 import { getProjectEpoch, getProjectActivation } from "../utils/projectLifetime";
 import { isClipEditLocked } from "../utils/clipEditLock";
 import { nativeBridge } from "./NativeBridge";
-import { placedTake, placementEdited } from "../utils/dialoguePlacement";
+import { placedTake, placementEdited, vocalSourceHash } from "../utils/dialoguePlacement";
 import { captionCues, revisionMatches } from "../utils/dialogueVariants";
-import { acceptanceMatches, type DialogueTake } from "../utils/dialogue";
+import { acceptanceMatches } from "../utils/dialogue";
 import { runClipGraphTransaction } from "../store/actions/clipBackendSync";
 import { parseProductionDocument, type ProductionDocument, parseReviewFile, mergeReviewNotes, type ReviewFile } from "../utils/productionDocument";
 import { productionLibrary, runProductionTask } from "./productionJobs";
@@ -138,13 +138,6 @@ export async function detachDialoguePlacement(cueId:string){
     useDAWStore.setState({tracks:live.tracks.map(t=>t===track?{...t,clips:t.clips.map(c=>c.id===from.id?to:c)}:t),isModified:true});return true;
   };
   if(!await commandManager.execute({type:"DETACH_DIALOGUE_PLACEMENT",description:"Detach dialogue placement",timestamp:Date.now(),execute:()=>update(before,after),undo:()=>update(after,before)}))throw Error("The placement changed.");
-}
-function vocalSourceHash(voice: ProductionDocument["voices"][number] | undefined, take?: DialogueTake) {
-  // VoiceDesign retains a byte-for-byte WAV. Cloned speech has its own output
-  // digest, distinct from its reference. Timing analysis hashes the full file
-  // even when the approved take uses a shorter window.
-  return voice?.channelSource?.monoSha256 ?? voice?.speech?.sha256 ?? voice?.design?.origin.sampleSha256
-    ?? take?.alignment?.sourceSha256 ?? take?.manualWordTiming?.sourceSha256;
 }
 async function verifyVocalSource(clip: AudioClip, expected: string | undefined, checked?: Set<string>) {
   const hash = expected ?? clip.speechSynthesis?.sha256;

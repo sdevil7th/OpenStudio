@@ -13,6 +13,8 @@ def check(name,value,details=None):
 ref=dec(root/'reference.wav').reshape(-1,2)
 for name,fmt in [('edited-mkv','mkv'),('edited-mp4','mp4')]:
  folder=root/name;report=json.loads((folder/'delivery.json').read_text(encoding='utf-8-sig'));wav=dec(folder/'mix.wav').reshape(-1,2);pcm=dec(folder/f'video.{fmt}').reshape(-1,2)
+ check(name+' publishes only delivery files', {entry.name for entry in folder.iterdir()} ==
+       {'delivery.json',report['videoFile'],report['mixFile'],*report['stemFiles'],*report['subtitleFiles']})
  check(name+' actual master PCM equals separate native master render',wav.shape==ref.shape and np.max(np.abs(wav-ref))<1e-7,dict(samples=len(wav),maxError=float(np.max(np.abs(wav-ref)))))
  if fmt=='mkv':check('muxed lossless PCM exact',pcm.shape==wav.shape and np.array_equal(pcm,wav),dict(samples=len(pcm)))
  else:

@@ -451,7 +451,10 @@ try {
       "one current take in language delivery",
       manifest.audioLanguage === "en-us" &&
         manifest.includedItems?.length === 1 &&
-        manifest.includedItems[0].clipId === clips()[0].id,
+        manifest.includedItems[0].role === "dialogue" &&
+        manifest.includedItems[0].start === clips()[0].startTime &&
+        Math.abs(manifest.includedItems[0].duration - clips()[0].duration) < 1e-6 &&
+        !("filePath" in manifest.includedItems[0]) && !("sourceSha256" in manifest.includedItems[0]),
     );
   }
   report.pass = true;

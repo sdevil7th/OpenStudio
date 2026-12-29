@@ -19,6 +19,24 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); commandManager.clear(); useDAWStore.setState(initial); });
 
 describe("take comp range and playback contract", () => {
+  it("keeps handoffs, gain and fade positions inside the recorded part of a late lane", () => {
+    const stack = audio("main", { takes: [audio("late", { takeStartOffset: 2, duration: 1, offset: 9,
+      pitchCorrectionSourceOffset: 40, fadeIn: .5, gainEnvelope: [{ time: 0, gain: .5 }, { time: 1, gain: 1 }] })] });
+    const comp = swipeTakeComp(createTakeComp(stack), 1, 4, 0);
+    const [left, lane, right] = materializeTakeComp(comp);
+    expect(lane).toMatchObject({ startTime: 9, offset: 9, duration: 1, pitchCorrectionSourceOffset: 40 });
+    expect(left.duration).toBeCloseTo(2.0025);
+    expect(right.startTime).toBeCloseTo(9.9975);
+    expect(interpolateClipGain(getClipPlaybackGainEnvelope(lane), .25)).toBeCloseTo(.3125, 4);
+    const partial = materializeTakeComp({ ...swipeTakeComp(createTakeComp(stack), 1, 2.25, 2.75), crossfadeMs: 0 })[1];
+    expect(partial).toMatchObject({ startTime: 9.25, duration: .5, offset: 9.25, pitchCorrectionSourceOffset: 40.25 });
+    expect(interpolateClipGain(getClipPlaybackGainEnvelope(partial), 0)).toBeCloseTo(.3125, 4);
+  });
+  it("aligns imported takes at the item even when they have unrelated project timestamps", () => {
+    const comp = createTakeComp(audio("main", { takes: [audio("import", { startTime: 50 })] }));
+    expect(comp.sources[1].startTime).toBe(comp.startTime);
+    expect(comp.duration).toBe(4);
+  });
   it("ignores empty alternate slots retained by timeline splits", () => {
     const comp = createTakeComp(audio("main", { takes: [audio("empty", { duration: 0 }), audio("usable")] }));
     expect(comp.sources.map(source => source.id)).toEqual(["main", "usable"]);
@@ -83,6 +101,97 @@ describe("take comp range and playback contract", () => {
 });
 
 describe("take comp editing transactions", () => {
+  it("keeps recorded passes on their beats when trimming and extending the active clip's left edge", () => {
+    const state = useDAWStore.getState;
+    const stack = audio("main", { startTime: 4, offset: 2, takes: [
+      audio("partial", { startTime: 6, takeStartOffset: 2, duration: 2, offset: 0 }),
+      audio("full", { startTime: 4, takeStartOffset: 0, offset: 6 }),
+      audio("imported", { startTime: 50, duration: 1 }),
+    ] });
+    useDAWStore.setState({ tracks: [{ ...state().tracks[0], clips: [stack] }] });
+    const clip = () => state().tracks[0].clips[0];
+    state().resizeClip("main", 5, 3, 3);
+    const trimmed = clip();
+    expect(trimmed.takes!.map(t => t.takeStartOffset)).toEqual([1, -1, undefined]);
+    expect(createTakeComp(trimmed).sources.map(t => [t.startTime, t.offset, t.duration]))
+      .toEqual([[5, 3, 3], [6, 0, 2], [4, 6, 4], [5, 10, 1]]);
+    state().undo(); expect(clip()).toEqual(stack);
+    state().redo(); expect(clip()).toEqual(trimmed);
+    state().resizeClip("main", 4, 4, 2);
+    expect(clip()).toEqual(stack);
+  });
+  it("preserves the stack origin when switching to and from a partial pass", () => {
+    const state = useDAWStore.getState;
+    const stack = audio("main", { takes: [audio("late", { startTime: 9, takeStartOffset: 2, duration: 2 })] });
+    useDAWStore.setState({ tracks: [{ ...state().tracks[0], clips: [stack] }] });
+    state().setActiveClipTake("main", 0);
+    const active = state().tracks[0].clips[0];
+    expect(active.startTime).toBe(9);
+    expect(active.takes![0].takeStartOffset).toBe(-2);
+    expect(createTakeComp(active)).toMatchObject({ startTime: 7, duration: 4, regions: [{ source: 0, start: 2, end: 4 }] });
+    state().setActiveClipTake("main", 0);
+    expect(state().tracks[0].clips[0]).toMatchObject({ startTime: 7, duration: 4 });
+    state().undo(); state().undo(); expect(state().tracks[0].clips[0]).toEqual(stack);
+  });
+  it.each([8, 10])("intersects both halves of a delayed lane on a split at %s seconds", split => {
+    const state = useDAWStore.getState;
+    const stack = audio("main", { takes: [audio("late", { startTime: 9, takeStartOffset: 2, duration: 2, offset: 0 })] });
+    useDAWStore.setState({ tracks: [{ ...state().tracks[0], clips: [stack] }] });
+    state().splitClipAtPosition("main", split);
+    const [left, right] = state().tracks[0].clips;
+    expect(left.takes![0].duration).toBe(Math.max(0, split - 9));
+    expect(createTakeComp(right).sources[1]).toMatchObject({ startTime: Math.max(split, 9),
+      offset: Math.max(0, split - 9), duration: 11 - Math.max(split, 9) });
+    state().undo(); expect(state().tracks[0].clips[0]).toEqual(stack);
+  });
+  it("crops only pre-zero audio when switching to a late pass, moving to zero, splitting and reopening", async () => {
+    const state = useDAWStore.getState;
+    const stack = audio("main", { pitchCorrectionSourceOffset: 20, fadeIn: 4,
+      gainEnvelope: [{ time: 0, gain: .2 }, { time: 4, gain: 1 }],
+      takes: [audio("late", { startTime: 9, takeStartOffset: 2, duration: 2 })] });
+    useDAWStore.setState({ tracks: [{ ...state().tracks[0], clips: [stack] }] });
+    state().setActiveClipTake("main", 0);
+    await state().moveClipToTrack("main", "vocal", 0);
+    const moved = state().tracks[0].clips[0];
+    expect(moved.startTime).toBe(0);
+    const comp = createTakeComp(moved);
+    expect(comp.sources[1]).toMatchObject({ startTime: 0, duration: 2, offset: 12, pitchCorrectionSourceOffset: 22 });
+    expect(interpolateClipGain(getClipPlaybackGainEnvelope(comp.sources[1]), 0)).toBeCloseTo(.3, 4);
+    expect(comp.original.takes![0]).toMatchObject({ takeStartOffset: -2, duration: 4, offset: 10 });
+    state().setActiveClipTake("main", 0);
+    expect(state().tracks[0].clips[0]).toMatchObject({ startTime: 0, duration: 2, offset: 12 });
+    state().undo();
+    state().splitClipAtPosition("main", 1);
+    const project = parseValidatedProject(JSON.stringify({ tracks: state().tracks }));
+    const clips = project.tracks[0].clips as AudioClip[];
+    expect(clips).toHaveLength(2);
+    for (const [i, clip] of clips.entries()) {
+      expect(clip.takes![0]).toMatchObject({ startTime: i, takeStartOffset: 0, duration: 1, offset: 12 + i, pitchCorrectionSourceOffset: 22 + i });
+      const pass = createTakeComp(clip).sources[1];
+      expect(interpolateClipGain(getClipPlaybackGainEnvelope(pass), 0)).toBeCloseTo(i ? .6 : .3, 4);
+    }
+    state().undo(); expect(state().tracks[0].clips[0]).toEqual(moved);
+    state().redo(); expect(state().tracks[0].clips).toEqual(clips);
+  });
+  it("keeps later and longer cycle takes on the right when splitting a short final pass", () => {
+    const state = useDAWStore.getState;
+    const stack = audio("main", { startTime: 4, duration: 1, takes: [
+      audio("late", { startTime: 6, takeStartOffset: 2, duration: 2 }),
+      audio("full", { startTime: 4, takeStartOffset: 0, duration: 4 }),
+    ] });
+    useDAWStore.setState({ tracks: [{ ...state().tracks[0], clips: [stack] }] });
+    state().splitClipAtPosition("main", 4.5);
+    const project = parseValidatedProject(JSON.stringify({ tracks: state().tracks }));
+    const [left, right] = project.tracks[0].clips as AudioClip[];
+    expect(left.takes!.map(c => c.duration)).toEqual([0, .5]);
+    expect(right.takes![0]).toMatchObject({ startTime: 6, takeStartOffset: 1.5, duration: 2, offset: 10 });
+    expect(right.takes![1]).toMatchObject({ startTime: 4.5, takeStartOffset: 0, duration: 3.5, offset: 10.5 });
+    const comp = createTakeComp(right);
+    expect(comp.duration).toBe(3.5);
+    const pieces = materializeTakeComp(swipeTakeComp(comp, 1, 0, 3.5));
+    expect(pieces[1]).toMatchObject({ startTime: 6, duration: 2, offset: 10 });
+    state().undo(); expect(state().tracks[0].clips[0]).toEqual(stack);
+  });
   it("switches whole-track lanes without losing the main lane and records each change", () => {
     const state = useDAWStore.getState(), track = state.tracks[0];
     useDAWStore.setState({ tracks: [{ ...track, takes: [[audio("lane-one")], [audio("lane-two")]] }] });

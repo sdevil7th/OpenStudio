@@ -67,6 +67,28 @@ export function captionCues(cues: LyricCue[], scope: string) {
     return true;
   }).sort((a,b)=>a.start-b.start || a.end-b.end || (a.id<b.id?-1:a.id>b.id?1:0));
 }
+/** Validate a translation if either its own timing or its source touches the
+ * delivery. A reviewed translation can legitimately have its own timing. */
+export function captionRange(cues: LyricCue[], scope: string, start: number, end: number, partial = false) {
+  const intersects = (cue: LyricCue) => cue.start < end && cue.end > start;
+  const sources = new Map(cues.filter(c => !c.translation).map(c => [c.id, c]));
+  const translated = new Set<string>();
+  const stale: LyricCue[] = [];
+  const relevant = cues.filter(c => {
+    const link = c.translation;
+    if (!link) return true;
+    if (!link.selected || languageOf(c) !== scope) return false;
+    const source = sources.get(link.source.id);
+    if (!intersects(c) && !(source && intersects(source))) return false;
+    translated.add(link.source.id);
+    if (partial && !revisionMatches(source, link)) {
+      stale.push(c);
+      return false;
+    }
+    return true;
+  });
+  return {lines: captionCues(relevant, scope).filter(intersects), translated, stale};
+}
 export function bindingFor(cue?: LyricCue | null, character?: DialogueCharacter): CharacterVoiceBinding | undefined {
   if (!cue || cue.kind !== "speech" || !cue.dialogue) return;
   if (cue.voiceOverride) return cue.voiceOverride;

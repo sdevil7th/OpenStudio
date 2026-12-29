@@ -2,6 +2,7 @@
 import argparse
 import array
 from fractions import Fraction
+import hashlib
 import json
 import math
 import os
@@ -83,12 +84,18 @@ def main():
         parser.error(f"Choose a new output directory ({error})")
     picture = root / "station.mkv"
     run(ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=160x90:r=5:d=180", "-c:v", "ffv1", picture)
+    # JUCE reports whole seconds on Linux. Make this synthetic source's
+    # timestamp exactly representable on all three platforms.
+    stamp = picture.stat().st_mtime_ns // 1_000_000_000
+    os.utime(picture, (stamp, stamp))
     clips = []
     def clip(cid, track, hz, start, length, role):
         f = root / (str(hz)+".wav")
         if not f.exists():
             write_tone(f, hz, math.ceil(length))
         item = dict(clipId=cid, trackId=track, filePath=str(f), start=start, offset=0, duration=length, role=role)
+        if role == "dialogue":
+            item["sourceSha256"] = hashlib.sha256(f.read_bytes()).hexdigest()
         clips.append(item)
         return item
 
@@ -104,18 +111,31 @@ def main():
     second = "1\n00:00:15,000 --> 00:00:16,500\nRetrouve Mira a la gare.\n"
     meta = dict(filePath=str(picture),sourceBytes=picture.stat().st_size,sourceModified=picture.stat().st_mtime_ns//1000000,
                 videoStream=0,width=160,height=90,start=0,offset=0,duration=180,startTimestamp=0,sourceDuration=180)
+    private_line = "Private draft excluded from the deliverable"
     plan = dict(parent=str(root),name="delivery",start=0,end=180,format="mkv",pictureMode="encode",fpsNumerator=5,
                 fpsDenominator=1,width=160,height=90,pictures=[meta],stems=[],subtitles=srt,captionScope="en",
+                partialPreview=True,missingLines=[private_line],
                 sidecars=[dict(scope="fr",text=second)],audioLanguage="en",deliveryItems=[mira,ravi,late,bed])
     fixture, report = root/"fixture.json", root/"native.json"
-    fixture.write_text(json.dumps(dict(clips=clips,plan=plan)),encoding="utf-8")
+    changed_hash = hashlib.sha256(Path(old["filePath"]).read_bytes()).hexdigest()
+    fixture.write_text(json.dumps(dict(clips=clips,plan=plan,changedSourceSha256=changed_hash)),encoding="utf-8")
     run(app,"--dubbing-scene-headless","--fixture",fixture,"--report",report,env=app_env)
     native = json.loads(report.read_text(encoding="utf-8-sig"))
     assert native.get("overallPass") and native.get("checkedReplacement") and native.get("scopedPreviewReleased"), native
+    assert native.get("rejectedChangedSources") == 3, native
     delivered = root/"delivery"
     manifest = json.loads((delivered/"delivery.json").read_text(encoding="utf-8-sig"))
+    # Diagnostics next to the WAV can contain absolute paths even when the
+    # manifest is clean. Check every entry in the actual published folder.
+    assert {entry.name for entry in delivered.iterdir()} == {
+        "video.mkv", "mix.wav", "subtitles.srt", "subtitles-fr.srt", "delivery.json"
+    }
     assert manifest["frameCount"]==900 and manifest["audioLanguage"]=="en"
-    assert manifest["includedItems"]==plan["deliveryItems"] and set(manifest["subtitleFiles"])=={"subtitles.srt","subtitles-fr.srt"}
+    public_items = [{key: item[key] for key in ("role", "start", "offset", "duration")} for item in plan["deliveryItems"]]
+    assert manifest["includedItems"] == public_items and set(manifest["subtitleFiles"]) == {"subtitles.srt", "subtitles-fr.srt"}
+    assert manifest["partialPreview"] and manifest["missingLineCount"] == 1
+    assert "missingLines" not in manifest and private_line not in str(manifest)
+    assert all(field not in str(manifest) for field in ("filePath", "sourceSha256", str(root), mira["sourceSha256"]))
     for name, expected in [("subtitles.srt",srt),("subtitles-fr.srt",second)]:
         assert (delivered/name).read_text(encoding="utf-8-sig")==expected
     movie = probe_movie(ffprobe, delivered/"video.mkv")

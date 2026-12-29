@@ -20,15 +20,27 @@ juce::File folder(const juce::String& model)
     return path;
 }
 
-juce::var status(const juce::String& model)
+// Read the same atomic receipt as hub_models.py. Only two fixed directories
+// are eligible, never an interpreter path supplied by the receipt.
+juce::var readStatus(const juce::String& model, juce::File pack, juce::File* runtime)
 {
-    const auto pack = folder(model);
     const auto manifest = pack.getChildFile("installed.json");
     const auto record = manifest.existsAsFile() && !manifest.isSymbolicLink() && manifest.getSize() <= 65536
         ? juce::JSON::parse(manifest) : juce::var();
     const auto* sizes = record["sizes"].getDynamicObject();
-    bool ready = record["model"].toString() == model && static_cast<int>(record["format"]) == 1
+    const auto format = static_cast<int>(record["format"]);
+    bool ready = record["model"].toString() == model && (format == 1 || format == 2)
         && sizes && sizes->getProperties().size() > 1;
+    if (ready && format == 2)
+    {
+        const auto slot = record["slot"].toString();
+        ready = slot == "pack-a" || slot == "pack-b";
+        if (ready)
+        {
+            pack = pack.getChildFile(slot);
+            ready = pack.isDirectory() && !pack.isSymbolicLink();
+        }
+    }
     if (ready && model != "qwen4")
         ready = pack.getChildFile(interpreter).existsAsFile();
     if (ready)
@@ -54,6 +66,8 @@ juce::var status(const juce::String& model)
                 || file.getSize() != static_cast<juce::int64>(item.value)) { ready = false; break; }
         }
     }
+    if (ready && runtime != nullptr)
+        *runtime = pack.getChildFile(interpreter);
     auto result = object();
     put(result,"success",true);
     put(result,"model",model);
@@ -69,6 +83,11 @@ juce::var status(const juce::String& model)
     return result;
 }
 
+juce::var status(const juce::String& model, juce::File* runtime = nullptr)
+{
+    return readStatus(model, folder(model), runtime);
+}
+
 juce::var execute(bool install, const juce::var& request, const juce::File& workspace,
                   const std::atomic<bool>& cancelled, const ProductionTools::Progress& report)
 {
@@ -79,7 +98,8 @@ juce::var execute(bool install, const juce::var& request, const juce::File& work
     const juce::ScopeGuard release { [&] { access.exit(); } };
     if (install && !(request["confirmed"].isBool() && static_cast<bool>(request["confirmed"])))
         fail("Confirm this download in AI Tools Setup.");
-    if (!install && !static_cast<bool>(status(model)["ready"]))
+    juce::File python;
+    if (!install && !static_cast<bool>(status(model, &python)["ready"]))
         fail("Open AI Tools Setup to install or repair this model.");
     if (!install && model == "deformer")
     {
@@ -100,7 +120,7 @@ juce::var execute(bool install, const juce::var& request, const juce::File& work
     if (install || model == "qwen4")
         args = VoiceCloning::localModelPython(cancelled);
     else
-        args.add(pack.getChildFile(interpreter).getFullPathName());
+        args.add(python.getFullPathName());
     if (args.isEmpty()) fail("Set up 64-bit Python 3.11, 3.12 or 3.13 with venv support first.");
     args.addArray({"-I","-B",script.getFullPathName(),install ? "setup" : "run",model,pack.getFullPathName(),workspace.getFullPathName()});
     if (cancelled.load()) fail("Local model task cancelled.");

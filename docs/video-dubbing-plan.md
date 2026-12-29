@@ -781,8 +781,13 @@ Choose an explicit timeline start/end, output frame rate and canvas, a parent
 folder and a new delivery name. The output package contains `video.mp4` or
 `video.mkv`, 48 kHz stereo float `mix.wav`, `delivery.json`, optional numbered
 track stems and a rebased/clipped `subtitles.srt` sidecar from saved timed cues.
-The manifest records source identities/mappings and stem names. Subtitles are
-not burned in or embedded; translation and dialogue-cue expansion remain P1.
+The manifest records public picture geometry, timings and numbered stem files.
+For a language-specific mix, `includedItems` lists roles and time windows.
+`missingLineCount` reports omissions in a partial preview. Absolute source
+paths, source fingerprints and skipped dialogue stay out of the manifest.
+Only validated WAVs leave the audio staging folder. Private route diagnostics
+for the mix and optional stems stay out of the delivery folder.
+Subtitles travel as separate files.
 Stem renders use existing `stem:<track>` routing, not a promised additive
 reconstruction of master/shared-return processing.
 

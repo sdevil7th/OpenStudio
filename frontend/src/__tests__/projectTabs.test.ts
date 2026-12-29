@@ -41,12 +41,59 @@ describe("retained project tabs",()=>{
   });
   afterEach(()=>{vi.restoreAllMocks();activateCommandManager(new CommandManager());advanceProjectEpoch();useDAWStore.setState(initial);});
 
+  const pictureDraft = (text: string): PictureDraft => ({
+    epoch: getProjectEpoch(), clipId: "clip", clipName: "Station", identity: "source", language: "de",
+    start: 3, end: 6, sourceBytes: 90, sourceModified: 100, channelMode: "mix", selectedLineId: "review",
+    lines: [{ id: "review", channel: "mix", start: 3.5, end: 5, speaker: "Mira", text }],
+  });
+  it("keeps named version history, save ownership and edited picture drafts in their tab", async () => {
+    const draft = pictureDraft("Edited dialogue");
+    useDAWStore.setState({ projectPersistentId: crypto.randomUUID(), pictureDialogueDraft: draft, projectNotes: "Original", isModified: false });
+    const older = { ...JSON.parse(await s().captureProjectSnapshot()), projectNotes: "Earlier" };
+    expect(await s().restoreProjectVersion(JSON.stringify(older))).toBe(true);
+    const restored = s().pictureDialogueDraft!;
+    expect(restored).toEqual({ ...draft, epoch: getProjectEpoch() });
+    expect(restored.epoch).not.toBe(draft.epoch);
+    updatePictureDraft(draft, null);
+    expect(s().pictureDialogueDraft).toBe(restored);
+    vi.spyOn(nativeBridge, "showSaveDialog").mockResolvedValue("C:/copy.osproj");
+    expect(await s().saveProject(true)).toBe(true);
+    expect(await s().openProjectTab("C:/first.osproj")).toBe(true);
+    const secondId = s().activeTabId;
+    expect(secondId).not.toBe(firstId);
+    expect(s().pictureDialogueDraft).toBeNull();
+    expect(savedSession).not.toContain("Edited dialogue");
+    expect(await s().switchProjectTab(firstId)).toBe(true);
+    const latest = s().pictureDialogueDraft!;
+    const lines = [{ ...latest.lines[0], text: "Revised after switching tabs" }];
+    updatePictureDraft(latest, { lines, selectedLineId: latest.selectedLineId });
+    s().undo();
+    expect(await commandManager.whenIdle()).toBe(true);
+    expect(s()).toMatchObject({ projectPath: "C:/copy.osproj", projectNotes: "Original", isModified: true });
+    expect(s().pictureDialogueDraft).toEqual({ ...draft, epoch: getProjectEpoch(), lines });
+    expect(await s().switchProjectTab(secondId)).toBe(true);
+    expect(s().projectPath).toBe("C:/first.osproj");
+    expect(s().pictureDialogueDraft).toBeNull();
+    expect(await s().switchProjectTab(firstId)).toBe(true);
+    s().redo();
+    expect(await commandManager.whenIdle()).toBe(true);
+    expect(s()).toMatchObject({ projectPath: "C:/copy.osproj", projectNotes: "Earlier", isModified: false });
+    expect(s().pictureDialogueDraft).toEqual({ ...draft, epoch: getProjectEpoch(), lines });
+    expect(savedSession).not.toContain("Revised after switching tabs");
+  });
+  it("retains unimported lines after rolling back a failed named restore", async () => {
+    const draft = pictureDraft("Retained after rollback");
+    useDAWStore.setState({ projectPersistentId: crypto.randomUUID(), pictureDialogueDraft: draft, projectNotes: "Original", isModified: true });
+    const version = { ...JSON.parse(await s().captureProjectSnapshot()), projectNotes: "Earlier" };
+    vi.mocked(nativeBridge.addTrack).mockResolvedValueOnce("");
+    expect(await s().restoreProjectVersion(JSON.stringify(version))).toBe(false);
+    expect(s()).toMatchObject({ projectNotes: "Original", isModified: true, projectRestoreError: "" });
+    expect(getProjectEpoch()).not.toBe(draft.epoch);
+    expect(s().pictureDialogueDraft).toEqual({ ...draft, epoch: getProjectEpoch() });
+    expect(commandManager.canUndo()).toBe(false);
+  });
   it("retains reviewed picture drafts only in their open tab and confirms before abandoning them", async () => {
-    const draft: PictureDraft = {
-      epoch: getProjectEpoch(), clipId: "clip", clipName: "Station", identity: "source", language: "de",
-      start: 3, end: 6, sourceBytes: 90, sourceModified: 100, channelMode: "mix", selectedLineId: "review",
-      lines: [{ id: "review", channel: "mix", start: 3.5, end: 5, speaker: "Mira", text: "Corrected review" }],
-    };
+    const draft = pictureDraft("Corrected review");
     useDAWStore.setState({ pictureDialogueDraft: draft, isModified: false });
     const confirm = vi.spyOn(appDialogs, "confirm").mockResolvedValue(false);
     expect(await s().requestCloseProject()).toBe(false);

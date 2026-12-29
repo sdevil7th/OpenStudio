@@ -448,6 +448,35 @@ juce::var ProductionTools::regression() {
     const std::atomic<bool> cancelled { false }; juce::File ownedVault;
     try {
         checkDialogueMicrophones(temporary, check);
+        {
+            const auto base = temporary.getChildFile("deformer-v1");
+            const auto receipt = base.getChildFile("installed.json");
+            const auto staged = base.getChildFile("pack-b");
+            auto populate = [](const juce::File& path) {
+                for (const auto* relative : {"deformer_m.pt", "DeFormer.zip", "deformer/inference.py", HubModels::interpreter})
+                {
+                    auto file = path.getChildFile(relative);
+                    if (file.getParentDirectory().createDirectory().failed() || !file.replaceWithData("x", 1))
+                        return false;
+                }
+                return true;
+            };
+            auto record = juce::JSON::parse(R"({"format":1,"model":"deformer","sizes":{"deformer_m.pt":1,"DeFormer.zip":1,"deformer/inference.py":1}})");
+            auto selects = [&](const juce::File& expected) {
+                juce::File runtime;
+                return receipt.replaceWithText(juce::JSON::toString(record))
+                    && static_cast<bool>(HubModels::readStatus("deformer", base, &runtime)["ready"])
+                    && runtime == expected.getChildFile(HubModels::interpreter);
+            };
+            check("hub_legacy_ignores_incomplete_repair", populate(base) && staged.createDirectory().wasOk() && selects(base));
+            put(record, "format", 2);
+            put(record, "slot", "pack-b");
+            check("hub_unpublished_slot_unavailable", !selects(staged));
+            check("hub_repair_selects_matching_interpreter", populate(staged) && selects(staged));
+            put(record, "slot", "../deformer-v1");
+            check("hub_receipt_rejects_path", receipt.replaceWithText(juce::JSON::toString(record))
+                && !static_cast<bool>(HubModels::readStatus("deformer", base, nullptr)["ready"]));
+        }
         const juce::String score = R"(<score-partwise version="4.0"><movement-title>Fixture</movement-title><part-list><score-part id="P1"><part-name>Strings</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>960</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><direction><direction-type><words>Tempo</words></direction-type><sound tempo="120"/></direction><note><pitch><step>C</step><octave>4</octave></pitch><duration>3840</duration><tie type="start"/><voice>1</voice></note><backup><duration>3840</duration></backup><note><pitch><step>E</step><octave>4</octave></pitch><duration>960</duration><voice>2</voice></note><note><rest/><duration>2880</duration><voice>2</voice></note></measure><measure number="2"><direction><direction-type><words>Tempo</words></direction-type><sound tempo="60"/></direction><note><pitch><step>C</step><octave>4</octave></pitch><duration>1920</duration><tie type="stop"/><voice>1</voice></note><note><rest/><duration>1920</duration></note></measure></part></score-partwise>)";
         const auto parsed = parseScore(score); const auto notes = parsed["parts"][0]["notes"];
         check("score_reads_voices_rests_and_cross_measure_ties", notes.size() == 2 && static_cast<int>(notes[0]["pitch"]) == 60 && static_cast<double>(notes[0]["lengthBeats"]) == 6);

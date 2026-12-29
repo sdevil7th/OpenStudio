@@ -57,7 +57,26 @@ static juce::var runDubbingScene(const juce::File& fixture, const juce::File& re
         ProductionTools::library("dubPreviewRelease",audio);
         const bool previewPassed=rendered && !previewFile.existsAsFile();
         report.setProperty("scopedPreviewReleased",previewPassed);
-        report.setProperty("overallPass",static_cast<bool>(delivery["success"]) && previewPassed);
+        bool identityPassed = true;
+        if (spec.hasProperty("changedSourceSha256")) {
+            // Model a changed WAV without modifying any input file. Each trial
+            // retains the live path, clip, track and timing from the passing job.
+            stage("changed_source");
+            int trials = 0;
+            const auto original = preview["deliveryItems"];
+            for (int i = 0; i < original.size(); ++i) {
+                if (!original[i].hasProperty("sourceSha256")) continue;
+                auto stale = original.clone();
+                stale[i].getDynamicObject()->setProperty("sourceSha256", spec["changedSourceSha256"]);
+                juce::TemporaryFile rejected(".wav");
+                if (render("selected_items_master",15.0,18.0,rejected.getFile(),stop,stale)
+                    || rejected.getFile().existsAsFile()) identityPassed = false;
+                ++trials;
+            }
+            identityPassed = identityPassed && trials > 0;
+            report.setProperty("rejectedChangedSources",identityPassed ? trials : 0);
+        }
+        report.setProperty("overallPass",static_cast<bool>(delivery["success"]) && previewPassed && identityPassed);
     }catch(const std::exception& e){report.setProperty("error",juce::String::fromUTF8(e.what()));}
     stage("retire");
     owner.reset();

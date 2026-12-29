@@ -5,7 +5,7 @@ import { createDefaultTrack, getEffectiveTrackHeight, getTrackAtY, getTrackYPosi
 import { compIsCurrent, createTakeComp, duplicateTrackCompData, materializeTakeComp, relinkTrackAudio, TAKE_LANE_HEIGHT, TAKE_LANE_TOOLBAR_HEIGHT } from "../utils/takeComp";
 import { advanceProjectEpoch } from "../utils/projectLifetime";
 import { parseValidatedProject } from "../utils/projectValidation";
-import { getClipPlaybackGainEnvelope } from "../utils/clipCrossfades";
+import { getClipPlaybackGainEnvelope, interpolateClipGain } from "../utils/clipCrossfades";
 
 const initial = useDAWStore.getState();
 const audio = (id: string, offset: number): AudioClip => ({ id, name: id, filePath: `C:/${id}.wav`, offset, startTime: 7,
@@ -72,6 +72,21 @@ describe("named comp playlists and lane ownership", () => {
     expect(await state().bounceTakeComp()).toBe(false); expect(nativeBridge.bounceTakeComp).not.toHaveBeenCalled();
     expect(JSON.stringify(state().tracks)).toBe(before);
   });
+  it("keeps moved pieces protected when duplicating a stale comp, including after project recall", async () => {
+    prepare(); state().saveTakeCompPlaylist("Before move");
+    const original = state().tracks[0];
+    const moved = { ...original, clips: original.clips.map(clip => ({ ...clip, startTime: clip.startTime + 10 })) };
+    const copied = duplicateTrackCompData(moved, { ...moved, id: "copy", clips: moved.clips.map(c => ({ ...c, id: `copy:${c.id}` })) });
+    const saved = parseValidatedProject(JSON.stringify({ tracks: [copied] })).tracks[0] as unknown as typeof moved;
+    expect(compIsCurrent(saved, saved.takeComps![0])).toBe(false);
+    useDAWStore.setState({ tracks: [saved], showToast: vi.fn() });
+    state().openTakeCompEditor(saved.clips[0].id);
+    state().swipeTakeComp(0, 0, 4);
+    state().selectTakeCompPlaylist(saved.takeComps![0].activePlaylistId!);
+    expect(await state().bounceTakeComp()).toBe(false);
+    expect(nativeBridge.bounceTakeComp).not.toHaveBeenCalled();
+    expect(state().tracks[0].clips).toEqual(copied.clips);
+  });
   it("grows rows without moving clip hit areas and keeps automation beneath the take lanes", () => {
     prepare(); state().toggleTakeCompLanes("vocal", comp().clipIds[0]);
     const track = { ...state().tracks[0], showAutomation: true, automationLanes: [{ id: "volume", visible: true, height: 50 } as any] };
@@ -98,6 +113,22 @@ describe("named comp playlists and lane ownership", () => {
 });
 
 describe("dry comp bounce transactions", () => {
+  it("prints both shaped edge fades once when bouncing a playlist saved before the first swipe", async () => {
+    const clip = { ...state().tracks[0].clips[0], fadeIn: 1, fadeOut: 1, fadeInShape: 1, fadeOutShape: 2,
+      gainEnvelope: [{ time: 0, gain: .5 }, { time: 4, gain: .5 }] };
+    useDAWStore.setState({ tracks: [{ ...state().tracks[0], clips: [clip] }] });
+    state().openTakeCompEditor(); state().saveTakeCompPlaylist("Original");
+    expect(state().tracks[0].clips[0]).toEqual(clip);
+    expect(await state().bounceTakeComp()).toBe(true);
+    const { clips } = vi.mocked(nativeBridge.bounceTakeComp).mock.calls[0][1];
+    expect(clips).toHaveLength(1);
+    expect(clips[0]).toMatchObject({ startTime: 0, offset: 10, duration: 4 });
+    for (const [time, gain] of [[0, 0], [.25, .25], [2, .5], [3.75, .078125], [4, 0]])
+      expect(interpolateClipGain(clips[0].gainEnvelope, time)).toBeCloseTo(gain, 4);
+    expect(state().tracks[0].clips[0]).toMatchObject({ fadeIn: 0, fadeOut: 0, offset: 0 });
+    state().undo(); await commandManager.whenIdle();
+    expect(state().tracks[0].clips[0]).toEqual(clip);
+  });
   it("captures ordinary clip envelopes, replaces only comp pieces and preserves playlists with native-confirmed Undo/Redo", async () => {
     prepare(); state().saveTakeCompPlaylist("Version A"); const before = JSON.stringify(state().tracks);
     const pieces = state().tracks[0].clips.filter(clip => comp().clipIds.includes(clip.id));

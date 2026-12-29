@@ -181,6 +181,9 @@ export function parseValidatedProject(json: string): RecordValue & { tracks: Rec
     if (++totalClips > 100_000 || (unique && clipIds.has(clipId))) throw new Error("Too many clips or duplicate clip IDs");
     if (unique) clipIds.add(clipId);
     timing(clip, "startTime"); timing(clip, "duration"); timing(clip, "offset");
+    if (clip.takeStartOffset !== undefined && (typeof clip.takeStartOffset !== "number"
+      || !Number.isFinite(clip.takeStartOffset) || Math.abs(clip.takeStartOffset) > 1e9))
+      throw new Error("Invalid take start offset");
     optionalText(clip, "filePath"); optionalText(clip, "name");
     if (clip.linkedVideo !== undefined) {
       clip.linkedVideo = parseLinkedVideo(clip.linkedVideo);
@@ -293,7 +296,12 @@ export function parseValidatedProject(json: string): RecordValue & { tracks: Rec
       comp.original = validateClips([comp.original], false)[0];
       comp.sources = validateClips(list(comp, "sources", 128), false);
       if (!(comp.sources as unknown[]).length) throw new Error("Comp sources are missing");
-      if ((comp.sources as RecordValue[]).some(source => (source.duration as number) <= 0)) throw new Error("Invalid comp source duration");
+      const sourceRanges = (comp.sources as RecordValue[]).map(source => {
+        const start = (source.startTime as number) - (comp.startTime as number);
+        const end = start + (source.duration as number);
+        if (start < 0 || end <= start || end > (comp.duration as number) + 1e-8) throw new Error("Invalid comp source duration");
+        return { start, end };
+      });
       const validateRegions = (regions: unknown[]) => {
         let previousEnd = 0;
         const regionIds = new Set<string>();
@@ -304,9 +312,9 @@ export function parseValidatedProject(json: string): RecordValue & { tracks: Rec
           timing(region, "start"); timing(region, "end");
           if (!Number.isInteger(region.source) || (region.source as number) < 0 || (region.source as number) >= (comp.sources as unknown[]).length)
             throw new Error("Invalid comp source");
-          const source = (comp.sources as RecordValue[])[region.source as number];
-          if ((region.start as number) < previousEnd || (region.end as number) <= (region.start as number)
-            || (region.end as number) > Math.min(comp.duration as number, source.duration as number)) throw new Error("Invalid comp region range");
+          const source = sourceRanges[region.source as number];
+          if ((region.start as number) < Math.max(previousEnd, source.start) || (region.end as number) <= (region.start as number)
+            || (region.end as number) > Math.min(comp.duration as number, source.end)) throw new Error("Invalid comp region range");
           previousEnd = region.end as number;
         }
         if (!regions.length) throw new Error("Comp regions are missing");

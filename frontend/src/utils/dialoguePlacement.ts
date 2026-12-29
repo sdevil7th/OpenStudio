@@ -1,7 +1,7 @@
 import type { AudioClip, Track } from "../store/useDAWStore";
 import type { LyricCue, VocalSource } from "./productionDocument";
-import { acceptanceMatches } from "./dialogue";
-import { captionCues, languageOf, revisionMatches } from "./dialogueVariants";
+import { acceptanceMatches, type DialogueTake } from "./dialogue";
+import { captionRange, languageOf } from "./dialogueVariants";
 
 export interface DialoguePlacement {
   clipId: string; cueId: string; takeId: string; voiceId: string;
@@ -28,24 +28,34 @@ export function placementEdited(c: AudioClip, voices: VocalSource[] | ReadonlyMa
     c.compSessionId || c.takes?.length || c.pitchSession || c.originalFilePath || c.pitchCorrectionSourceFilePath ||
     c.launcherStretch || c.gainEnvelope?.length || c.crossfadeLayers?.length || c.pitchSemitones || (c.playbackRate??1)!==1);
 }
+export function vocalSourceHash(voice: VocalSource | undefined, take?: DialogueTake) {
+  // Hash the retained output, not the reference used to generate it. Timing
+  // analysis also hashes the entire file for a take with a shorter window.
+  return voice?.channelSource?.monoSha256 ?? voice?.speech?.sha256 ?? voice?.design?.origin.sampleSha256
+    ?? take?.alignment?.sourceSha256 ?? take?.manualWordTiming?.sourceSha256;
+}
 export function deliveryAudio(tracks: Track[], cues: LyricCue[], voices: VocalSource[], locale: string, beds: string[], start: number, end: number, partial=false) {
   const intersects=(a:number,b:number)=>a<end && b>start;
-  const inRange=cues.filter(c=>!c.translation||intersects(c.start,c.end));
-  const byId=new Map(inRange.map(c=>[c.id,c]));
-  const stale=partial?inRange.filter(c=>c.translation?.selected&&languageOf(c)===locale&&!revisionMatches(byId.get(c.translation.source.id),c.translation)): [];
-  const lines=captionCues(inRange.filter(c=>!stale.includes(c)),locale).filter(c=>intersects(c.start,c.end));
-  const roots=new Set(lines.map(c=>c.translation?.source.id??c.id));
-  const missing=cues.filter(c=>c.kind==="speech"&&!c.translation&&intersects(c.start,c.end)&&!roots.has(c.id)
-    && !(cues.some(v=>v.translation?.source.id===c.id&&v.translation.selected&&languageOf(v)===locale))).map(c=>c.text);
+  const {lines, translated, stale}=captionRange(cues,locale,start,end,partial);
+  const missing=cues.filter(c=>c.kind==="speech"&&!c.translation&&intersects(c.start,c.end)
+    && languageOf(c)!==locale && !translated.has(c.id)).map(c=>c.text);
   missing.push(...stale.map(c=>c.text));
-  const items: {clipId:string;trackId:string;filePath:string;start:number;offset:number;duration:number;role:string}[]=[];
-  const add=(track:Track,c:AudioClip,role:string)=>items.push({clipId:c.id,trackId:track.id,filePath:c.filePath,start:c.startTime,offset:c.offset,duration:c.duration,role});
+  const byVoice = new Map(voices.map(v => [v.id, v]));
+  const selectedCueIds = new Set<string>();
+  const items: {clipId:string;trackId:string;filePath:string;start:number;offset:number;duration:number;role:string;sourceSha256?:string}[]=[];
+  const add=(track:Track,c:AudioClip,role:string,sourceSha256?:string)=>items.push({
+    clipId:c.id,trackId:track.id,filePath:c.filePath,start:c.startTime,offset:c.offset,duration:c.duration,role,
+    ...(sourceSha256 ? {sourceSha256} : {}),
+  });
   for(const cue of lines){
     const d=cue.dialogue, placed=placedTake(tracks,cue.id), c=placed?.clip;
     const take=d?.takes.find(t=>t.id===d.accepted?.takeId);
     if(!take || !d || d.status!=="approved" || !acceptanceMatches(cue,d) || !placed || !c || c.muted || placed.track.muted ||
-       c.startTime!==cue.start || c.offset!==take.offset || c.duration!==take.duration || c.dialoguePlacement?.voiceId!==take.voiceId || placementEdited(c,voices) || c.dialoguePlacement?.takeId!==d.accepted?.takeId) missing.push(cue.text);
-    else add(placed.track,c,"dialogue");
+       c.startTime!==cue.start || c.offset!==take.offset || c.duration!==take.duration || c.dialoguePlacement?.voiceId!==take.voiceId || placementEdited(c,byVoice) || c.dialoguePlacement?.takeId!==d.accepted?.takeId) missing.push(cue.text);
+    else {
+      selectedCueIds.add(cue.id);
+      add(placed.track,c,"dialogue",vocalSourceHash(byVoice.get(take.voiceId),take) ?? c.speechSynthesis?.sha256);
+    }
   }
   if(!items.length&&partial)throw Error("Place at least one approved line for a partial preview.");
   for(const id of beds){
@@ -56,5 +66,5 @@ export function deliveryAudio(tracks: Track[], cues: LyricCue[], voices: VocalSo
   }
   if(missing.length&&!partial) throw Error("Review or place these lines before delivery: "+missing.join(" | "));
   if(!items.length || !lines.length) throw Error("Place dialogue for the selected language in the export range.");
-  return {items,missing};
+  return {items,missing,selectedCueIds};
 }

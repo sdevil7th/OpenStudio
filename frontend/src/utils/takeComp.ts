@@ -57,25 +57,91 @@ export function takeCompBounceProblem(comp: TakeComp): string | null {
 export const copyCompData = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 const EPS = 1e-8;
 
+/** Comp regions are relative to the stack. Media, envelopes and fades are
+ * relative to the audible start of the individual pass. */
+export function takeSourceRange(stackStart: number, source: Pick<AudioClip, "startTime" | "duration">) {
+  const start = source.startTime - stackStart;
+  return { start, end: start + source.duration };
+}
+
+export function takeSourceWindow(stackStart: number, source: AudioClip, from: number, to: number) {
+  const lane = takeSourceRange(stackStart, source);
+  const start = Math.max(lane.start, from), end = Math.min(lane.end, to);
+  if (end - start <= EPS) return;
+  return { start, end, fileStart: source.offset + (start - lane.start), fileEnd: source.offset + (end - lane.start) };
+}
+
+/** Keep offsets, gain and both edge curves in the original source's time
+ * coordinates when only a window of that source can appear on the timeline. */
+function takeAudioWindow(source: AudioClip, start: number, end: number, id: string) {
+  const envelopeTimes = new Set([start, end, ...(source.gainEnvelope ?? []).map(point => point.time).filter(time => time > start && time < end)]);
+  const gainEnvelope = [...envelopeTimes].sort((a, b) => a - b).map(time => ({ time: time - start, gain: interpolateClipGain(source.gainEnvelope, time) }));
+  const layers = (windowCrossfadeLayers(source.crossfadeLayers, start, end - start) ?? []).map(layer => ({ ...layer,
+    id: `${id}:source:${layer.id}`, memberClipIds: [id] }));
+  if (source.fadeIn > 0 || source.fadeOut > 0) {
+    const fadeIn = Math.max(0, Math.min(source.duration, source.fadeIn));
+    const fadeOut = Math.max(0, Math.min(source.duration, source.fadeOut));
+    layers.push({ id: `${id}:source-fades`, memberClipIds: [id], offset: start,
+      settings: {}, points: sampleGain(time => (fadeIn > 0 ? fadeCurve(time / fadeIn, source.fadeInShape ?? 0) : 1)
+        * (fadeOut > 0 ? fadeCurve((source.duration - time) / fadeOut, source.fadeOutShape ?? 0) : 1),
+      [0, fadeIn, source.duration - fadeOut, source.duration]) });
+  }
+  return { duration: end - start, offset: source.offset + start,
+    pitchCorrectionSourceOffset: source.pitchCorrectionSourceOffset === undefined ? undefined : source.pitchCorrectionSourceOffset + start,
+    fadeIn: 0, fadeOut: 0, gainEnvelope, crossfadeLayers: layers };
+}
+
+/** Switching to a late pass and moving the stack can put an earlier pass
+ * partly before project zero. Crop only the view, leaving the stack intact. */
+export function visibleTake(take: AudioClip, parentStart: number): AudioClip {
+  const position = parentStart + (take.takeStartOffset ?? 0);
+  if (position >= 0) return take;
+  const trim = Math.min(-position, take.duration);
+  return { ...take, ...takeAudioWindow(take, trim, take.duration, take.id),
+    startTime: 0, takeStartOffset: parentStart === 0 ? 0 : -parentStart,
+    takes: take.takes?.map(child => ({ ...child, takeStartOffset: (child.takeStartOffset ?? 0) - trim })) };
+}
+
+/** A time-selection fragment owns only the recorded audio on its side of
+ * the cut. Intersect in project time before moving the fragment (ripple,
+ * paste or inserted silence). Keep empty slots to preserve take indices. */
+export function windowRecordedTake(take: AudioClip, stackStart: number, from: number, to: number, fragmentStart: number): AudioClip {
+  if (take.takeStartOffset === undefined) return take;
+  const passStart = stackStart + take.takeStartOffset;
+  const start = Math.max(passStart, from);
+  const delay = start - Math.max(stackStart, from);
+  const first = Math.min(take.duration, start - passStart);
+  const last = Math.max(first, Math.min(take.duration, to - passStart));
+  return { ...take, ...(first > 0 || last < take.duration ? takeAudioWindow(take, first, last, take.id) : {}),
+    startTime: fragmentStart + delay, takeStartOffset: delay };
+}
+
 export function createTakeComp(clip: AudioClip): TakeComp {
   const sources: AudioClip[] = [];
-  const collect = (item: AudioClip, depth = 0) => {
+  const collect = (item: AudioClip, startTime: number, depth = 0) => {
     // Timeline splits retain empty alternate slots on the side where that
     // take has no content. They are not auditionable lanes.
     if (depth > 0 && item.duration === 0) return;
     if (depth > 16 || sources.length >= 128) throw new Error("This take stack exceeds the editor's 128-source limit.");
-    if (!item.filePath || !Number.isFinite(item.duration) || item.duration <= 0 || !Number.isFinite(item.offset) || item.offset < 0)
+    if (!item.filePath || !Number.isFinite(startTime) || startTime < 0 || !Number.isFinite(item.duration) || item.duration <= 0 || !Number.isFinite(item.offset) || item.offset < 0)
       throw new Error("This take has invalid audio timing.");
     if ((item.playbackRate ?? 1) !== 1 || (item.pitchSemitones ?? 0) !== 0 || item.reversed)
       throw new Error("Render speed, pitch or reversed takes to audio before comping.");
-    const { takes, activeTakeIndex: _active, compSessionId: _comp, ...source } = copyCompData(item);
-    sources.push({ ...source, startTime: clip.startTime });
-    for (const take of takes ?? []) collect(take, depth + 1);
+    const { takes, activeTakeIndex: _active, compSessionId: _comp, takeStartOffset: _delay, ...source } = copyCompData(item);
+    sources.push({ ...source, startTime });
+    // Imported stacks can retain unrelated project positions. Only an
+    // explicit pass offset changes the usual aligned-at-the-item behaviour.
+    for (const take of takes ?? []) {
+      const visible = visibleTake(take, startTime);
+      collect(visible, startTime + (visible.takeStartOffset ?? 0), depth + 1);
+    }
   };
-  collect(clip);
-  return { id: crypto.randomUUID(), name: clip.name, startTime: clip.startTime,
-    duration: Math.max(...sources.map(source => source.duration)), original: copyCompData(clip), sources,
-    regions: [{ id: crypto.randomUUID(), source: 0, start: 0, end: sources[0].duration }],
+  collect(clip, clip.startTime);
+  const startTime = Math.min(...sources.map(source => source.startTime));
+  const ranges = sources.map(source => takeSourceRange(startTime, source));
+  return { id: crypto.randomUUID(), name: clip.name, startTime,
+    duration: Math.max(...ranges.map(range => range.end)), original: copyCompData(clip), sources,
+    regions: [{ id: crypto.randomUUID(), source: 0, ...ranges[0] }],
     crossfadeMs: 5, clipIds: [clip.id], fingerprint: compFingerprint([clip]) };
 }
 
@@ -83,8 +149,9 @@ export function createTakeComp(clip: AudioClip): TakeComp {
  * later passage with silence. Untouched regions and their identities survive. */
 export function swipeTakeComp(comp: TakeComp, source: number, a: number, b: number): TakeComp {
   if (!Number.isInteger(source) || !comp.sources[source] || !Number.isFinite(a) || !Number.isFinite(b)) return comp;
-  const start = Math.max(0, Math.min(a, b)), end = Math.min(comp.duration, comp.sources[source].duration, Math.max(a, b));
-  if (end - start <= EPS) return comp;
+  const range = takeSourceWindow(comp.startTime, comp.sources[source], Math.min(a, b), Math.max(a, b));
+  if (!range) return comp;
+  const { start, end } = range;
   const next: TakeCompRegion[] = [];
   for (const region of comp.regions) {
     if (region.end <= start || region.start >= end) next.push({ ...region });
@@ -109,34 +176,23 @@ export function swipeTakeComp(comp: TakeComp, source: number, a: number, b: numb
 /** Ordinary timeline clips are the playback/export contract. The retained
  * source bank is editing metadata, never a second audio rendering path. */
 export function materializeTakeComp(comp: TakeComp): AudioClip[] {
+  const ranges = comp.sources.map(source => takeSourceRange(comp.startTime, source));
   const starts = comp.regions.map(region => region.start), ends = comp.regions.map(region => region.end);
   for (let i = 1; i < comp.regions.length; ++i) {
     const left = comp.regions[i - 1], right = comp.regions[i];
     if (Math.abs(left.end - right.start) > EPS) continue;
     const half = comp.crossfadeMs / 2000;
-    const before = Math.min(half, (left.end - left.start) / 2, right.start);
-    const after = Math.min(half, (right.end - right.start) / 2, Math.max(0, comp.sources[left.source].duration - left.end));
+    const before = Math.min(half, (left.end - left.start) / 2, Math.max(0, right.start - ranges[right.source].start));
+    const after = Math.min(half, (right.end - right.start) / 2, Math.max(0, ranges[left.source].end - left.end));
     starts[i] -= before;
     ends[i - 1] += after;
   }
   let clips = comp.regions.map((region, index) => {
-    const source = comp.sources[region.source], start = starts[index], end = ends[index];
-    const envelopeTimes = new Set([start, end, ...(source.gainEnvelope ?? []).map(point => point.time).filter(time => time > start && time < end)]);
-    const gainEnvelope = [...envelopeTimes].sort((a, b) => a - b).map(time => ({ time: time - start, gain: interpolateClipGain(source.gainEnvelope, time) }));
-    const layers = (windowCrossfadeLayers(source.crossfadeLayers, start, end - start) ?? []).map(layer => ({ ...layer,
-      id: `${comp.id}:${region.id}:source:${layer.id}`, memberClipIds: [`${comp.id}:${region.id}`] }));
-    if (source.fadeIn > 0 || source.fadeOut > 0) {
-      const fadeIn = Math.max(0, Math.min(source.duration, source.fadeIn));
-      const fadeOut = Math.max(0, Math.min(source.duration, source.fadeOut));
-      layers.push({ id: `${comp.id}:source-fades:${region.id}`, memberClipIds: [`${comp.id}:${region.id}`], offset: start,
-        settings: {}, points: sampleGain(time => (fadeIn > 0 ? fadeCurve(time / fadeIn, source.fadeInShape ?? 0) : 1)
-          * (fadeOut > 0 ? fadeCurve((source.duration - time) / fadeOut, source.fadeOutShape ?? 0) : 1),
-        [0, fadeIn, source.duration - fadeOut, source.duration]) });
-    }
-    return { ...copyCompData(source), id: `${comp.id}:${region.id}`, compSessionId: comp.id,
-      name: `${comp.name} · ${source.name}`, startTime: comp.startTime + start, duration: end - start,
-      offset: source.offset + start, pitchCorrectionSourceOffset: source.pitchCorrectionSourceOffset === undefined ? undefined : source.pitchCorrectionSourceOffset + start,
-      fadeIn: 0, fadeOut: 0, gainEnvelope, crossfadeLayers: layers, takes: undefined, activeTakeIndex: undefined,
+    const source = comp.sources[region.source], laneStart = ranges[region.source].start;
+    const start = Math.max(0, starts[index] - laneStart), end = ends[index] - laneStart;
+    const id = `${comp.id}:${region.id}`;
+    return { ...copyCompData(source), ...takeAudioWindow(source, start, end, id), id, compSessionId: comp.id,
+      name: `${comp.name} · ${source.name}`, startTime: comp.startTime + starts[index], takes: undefined, activeTakeIndex: undefined,
       groupId: `comp:${comp.id}` };
   });
   if (clips.length > 1 && comp.crossfadeMs > 0) {
@@ -155,6 +211,7 @@ export function compFingerprint(clips: readonly AudioClip[]): string {
 }
 
 export function compIsCurrent(track: Track, comp: TakeComp): boolean {
+  if (comp.detached) return false;
   const ids = new Set(comp.clipIds), pieces = track.clips.filter(clip => ids.has(clip.id));
   return pieces.length === ids.size && compFingerprint(pieces) === comp.fingerprint;
 }
@@ -215,6 +272,7 @@ export function relinkTrackAudioPaths(track: Track, resolve: (path: string) => s
 export function duplicateTrackCompData(original: Track, duplicate: Track): Track {
   const ids = new Map(original.clips.map((clip, index) => [clip.id, duplicate.clips[index]?.id]));
   const comps = original.takeComps?.map(comp => ({ ...copyCompData(comp), id: crypto.randomUUID(),
+    detached: !compIsCurrent(original, comp),
     original: { ...copyCompData(comp.original), id: crypto.randomUUID() }, clipIds: comp.clipIds.map(id => ids.get(id)).filter((id): id is string => !!id) }));
   const clips = duplicate.clips.map(clip => {
     const comp = comps?.find(comp => comp.clipIds.includes(clip.id));

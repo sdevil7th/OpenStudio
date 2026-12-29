@@ -283,21 +283,36 @@ juce::var exportLinkedVideo(const juce::var& options, const juce::File& workspac
             storage.check();
             for (const auto& p : pictures) if (p.file.getSize() != p.bytes || p.file.getLastModificationTime().toMilliseconds() != p.modified) fail("Picture source changed during export.");
         };
+        // Ordinary audio renders also write diagnostics with private paths.
+        // Promote only validated WAVs from a separate directory on this volume.
+        const auto audioWorkspace = stage.getChildFile("audio-staging");
+        if (audioWorkspace.createDirectory().failed() || audioWorkspace.isSymbolicLink())
+            fail("Cannot create the temporary audio folder on the export drive.");
         const auto audio = stage.getChildFile("mix.wav");
+        const auto stagedMix = audioWorkspace.getChildFile(audio.getFileName());
         check(); if (progress) progress("Rendering DAW master mix", .05);
-        if (!render(deliveryItems.isArray()?"selected_items_master":"master",start,renderEnd,audio,storage.cancellation(),deliveryItems)) fail("DAW master render failed or was cancelled.");
+        if (!render(deliveryItems.isArray()?"selected_items_master":"master",start,renderEnd,stagedMix,storage.cancellation(),deliveryItems))
+            fail(deliveryItems.isArray() ? "Dub render failed. Check the approved audio files and track routing, or retry if cancelled."
+                                         : "DAW master render failed or was cancelled.");
         juce::AudioFormatManager formats; formats.registerBasicFormats();
         const auto validateAudio = [&](const juce::File& file) {
             std::unique_ptr<juce::AudioFormatReader> r(formats.createReaderFor(file));
             if (!r || r->sampleRate != 48000 || r->numChannels != 2 || std::abs(r->lengthInSamples - std::llround(duration*48000)) > 1) fail("Rendered audio does not match the delivery interval.");
         };
-        validateAudio(audio);
+        const auto promoteAudio = [&](const juce::File& file) {
+            validateAudio(file);
+            if (file.isSymbolicLink() || !file.moveFileTo(stage.getChildFile(file.getFileName())))
+                fail("Could not prepare the rendered WAV for delivery.");
+        };
+        promoteAudio(stagedMix);
         for (int i = 0; i < stems->size(); ++i) {
             check(); if (progress) progress("Rendering stem " + juce::String(i+1), .15);
-            const auto file = stage.getChildFile("stem-" + juce::String(i+1).paddedLeft('0',2) + ".wav");
+            const auto file = audioWorkspace.getChildFile("stem-" + juce::String(i+1).paddedLeft('0',2) + ".wav");
             if (!render("stem:"+stemIds[i],start,renderEnd,file,storage.cancellation(),{})) fail("Stem render failed or was cancelled.");
-            validateAudio(file);
+            promoteAudio(file);
         }
+        if (audioWorkspace.isSymbolicLink() || !audioWorkspace.deleteRecursively())
+            fail("Could not remove private audio diagnostics before publishing the delivery.");
         const auto run = [&](juce::StringArray args) {
             check(); const auto r = process(args,storage.cancellation(),1024*1024,1800);
             if(r.exit!=0&&encodeH264&&args.contains(encoder))fail("H.264 encoding failed with "+encoder+". Check FFmpeg or choose MPEG-4 Part 2 or Matroska. "+r.output.toString().substring(0,1200));
@@ -454,14 +469,29 @@ juce::var exportLinkedVideo(const juce::var& options, const juce::File& workspac
         }
         auto report=object();
         put(report,"subtitleFiles",subtitleFiles);
-        if(deliveryItems.isArray()){put(report,"partialPreview",options["partialPreview"]);put(report,"missingLines",options["missingLines"]);}
+        if (const auto* items = deliveryItems.getArray()) {
+            // The render plan also contains absolute paths, private identifiers
+            // and fingerprints. Never serialize it into a shareable package.
+            juce::Array<juce::var> included;
+            for (const auto& source : *items) {
+                auto item = object();
+                put(item,"role",source["role"].toString() == "bed" ? "bed" : "dialogue");
+                for (const auto* key : {"start", "offset", "duration"})
+                    put(item,key,static_cast<double>(source[key]));
+                included.add(item);
+            }
+            put(report,"includedItems",included);
+            put(report,"audioLanguage",options["audioLanguage"].toString());
+            put(report,"partialPreview",static_cast<bool>(options["partialPreview"]));
+            put(report,"missingLineCount",options["missingLines"].isArray()
+                ? options["missingLines"].size() : static_cast<int>(options["missingLineCount"]));
+        }
         if (verifiedHdr10) put(report,"verifiedHdr10OriginalPicture",true);
         if (editedHdr10) {
             put(report,"verifiedHdr10EditedPicture",true);
             put(report,"colorMode","hdr10");
             put(report,"staticMetadataPolicy","source-declarations");
         }
-        if (deliveryItems.isArray()) { put(report,"audioLanguage",options["audioLanguage"]); put(report,"includedItems",deliveryItems); }
         if (subtitles.isNotEmpty() && options.hasProperty("captionScope")) put(report,"captionScope",options["captionScope"]);
         put(report,"formatVersion",2);put(report,"format",format);put(report,"pictureMode",copy?"copy":"encode");
         put(report,"start",start);put(report,"end",end);put(report,"actualDuration",duration);

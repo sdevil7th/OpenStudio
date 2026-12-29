@@ -5,7 +5,7 @@ import { Play, Square } from "lucide-react";
 import { nativeBridge } from "../services/NativeBridge";
 import { emptyMediaPreview, MediaPreviewController } from "../services/mediaPreview";
 import { useDAWStore, type AudioClip } from "../store/useDAWStore";
-import { compIsCurrent, createTakeComp } from "../utils/takeComp";
+import { compIsCurrent, createTakeComp, takeSourceWindow } from "../utils/takeComp";
 import { getProjectEpoch } from "../utils/projectLifetime";
 import { registerScopedActionExecutor } from "../store/actionRegistry";
 import { Button, Input, Modal, NativeSelect } from "./ui";
@@ -38,7 +38,7 @@ export function TakeCompEditor() {
   const audition = useRef<MediaPreviewController | null>(null);
   const dragRef = useRef(drag);
   const sessionId = `${target?.trackId}:${saved?.original.id ?? target?.clipId}`;
-  const changed = !!(saved && track && (saved.detached || !compIsCurrent(track, saved)));
+  const changed = !!(saved && track && !compIsCurrent(track, saved));
   const disabled = globalLocked || itemLocked || recording || !!job || !!track?.frozen
     || !!track?.clips.some(clip => (saved ? saved.clipIds.includes(clip.id) : clip.id === original?.id) && clip.locked);
 
@@ -72,11 +72,10 @@ export function TakeCompEditor() {
   }, ["edit.undo", "edit.redo"]), []);
 
   const stopAudition = () => { void audition.current?.stop(); };
-  const auditionLane = (source: AudioClip) => {
-    const start = Math.max(0, Math.min(rangeStart, source.duration));
-    const end = Math.min(rangeEnd, source.duration);
-    if (end <= start) return;
-    void audition.current?.start(source.filePath, { start: source.offset + start, end: source.offset + end });
+  const auditionRange = (source?: AudioClip) => {
+    if (!source || !comp) return;
+    const range = takeSourceWindow(comp.startTime, source, rangeStart, rangeEnd);
+    if (range) return { start: range.fileStart, end: range.fileEnd };
   };
   const apply = (lane: number, start: number, end: number) => { stopAudition(); swipe(lane, start, end, crossfade); };
   const timeAt = (event: React.PointerEvent<SVGSVGElement>) => {
@@ -116,7 +115,7 @@ export function TakeCompEditor() {
               value={rangeStart} onChange={event => setRangeStart(Number(event.target.value))} className="w-32 max-w-full min-w-0" inputClassName="min-w-0 tabular-nums" />
             <Input label="End (seconds)" aria-label="Comp range end" type="number" min={0} max={comp.duration} step={0.01} fullWidth
               value={rangeEnd} onChange={event => setRangeEnd(Number(event.target.value))} className="w-32 max-w-full min-w-0" inputClassName="min-w-0 tabular-nums" />
-            <Button variant="primary" disabled={disabled || changed || rangeEnd <= rangeStart} onClick={() => apply(sourceIndex, rangeStart, rangeEnd)}>Use range</Button>
+            <Button variant="primary" disabled={disabled || changed || !auditionRange(comp.sources[sourceIndex])} onClick={() => apply(sourceIndex, rangeStart, rangeEnd)}>Use range</Button>
           </div>
           <div className="flex min-w-0 flex-wrap items-end gap-2">
             <Input label="Crossfade (ms)" aria-label="Comp crossfade milliseconds" type="number" min={0} max={50} step={1} fullWidth
@@ -135,8 +134,11 @@ export function TakeCompEditor() {
             <div className="w-28 shrink-0">
               <p className="truncate text-xs font-medium" title={source.name}>Take {lane + 1} · {source.name}</p>
               <div className="mt-1 flex flex-wrap gap-1">
-                <Button size="sm" variant="ghost" aria-label={`Audition take ${lane + 1}`} disabled={rangeStart >= Math.min(rangeEnd, source.duration)} onClick={() => auditionLane(source)}><Play size={12} /></Button>
-                <Button size="sm" variant="ghost" disabled={disabled || changed} aria-label={`Use entire take ${lane + 1}`} onClick={() => apply(lane, 0, source.duration)}>Use all</Button>
+                <Button size="sm" variant="ghost" aria-label={`Audition take ${lane + 1}`} disabled={!auditionRange(source)} onClick={() => {
+                  const range = auditionRange(source);
+                  if (range) void audition.current?.start(source.filePath, range);
+                }}><Play size={12} /></Button>
+                <Button size="sm" variant="ghost" disabled={disabled || changed} aria-label={`Use entire take ${lane + 1}`} onClick={() => apply(lane, 0, comp.duration)}>Use all</Button>
               </div>
             </div>
             <svg viewBox="0 0 640 64" preserveAspectRatio="none" role="img" aria-label={`Take ${lane + 1} waveform; drag to choose a range`}
@@ -155,7 +157,7 @@ export function TakeCompEditor() {
                 const end = timeAt(event), start = Math.min(selection.start, end), stop = Math.max(selection.start, end);
                 setRangeStart(start); setRangeEnd(stop); if (stop - start > 0.001) apply(lane, start, stop);
               }}>
-              <TakeWaveform source={source} duration={comp.duration} />
+              <TakeWaveform source={source} stackStart={comp.startTime} duration={comp.duration} />
               {comp.regions.filter(region => region.source === lane).map(region => <rect key={region.id} x={region.start / comp.duration * 640} y={0}
                 width={(region.end - region.start) / comp.duration * 640} height={64} fill="#38bdf8" fillOpacity={0.18} stroke="#38bdf8" />)}
               {drag?.lane === lane && <rect x={Math.min(drag.start, drag.end) / comp.duration * 640} y={0}

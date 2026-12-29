@@ -109,8 +109,9 @@ def verify_dub(ffmpeg, root, fixture):
     items = manifest['includedItems']
     selected = (manifest['audioLanguage'] == language and cue['dialogue']['language'].lower() == language
                 and cue['start'] == 2.5 and abs(cue['end'] - cue_end) < 1e-6 and cue['text'] == line
-                and len(items) == 1 and items[0]['clipId'] == clip['id']
-                and Path(items[0]['filePath']) == Path(clip['filePath'])
+                and len(items) == 1 and items[0]['role'] == 'dialogue'
+                and set(items[0]) == {'start', 'offset', 'duration', 'role'}
+                and 'missingLines' not in manifest and manifest['missingLineCount'] == 0
                 and items[0]['start'] == clip['startTime'] == 2.5
                 and items[0]['offset'] == clip['offset'] == 0
                 and abs(items[0]['duration'] - clip['duration']) < 1e-6

@@ -74898,6 +74898,15 @@ bool AudioEngine::renderProject(const juce::String& source, double startTime, do
     if (!canReplaceTarget()) return false;
     std::vector<PlaybackEngine::ClipInfo> selectedClips;
     std::set<juce::String> selectedItemTrackIds;
+    // Several approved lines can refer to distinct windows of the same recording.
+    // Hash each matched source once per offline job, never on the audio callback.
+    struct VerifiedDubSource
+    {
+        juce::String digest;
+        juce::int64 bytes;
+        juce::Time modified;
+    };
+    std::map<juce::String, VerifiedDubSource> verifiedDubSources;
     if (isSelectedItemRender)
     {
         if (includedClipIds.isEmpty())
@@ -74925,6 +74934,30 @@ bool AudioEngine::renderProject(const juce::String& source, double startTime, do
                         && std::abs(clip.duration - static_cast<double>(item["duration"])) < 1e-7;
                 });
                 if (match == selectedClips.end()) return false;
+                if (item.hasProperty("sourceSha256"))
+                {
+                    const auto hash = item["sourceSha256"].toString();
+                    if (!item["sourceSha256"].isString() || hash.length() != 64
+                        || !hash.containsOnly("0123456789abcdef")) return false;
+                    const auto& file = match->audioFile;
+                    const auto path = file.getFullPathName();
+                    const auto prior = verifiedDubSources.find(path);
+                    if (prior != verifiedDubSources.end())
+                    {
+                        if (prior->second.digest != hash) return false;
+                        continue;
+                    }
+                    const auto bytes = file.getSize();
+                    const auto modified = file.getLastModificationTime();
+                    if ((keepRunning && !keepRunning()) || bytes <= 0
+                        || juce::SHA256(file).toHexString() != hash
+                        || file.getSize() != bytes || file.getLastModificationTime() != modified)
+                    {
+                        logToDisk("renderProject: FAIL - approved dialogue audio changed or is unavailable");
+                        return false;
+                    }
+                    verifiedDubSources.emplace(path, VerifiedDubSource{hash, bytes, modified});
+                }
             }
         }
         if (selectedClips.empty())
@@ -76736,6 +76769,12 @@ bool AudioEngine::renderProject(const juce::String& source, double startTime, do
     if (renderRestorationFailed) return false;
     logToDisk("renderProject: Restored " + juce::String((int)pluginBackups.size()) + " FX plugins for real-time");
 
+    for (const auto& [path, verified] : verifiedDubSources)
+    {
+        const juce::File file(path);
+        if (file.getSize() != verified.bytes || file.getLastModificationTime() != verified.modified)
+            return false;
+    }
     if (keepRunning && !keepRunning()) return false;
     if (beginPublication && !beginPublication()) return false;
     // A destination can become an alias of a source during a long render.

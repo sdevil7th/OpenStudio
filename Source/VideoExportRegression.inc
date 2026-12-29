@@ -164,11 +164,23 @@ void videoExportRegression(const juce::File& root, const std::function<void(cons
             auto localStagingRequest = o.clone();
             put(localStagingRequest, "name", "destination-staging");
             simulatedBytes.store(16ll * 1024 * 1024 * 1024);
-            const auto relocated = exportLinkedVideo(localStagingRequest, work, cancelled, render, {}, destinationSpace, separateDrives);
+            auto stem = object();
+            put(stem, "id", "dialogue");
+            put(localStagingRequest, "stems", juce::Array<juce::var>{stem});
+            const auto withDiagnostics = [&](const juce::String& sourceName, double start, double end,
+                                             const juce::File& file, const std::atomic<bool>& stop, const juce::var& items) {
+                return render(sourceName, start, end, file, stop, items)
+                    && file.getSiblingFile(file.getFileNameWithoutExtension() + "_render_route_report.json")
+                           .replaceWithText("private path");
+            };
+            const auto relocated = exportLinkedVideo(localStagingRequest, work, cancelled, withDiagnostics, {}, destinationSpace, separateDrives);
             const auto publishedFolder = folder.getChildFile("destination-staging");
             check("video_destination_staging_publishes_only_finished_files",
                 static_cast<bool>(relocated["success"]) && publishedFolder.getChildFile("video.mkv").existsAsFile()
-                && publishedFolder.getNumberOfChildFiles(juce::File::findFilesAndDirectories) == 3
+                && publishedFolder.getChildFile("mix.wav").existsAsFile()
+                && publishedFolder.getChildFile("stem-01.wav").existsAsFile()
+                && publishedFolder.getChildFile("delivery.json").existsAsFile()
+                && publishedFolder.getNumberOfChildFiles(juce::File::findFilesAndDirectories) == 4
                 && work.getNumberOfChildFiles(juce::File::findFilesAndDirectories) == 0);
             simulatedBytes.store(0);
             const auto interruption=[&](const juce::String&,double,double,const juce::File& audio,const std::atomic<bool>& stop,const juce::var&){

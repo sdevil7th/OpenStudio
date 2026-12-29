@@ -1,7 +1,7 @@
 import type { StateCreator } from "zustand";
 import type { AudioClip, DAWActions, DAWState, Track } from "../useDAWStore";
 import { commandManager } from "../commands";
-import { compFingerprint, compIsCurrent, copyCompData, createTakeComp, materializeTakeComp, swipeTakeComp, takeCompForClip, takeCompBounceProblem, type TakeComp } from "../../utils/takeComp";
+import { compFingerprint, compIsCurrent, copyCompData, createTakeComp, materializeTakeComp, swipeTakeComp, takeCompForClip, takeCompBounceProblem, takeSourceWindow, type TakeComp } from "../../utils/takeComp";
 import { logBridgeError } from "../../utils/bridgeErrorHandler";
 import { nativeBridge } from "../../services/NativeBridge";
 import { getProjectEpoch } from "../../utils/projectLifetime";
@@ -102,7 +102,7 @@ export const takeCompActions = (set: Set, get: Get) => {
   const editable = () => {
     const entry = resolve();
     if (!entry || locked(entry.track, entry.comp ? entry.track.clips.filter(clip => entry.comp!.clipIds.includes(clip.id)) : entry.clip ? [entry.clip] : [])) return null;
-    if (entry.comp && (entry.comp.detached || !compIsCurrent(entry.track, entry.comp))) {
+    if (entry.comp && !compIsCurrent(entry.track, entry.comp)) {
       get().showToast("Comp clips changed outside the editor. Restore the original or keep the current flattened clips.", "error"); return null;
     }
     return entry;
@@ -182,8 +182,13 @@ export const takeCompActions = (set: Set, get: Get) => {
       const timer = setInterval(() => { if (!current()) void nativeBridge.cancelTakeCompBounce(id).catch(logBridgeError("retire comp bounce")); }, 100);
       let output: string | undefined, retained = false;
       try {
+        // Saving the first playlist is metadata-only. Its original clip can
+        // still have standalone edge fades, whereas swiped clips already
+        // carry them as gain layers. Use the same conversion exactly once.
+        const renderPieces = pieces.some(clip => clip.fadeIn > 0 || clip.fadeOut > 0)
+          ? materializeTakeComp(comp) : pieces;
         const result = await nativeBridge.bounceTakeComp(id, { duration: comp.duration, sampleRate: rate,
-          clips: pieces.map(clip => ({ filePath: clip.filePath, startTime: clip.startTime - comp.startTime, duration: clip.duration,
+          clips: renderPieces.map(clip => ({ filePath: clip.filePath, startTime: clip.startTime - comp.startTime, duration: clip.duration,
             offset: clip.offset, volumeDB: clip.volumeDB, muted: !!clip.muted, gainEnvelope: getClipPlaybackGainEnvelope(clip) })) });
         output = result.filePath;
         batch.assertCurrent();
@@ -239,13 +244,18 @@ export const takeCompActions = (set: Set, get: Get) => {
     swipeTakeComp: (source: number, start: number, end: number, crossfadeMs?: number, target?: TakeCompTarget) => {
       const entry = resolve(target);
       if (!entry || locked(entry.track, entry.comp ? entry.track.clips.filter(clip => entry.comp!.clipIds.includes(clip.id)) : entry.clip ? [entry.clip] : [])) return;
-      if (entry.comp && (entry.comp.detached || !compIsCurrent(entry.track, entry.comp))) { get().showToast("Comp clips changed outside the editor. Restore the original or keep the current flattened clips.", "error"); return; }
+      if (entry.comp && !compIsCurrent(entry.track, entry.comp)) { get().showToast("Comp clips changed outside the editor. Restore the original or keep the current flattened clips.", "error"); return; }
       if (!entry.comp && !entry.clip) return;
       try {
         const original = entry.comp ?? createTakeComp(entry.clip!);
+        // Apply crossfade uses a zero-width range. A real swipe wholly
+        // outside the recorded pass must not materialize or revise the stack.
+        if (!original.sources[source] || (start !== end &&
+          !takeSourceWindow(original.startTime, original.sources[source], Math.min(start, end), Math.max(start, end)))) return;
         let next = swipeTakeComp(original, source, start, end);
-        if (crossfadeMs !== undefined && Number.isFinite(crossfadeMs)) next = { ...next, crossfadeMs: Math.max(0, Math.min(50, crossfadeMs)) };
-        if (next === original && entry.comp) return;
+        if (crossfadeMs !== undefined && Number.isFinite(crossfadeMs) && crossfadeMs !== next.crossfadeMs)
+          next = { ...next, crossfadeMs: Math.max(0, Math.min(50, crossfadeMs)) };
+        if (next === original && entry.comp && !entry.comp.flattened) return;
         save(next, entry.track, entry.target);
       } catch (error) { get().showToast(String(error), "error"); }
     },
@@ -256,7 +266,7 @@ export const takeCompActions = (set: Set, get: Get) => {
       const clips = entry.track.clips.map(clip => ids.has(clip.id) ? { ...clip, compSessionId: undefined, groupId: undefined } : clip);
       transact("Flatten take comp (retain original takes)", get().tracks.map(track => track.id === entry.track.id ? { ...track, clips,
         takeComps: track.takeComps?.map(item => item.id === comp.id ? { ...item, flattened: true,
-          detached: item.detached || !compIsCurrent(entry.track, comp), fingerprint: compFingerprint(clips.filter(clip => ids.has(clip.id))) } : item) } : track), entry.target, comp.clipIds);
+          detached: !compIsCurrent(entry.track, comp), fingerprint: compFingerprint(clips.filter(clip => ids.has(clip.id))) } : item) } : track), entry.target, comp.clipIds);
     },
     restoreTakeCompOriginal: () => {
       const entry = resolve();

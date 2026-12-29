@@ -824,6 +824,7 @@ export interface AudioClip {
   originalFilePath?: string; // Original file before time stretch/pitch shift (for undo)
   freeY?: number; // Free positioning Y offset in pixels
   takes?: AudioClip[]; // Alternative takes for comping
+  takeStartOffset?: number; // Nested pass start relative to its parent clip, in seconds (not a file offset)
   activeTakeIndex?: number; // Which take is active (undefined = main clip)
   compSessionId?: string;
   warp?: AudioWarpState;

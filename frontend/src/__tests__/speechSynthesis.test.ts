@@ -11,6 +11,7 @@ import {projectMediaInventory,relinkMediaDocument} from "../utils/projectMedia";
 import {acceptDialogueTake, alignDialogueWords, locateEstimatedWord, setDialogueWordStart, setEstimatedWordStart} from "../services/dialogue";
 import {alignmentWords, englishAlignmentRevision, multilingualAlignmentRevision, parseWordAlignment} from "../utils/speechWordTiming";
 import {emptyDialogue} from "../utils/dialogue";
+import {deliveryAudio} from "../utils/dialoguePlacement";
 import {editProductionDocument,insertDialogueScene,insertVocalCue} from "../services/productionWorkflows";
 import {launcherAudioSnapshot} from "../utils/clipLauncher";
 import {languageMatches,speechTimingPlan,stockReadingWordControls,voicesForLanguage} from "../utils/speechControls";
@@ -318,6 +319,11 @@ describe("bounded local stock speech",()=>{
    expect(nativeBridge.addPlaybackClip).toHaveBeenCalledTimes(1);
    changed = "";
    await insertVocalCue("cue","audio");
+   const approvedDigest = () => {
+     const {tracks,productionDocument:{cues,voices}}=state();
+     return deliveryAudio(tracks,cues,voices,cues[0].dialogue!.language.toLowerCase(),[],0,5).items[0].sourceSha256;
+   };
+   expect(approvedDigest()).toBe(second.sha256);
    await undo();
    expect(state().tracks[0].clips).toEqual([before]);
    changed = second.filePath;

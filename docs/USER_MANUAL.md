@@ -4429,10 +4429,17 @@ When Flash composes a song, the percentage refers to the current stage.
 A rising token count means Flash is still writing the music. Audio rendering
 and the first playable preview can come later.
 
-DeFormer, YuE2 and Qwen4 are optional development features. Open the model
+DeFormer, YuE2 and Qwen4 are optional downloads. Open the model
 card in setup, review the terms and confirm the download. **YuE2 and DeFormer
 are for noncommercial use only** under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
 For commercial use, obtain separate permission from the rights holder.
+
+Use **Verify and repair** on a model card if you change graphics drivers or
+need to repair a damaged installation. OpenStudio prepares a separate copy
+of the runtime and switches to it after verification. If you cancel before
+that switch, the previous installation remains selected. Keep enough free
+space for both runtimes. Some external drives also need space for a second
+copy of the weights during repair.
 
 - **DeFormer**. Select a clip, choose **Separate Stems**, switch to DeFormer,
   select the instruments and click **Separate and add tracks**. Solo the new
@@ -5686,10 +5693,12 @@ No continuous filmstrip mode is added. See [scope](video-dubbing-plan.md#novembe
   keeps only an encrypted result. Cancel/Recheck remain available; no audio/text
   upload, translation or automatic save occurs. Closing discards the visible draft.
   See [speech workflow](speech-synthesis.md).
-- **Project Versions & Review:** name a media-inclusive version, refresh/select,
-  compare document/track/clip differences, then review and restore. Recovery is
-  written first; complete Undo/Redo preserves project identity/Save path and marks
-  it modified. Collect a portable copy to move it. Exchange .osreview comments,
+- **Project Versions & Review** lets you name a version with its media, compare
+  it with your current project and restore it. OpenStudio writes a recovery copy
+  first. After **Save As**, Undo and Redo keep the new destination. A picture
+  dialogue draft stays in the same tab through a version restore. Import the
+  draft before closing the project if you want to keep it in the saved file.
+  Collect a portable copy to move it. Exchange .osreview comments,
   inspect project/base identity and choose conflicts before merging. Nothing
   uploads automatically or merges audio/project edits.
   On Windows, macOS and Linux, **Shared placement session · local prototype** hosts a
@@ -5778,7 +5787,14 @@ No continuous filmstrip mode is added. See [scope](video-dubbing-plan.md#novembe
   selects 10-bit PQ Matroska with lossless FFV1 and float PCM. Up to Full HD,
   30 fps and 60 seconds are supported. Crop edges snap to even pixels.
   **Copy unchanged full picture** keeps an eligible complete original HEVC
-  stream in MP4. Subtitles are delivered as an SRT sidecar.
+  stream in MP4. Preview and delivery both use the full clip range. Subtitles
+  are delivered as an SRT sidecar.
+  When you move or edit a source line, review its translation again. A strict
+  dub export stops for an outdated translation even when its old timing falls
+  outside the selected range. Partial preview lists the omitted lines in the
+  editor. The shared delivery report includes only their count. If a take
+  with a saved fingerprint has changed on disk, restore the original file or
+  review and place a replacement before previewing or exporting the dub.
   Only linked pictures participate in the delivery. Stop transport and leave
   the project/plugins unchanged. Cancel task stops the owned job; failure/cancel
   discards incomplete staging and existing destination folders are preserved.

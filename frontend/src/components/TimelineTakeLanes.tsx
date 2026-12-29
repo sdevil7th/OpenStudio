@@ -11,7 +11,7 @@ function InlineStack({ track, top, scrollX, width, viewportHeight, pixelsPerSeco
   const [drag, setDrag] = useState<{ lane: number; start: number; end: number } | null>(null);
   if (!comp) return null;
   const saved = track.takeComps?.find(item => item.id === comp.id);
-  const stale = !!saved && (saved.detached || !compIsCurrent(track, saved));
+  const stale = !!saved && !compIsCurrent(track, saved);
   const leftTime = Math.max(0, scrollX / pixelsPerSecond - comp.startTime);
   const endTime = Math.min(comp.duration, (scrollX + width) / pixelsPerSecond - comp.startTime);
   const left = (comp.startTime + leftTime) * pixelsPerSecond - scrollX;
@@ -48,7 +48,8 @@ function InlineStack({ track, top, scrollX, width, viewportHeight, pixelsPerSeco
             useDAWStore.getState().swipeTakeComp(lane, pending.start, timeAt(event), comp.crossfadeMs,
               { trackId: track.id, clipId: comp.clipIds[0], compId: saved?.id });
           }}>
-          <TakeWaveform source={source} start={leftTime} duration={endTime - leftTime} width={span} height={TAKE_LANE_HEIGHT} />
+          <TakeWaveform source={source} stackStart={comp.startTime}
+            start={leftTime} duration={endTime - leftTime} width={span} height={TAKE_LANE_HEIGHT} />
           {comp.regions.filter(region => region.source === lane).map(region => <rect key={region.id}
             x={(region.start - leftTime) * pixelsPerSecond} y={0} width={(region.end - region.start) * pixelsPerSecond}
             height={TAKE_LANE_HEIGHT} fill="#38bdf8" fillOpacity={.18} stroke="#38bdf8" />)}

@@ -633,7 +633,7 @@ export function modifiedAfterReplay(state: any) {
 // A slow read, recovery write or confirmation can outlive the decision to
 // replace this document. Native edits can arrive even with the UI locked,
 // and a dirty flag alone cannot distinguish two successive edits.
-export function watchProjectEdits(get: GetFn) {
+export function watchProjectEdits(get: GetFn, { insideCommand = false } = {}) {
   const before = get(), epoch = getProjectEpoch();
   const history = commandManager.getRevision(), edits = getProjectEditRevision();
   return () => {
@@ -644,7 +644,9 @@ export function watchProjectEdits(get: GetFn) {
     return epoch === getProjectEpoch() && before.activeTabId === now.activeTabId
       && before.projectPath === now.projectPath && before.isModified === now.isModified
       && before.pictureDialogueDraft === now.pictureDialogueDraft
-      && history === commandManager.getRevision() && edits === getProjectEditRevision()
+      // Starting an async command itself bumps the history revision. Its
+      // pending state already excludes other commands until it settles.
+      && (insideCommand || history === commandManager.getRevision()) && edits === getProjectEditRevision()
       && (now === before || documentFingerprint(before, tracks) === documentFingerprint(now, tracks));
   };
 }
@@ -2334,38 +2336,81 @@ export async function applyProjectDocument(json: string, path: string, options: 
 // transaction. Resource Undo/Redo owns complete snapshots, not retired callbacks.
 async function replaceWithStartingPoint(label, prepare, get: GetFn, set: SetFn, type = "LOAD_TEMPLATE") {
   const state = get();
-  if (state.isProjectLoading || recordingInProgress(state) || state.projectRestoreError || commandManager.isBusy()) return false;
+  if (state.isProjectLoading || recordingInProgress(state) || state.projectRestoreError || commandManager.isBusy() || projectSaveIsBusy()) return false;
+  const sameProject = type === "RESTORE_PROJECT_VERSION";
   set({ isProjectLoading: true, projectLoadingMessage: "Preserving current session..." });
   try {
     if (!await state.cancelAutomationPreview()) return false;
-    const epoch = getProjectEpoch(), fingerprint = documentFingerprint(get());
+    const unchanged = watchProjectEdits(get);
     const before = { data: await captureSerializedProject(get(), true), projectPath: get().projectPath, isModified: get().isModified,
       view: type === "LOAD_STARTER_CONTENT" ? { scrollX: get().scrollX, scrollY: get().scrollY, pixelsPerSecond: get().pixelsPerSecond } : undefined };
     parseValidatedProject(JSON.stringify(before.data, projectJsonReplacer));
     const data = await prepare();
-    if (type !== "RESTORE_PROJECT_VERSION") data.projectPersistentId = crypto.randomUUID();
+    if (!sameProject) data.projectPersistentId = crypto.randomUUID();
     data.undoHistory = undefined;
     parseValidatedProject(JSON.stringify(data, projectJsonReplacer));
-    if (epoch !== getProjectEpoch() || fingerprint !== documentFingerprint(get())) return false;
+    if (!unchanged()) return false;
     if (!await nativeBridge.saveProjectToFile(before.projectPath || "", JSON.stringify(before.data, projectJsonReplacer), true, state.autoSaveMaxVersions, getRecoveryDocumentId()))
       throw new Error("The session recovery copy could not be written. The starting point was not applied.");
-    if (epoch !== getProjectEpoch() || fingerprint !== documentFingerprint(get())) return false;
-    const after = { data, projectPath: type === "RESTORE_PROJECT_VERSION" ? before.projectPath : null, isModified: true,
+    if (!unchanged()) return false;
+    const after = { data, projectPath: null, isModified: true,
       view: type === "LOAD_STARTER_CONTENT" ? { scrollX: 0, scrollY: 0, pixelsPerSecond: 50 } : undefined };
+    // A named version replaces content in the same document. Only one side of
+    // this boundary can own the latest Save, even when their frontend fields
+    // match and the only differences are native plug-in states. Teardown clears
+    // the live savepoint, so carry it across and reactivate it on its side only.
+    let savedSide = before.isModified ? undefined : before;
+    let saved: ReturnType<typeof getProjectSavepoint>;
+    let appliedRevision: number | undefined;
     const restore = async (target, fallback) => {
+      if (projectSaveIsBusy() || recordingInProgress(get())) return false;
+      const current = get();
+      const draft = current.pictureDialogueDraft;
+      if (sameProject && appliedRevision !== undefined) {
+        const checkpoint = getProjectSavepoint();
+        if (checkpoint) {
+          // A native-only edit (for example, a hosted effect's controls)
+          // does not change the frontend fingerprint. A Save after that edit
+          // belongs to neither immutable version in this history entry.
+          const matches = checkpoint.editRevision === appliedRevision;
+          savedSide = matches ? fallback : undefined;
+          saved = matches ? checkpoint : undefined;
+        }
+      }
+      const epoch = getProjectEpoch();
+      const mayReplace = watchProjectEdits(get, { insideCommand: true });
       set({ isProjectLoading: true, projectLoadingMessage: "Restoring session..." });
       const apply = async snapshot => {
-        const ok = await applyProjectDocument(JSON.stringify(snapshot.data, projectJsonReplacer), "", { transaction: true, projectPath: snapshot.projectPath, isModified: snapshot.isModified }, get, set);
+        const revision = getProjectEditRevision();
+        const ok = await applyProjectDocument(JSON.stringify(snapshot.data, projectJsonReplacer), "", {
+          transaction: true, projectPath: sameProject ? current.projectPath : snapshot.projectPath,
+          isModified: sameProject || snapshot.isModified, canReplace: snapshot === target ? mayReplace : undefined,
+        }, get, set);
+        if (ok && sameProject) appliedRevision = revision;
+        if (ok && sameProject && snapshot === savedSide) {
+          // The original clean file can gain normalized defaults on the
+          // first round trip. Its captured contents are still the baseline.
+          setProjectSavepoint(saved?.fingerprint ?? documentFingerprint(get()), revision);
+          set({ isModified: modifiedAfterReplay(get()) });
+        }
         if (ok && snapshot.view) set(snapshot.view);
         return ok;
       };
       try {
         if (await apply(target)) return true;
+        if (epoch === getProjectEpoch()) return false; // No teardown. Keep any intervening edits.
         const reason = get().projectRestoreError || "Session restoration failed";
         if (!await apply(fallback)) set({ projectRestoreError: `${reason}. Rollback also failed. Open the retained recovery copy before saving.` });
         get().showToast(`${reason}. ${get().projectRestoreError ? "The recovery copy was retained." : "The previous session was restored."}`, "error");
         return false;
-      } finally { set({ isProjectLoading: false, projectLoadingMessage: "" }); }
+      } finally {
+        // Drafts are tab-local and excluded from project/recovery JSON. Keep
+        // edits across version changes, including rollback, while invalidating
+        // stale editor events. Import still checks the original clip identity.
+        set({ isProjectLoading: false, projectLoadingMessage: "",
+          ...(sameProject && draft && epoch !== getProjectEpoch()
+            && { pictureDialogueDraft: { ...draft, epoch: getProjectEpoch() } }) });
+      }
     };
     return await commandManager.execute({ type, description: label, timestamp: Date.now(), documentBoundary: true,
       execute: () => restore(after, before), undo: () => restore(before, after) });

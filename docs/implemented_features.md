@@ -8,6 +8,14 @@ This inventory describes the current checkout, including working-tree changes.
 It is not a shipped-release checklist; see the [release notes](releases/)
 for a particular installer and the qualification caveats below.
 
+Named-version history keeps the current Save As destination and the tab's
+unimported picture dialogue. New loop recordings retain the timing of partial
+passes through comp editing and bounce. Language-specific delivery checks
+translation revisions and verifies approved sources with stored fingerprints.
+The delivery manifest lists roles, timings and omission counts without local
+source paths or skipped dialogue. DeFormer, YuE2 and Qwen4 repairs switch
+to a separate installation after verification.
+
 The November 18 checkout supports linked video/audio import, source-frame
 thumbnails, moved-media repair, timeline editing, cue-driven recording,
 reviewed local speech and translation, and edited H.264 or original-picture MP4

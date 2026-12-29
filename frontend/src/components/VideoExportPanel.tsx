@@ -9,7 +9,7 @@ import { nativeBridge } from "../services/NativeBridge";
 import { exportVideo } from "../services/videoExport";
 import { productionLibrary,useProductionJob } from "../services/productionJobs";
 import { Button, Input, NativeSelect } from "./ui";
-import {copyablePicture,hdr10EditedPictureIssue,supportedCopyCodec,supportedDeliveryRate,supportedEncodedCanvas,supportedHdr10Canvas} from "../utils/videoExport";
+import {videoDeliveryRange,hdr10EditedPictureIssue,supportedCopyCodec,supportedDeliveryRate,supportedEncodedCanvas,supportedHdr10Canvas} from "../utils/videoExport";
 
 const hdrFrameRates = ["24/1","25/1","30/1","24000/1001","30000/1001"];
 const frameRates = ["24/1","25/1","30/1","50/1","24000/1001","30000/1001","60000/1001","60/1"];
@@ -20,15 +20,15 @@ export function VideoExportPanel({run,blocked}:{run:(fn:()=>Promise<unknown>)=>v
   const job = useProductionJob(useShallow(s=>({mode:s.mode,result:s.result})));
   const pictures = useMemo(()=>tracks.flatMap(t=>t.linkedVideoOwner?t.clips.filter(c=>c.linkedVideo?.pictureEnabled):[]),[tracks]);
   const pictureEnd = pictures.reduce((last,c)=>Math.max(last,c.startTime+c.duration),0);
-  const [parent,setParent]=useState(""),[name,setName]=useState("Video delivery"),[start,setStart]=useState(0),[end,setEnd]=useState(pictureEnd);
+  const [parent,setParent]=useState(""),[name,setName]=useState("Video delivery"),[editedStart,setStart]=useState(0),[editedEnd,setEnd]=useState(pictureEnd);
   const [format,setFormat]=useState<"mp4-h264"|"mp4"|"mkv">("mp4-h264"),[mode,setMode]=useState<"encode"|"copy">("encode"),[rate,setRate]=useState("source"),[size,setSize]=useState("source");
   const copying=mode==="copy";
+  const {copySource,start,end}=useMemo(()=>videoDeliveryRange(tracks,mode,editedStart,editedEnd),[tracks,mode,editedStart,editedEnd]);
   const range = useMemo(() => pictures.flatMap(c => c.linkedVideo && c.startTime < end && c.startTime+c.duration > start
     ? [{ video: c.linkedVideo, start: c.startTime, duration: c.duration }] : []), [pictures,start,end]);
   const editedHdr = !copying && range.some(({video}) => video.displayGeometry?.hdr10);
   const hdrIssue = editedHdr ? hdr10EditedPictureIssue(range,start,end) : undefined;
   const deliveryFormat = editedHdr ? "mkv" : format;
-  const copySource=useMemo(()=>copyablePicture(tracks,start,end),[tracks,start,end]);
   const source=copying?copySource?.video:range[0]?.video;
   const sourceRate=source&&supportedDeliveryRate(source)?`${source.frameRate.numerator}/${source.frameRate.denominator}`:null;
   const rateChoices = editedHdr ? hdrFrameRates : frameRates;
@@ -83,7 +83,7 @@ export function VideoExportPanel({run,blocked}:{run:(fn:()=>Promise<unknown>)=>v
       </div>
       <Input label="New delivery folder" value={name} onChange={e=>setName(e.target.value)} disabled={blocked} fullWidth/>
     </div>
-    <div className="flex flex-wrap gap-3"><Input label="Video export start (seconds)" type="number" value={copying?copySource?.start??start:start} onChange={e=>setStart(Number(e.target.value))} disabled={blocked||copying}/><Input label="Video export end (seconds)" type="number" value={copying?copySource?.end??end:end} onChange={e=>setEnd(Number(e.target.value))} disabled={blocked||copying}/>{!copying&&<Button disabled={blocked||!pictureEnd} onClick={()=>{setStart(0);setEnd(pictureEnd);}}>Use picture bounds</Button>}</div>
+    <div className="flex flex-wrap gap-3"><Input label="Video export start (seconds)" type="number" value={start} onChange={e=>setStart(Number(e.target.value))} disabled={blocked||copying}/><Input label="Video export end (seconds)" type="number" value={end} onChange={e=>setEnd(Number(e.target.value))} disabled={blocked||copying}/>{!copying&&<Button disabled={blocked||!pictureEnd} onClick={()=>{setStart(0);setEnd(pictureEnd);}}>Use picture bounds</Button>}</div>
     <div className="flex flex-wrap gap-3">
       <NativeSelect label="Picture export mode" value={mode} onChange={v=>setMode(v==="copy"?"copy":"encode")} disabled={blocked} options={[{value:"encode",label:"Encode edited picture"},{value:"copy",label:"Copy unchanged full picture",disabled:!copySource}]}/>
       {!copying&&<NativeSelect label="Video delivery format" value={deliveryFormat} onChange={v=>setFormat(v as typeof format)}
@@ -115,7 +115,7 @@ export function VideoExportPanel({run,blocked}:{run:(fn:()=>Promise<unknown>)=>v
     {editedHdr&&<p className="text-xs" role={hdrRangeIssue ? "status" : undefined}>{hdrRangeIssue ?? "Keeps 10-bit PQ color and the source’s static HDR metadata. Up to Full HD, 30 fps and 60 seconds."}</p>}
     <Button disabled={blocked||!!audioIssue&&!partial||!!hdrRangeIssue||!parent||!pictureEnd||!capabilities?.probe||(copying?(!copySource||!copyCodec||!supportedCopyCodec(copyCodec)||!!codecError):(deliveryFormat==="mp4-h264"&&!capabilities.h264))} onClick={()=>run(async()=>{
       const [fpsNumerator,fpsDenominator]=outputRate.split("/").map(Number),[width,height]=outputCanvas.split("x").map(Number);
-      await exportVideo({parent,name,start:copying&&copySource?copySource.start:start,end:copying&&copySource?copySource.end:end,
+      await exportVideo({parent,name,start,end,
         format:copying||deliveryFormat==="mp4-h264"?"mp4":deliveryFormat,
         ...(copying||deliveryFormat==="mkv"?{}:{videoCodec:deliveryFormat==="mp4-h264"?"h264" as const:"mpeg4" as const}),
         ...(editedHdr?{colorMode:"hdr10" as const}:{}),

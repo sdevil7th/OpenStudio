@@ -31,7 +31,7 @@ void checkDialogueMicrophones(const juce::File& temp, const std::function<void(c
         return splitDialogueMicrophones(request, job, stopped, root);
     };
     auto refuses = [&](const juce::var& request, const std::atomic<bool>& stopped, const char* reason) {
-        try { run(request, stopped); } catch (const std::exception& e) { return juce::String(e.what()).containsIgnoreCase(reason); }
+        try { run(request, stopped); } catch (const std::exception& e) { return juce::String::fromUTF8(e.what()).containsIgnoreCase(reason); }
         return false;
     };
     fixture(1, false, 1);
@@ -82,7 +82,7 @@ void checkDialogueMicrophones(const juce::File& temp, const std::function<void(c
     if (edited.getSize() != 6 || edited.loadFileAsString() != "edited") fail("The microphone fixture did not change on disk.");
     juce::String refusal;
     try { run(input, active); }
-    catch (const std::exception& e) { refusal = juce::String(e.what()); }
+    catch (const std::exception& e) { refusal = juce::String::fromUTF8(e.what()); }
     if (!refusal.containsIgnoreCase("no recording was overwritten"))
         fail("Unexpected result for modified microphone output: " + (refusal.isEmpty() ? juce::String("accepted") : refusal));
     check("dialogue_microphones_never_overwrite_a_modified_mono_take", edited.loadFileAsString() == "edited");

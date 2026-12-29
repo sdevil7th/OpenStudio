@@ -8,7 +8,7 @@ import {
   type DAWActions,
   type MIDIClip,
 } from "../useDAWStore";
-import { copyCompData } from "../../utils/takeComp";
+import { copyCompData, visibleTake } from "../../utils/takeComp";
 import type { StoreApi } from "zustand";
 import { usePitchEditorStore, cancelPitchEditorGesture } from "../pitchEditorStore";
 type SetFn = StoreApi<DAWState & DAWActions>["setState"];
@@ -1544,11 +1544,18 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
       set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
     },
     setActiveClipTake: (clipId, takeIndex) => {
-      const entry = findTakeClipEntry(get(), clipId), take = entry?.clip.takes?.[takeIndex];
-      if (!entry || !take || !Number.isInteger(takeIndex) || isTakeItemEditLocked(get(), entry) || recordingInProgress(get())) return;
+      const entry = findTakeClipEntry(get(), clipId), alternate = entry?.clip.takes?.[takeIndex];
+      if (!entry || !alternate || !Number.isInteger(takeIndex) || isTakeItemEditLocked(get(), entry) || recordingInProgress(get())) return;
+      const take = visibleTake(alternate, entry.clip.startTime);
+      if (take.duration <= 0) return;
       const before = copyCompData(entry.clip), current: AudioClip = { ...before, takes: undefined, activeTakeIndex: undefined };
-      const after: AudioClip = { ...copyCompData(take), id: before.id, startTime: before.startTime,
-        takes: before.takes!.map((item, index) => index === takeIndex ? current : item), activeTakeIndex: takeIndex };
+      const shift = take.takeStartOffset ?? 0;
+      const after: AudioClip = { ...copyCompData(take), id: before.id, startTime: before.startTime + shift, takeStartOffset: undefined,
+        takes: before.takes!.map((item, index) => {
+          const alternate = index === takeIndex ? current : item;
+          const delay = (alternate.takeStartOffset ?? 0) - shift;
+          return { ...alternate, takeStartOffset: take.takeStartOffset !== undefined || alternate.takeStartOffset !== undefined ? delay : undefined };
+        }), activeTakeIndex: takeIndex };
       const apply = (clip: AudioClip) => { set(state => ({ tracks: state.tracks.map(track => ({ ...track,
         clips: track.clips.map(candidate => candidate.id === clipId ? copyCompData(clip) : candidate) })), isModified: true }));
         void get().syncClipsWithBackend().catch(logBridgeError("switch take")); };
@@ -1559,7 +1566,9 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
       const state = get();
       if (!canExplodeClipTakes(state, clipId)) return;
       const source = findTakeClipEntry(state, clipId)!;
-      const explodedTakes = source.clip.takes!.flatMap((take) => flattenTakeSnapshots(take));
+      const explodedTakes = source.clip.takes!.flatMap((take) => flattenTakeSnapshots(take))
+        .map(take => visibleTake(take, source.clip.startTime));
+      if (explodedTakes.some(take => take.duration <= 0)) return;
       const oldTracks = cloneTracksForTimelineUndo(state.tracks);
       const selection = cloneTakeSelection(state);
       const newTracks = explodedTakes.map((take, index) => {
@@ -1574,7 +1583,8 @@ export const renderingActions = (set: SetFn, get: GetFn) => ({
         newTrack.clips = [{
           ...take,
           id: crypto.randomUUID(),
-          startTime: source.clip.startTime,
+          startTime: source.clip.startTime + (take.takeStartOffset ?? 0),
+          takeStartOffset: undefined,
           takes: undefined,
           activeTakeIndex: undefined,
         }];

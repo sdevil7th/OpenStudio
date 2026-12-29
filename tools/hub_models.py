@@ -190,8 +190,14 @@ def torch_packages(model, backend):
                 "triton==3.5.1+rocm7.2.0.gita272dfa8"]
     # A plain 2.10.0 requirement also matches +rocm builds. During AMD
     # recovery pip must actually replace a wheel that can't load on this host.
-    suffix = ("+cpu" if backend == "cpu" and sys.platform == "linux"
-              and platform.machine().lower() in ("x86_64", "amd64") else "")
+    suffix = ""
+    if backend == "cu128":
+        # --index-url only affects downloads. A plain pin can leave an
+        # installed CPU-only build in place after a driver change.
+        suffix = "+cu128"
+    elif (backend == "cpu" and sys.platform == "linux"
+          and platform.machine().lower() in ("x86_64", "amd64")):
+        suffix = "+cpu"
     packages = ["torch==2.10.0" + suffix]
     if model == "deformer":
         packages.append("torchaudio==2.10.0" + suffix)
@@ -206,7 +212,7 @@ def provision(root, model, backend, report):
     report("Setting up a private Python environment")
     python = ensure_python(root)
     pip = [str(python), "-I", "-B", "-m", "pip", "--isolated", "install", "--disable-pip-version-check",
-           "--no-input", "--only-binary=:all:", "--cache-dir", str(root.parent/"packages")]
+           "--no-input", "--only-binary=:all:", "--cache-dir", str(root.parent.parent/"packages")]
     torch = torch_packages(model, backend)
     if backend == "rocm7.2":
         report("Installing AMD ROCm 7.2 for " + ("YuE2" if model == "yue2" else "DeFormer"))
@@ -258,7 +264,7 @@ def unpack_deformer(root):
                 pending.replace(target)
 
 
-def check_install_space(root, manifest, reserve, report):
+def check_install_space(root, manifest, reserve, report, copies=()):
     # A repair keeps the old file until its replacement passes verification.
     # Only hash existing files here when we need their space credit. The
     # download step rechecks every digest before reusing or publishing a file.
@@ -271,7 +277,7 @@ def check_install_space(root, manifest, reserve, report):
         partial = path.with_name(path.name + ".part")
         if path.is_file() and path.stat().st_size == size and sha(path) == checksum:
             required -= size
-        elif not partial.is_symlink() and partial.is_file() and partial.stat().st_nlink == 1:
+        elif name not in copies and not partial.is_symlink() and partial.is_file() and partial.stat().st_nlink == 1:
             # A private partial will either resume or be replaced in place.
             required -= min(size, partial.stat().st_size)
         if shutil.disk_usage(root).free >= required:
@@ -284,16 +290,103 @@ def check_install_space(root, manifest, reserve, report):
                      f"and its runtime. {available:.1f} GiB available.")
 
 
+# The native host holds a per-model interprocess lock for the entire setup
+# or inference job. installed.json is the only commit point. Never move a
+# completed venv: its launchers may contain absolute paths (also on Windows).
+def active_pack(root, receipt):
+    if receipt.get("format") == 1:
+        return root
+    slot = receipt.get("slot")
+    if receipt.get("format") != 2 or slot not in ("pack-a", "pack-b"):
+        raise ValueError("Repair this model in AI Tools Setup.")
+    return checked_file(root, slot)
+
+
+def _clear_runtime(pack, model):
+    for directory in {"qwen4": ("llama",), "deformer": ("env", "deformer"), "yue2": ("env",)}[model]:
+        path = checked_file(pack, directory)
+        if path.is_dir():
+            shutil.rmtree(path)
+
+
+def _reuse_weights(active, stage, manifest):
+    # download() verifies the digest even on a cache hit. It never writes to
+    # a completed file in place. A damaged link is replaced via its .part.
+    copies = {}
+    for name, (_, checksum, size) in manifest.items():
+        src = checked_file(active, name)
+        dst = checked_file(stage, name)
+        if not src.is_file() or src.stat().st_size != size or sha(src) != checksum:
+            continue
+        if dst.exists():
+            if dst.samefile(src) or (dst.stat().st_size == size and sha(dst) == checksum):
+                continue
+            dst.unlink()
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            dst.hardlink_to(src)
+        except OSError:
+            # Reserve room for ALL copies and the new runtime first, e.g.
+            # when the model library lives on an exFAT volume.
+            copies[name] = (src, dst)
+    return copies
+
+
 def install(root, model, report):
     manifest = assets(model)
-    total = sum(v[2] for v in manifest.values())
     if root.is_symlink():
         raise ValueError("Unexpected model folder link.")
     root.mkdir(parents=True,exist_ok=True)
+    marker = checked_file(root, "installed.json")
+    previous = {}
+    if marker.is_file() and marker.stat().st_size <= 65536:
+        try:
+            previous = json.loads(marker.read_text(encoding="utf8"))
+        except (UnicodeError, json.JSONDecodeError):
+            pass
+    if (not isinstance(previous, dict) or previous.get("model") != model
+            or not (previous.get("format") == 1 or
+                    (previous.get("format") == 2 and previous.get("slot") in ("pack-a", "pack-b")))):
+        previous = {}
+    active = active_pack(root, previous) if previous else root
+    stage = checked_file(root, "pack-b" if active == root/"pack-a" else "pack-a")
+    stage.mkdir(exist_ok=True)
+    # A hard cancellation can leave an unfinished environment. Start with
+    # a clean runtime, preserving resumable downloads and the active slot.
+    _clear_runtime(stage, model)
+    report("Checking reusable model files")
+    copies = _reuse_weights(active, stage, manifest)
     backend = None if model == "qwen4" else torch_backend(model)
     reserve = 1 if backend is None else (7 if backend in ("metal", "cpu") else 22)
-    check_install_space(root, manifest, reserve * GIB, report)
-    (root/"installed.json").unlink(missing_ok=True)
+    check_install_space(stage, manifest, reserve * GIB, report, copies)
+    try:
+        for src, dst in copies.values():
+            shutil.copyfile(src, dst)
+        receipt = _prepare_pack(stage, model, manifest, backend, report)
+        atomic_json(marker, dict(receipt, format=2, slot=stage.name))
+    except BaseException:
+        # Do not delete a slot if interrupted just after the atomic replace.
+        try:
+            if not marker.exists() or json.loads(marker.read_text(encoding="utf8")) == previous:
+                _clear_runtime(stage, model)
+                for _, dst in copies.values():
+                    dst.unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
+        raise
+    # Retire only the known model assets, never the pack root or a path
+    # supplied by an old receipt. Failure here cannot undo publication.
+    if previous:
+        try:
+            _clear_runtime(active, model)
+            for name in manifest:
+                checked_file(active, name).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
+
+
+def _prepare_pack(root, model, manifest, backend, report):
+    total = sum(v[2] for v in manifest.values())
     backend = setup_runtime(root, model, backend, report)
     done = 0
     for name, entry in manifest.items():
@@ -312,12 +405,14 @@ def install(root, model, report):
     elif model == "deformer":
         unpack_deformer(root)
         files.extend(p.relative_to(root).as_posix() for p in (root/"deformer").rglob("*.py"))
-    receipt = {"model":model,"format":1, "sizes":{name:(root/name).stat().st_size for name in files}}
+    receipt = {"model":model, "sizes":{name:(root/name).stat().st_size for name in files}}
     if model == "qwen4":
         receipt["runner"] = {name:sha(root/name) for name in files if name.startswith("llama/")}
     else:
         receipt.update(probe_runtime(root, model, backend, report))
-    atomic_json(root/"installed.json",receipt)
+        if backend == "cu128" and receipt["torchBackend"] != backend:
+            raise RuntimeError("CUDA setup installed a different PyTorch build. Retry model setup.")
+    return receipt
 
 
 def probe_runtime(root, model, requested, report):
@@ -420,7 +515,9 @@ def automatic_cpu(model, receipt):
 
 def run(root,model,request,work,report):
     current=json.loads((root/"installed.json").read_text())
-    if current.get("model")!=model or current.get("format")!=1 or any(checked_file(root,n).stat().st_size!=s for n,(_,_,s) in assets(model).items()):
+    outputs = root.parent / "outputs"
+    root = active_pack(root, current)
+    if current.get("model")!=model or any(checked_file(root,n).stat().st_size!=s for n,(_,_,s) in assets(model).items()):
         raise ValueError("Repair this model in AI Tools Setup.")
     report("Loading the local model")
     if model=="qwen4":
@@ -429,7 +526,6 @@ def run(root,model,request,work,report):
     if request.get("device", "auto") == "auto" and automatic_cpu(model, current):
         request = dict(request, device="cpu")
         report("Using CPU for this model")
-    outputs = root.parent / "outputs"
     if outputs.is_symlink():
         raise ValueError("Unexpected link in the model output directory.")
     outputs.mkdir(exist_ok=True)

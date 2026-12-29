@@ -7,9 +7,9 @@ bounds stay fixed until Stop. Mixed MIDI/audio takes use the transport rollover
 path. The ordinary-buffer device evidence is in the
 [recording review](low-latency-review.md#ordinary-buffer-recording-acceptance-plan).
 
-This describes the November 16 development checkout after `e989f7af`.
-It extends the existing take editor; it is not an installed-release or listening
-acceptance claim. **96 kHz/16-sample deadline qualification remains pending.**
+This guide describes the 0.1.10 source checkout. The historical test results
+below apply to the fixtures and builds named in their reports.
+**96 kHz/16-sample deadline qualification remains pending.**
 
 ## Workflow
 
@@ -18,6 +18,19 @@ or Clip Properties. A source can have up to 128 retained takes and a comp up to
 2,048 non-overlapping chosen regions. Swipe across a take or use the keyboard
 Take / Start / End / Use range controls. The 0–50 ms handoff, initially 5 ms,
 uses the existing composed clip envelopes and source-relative offsets.
+
+If you start recording halfway through a loop, the first pass starts halfway
+across its lane. For example, start at 6 seconds in a loop from 4 to 8 seconds.
+**Use all** on that first pass replaces only seconds 6–8. The earlier two
+seconds of your comp stay in place. Audition and crossfades stop at each
+pass's recorded boundaries, even when several passes share a WAV.
+
+New cycle recordings save each delayed pass's position relative to the active
+clip. Moving the stack keeps the takes in time with one another. If a pass
+extends before the start of the project, only its audio from zero onward is
+available there. Splitting a short final pass keeps longer takes on the right
+side of the split. Imported takes and older stacks without this timing
+information keep their original alignment.
 
 **Show timeline lanes** closes the window and expands that stack beneath its
 track. One stack can be expanded per track. Drag on a visible take waveform to
@@ -46,6 +59,8 @@ to 30 minutes, 2,048 pieces, one million gain-envelope points and project rates
 44.1/48/88.2/96 kHz. Source files must be mono/stereo and contain the complete
 retained ranges. Render speed/pitch/reversed take transforms to audio first.
 Bounce covers the editor's displayed Length, including any unchosen gaps.
+You can save a playlist and bounce it before your first swipe. The original
+clip's fade curves are included in that bounce.
 
 Successful native-confirmed replacement is one Undo/Redo command. The generated
 file stays available for Redo. The original stack and playlists remain; a swipe
@@ -77,6 +92,7 @@ fingerprint protection pauses swipes, playlist replacement and bounce. Keep
 those edits as flattened clips, or explicitly restore the original stack; this
 slice does not automatically reinterpret arbitrary edits as a new comp map.
 Relinking rebases valid fingerprints and preserves playlist source indices.
+Duplicating a track keeps the same protections on a comp edited in the timeline.
 
 Automated checks cover region boundaries, handoff envelopes, lifecycle/Undo,
 project recall, native cancellation and PCM invariants. The packaged app checks
