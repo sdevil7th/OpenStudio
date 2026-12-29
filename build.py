@@ -1,6 +1,5 @@
 from pathlib import Path
 from http.client import HTTPException
-import filecmp
 import tempfile
 import os
 import subprocess
@@ -251,6 +250,19 @@ def build_backend(mode="debug", app_version=None):
     # Build
     run_command(["cmake", "--build", build_dir, "--config", config_type], shell=False)
 
+def _same_frontend_asset(source, packaged):
+    # Re-read each launch. A cached match by size and mtime can survive a rebuild.
+    if not packaged.is_file() or source.stat().st_size != packaged.stat().st_size:
+        return False
+    with source.open("rb") as built, packaged.open("rb") as copied:
+        while True:
+            block = built.read(128 * 1024)
+            if block != copied.read(128 * 1024):
+                return False
+            if not block:
+                return True
+
+
 def verify_packaged_frontend(exe_path):
     """Allow offline fallback only for the frontend just built by this launch."""
     runtime = Path(exe_path).parent
@@ -264,7 +276,7 @@ def verify_packaged_frontend(exe_path):
         for asset in source.rglob("*"):
             if asset.is_file():
                 relative = asset.relative_to(source)
-                if not filecmp.cmp(asset, packaged / relative, shallow=False):
+                if not _same_frontend_asset(asset, packaged / relative):
                     raise ValueError(f"outdated packaged asset {relative}")
     except (OSError, ValueError) as error:
         raise SystemExit(f"Cannot launch the packaged interface: {error}. Rebuild the Debug app.") from error

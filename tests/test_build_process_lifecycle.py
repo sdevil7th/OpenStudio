@@ -267,18 +267,28 @@ class ViteStartupTests(unittest.TestCase):
             root = Path(directory)
             source = root / "frontend" / "dist"
             runtime = root / "Debug"
+            # Place the edit beyond the first comparison block.
+            prefix = b"x" * (128 * 1024)
             for folder in (source, runtime / "webui"):
                 (folder / "assets").mkdir(parents=True)
                 (folder / "index.html").write_text('<script src="./assets/app.js"></script>')
-                (folder / "assets" / "app.js").write_text("current")
+                (folder / "assets" / "app.js").write_bytes(prefix + b"current")
             with mock.patch.object(builder.platform, "system", return_value="Windows"), \
                     mock.patch.object(builder, "Path", side_effect=lambda p: root / p):
                 exe = runtime / "OpenStudio.exe"
                 builder.verify_packaged_frontend(exe)
                 script = runtime / "webui" / "assets" / "app.js"
-                script.write_text("old-app")
+                # A rapid rewrite on Windows can preserve both size and mtime.
+                before = script.stat()
+                script.write_bytes(prefix + b"old-app")
+                os.utime(script, ns=(before.st_atime_ns, before.st_mtime_ns))
+                self.assertEqual(script.stat().st_size, before.st_size)
+                self.assertEqual(script.stat().st_mtime, before.st_mtime)
                 with self.assertRaisesRegex(SystemExit, "outdated packaged asset"):
                     builder.verify_packaged_frontend(exe)
+                script.write_bytes(prefix + b"current")
+                os.utime(script, ns=(before.st_atime_ns, before.st_mtime_ns))
+                builder.verify_packaged_frontend(exe)
                 script.unlink()
                 with self.assertRaisesRegex(SystemExit, "Cannot launch"):
                     builder.verify_packaged_frontend(exe)
