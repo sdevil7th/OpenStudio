@@ -50,6 +50,24 @@ class DesktopQualification(unittest.TestCase):
                     self.assertEqual("runtime" in signed[str(child)], identity != "-")
                     self.assertEqual(commands[-1], ["codesign", "--verify", "--deep", "--strict", str(launcher)])
 
+    def test_support_runtime_policy_for_standalone_python(self):
+        signer = load_tool("sign-macos-support")
+        with tempfile.TemporaryDirectory() as temporary:
+            launcher = Path(temporary) / "OpenStudio Support.app"
+            child = launcher / "Contents/Helpers/arm64/OpenStudioSupport.app"
+            other = launcher / "Contents/Helpers/arm64/Unrelated.app"
+            for app in (child, other):
+                library = app / "Contents/Frameworks/libpython3.13.dylib"
+                library.parent.mkdir(parents=True)
+                library.write_bytes(b"\xcf\xfa\xed\xfe")
+            for identity in ("-", "Developer ID Application: Test"):
+                with self.subTest(identity=identity), mock.patch.object(signer.subprocess, "run") as invoke:
+                    signer.sign(launcher, identity, identity != "-")
+                    signed = {call.args[0][-1]: call.args[0] for call in invoke.call_args_list if "--sign" in call.args[0]}
+                    self.assertEqual("runtime" in signed[str(child)], identity != "-")
+                    for path in (launcher, other, child / "Contents/Frameworks/libpython3.13.dylib"):
+                        self.assertIn("runtime", signed[str(path)])
+
     def test_upgrade_rejects_unverified_installers_before_launch(self):
         upgrade = load_tool("test-desktop-upgrade")
         with tempfile.TemporaryDirectory() as temporary:

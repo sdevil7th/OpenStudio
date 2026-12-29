@@ -711,6 +711,34 @@ test("VoiceDesign uses AI Tools Setup, requires fresh consent after failure and 
   await expect(page.getByRole("button", {name:"Generate original voice sample"})).toBeEnabled();
 });
 
+// Hold only this fixture's speech result while the real editor processes the change.
+// The 512-paragraph case can take longer to edit than the simulated job takes to finish.
+async function holdSpeechResult(page: Page) {
+  const job = await page.evaluateHandle(() => {
+    const bridge = window.__dubbingEditorBridge;
+    const run = bridge.sessionInterchange.bind(bridge);
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { release = resolve; });
+    let requestId: string | undefined;
+    let pending = false;
+    bridge.sessionInterchange = async (action, options) => {
+      const request = options as { mode?: string; requestId?: string };
+      if (action === "start" && request.mode === "speechSynthesize") requestId = request.requestId;
+      const reply = await run(action, options);
+      if (action === "status" && requestId && request.requestId === requestId) {
+        pending = true;
+        await ready;
+      }
+      return reply;
+    };
+    return { release, get pending() { return pending; } };
+  });
+  return {
+    waitForResult: () => expect.poll(() => job.evaluate(state => state.pending)).toBe(true),
+    release: () => job.evaluate(state => state.release()),
+  };
+}
+
 test("Speech workspace keeps long native scripts and stale completions separate",async({page})=>{
   const dialog=await openSpeech(page,true,false,true);
   await dialog.getByLabel("Output language").selectOption("bn");
@@ -719,23 +747,19 @@ test("Speech workspace keeps long native scripts and stale completions separate"
   await input.blur();
   await expect(dialog.locator(".para")).toHaveCount(512);
   await expect(dialog.getByRole("button",{name:"Paragraph",exact:true})).toBeDisabled();
-  await page.evaluate(()=>{
-    const bridge=window.__dubbingEditorBridge;
-    const run=bridge.sessionInterchange.bind(bridge);
-    bridge.sessionInterchange=async(action,options)=>{
-      const reply=await run(action,options);
-      if(action!=="start")await new Promise(resolve=>setTimeout(resolve,650));
-      return reply;
-    };
-  });
+  const reading = await holdSpeechResult(page);
   await dialog.getByRole("button",{name:"Generate speech",exact:true}).click();
-  await expect.poll(()=>page.evaluate(()=>window.__indicCalls.some(c=>c.action==="speechSynthesize"))).toBe(true);
+  await reading.waitForResult();
   await input.fill("এটি পরিবর্তিত লেখা।");
   await input.blur();
+  await expect.poll(() => page.evaluate(() => window.__dubbingEditorStore.getState().productionDocument.narration?.[0]?.text)).toBe("এটি পরিবর্তিত লেখা।");
+  await reading.release();
   await expect(dialog.getByText(/earlier reading is in speech history/)).toBeVisible();
   const paragraph=await page.evaluate(()=>window.__dubbingEditorStore.getState().productionDocument.narration![0]);
   expect(paragraph.text).toBe("এটি পরিবর্তিত লেখা।");
   expect(paragraph.requestId).toBeUndefined();
+  expect(paragraph.takeIds ?? []).toEqual([]);
+  expect(await page.evaluate(() => window.__indicCalls.some(call => call.action === "preview"))).toBe(false);
 });
 test("Speech workspace approves without an insertion, then places a timed line",async({page})=>{
   const dialog=await openSpeech(page,true,false,true);
@@ -1097,17 +1121,11 @@ test("Speech workspace cancels a queue without publishing stale readings when th
   const input=panel.getByLabel("Paragraph 1",{exact:true});
   await input.fill("One.\n\nTwo.");
   await input.blur();
-  await page.evaluate(()=>{
-    const bridge=window.__dubbingEditorBridge,run=bridge.sessionInterchange.bind(bridge);
-    bridge.sessionInterchange=async(action,options)=>{
-      const reply=await run(action,options);
-      if(action!=="start")await new Promise(resolve=>setTimeout(resolve,650));
-      return reply;
-    };
-  });
+  const reading = await holdSpeechResult(page);
   await panel.getByLabel("Generate script").selectOption("listen");
-  await expect.poll(()=>page.evaluate(()=>window.__indicCalls.some(c=>c.action==="speechSynthesize"))).toBe(true);
+  await reading.waitForResult();
   await panel.getByLabel("Output language").selectOption("hi");
+  await reading.release();
   await expect(panel.getByText(/Voice changed/)).toBeVisible();
   expect(await page.evaluate(()=>window.__dubbingEditorStore.getState().productionDocument.narration?.some(p=>p.requestId))).toBe(false);
   expect(await page.evaluate(()=>window.__indicCalls.filter(c=>c.action==="speechSynthesize").length)).toBe(1);
