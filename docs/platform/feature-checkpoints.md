@@ -42,4 +42,6 @@ Staff reviewed each change above. Chromium, WebKit and Firefox ran in local auto
 
 ## Remaining development and external checks
 
+See the [20 individual PR 44 results and remaining checks](pr-44-qualification.md) for sign-in backoff, device discovery, narrow export sheets, current instrument returns and offline speech.
+
 The [workspace](parity-workspace-capture.md), [timeline](parity-editing-midi.md), [mixer](parity-mixer-routing.md), [processing](parity-processing-delivery.md) and [services](parity-services.md) registers retain the operation-level work outside this pass. The [field ledger](field-9ba1f91a.md) tracks equipment and real-device checks separately. These remain open until the matching evidence exists.

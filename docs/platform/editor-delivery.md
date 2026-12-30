@@ -8,6 +8,8 @@ The [desktop action inventory](desktop-actions.md) compares command registration
 
 ## 99-workflow checklist
 
+The [PR 44 review of all 20 Testing rows](pr-44-qualification.md) separates each local result from its outstanding acceptance check and groups the future phone checks into one session.
+
 The [0.1.10 feature checklist](feature-checkpoints.md) tracks separate operations on the integrated branch. The older workflow totals below describe the original baselines. They do not certify every desktop control.
 
 The [21-workflow test ledger](field-9ba1f91a.md) records regressions, staff review and the remaining test for each workflow. Private showcase 96 reached Local with independently signed-in profiles and a real SQLite host. The other 20 still need field evidence. The live sync pilots stayed offline.

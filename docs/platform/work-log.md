@@ -99,3 +99,15 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - Standalone Node failed to load the extensionless shared Blob reader. Specified the TypeScript filename. Passed ten installed inbox and renderer tests and 45 browser cases, including the nine previously gated speech returns. Local English to Spanish translation ran. ACE-Step routing and refusal checks passed without generating a song or fetching missing assets.
 - Private synthetic BS-RoFormer SW returned six tracks. DeFormer S and M each returned twelve. All three exercised cancellation, review, Undo, Redo and reopen in Chromium. Only SW and S exercised two window pauses. Timings are diagnostic only. Staff reviewed model, privacy, recovery and speech checks. No model redistribution.
+
+### Priority 4 · picture and dialogue (76, 77) and priority 5 · artist dashboard (94)
+
+- The 30-minute silent picture fixture passed interruption, repeated wrap and 90 seconds of continuous follow in each browser. Combined picture and dialogue tests passed 61, with two synthetic microphone skips outside Chromium. Clock differences are diagnostic only. Dubbing and lip sync still need real takes.
+- The private creator group passed 87 cases. Staff reviewed reference identity, consent before dialogue return and owner-only access. No public service, analytics or deployment was added.
+- Updated the [individual workflow ledger](pr-44-qualification.md) and kept all 20 as Testing. The 99-row checker still finds 68 Local, 20 Testing, five Desktop and six Deferred. The final web run passed 1,647 unit tests. Rebuilt the Mac Debug app and verified the signature and packaged frontend. Six direct transfers and both fresh helper processes passed on offline fixtures.
+
+### Further SSD cleanup and CI follow-up
+
+- Archived 27 retired private QA probe executables and 27 matching compiler objects after checking active files and link counts. Verified every SHA-256 against five archives and retained matching restore manifests in `pr44-ffc25e58`. Staff reviewed the guards before removal. Three hard-linked probes were left alone. These archives preserve file contents and permissions, without macOS provenance metadata. Retain archives with their manifests and restore into an empty staging directory before placing any needed file back.
+- Free space rose to about 5.3 GiB. This remains below the Android build wrapper's 10 GiB requirement. Left all handset testing and APK installation for a later approved session.
+- [Hosted checks on 3aa89fc8](https://github.com/sdevil7th/OpenStudio/actions/runs/52687227401) passed Windows WebKit partition 7 and reached compilation on Intel. GitHub cancelled the Apple Silicon AI job before it acquired a runner. Keep the actual architecture check enabled and inspect the next PR run.
