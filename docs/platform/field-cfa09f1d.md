@@ -50,3 +50,17 @@ Staff reviewed the changes and the local results. The revised browser group pass
 - [ ] Exercise clock loss, locate, surface feedback and four physical ports together.
 
 Staff reviewed the changes including the late Start regression. 303 hardware and instrument tests passed. Final browser group passed 170 with one conditional skip. See `red-midi`, `red-follow`, `midi-final` and `native-voices`. Audio quality is not_asserted.
+
+## 4a · Device separation and private render jobs
+
+- [x] **60** Private BS-RoFormer SW processed 480,137 synthetic frames in Chromium. Repeated 245,761 frames after the lifecycle changes. Both runs paused after a window and restored after reload and fresh approval. Six tracks, cancel, review, Undo, Redo and reload passed.
+- [x] **61** Noncommercial DeFormer S passed the same cases with twelve tracks. DeFormer M returned twelve tracks on 96,037 and 16,383 frames without a stepped pause. No weights or generated audio are included.
+- [x] Reproduced a page exit while checking space before the first window. Added foreground checks for the one-window and full jobs and when restoring a pause. An interrupted source check leaves the durable pause intact and never starts a new render. Tested with a synthetic worker and actual IndexedDB.
+- [ ] Sustained device and full-song memory, heat, interruption and listening checks. Local execution times in `stem-models` and `stem-repeat` are diagnostic_only. Separation quality is not_asserted.
+- [x] **65** Checked seed zero, cancellation, absent assets, encrypted requests, stale replies, scratch removal and reversible import. A hidden page masks the job code and stops a pending request before handing the file to the destination picker. Reject a truncated reread before adding a local history entry.
+- [ ] Actual ACE-Step inference and resource measurements. No complete compatible XL Turbo Diffusers snapshot was found in the local model and QA locations checked. The separate old ACE-Music QA directory has no decoder weights. No download or paid inference.
+- [x] **73** Rendered short test phrases in **all 13 languages** from the three browsers using the installed Mac voices. Reopened each encrypted return, inserted and undid the new track. Fixed Arabic voice selection for three-digit regions. Real local OPUS English → Spanish returns and the packaged helper's English and Arabic voice checks passed. No network or speaker playback.
+- [x] Auditions now recheck an explicit output during playback and immediately before scheduling returned audio. A silent route change without a browser event was detected using fake timers. Polling runs every 100 ms during an explicit preview and stops on disposal. Detection can be delayed if the browser is busy.
+- [ ] More translation pairs, real cue alignment, route changes and listening remain unverified.
+
+Staff reviewed code and coverage. The revised group passed 110 browser cases with four conditional skips, 205 targeted units, web type checking and 11 installed-helper and renderer cases. The Debug build, strict signature check and copied desktop UI comparison passed. Evidence includes `red-preflight`, `red-text`, `red-send`, `testAI`, `ai4`, `mac-final`, `inbox-final` and `local-snapshot`. The expanded installed-language test uses `OPENSTUDIO_CHECK_LOCAL_TEXT=1` and `OPENSTUDIO_CHECK_ALL_VOICES=1`.

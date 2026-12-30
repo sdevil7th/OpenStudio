@@ -1,4 +1,4 @@
-import { currentOutput, resumeOutput } from './output'
+import { currentOutput, resumeOutput, selectedOutput } from './output'
 
 // One context per audition. A sink change can close the context without
 // delivering an "ended" event to its source. Retire the preview in either
@@ -6,6 +6,7 @@ import { currentOutput, resumeOutput } from './output'
 export class PreviewOutput {
   private readonly context = new AudioContext()
   private released = false
+  private poll?: ReturnType<typeof setInterval>
 
   constructor(private readonly interrupted: () => void) {}
 
@@ -14,7 +15,10 @@ export class PreviewOutput {
     if (this.released) return
     this.context.addEventListener('statechange', this.check)
     this.context.addEventListener('sinkchange', this.check)
-    if (this.active()) return this.context
+    if (!this.active()) return
+    // An explicit sink can silently fall back mid-buffer, without sinkchange.
+    if (selectedOutput() && this.poll === undefined) this.poll = setInterval(this.check, 100)
+    return this.context
   }
 
   private check = () => { this.active() }
@@ -30,6 +34,7 @@ export class PreviewOutput {
   close(suspendFirst=false) {
     if (this.released) return
     this.released = true
+    clearInterval(this.poll)
     this.context.removeEventListener('statechange', this.check)
     this.context.removeEventListener('sinkchange', this.check)
     const ctx=this.context

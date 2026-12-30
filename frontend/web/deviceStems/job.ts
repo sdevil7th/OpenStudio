@@ -52,7 +52,7 @@ async function modelPage(file:File,{start,end}:{start:number;end:number}){
   return page
 }
 
-async function foreground<T>(owner:AbortSignal,run:(signal:AbortSignal)=>Promise<T>){
+export async function foreground<T>(owner:AbortSignal,run:(signal:AbortSignal)=>Promise<T>){
   owner.throwIfAborted()
   const job=new AbortController()
   const cancel=()=>job.abort(owner.reason)

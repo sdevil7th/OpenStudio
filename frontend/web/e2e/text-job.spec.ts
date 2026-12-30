@@ -500,3 +500,37 @@ test('speech timing review follows cue trim changes and preserves the hidden tai
   expect(framesOf(source)).toBe(96001)
   expect((await readFrames(source,96000,1))[0][0]).toBeCloseTo(-.5,4)
 })
+
+test('navigation masks a revealed job code and stops request preparation before download',async({page})=>{
+  await page.goto('/')
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await button('Session options').click()
+  await button('Desktop render jobs').click()
+  await page.getByLabel('Desktop task').selectOption('speech')
+  await page.getByRole('textbox',{name:'Text for desktop'}).fill('Test')
+  const code=page.getByLabel('Job code')
+  await code.fill('existing')
+  await button('Show code').click()
+  await expect(code).toHaveAttribute('type','text')
+  let downloads=0
+  page.on('download',()=>{downloads++})
+  page.once('dialog',d=>d.accept())
+  await page.evaluate(()=>{
+    const encrypt=crypto.subtle.encrypt.bind(crypto.subtle)
+    crypto.subtle.encrypt=(...args)=>{
+      crypto.subtle.encrypt=encrypt
+      window.dispatchEvent(new Event('pagehide'))
+      return encrypt(...args)
+    }
+  })
+  await button('Save encrypted request').click()
+  await expect(page.getByRole('alert')).toContainText('Request cancelled')
+  await expect(code).toHaveAttribute('type','password')
+  await expect(code).toHaveValue('existing')
+  expect(downloads).toBe(0)
+  const ready=page.waitForEvent('download')
+  page.once('dialog',d=>d.accept())
+  await button('Save encrypted request').click()
+  await ready
+  await expect(code).not.toHaveValue('existing')
+})

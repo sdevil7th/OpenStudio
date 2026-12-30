@@ -94,3 +94,22 @@ it.each(['resolved','rejected','threw','timeout'])('retires a stopped source onc
     expect(suspend).toHaveBeenCalledTimes(1)
   }finally{vi.useRealTimers()}
 })
+
+it('retires a silent fallback to default while an explicit output is active',async()=>{
+  vi.stubGlobal('AudioContext',Context)
+  await selectOutput({id:'phones',label:'Headphones'},new AbortController().signal)
+  vi.useFakeTimers()
+  try{
+    const release=vi.fn()
+    for(const dismiss of [true,false]){
+      const preview=new PreviewOutput(release)
+      const context=await preview.resume() as unknown as Context
+      if(dismiss) preview.close()
+      context.sinkId=''
+      vi.advanceTimersByTime(200)
+      expect(release).toHaveBeenCalledTimes(dismiss?0:1)
+      expect(context.close).toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  }finally{vi.useRealTimers()}
+})

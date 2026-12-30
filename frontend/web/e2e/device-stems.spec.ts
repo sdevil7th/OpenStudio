@@ -275,6 +275,20 @@ test('saved pause survives reload, restores the precise input, and retires only 
   await approve.check()
   await expect(retain).not.toBeChecked()
   await retain.check()
+  const before=await inspect('inspect')
+  for(const name of ['Run first window','Separate with BS-RoFormer SW']){
+    await page.evaluate(()=>{
+      Object.defineProperty(navigator.storage,'estimate',{configurable:true,value:()=>{
+        Reflect.deleteProperty(navigator.storage,'estimate')
+        window.dispatchEvent(new Event('pagehide'))
+        return Promise.resolve({usage:0,quota:1e9})
+      }})
+    })
+    await button(name).click()
+    await expect(page.getByText(/Studio left the foreground/)).toBeVisible()
+    await expect(button(name)).toBeEnabled()
+    expect(await inspect('inspect')).toEqual(before)
+  }
   await button('Run first window').click()
   await expect(button('Keep saved pause and unlock tools')).toBeVisible()
   expect(await inspect('inspect')).toEqual({rows:3,active:true})
@@ -289,6 +303,17 @@ test('saved pause survives reload, restores the precise input, and retires only 
   await choose()
   await expect(button('Restore saved pause')).toBeDisabled()
   await approve.check()
+  await page.evaluate(()=>{
+    const digest=crypto.subtle.digest.bind(crypto.subtle)
+    crypto.subtle.digest=(...args)=>{
+      crypto.subtle.digest=digest
+      window.dispatchEvent(new Event('pagehide'))
+      return digest(...args)
+    }
+  })
+  await button('Restore saved pause').click()
+  await expect(page.getByText(/Studio left the foreground/)).toBeVisible()
+  expect(await inspect('inspect')).toEqual({rows:3,active:true})
   await button('Restore saved pause').click()
   await expect(page.getByText(/Window 1 of 2 · About/)).toBeVisible()
   await inspect('supersede')

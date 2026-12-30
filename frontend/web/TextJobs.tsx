@@ -91,7 +91,7 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
   }
   function stop(){release();play(false)}
   useEffect(()=>{
-    const leave=()=>{reader.current?.abort();stop()}
+    const leave=()=>{reader.current?.abort();show(false);stop()}
     const hide=()=>{if(document.hidden)leave()}
     document.addEventListener('visibilitychange',hide)
     window.addEventListener('pagehide',leave)
@@ -134,8 +134,13 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
     if(code&&!confirm('Replace this one-time code? Save it separately to open the previous reply.')) return
     const draft=original??{kind:mode,project:doc.id,start:begin,text:text.trim(),seconds,tempo,...pair,
       ...(mode==='music' && seed!=='' && {seed:Number(seed)})}
+    const check=()=>readSignal('Request cancelled. Keep Studio visible while preparing a file.')
+    check()
     const brief=await bindSource(draft,doc)
+    check()
     const {file,code:next}=await requestJob(brief)
+    check()
+    // A native destination picker may hide the page after handoff.
     await save(file,'studio-'+mode+'.osjob')
     change({file,brief,stage:'request'})
     setCode(next)
@@ -150,8 +155,8 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
     setTempo(brief.kind==='music'?String(brief.tempo):'')
     kind(brief.kind);write(brief.text);duration(brief.seconds);seedValue(String(brief.seed??''));restore(brief)
   }
-  function readSignal(){
-    if(!reader.current||reader.current.signal.aborted||document.hidden)throw Error('Import cancelled. Reopen the file to review it.')
+  function readSignal(message='Import cancelled. Reopen the file to review it.'){
+    if(!reader.current||reader.current.signal.aborted||document.hidden)throw Error(message)
     return reader.current.signal
   }
   async function reopen(file:Blob,entry?:Entry){
@@ -213,7 +218,7 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
       node.buffer=buffer
       node.connect(gain).connect(context.destination)
       node.onended=()=>{if(preview.current===output) stop()}
-      node.start()
+      if(output.active()) node.start()
     }catch{if(preview.current===output){stop();warn('Audio preview unavailable.')}}
   }
   const field='mt-1 block min-h-11 w-full min-w-0 rounded border border-neutral-600 bg-neutral-950 px-2 select-text'

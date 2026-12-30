@@ -60,6 +60,7 @@ export async function retain(envelope:Envelope){
   const space=await navigator.storage?.estimate?.().catch(()=>undefined)
   // Detach files from the source picker before the write transaction.
   const bytes=await envelope.file.arrayBuffer()
+  if(bytes.byteLength!==row.size)throw Error('The encrypted copy is incomplete. Reopen the original file.')
   return transact('readwrite',async(rows,files)=>{
     capacity(await request(rows.getAll()),bytes.byteLength,space)
     await request(rows.add(row))

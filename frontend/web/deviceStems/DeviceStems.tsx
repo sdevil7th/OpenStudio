@@ -5,7 +5,7 @@ import {clock,type Clip} from '../session'
 import { stemRoom, type StemReview } from '../stems'
 import { models, type Model } from '../pair'
 import { catalog,groups,separate,outputNames } from './catalog'
-import {checkGPU,checkSpace,deviceStems,verifyModel} from './job'
+import {checkGPU,checkSpace,deviceStems,foreground,verifyModel} from './job'
 import { hop, outputBytes, remainingTime, sameJob, windowCount, type StemCheckpoint } from './checkpoint'
 
 import {changed,choiceOf,decodePause,encodePause,matchesOriginal,matchesRecipe,pauseLimit,recipe,type Slot} from './pause'
@@ -116,7 +116,7 @@ export function DeviceStems({original,dry,recall,saved,save,current,clip,busy,un
   }
   function recover(){
     if(!paused||!slot||!matches||!source||!file||!picked||!canStart||saved)return
-    void run(async signal=>{
+    void run(owner=>foreground(owner,async signal=>{
       progress('Checking saved range and source audio…')
       const key=await recipe(current.doc.id,original,clip,dry,source,choice,signal)
       progress('Reading saved windows…')
@@ -128,7 +128,7 @@ export function DeviceStems({original,dry,recall,saved,save,current,clip,busy,un
       notice('')
       reveal.current=next
       save(next)
-    })
+    }))
   }
   function release(){
     if(!saved||!slot?.pause)return
@@ -155,7 +155,10 @@ export function DeviceStems({original,dry,recall,saved,save,current,clip,busy,un
       if(saved)save(undefined)
     })
   }
-  async function storage(signal:AbortSignal){
+  async function storage(owner:AbortSignal){
+    return foreground(owner,signal=>prepareStorage(signal))
+  }
+  async function prepareStorage(signal:AbortSignal){
     if(!persist)return
     if(!slot||!source||slot.damaged||!!slot.pause!==!!previous||bytes>pauseLimit)
       throw Error('Check the saved pause and remaining space first.')
@@ -175,10 +178,10 @@ export function DeviceStems({original,dry,recall,saved,save,current,clip,busy,un
         showSlot(active)
         save(next)
       },
-      async complete(){
+      async complete(owner:AbortSignal){
         preserve(false)
         // A completed review survives a concurrent discard or quota error.
-        try{showSlot(await discardPause(active,signal))}
+        try{showSlot(await discardPause(active,owner))}
         catch{notice('Separation completed. Refresh the saved pause before removing it.')}
       },
     }
@@ -345,7 +348,7 @@ export function DeviceStems({original,dry,recall,saved,save,current,clip,busy,un
           })
         signal.throwIfAborted()
         if('resume' in result){reveal.current=result;save(result);return}
-        await store?.complete()
+        await store?.complete(signal)
         signal.throwIfAborted()
         save(undefined)
         if(retain) remembered={model,file}

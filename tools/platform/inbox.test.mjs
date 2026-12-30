@@ -41,8 +41,14 @@ async function fixture(t,brief){
   })
   return {directory,scratch,run,code}
 }
-for(const kind of ['speech','translation'])test('installed worker reviews and returns '+kind+' without writing plaintext in the destination',options,async t=>{
-  const brief={...base,kind,source:'en',...(kind==='translation'?{target:'es'}:{})}
+const requests=[
+  {...base,kind:'speech',source:'en'},
+  {...base,kind:'translation',source:'en',target:'es'},
+]
+if(process.env.OPENSTUDIO_CHECK_ALL_VOICES==='1')
+  requests.push({...base,kind:'speech',source:'ar',text:'الصوت جاهز.'})
+for(const brief of requests)test('installed worker reviews and returns '+brief.kind+' ('+brief.source+') without writing plaintext in the destination',options,async t=>{
+  const {kind}=brief
   const {directory,scratch,run,code}=await fixture(t,brief)
   const preview=await run()
   assert.equal(preview.ok,true)

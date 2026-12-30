@@ -88,6 +88,8 @@ test('requested speech languages are restricted to matching local voices',()=>{
   const listing='Maria               es_ES  # Hola\nVoice (Hindi)       hi_IN  # Example\n'
   assert.equal(voiceFor(listing,'hi'),'Voice (Hindi)')
   assert.throws(()=>voiceFor(listing,'bn'),/local voice/)
+  assert.equal(voiceFor('Maged     ar_001    # Example','ar'),'Maged')
+  assert.throws(()=>voiceFor('Unknown  ar_01   # Example','ar'),/local voice/)
 })
 test('translation refuses an absent local model and mismatched returned language',options,async t=>{
   const job={...brief,kind:'translation',source:'bn',target:'hi'}

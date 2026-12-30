@@ -178,3 +178,7 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 ### Field pass · 31, 34, 56, 57 and 59
 
 - Reproduced delayed MIDI forwarding, late clock Start and program zero changing on MPE import. Fixed and reviewed. 303 units and 170 browser cases passed, one skipped. Repeated 18 native instrument and six VST3 returns. No hardware sends. [Field checks](field-cfa09f1d.md#3e--midi-guitar-and-native-returns).
+
+### Field pass · 60, 61, 65 and 73
+
+- Protected separation preparation and restore, output checks, private job preparation and short history reads. Verified private synthetic outputs twice for each model. Corrected Arabic voice recognition. All 13 language returns passed on each engine. Rebuilt and verified Mac Debug. Staff approved. ACE-Step generation, physical routes and listening remain open. [Details](field-cfa09f1d.md#4a--device-separation-and-private-render-jobs).

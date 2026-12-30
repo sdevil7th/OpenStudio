@@ -7,7 +7,12 @@ import {openRequest} from '../textJob'
 // Explicit local-only opt-in. Require the specified preinstalled voice and
 // fail instead of accepting an English fallback. No audible playback here.
 const cases=[['es','Prepararemos el sonido.'],['de','Der Ton ist bereit.'],['fr','Le son est prêt.']] as const
-for(const [language,text] of cases)test('local speech return in '+language,async({page},info)=>{
+const extra=process.env.OPENSTUDIO_CHECK_ALL_VOICES==='1'?[
+  ['en','Audio is ready.'],['ar','الصوت جاهز.'],['bn','শব্দ প্রস্তুত।'],['hi','आवाज़ तैयार है।'],
+  ['ta','ஒலி தயார்.'],['it',"L'audio è pronto."],['pt','O áudio está pronto.'],['ja','音声の準備ができました。'],
+  ['ko','오디오가 준비되었습니다.'],['zh','音频已准备好。'],
+]:[]
+for(const [language,text] of [...cases,...extra])test('local speech return in '+language,async({page},info)=>{
   test.skip(process.env.OPENSTUDIO_CHECK_LOCAL_TEXT!=='1','Needs the local macOS voices.')
   await page.setViewportSize({width:360,height:720})
   await page.goto('/')
