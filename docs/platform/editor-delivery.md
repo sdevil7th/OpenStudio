@@ -8,6 +8,8 @@ The [desktop action inventory](desktop-actions.md) compares command registration
 
 ## 99-workflow checklist
 
+The [0.1.10 feature checklist](feature-checkpoints.md) tracks separate operations on the integrated branch. The older workflow totals below describe the original baselines. They do not certify every desktop control.
+
 The [21-workflow test ledger](field-9ba1f91a.md) records regressions, staff review and the remaining test for each workflow. Private showcase 96 reached Local with independently signed-in profiles and a real SQLite host. The other 20 still need field evidence. The live sync pilots stayed offline.
 
 See the [development and testing split](delivery-b9515eeb.md) for private source `2b0bd123`. Of the 21 previously partial workflows, 20 needed code changes during the audit. Hardware MIDI (31) required field testing only. All 21 now await external checks. An unchecked Testing entry records a working path with a specific unverified condition. New defects move it back into Development.
