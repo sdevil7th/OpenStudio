@@ -626,6 +626,9 @@ export class Backups {
       this.timer = undefined
       if (this.grant!==grant || this.current!==target || this.paused || this.changingGrant || this.savingGrant ||
           this.job || (cloud && document.hidden && !delegated)) return
+      // A connection can disappear during the delay. Keep the local edit
+      // queued for the online event without starting a worker or a retry hold.
+      if (cloud && navigator.onLine===false) { this.report('Offline · saved here'); return }
       this.flushBy=undefined
       let job: Worker
       const failed = (message?: string, retry=60000) => {

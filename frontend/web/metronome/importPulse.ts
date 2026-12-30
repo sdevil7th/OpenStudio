@@ -41,6 +41,8 @@ export function importPulse(doc:Session,media:Media,progress:(done:number,total:
     try { beginPulse(worker!,media.get(clip.asset)!,clip.offset,clip.length) }
     catch {end(true)}
   }
+  // Short takes still offer Tap, but have no analysis work to schedule.
+  if(!clips.length){end(false);return cancel}
   try {
     worker=new Worker(new URL('./pulse.worker.ts',import.meta.url),{type:'module'})
     worker.onerror=worker.onmessageerror=()=>end(true)

@@ -705,3 +705,26 @@ it('holds a failed branch publication without replaying the choice',async()=>{
   expect(jobs).toHaveLength(0)
   expect(publish).toHaveBeenCalledTimes(1)
 })
+
+it.each(['startup','edit','delegated'] as const)('keeps %s local if connectivity drops after scheduling',async phase=>{
+  const {grant,snapshot,writes,backups}=harness()
+  doc.hidden=phase==='delegated'
+  backups.resume(grant,snapshot,2)
+  if(phase==='delegated')expect(backups.requestSync()).toBe('retry')
+  if(phase==='edit')backups.schedule(snapshot,3)
+  vi.stubGlobal('navigator',{onLine:false})
+  await clock(3000)
+  expect(jobs).toHaveLength(0)
+  expect(writes).toHaveLength(0)
+  backups.schedule(snapshot,4)
+  vi.stubGlobal('navigator',{onLine:true})
+  window.dispatchEvent(new Event('online'))
+  if(doc.hidden){
+    await clock(500)
+    expect(jobs).toHaveLength(0)
+    expect(backups.requestSync()).toBe('retry')
+  }
+  await clock(500)
+  expect(jobs).toHaveLength(1)
+  expect(jobs[0].request?.revision).toBe(4)
+})

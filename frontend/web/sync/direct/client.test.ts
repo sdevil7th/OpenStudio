@@ -119,3 +119,12 @@ it('keeps the startup limit fixed without a visible progress callback',async()=>
   await result
   expect(taskWorker.terminate).toHaveBeenCalledOnce()
 })
+
+it('rejects an already cancelled read without loading the worker script',async()=>{
+  const worker=vi.fn(function(){return new Probe()})
+  vi.stubGlobal('Worker',worker)
+  const signal=AbortSignal.abort()
+  await expect(request({mode:'open'} as Manual,500,signal)).rejects.toBe(signal.reason)
+  expect(worker).not.toHaveBeenCalled()
+  expect(vi.getTimerCount()).toBe(0)
+})

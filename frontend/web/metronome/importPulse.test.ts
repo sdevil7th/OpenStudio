@@ -1,8 +1,8 @@
-import {expect,it} from 'vitest'
+import {expect,it,vi} from 'vitest'
 import {addTake,blank, RATE} from '../session'
 import {archiveAsync,unpack} from '../archive'
 import {decideTempo,type PulseEvidence} from '../../src/utils/importTempo'
-import {firstImportEligible,sameImportPulseInputs} from './importPulse'
+import {firstImportEligible,importPulse,sameImportPulseInputs} from './importPulse'
 import {measurePulse} from './pulse'
 
 const strong:PulseEvidence={name:'Beat',id:'a',bpm:105.5,strength:.81,sections:[105.5,105.4,105.6],varied:false,rival:.45}
@@ -63,4 +63,18 @@ it('retains only the same untouched tempo evidence through mixer updates',()=>{
     {tracks:[{...doc.tracks[0],clips:doc.tracks[0].clips.map(c=>({...c,offset:1}))}]}]){
     expect(sameImportPulseInputs(original,{...mixed,doc:{...mixed.doc,...docChange}})).toBe(false)
   }
+})
+
+it('keeps the tap fallback without starting a worker for a batch of short clips',()=>{
+  const doc=addTake(addTake(blank(true),'a','A',0,2*RATE),'b','B',0,3*RATE-1)
+  const worker=vi.fn(function(){return {terminate:vi.fn()}})
+  const finish=vi.fn(),progress=vi.fn()
+  vi.stubGlobal('Worker',worker)
+  try{
+    const cancel=importPulse(doc,new Map(),progress,finish)
+    cancel()
+    expect(worker).not.toHaveBeenCalled()
+    expect(progress).not.toHaveBeenCalled()
+    expect(finish).toHaveBeenCalledExactlyOnceWith([],false,0,0)
+  }finally{vi.unstubAllGlobals()}
 })

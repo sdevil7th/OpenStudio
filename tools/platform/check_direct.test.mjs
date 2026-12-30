@@ -484,7 +484,18 @@ for(const browserName of ['chromium','webkit','firefox']) for(const provider of 
       // Twelve independent files and their readbacks can exhaust the initial
       // HF burst. Keep the real client rate limiter in the loop.
       page.setDefaultTimeout(checkStems || deviceModels || week?(provider==='huggingface'?240000:90000):14000)
-      page.on('pageerror',e=>faults.push(['client',e.name]))
+      // Some WebKit load errors split the failing URL across name and
+      // message. Record only a verified static asset and fixture counters.
+      // Never print a sign-in link, provider path or raw error message.
+      let navigation=0
+      page.on('framenavigated',frame=>{if(frame===page.mainFrame())navigation++})
+      page.on('pageerror',error=>{
+        const assets=(error.name+' '+error.message).match(/\/assets\/[\w.-]+/g)??[]
+        const asset=assets.find(path=>bundle.files.has(path))
+        const kind=/^[A-Za-z]+Error$|^Error$/.test(error.name)?error.name:
+          error.name.startsWith('Cannot load ')?'Load failure':'Client exception'
+        faults.push(['client',kind,{client,navigation,remoteCalls,asset}])
+      })
       const before=remoteCalls
       await page.goto(origin)
       if(guest) return page

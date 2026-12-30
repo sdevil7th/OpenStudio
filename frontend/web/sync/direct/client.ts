@@ -23,6 +23,7 @@ type Output = {
 export function cloudWorker() { return new Worker(new URL('./cloud.worker.ts',import.meta.url),{type:'module'}) }
 export function request<T extends Exclude<CloudTask,{mode:'save'}>>(task:T,
   timeout=600000, signal?:AbortSignal, progress?:(checked:number,total:number)=>void): Promise<Output[T['mode']]> {
+  if(signal?.aborted)return Promise.reject(signal.reason)
   const worker=cloudWorker()
   let timer:number|undefined
   const abort=()=>worker.terminate()

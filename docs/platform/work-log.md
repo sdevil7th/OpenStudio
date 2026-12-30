@@ -190,3 +190,7 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 ### Field pass · 94
 
 - Interrupted private room startup now requires an explicit retry. Fixed stale recovery listeners and first-feed instructions. Passed 102 local browser, 48 service and six host scenarios. Staff reviewed each correction. No public service or account access. Clarified the earlier test type-check history. [Details](field-cfa09f1d.md#5--artist-workspace-and-private-rooms).
+
+### Field pass · 84 follow-up and short imports
+
+- All six 32-day synthetic sync scenarios passed. A separate WebKit load error failed one shorter check and did not recur in three same-bundle repeats. Added bounded diagnostics and fixed three independently reproduced unnecessary worker starts. Staff reviewed the guards. [Detailed evidence](field-cfa09f1d.md#1-follow-up--sync-endurance-and-startup). Linked all 20 Testing entries to their field results.
