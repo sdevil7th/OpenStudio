@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import {
   Plus, History, Save, Flag, Grid3x3, Repeat, Headphones, AudioLines, BadgeCheck, Piano, Layers, WandSparkles, PanelRight, PanelsRightBottom, ChevronDown, CopyPlus, Download, Ellipsis, FileArchive, FolderOpen,
   HardDrive, Import, LoaderCircle, Maximize2, Minimize2, MoveHorizontal, Redo2, Scissors,
-  Trash2, Undo2, Users, Mic, SlidersHorizontal, X, ZoomIn, ZoomOut, type LucideIcon,
+  Trash2, Undo2, Users, Mic, MousePointer2, VolumeX, SlidersHorizontal, X, ZoomIn, ZoomOut, type LucideIcon,
 } from 'lucide-react'
 import {TakeEnvelope} from './wave/take'
 import {ProjectSwitcher} from './shell/ProjectSwitcher'
@@ -37,6 +37,7 @@ import { AlternateTakes } from './shell/AlternateTakes'
 import { chooseTake, nextTake, takePeers } from './shell/takes'
 import { MarkerManager } from './shell/MarkerManager'
 import { changeMarker, makeMarker, MARKER_LIMIT, saveEditRange, seekMarker } from './shell/markers'
+import { applyClipTool, clipTools, type ClipTool, type ToolControls } from './shell/clipTool'
 import { readTools, sequence, settingsKey, labels, problem, type Tools, type CustomAction } from './shell/actions'
 import { Toolbar, ToolsEditor } from './shell/ToolsEditor'
 import { boundaries, moveFocus } from './shell/shortcuts'
@@ -166,6 +167,9 @@ function Tool({ icon: Icon, label, onClick, disabled = false, className = '', ac
   </Button>
 }
 
+const toolLabels = {select:'Select tool', split:'Split tool', mute:'Mute tool'}
+const toolIcons = {select:MousePointer2, split:Scissors, mute:VolumeX}
+
 function Sheet({ title, close, roomy, children }: { roomy?:boolean; title: string; close(): void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
   useLayoutEffect(() => {
@@ -292,6 +296,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
   const [clipboard, setClipboard] = useState<Clipboard>()
   const [pastePoint,pointPaste]=useState<{owner:Snapshot;copy:Clipboard;frame:number;targets:ReturnType<typeof cursorTargets>}>()
   const [linked, setLinked] = useState(true)
+  const [clipTool,setClipTool]=useState<ClipTool>('select')
   const [ripple,setRipple]=useState<RippleMode>('off')
   const [rippleReview,stageRipple]=useState<RippleReview>()
   const rippleLabel=ripple==='all_tracks'?'All tracks':ripple==='per_track'?'Per track':'Off'
@@ -493,6 +498,19 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
   const running = playing || recording || mode === 'starting'
   const saving = history.isBusy()
   const busy = mode !== 'idle' || saving || recoveryBlocked
+  const toolBlocked=!!drawRange || !!areas.length
+  useLayoutEffect(()=>{if(toolBlocked)setClipTool('select')},[toolBlocked])
+  function chooseTool(next:ClipTool) {
+    if(!busy && !toolBlocked)setClipTool(previous=>next===previous?'select':next)
+  }
+  const hitClip:ToolControls['onTool']=async(tool,anchor,at)=>{
+    if(busy || sheet || toolBlocked || tool!==clipTool || history.isBusy() || activeWorkspace.current!==state)return
+    report('')
+    try {
+      const next=applyClipTool(state,tool,anchor,at,grid,selectedIds,trackFocus)
+      await apply(tool==='split'?'split':anchor.level?.muted?'unmute clip':'mute clip',next)
+    } catch(error){fail(error)}
+  }
   const folderStatus = useSyncExternalStore(host.backups.subscribe, host.backups.getStatus)
   useEffect(() => { host.backups.pause(running || mode !== 'idle') }, [host, running, mode])
   const status = recoveryBlocked ? 'Recovery pending' : saving ? 'Saving…' : recording ? 'Recording locally'
@@ -652,6 +670,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
         setClipboard(undefined)
         setLinked(true)
         setRipple('off')
+        setClipTool('select')
         select('')
       } else if (nextSelection) {
         setSelection(nextSelection)
@@ -1381,12 +1400,14 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
     { title: 'Edit', items: [
       { id: 'edit.undo', name: 'Undo', disabled: busy || !history.canUndo(), run: () => replay(false) },
       { id: 'edit.redo', name: 'Redo', disabled: busy || !history.canRedo(), run: () => replay(true) },
+      ...clipTools.map(tool=>({id:'tools.'+tool+'Tool',name:toolLabels[tool],checked:clipTool===tool,
+        disabled:busy||toolBlocked,run:()=>chooseTool(tool)})),
       { id: 'portable.multi', name: 'Select multiple', checked: multi, disabled: busy || !duration, run: () => setMulti(!multi) },
       { id: 'edit.selectAllClips', name: 'Select all clips', disabled: busy || !duration, run: selectAll },
       { id: 'edit.selectClipsInTimeSelection', name: 'Select clips inside time selection',
         disabled: busy || !!areas.length || !editRange, run: () => { if(editRange) selectClips(containedClips(editRange).ids) } },
-      { id: 'edit.deselectAll', name: areas.length?'Clear razor areas':'Clear selection', disabled: busy || (!selected && !multi && !areas.length),
-        run: () => areas.length?stageAreas([]):select('') },
+      { id: 'edit.deselectAll', name: areas.length?'Clear razor areas':'Clear selection', disabled: busy || (!selected && !multi && !areas.length && clipTool==='select'),
+        run: () => {setClipTool('select'); if(areas.length)stageAreas([]);else select('')} },
       ...clipOptions,
       ...['edit.muteClips','edit.muteSelectedClips','edit.unmuteSelectedClips','edit.nudgeLeftFine',
         'edit.nudgeRightFine','edit.quantizeToGrid'].map(id=>customCommand(id,{id,name:labels[id],steps:[id]})),
@@ -1568,6 +1589,14 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
       <Tool label="Open project ZIP" icon={FolderOpen} onClick={()=>zipPicker.current?.click()} disabled={busy}/>
       <Tool label="Save editable ZIP" icon={Save} onClick={()=>void exportFile('archive')} disabled={!canArchive}/>
       <Tool label="Browse project history" icon={History} onClick={()=>setSheet('history')} disabled={busy}/>
+      <div role="group" aria-label="Clip tools" className="ml-3 flex gap-1 border-l border-neutral-700 pl-3">
+        {clipTools.map(tool=>{
+          const Icon=toolIcons[tool]
+          return <Button key={tool} size="icon-lg" className="shell-button clip-tool" active={clipTool===tool}
+            aria-label={toolLabels[tool]} disabled={busy||toolBlocked} onClick={()=>chooseTool(tool)}
+            title={keys.hint('tools.'+tool+'Tool',toolLabels[tool])}><Icon size={16}/></Button>
+        })}
+      </div>
     </nav>}
     <header className="flex shrink-0 items-center gap-1 border-b border-neutral-800 bg-[#121212] px-1 sm:px-2">
       <MenuBar groups={menus} disabled={running || !!painting} search={() => setSheet('palette')}/>
@@ -1723,7 +1752,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
       {!recoveryBlocked && <Tool label="Dismiss" icon={X} onClick={() => report('')}/>}
     </div>}
     <div ref={workspace} className="relative flex min-h-0 flex-1">
-    <Arrangement browseLanes={browseLanes} saving={saving} selectClips={selectClips} areas={areaOwner.current===doc.tracks?areas:undefined} fxOrigin={fxOrigin} projectRecall={projectRecall} focused={focused} mixing={mix} inspecting={inspector} folded={folded} {...state} playing={playing}
+    <Arrangement tool={toolBlocked?'select':clipTool} onTool={hitClip} browseLanes={browseLanes} saving={saving} selectClips={selectClips} areas={areaOwner.current===doc.tracks?areas:undefined} fxOrigin={fxOrigin} projectRecall={projectRecall} focused={focused} mixing={mix} inspecting={inspector} folded={folded} {...state} playing={playing}
       manageTracks={folder=>{openFolder(folder);setSheet('manage-tracks')}}
       compactTracks={(ids,compact)=>fold(previous=>compact?[...new Set([...previous,...ids])]:previous.filter(id=>!ids.includes(id)))}
       painting={painting} painted={next=>{stageAreas(next);setDrawRange(false);report('')}} paintFailure={fail}
@@ -1778,8 +1807,21 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
           <Scissors size={15}/> Review areas · {areas.length}</button>
         <button className="text-choice ml-auto" disabled={busy} onClick={()=>stageAreas([])}>Clear areas</button>
       </div>}
-    {!running && !drawRange && !areas.length && (clip || printSelected || multi || clipboard) &&
+    {!running && !toolBlocked && !dock.wide && clipTool!=='select' &&
+      <div role="group" aria-label="Clip tools" className="flex shrink-0 items-center gap-1 border-y border-black bg-neutral-900 px-1 text-xs">
+        {clipTools.map(tool=><Tool key={tool} label={toolLabels[tool]} icon={toolIcons[tool]} active={clipTool===tool}
+          disabled={busy} onClick={()=>chooseTool(tool)}/>)}
+        <span className="ml-auto text-sky-200">{clipTool==='split'?'Tap to split'+(snap?' · Snap on':''):'Tap to mute or unmute'}</span>
+        <Tool label="Exit clip tool" icon={X} disabled={busy} onClick={()=>chooseTool('select')}/>
+      </div>}
+    {!running && !drawRange && !areas.length && (dock.wide||clipTool==='select') && (clip || printSelected || multi || clipboard) &&
       <div className="clip-actions flex shrink-0 items-center gap-1 overflow-x-auto border-y border-black px-2 text-xs whitespace-nowrap sm:gap-3 sm:px-4">
+        {!dock.wide && !printSelected && <label className="clip-tool-picker" title="Clip tool">
+          <MousePointer2 size={16}/><ChevronDown size={12}/>
+          <select aria-label="Clip tool" value="select" disabled={busy} onChange={event=>chooseTool(event.target.value as ClipTool)}>
+            {clipTools.map(tool=><option key={tool} value={tool}>{toolLabels[tool]}</option>)}
+          </select>
+        </label>}
         {multi || multiple ? <button className="text-choice text-sky-300" aria-pressed={multi}
           onClick={() => setMulti(!multi)} title="Toggle multiple selection">
           {multi ? 'Selecting' : 'Selected'} · {selectedIds.size}

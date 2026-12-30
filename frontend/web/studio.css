@@ -499,8 +499,8 @@ select.choice, .hardware-panel select {
 /* In short landscape the active range replaces the import suggestion.
    Clearing the range reveals the same choice, including the tap average. */
 @media (max-height:410px) {
-  .studio:has(> .range-bar) > [aria-label="Imported tempo"] { display:none; }
-  .studio:has(> .range-bar) .transport-tap { display:inline-flex; }
+  .studio:has(> .range-bar, > [aria-label="Clip tools"]) > [aria-label="Imported tempo"] { display:none; }
+  .studio:has(> .range-bar, > [aria-label="Clip tools"]) .transport-tap { display:inline-flex; }
 }
 
 /* Channel effects belong to the track even if another clip is selected. */
@@ -558,4 +558,27 @@ select.choice, .hardware-panel select {
 @media (pointer:coarse) {
   .track-level input[type=range] { min-width:44px; }
   .track-level span { min-width:0; overflow:hidden; }
+}
+
+/* Pointer mode stays in view through each edit. Compact layouts swap the
+   selected clip controls for tools without shrinking the transport targets. */
+.studio .project-rail .clip-tool[aria-pressed=true] { background:#164c72; color:#e1f5ff; }
+.clip-tool-picker {
+  position:relative;
+  display:flex;
+  flex:none;
+  align-items:center;
+  justify-content:center;
+  min-width:var(--touch);
+  min-height:var(--touch);
+  color:#bbe0ff;
+}
+.clip-tool-picker select { appearance:none; position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; }
+.clip-tool-picker:focus-within { outline:2px solid #ffe260; outline-offset:-2px; border-radius:4px; }
+.audio-clip[data-tool=split] { cursor:crosshair; }
+.audio-clip[data-tool=mute] { cursor:pointer; }
+.audio-clip[data-tool]:is([data-reference-clip],[data-locked]) { cursor:not-allowed; }
+.audio-clip[data-tool=split]:not([data-reference-clip])::after {
+  content:""; position:absolute; pointer-events:none; inset-block:0;
+  left:calc(var(--tool-cut, -6px) - 1px); width:1px; background:#fff; box-shadow:0 0 0 1px #0009;
 }

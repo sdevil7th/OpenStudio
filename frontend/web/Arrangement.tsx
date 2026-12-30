@@ -22,6 +22,7 @@ import { adjacentClip, selectionSummary } from './shell/shortcuts'
 import { useEdgeScroll } from './shell/edgeScroll'
 import { useRazorPaint, type PaintControls } from './shell/paint'
 import { useMarquee } from './shell/marquee'
+import { useClipTool, type ToolControls } from './shell/clipTool'
 import { useClipDrag } from './shell/clipDrag'
 import { boundFrame, tickStep, useTimelineGestures } from './gestures'
 import './gestures.css'
@@ -106,7 +107,7 @@ function MarkerLane({ markers, scale, open, seek, busy }: {
   </div>
 }
 
-interface Props extends Snapshot, PaintControls {
+interface Props extends Snapshot, PaintControls, ToolControls {
   drawPunch?:boolean
   focusId?:string
   trackIds:string[]
@@ -268,8 +269,10 @@ export function Arrangement(p: Props) {
   const layouts=useMemo(()=>p.doc.tracks.map(t=>t.layers?clipLanes(t.clips):undefined),[p.doc.tracks])
   const [chunk, setChunk] = useState(0)
   const edgeScroll=useEdgeScroll(scroll,timeline)
+  const editing=p.tool!=='select'
+  const tool=useClipTool(p,timeline)
   const painter=useRazorPaint(p,edgeScroll,scroll)
-  const {ghost:previewDrag,clipHandlers,active,cancel:cancelDrag}=useClipDrag(p.areas?.length || p.painting ? {...p,busy:true} : p,edgeScroll)
+  const {ghost:previewDrag,clipHandlers,active,cancel:cancelDrag}=useClipDrag(editing || p.areas?.length || p.painting ? {...p,busy:true} : p,edgeScroll)
   const activeDrag=active
   const marquee=useMarquee(p.painting ? {...p,busy:true} : p,edgeScroll,active,scroll,timeline,rulerStack)
   const [gains,scaleWave]=useState(()=>new Map<string,number>())
@@ -330,7 +333,7 @@ export function Arrangement(p: Props) {
   const lastTick = Math.min(Math.ceil(duration / step), Math.ceil(right / p.scale / step))
   const { x, ruler, grip, preview, proposed, holding, ...gestures } = useTimelineGestures({
     ...p, busy:p.busy || !!p.painting, length, project:p.doc.id, dragging:p.painting?painter.active:marquee.dragging,
-    cancelDrag(){cancelDrag();marquee.cancel();painter.cancel()}, waveform,
+    cancelDrag(){tool.cancel();cancelDrag();marquee.cancel();painter.cancel()}, waveform,
   }, scroll, timeline, space, edgeScroll)
   const painted=proposed ?? p.range
   useLayoutEffect(()=>{
@@ -645,7 +648,9 @@ export function Arrangement(p: Props) {
                 data-marquee-id={!desktop ? clip.id : undefined} data-reference-clip={desktop?clip.id:undefined}
                 data-primary={clip.id===p.selected || undefined} data-frame={clip.start}
                 aria-keyshortcuts={toggle?(laneAccess?'Shift+Enter Shift+F10':'Shift+Enter'):undefined}
+                data-tool={editing&&!p.busy?p.tool:undefined}
                 onContextMenu={event=>{
+                  tool.cancel()
                   if(laneAccess&&event.button===2){event.preventDefault();browse(clip.id)}
                 }}
                 aria-description={track.name+(folderLabel?' · '+folderLabel:'')+' · Duration '+clock(clip.length)+(desktop?' · Locked desktop mix':'')+
@@ -680,6 +685,7 @@ export function Arrangement(p: Props) {
                 aria-pressed={p.selectedIds.has(clip.id)} className={'audio-clip absolute overflow-hidden text-left' + (clip.level?.muted ? ' opacity-50' : '')}
                 style={{ ...laneStyle(i), '--x': clip.start * p.scale / RATE + 'px', '--size': size + 'px' } as Vars}
                 {...(p.busy ? {onClick:(event:MouseEvent)=>event.stopPropagation()} :
+                  editing ? tool.handlers(clip,()=>!!marquee.active.current || gestures.busyGesture()) :
                   clipHandlers(clip,index,()=>!!marquee.active.current || gestures.busyGesture()))}>
                 <span className="absolute inset-x-0 top-0 truncate px-2 py-0.5 text-xs font-medium">{clip.locked && <LockKeyhole size={12} className="mr-1 inline" aria-hidden/>}{clip.groupId && <Link2 size={13} className="mr-1 inline" aria-hidden/>}{clip.level?.muted && 'Muted · '}{clip.name}</span>
                 {/* Translate existing waveform pixels during the drag. Request
@@ -689,13 +695,13 @@ export function Arrangement(p: Props) {
                   amplitude={gains.get(track.id)??1} clip={clip} display={display} left={left} right={right} scale={p.scale} sound={p.media.get(clip.asset)!} />
                 {marks?.has(clip.id) && <i aria-hidden="true" className="razor-preview pointer-events-none absolute inset-0"
                   style={{backgroundImage:marks.get(clip.id)}}/>}
-                {!p.painting && !p.areas?.length && p.selectedIds.has(clip.id) && !p.busy && size>=144 &&
+                {!editing && !p.painting && !p.areas?.length && p.selectedIds.has(clip.id) && !p.busy && size>=144 &&
                   !clip.locked && track.id!==p.doc.desktop?.trackId &&
                   <i aria-hidden="true" data-move-grip title="Drag up or down to change tracks, left or right to move in time"
                     className="absolute left-[48px] top-1/2 hidden size-[44px] -translate-y-1/2 touch-none items-center justify-center rounded-md bg-neutral-950/60 text-white pointer-coarse:flex">
                     <Move size={18}/>
                   </i>}
-                {!p.painting && !p.areas?.length && p.selectedIds.size === 1 && !clip.locked && clip.id === p.selected && track.id !== p.doc.desktop?.trackId && !p.busy && size >= 64 && <>
+                {!editing && !p.painting && !p.areas?.length && p.selectedIds.size === 1 && !clip.locked && clip.id === p.selected && track.id !== p.doc.desktop?.trackId && !p.busy && size >= 64 && <>
                   {preview?.clip === clip && <i aria-hidden className={'trim-shade ' + preview.edge}
                     style={{ width: (preview.edge === 'trim-start' ? preview.frame - clip.start :
                       clip.start + clip.length - preview.frame) * p.scale / RATE }}/>}

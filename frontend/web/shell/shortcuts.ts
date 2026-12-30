@@ -41,6 +41,7 @@ const defaults: Record<string, string[]> = {
   'edit.copy': ['Ctrl+C'], 'edit.cut': ['Ctrl+X'], 'edit.paste': ['Ctrl+V'],
   'edit.deselectAll': ['Esc'], 'edit.splitAtCursor': ['S'], 'edit.delete': ['Delete', 'Backspace'],
   'edit.duplicateClips': ['Ctrl+D'], 'edit.nudgeLeft': [','], 'edit.nudgeRight': ['.'],
+  'tools.selectTool':['V'], 'tools.splitTool':['B'], 'tools.muteTool':['X'],
   'view.zoomToSelection':['Ctrl+Shift+E'], 'view.zoomToFit':['Ctrl+0'],
   'view.zoomIn': ['=', 'Shift++', 'NumpadAdd'], 'view.zoomOut': ['-', 'NumpadSubtract'],
   'insert.marker': ['M'], 'insert.markerNamed': ['Shift+M'], 'insert.regionFromSelection': ['Shift+R'],
