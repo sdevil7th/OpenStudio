@@ -103,7 +103,7 @@ The [feedback filter](../../frontend/web/midiLearn/feedback.ts) permits controll
 
 Qualify physical Android phone and tablet, iPhone and iPad, browser availability, USB and audio interfaces, seeks, looping, clock drift, feedback, latency compensation, long takes and listening. The current scope excludes MTC, in-play song-position jumps, changing MPE zones, SysEx, unrestricted multi-destination matrices and native desktop plug-in hosting. No live external instrument appears in a bounce without an audio recording.
 
-See [portable editing and transfer](portable-editing-checkpoint.md) for the current APK, routing coverage and limits. The [local separation checkpoint](local-stem-qualification.md) covers portable client `d035a5b`, the the external SSD installations of BS-RoFormer SW and DeFormer S and M, offline transfer checks and the newer private packages. The results below remain specific to the earlier hardware build.
+See [portable editing and transfer](portable-editing-checkpoint.md) for the current APK, routing coverage and limits. The [local separation checkpoint](local-stem-qualification.md) covers portable client `d035a5b`, the local installations of BS-RoFormer SW and DeFormer S and M on external storage, offline transfer checks and the newer private packages. The results below remain specific to the earlier hardware build.
 
 ## Verification and packages · 8c39cef
 

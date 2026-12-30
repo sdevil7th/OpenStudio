@@ -2,7 +2,7 @@
 
 Select a clip, then open **More edits → Audio to notes & stems**. The local and paired workflows use the selected region, up to three minutes. Trim or split longer clips first.
 
-For the private installation, see the [the external SSD launcher, model versions and actual inference results](../../docs/platform/local-stem-qualification.md).
+For the private installation, see the [local launcher, model versions and inference results](../../docs/platform/local-stem-qualification.md).
 
 ## On this device
 
