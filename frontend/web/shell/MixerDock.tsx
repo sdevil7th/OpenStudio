@@ -36,7 +36,7 @@ export function useMixerDock() {
 }
 
 function dockBounds() {
-  const min=matchMedia('(pointer:coarse)').matches?336:250
+  const min=matchMedia('(pointer:coarse)').matches?362:250
   return {min,max:Math.max(min,Math.min(520,Math.floor(innerHeight*.48)))}
 }
 

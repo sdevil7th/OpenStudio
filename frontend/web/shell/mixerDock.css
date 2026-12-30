@@ -64,9 +64,9 @@
 }
 .mixer-dock .strip-meter { clip-path:inset(50%); }
 .mixer-dock .mix-strip .strip-level .slider-vertical-control {height:auto; flex:1; margin:3px 0 3px 25px;}
-.mixer-dock .mix-strip .strip-level > span:last-child {font-size:11px}
+.mixer-dock .strip-output .dock-level { bottom:30px; }
 @media (pointer: coarse) {
-  .mixer-dock { --touch:44px; min-height:336px; }
+  .mixer-dock { --touch:44px; min-height:362px; }
   .mixer-dock .mix-strip { flex-basis:102px; }
   .dock-header, .dock-header :is(button,select) { min-height:44px; }
   .dock-header button { min-width:44px; justify-content:center; }

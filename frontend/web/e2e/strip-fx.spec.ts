@@ -76,7 +76,7 @@ test.describe('touch channel strips',()=>{
       expect(Math.min(box.width,box.height)).toBeGreaterThanOrEqual(44)
     }
     if(dock){
-      const levels=await bank.locator('.strip-level input').evaluateAll(inputs=>inputs.map(input=>{
+      const levels=await bank.locator('.strip-level input[type=range]').evaluateAll(inputs=>inputs.map(input=>{
         const rect=input.getBoundingClientRect()
         return [Math.round(rect.top),Math.round(rect.bottom)]
       }))

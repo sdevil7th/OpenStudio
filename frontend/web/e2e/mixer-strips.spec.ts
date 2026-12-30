@@ -218,3 +218,77 @@ for(const width of [320,1366])test('overlapping range keys stay one gesture thro
   if(width===320)await button(page,'Mixer and recording settings').click()
   await expect(balance).toHaveAttribute('aria-valuetext','1 L')
 })
+
+for (const [width,height] of [[320,700],[667,375],[1024,720]]) {
+  test('exact strip and master dB entry, validation and history at '+width,async({page})=>{
+    await page.setViewportSize({width,height})
+    await setup(page,1)
+    const dock=width>=1024
+    const open=async()=>{
+      if(!dock)await button(page,'Mixer and recording settings').tap()
+    }
+    const close=async()=>{
+      if(!dock)await button(page,'Close mixer settings').tap()
+    }
+    const level=page.getByRole('textbox',{name:'Volume in decibels for Strip 1',exact:true})
+    const master=page.getByRole('textbox',{name:'Volume in decibels for Master',exact:true})
+    await open()
+    for(const field of [level,master]){
+      await field.scrollIntoViewIfNeeded()
+      const box=(await field.boundingBox())!
+      expect(Math.min(box.height,box.width)).toBeGreaterThanOrEqual(44)
+      await expect(field).toHaveValue('0.0')
+    }
+    await level.tap()
+    await level.fill('2')
+    await level.press('Enter')
+    await expect(level).toHaveAttribute('aria-invalid','true')
+    await level.press('Escape')
+    await expect(level).toHaveValue('0.0')
+    await level.tap()
+    await level.fill('-6.4 dB')
+    await level.press('Enter')
+    await expect(level).toHaveValue('-6.4')
+    await expect(page.getByLabel('Strip 1 volume',{exact:true})).toHaveValue('48')
+    await master.tap()
+    await master.fill('-inf')
+    await master.press('Enter')
+    await expect(page.getByLabel('Master',{exact:true})).toHaveValue('0')
+    await close()
+    await button(page,'Undo').click()
+    await open()
+    await expect(master).toHaveValue('0.0')
+    await expect(level).toHaveValue('-6.4')
+    await close()
+    await button(page,'Undo').click()
+    await open()
+    await expect(level).toHaveValue('0.0')
+    await close()
+    await button(page,'Redo').click()
+    await expect(button(page,'Undo')).toBeEnabled()
+    await open()
+    await expect(level).toHaveValue('-6.4')
+    await page.reload()
+    if(!await level.isVisible())await open()
+    await expect(level).toHaveValue('-6.4')
+  })
+}
+
+test('fine values leave true silence and unity reachable from the range',async({page})=>{
+  await page.setViewportSize({width:1280,height:800})
+  await setup(page,1)
+  const level=page.getByRole('textbox',{name:'Volume in decibels for Strip 1',exact:true})
+  const slider=page.getByRole('slider',{name:'Strip 1 volume',exact:true})
+  for(const [db,position,key,end] of [['-50','1','Home','0'],['-0.01','99','End','100']]){
+    await level.focus()
+    await level.fill(db)
+    await level.press('Enter')
+    await expect(slider).toHaveValue(position)
+    await expect(slider).toBeEnabled()
+    await slider.press(key)
+    await expect(slider).toHaveValue(end)
+    await expect(slider).toBeEnabled()
+    await button(page,'Undo').click()
+    await expect(slider).toHaveValue(position)
+  }
+})

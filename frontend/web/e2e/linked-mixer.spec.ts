@@ -83,7 +83,7 @@ test('blocked popup preserves the dock, Escape cancels a linked gesture, and clo
 test.describe('touch mixer window',()=>{
   test.use({hasTouch:true})
   async function aligned(win:Page){
-    const levels=await win.locator('.mixer-dock .strip-level input').evaluateAll(items=>
+    const levels=await win.locator('.mixer-dock .strip-level input[type=range]').evaluateAll(items=>
       items.map(el=>{const rect=el.getBoundingClientRect();return [Math.round(rect.top),Math.round(rect.bottom)]}))
     expect(levels).toHaveLength(2)
     expect(levels[0]).toEqual(levels[1])

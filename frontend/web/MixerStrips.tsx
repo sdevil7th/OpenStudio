@@ -1,5 +1,7 @@
 import { createContext, useContext, useLayoutEffect, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { ChevronLeft, ChevronRight, Power } from 'lucide-react'
+import { MixerLevelInput } from '../src/components/MixerLevelInput'
+import { MIXER_LEVEL_MIN_DB } from '../src/utils/mixerLevel'
 import { Button } from '../src/components/ui/Button'
 import '../src/components/ui/Slider/Slider.css'
 import { groups, feedsGroup, groupPath } from './groups'
@@ -34,14 +36,18 @@ export const MixerEditOwner=createContext<Session|null|undefined>(undefined)
 
 // A drag is one history entry, including release outside the control. Drop the
 // draft on cancellation and ignore the following lost-capture and blur events.
-export function Fader({ name, value, min = 0, max = 100, percentOnly=false, strip = false, header=false, disabled=false, listen, commit }: {
-  name: string; value: number; min?: number; max?:number; percentOnly?:boolean; strip?: boolean; header?:boolean; disabled?:boolean; listen?(n:number):void; commit(n: number): void
+export function Fader({ name, levelOwner, value, min = 0, max = 100, percentOnly=false, strip = false, header=false, disabled=false, listen, commit }: {
+  name: string; levelOwner?:Session; value: number; min?: number; max?:number; percentOnly?:boolean; strip?: boolean; header?:boolean; disabled?:boolean; listen?(n:number):void; commit(n: number): void
 }) {
   const input=useRef<HTMLInputElement>(null)
   const owner=useContext(MixerEditOwner)
   const [draft, preview] = useState<number>()
   const pending = useRef<number | undefined>(undefined)
-  const percent = draft ?? Math.round(value * 100)
+  // Exact dB entry can place gain below half a percent or just shy of
+  // unity. Home and End must still produce true silence and unity.
+  const rounded = Math.round(value * 100)
+  const saved = !min && max===100 && value>0 && value<1 ? Math.min(99,Math.max(1,rounded)) : rounded
+  const percent = draft ?? saved
   const gain = draft === undefined ? value : draft / 100
   const level = gain > 0 ? (20 * Math.log10(gain)).toFixed(1) : '−∞'
   const db = level + ' dB'
@@ -93,7 +99,7 @@ export function Fader({ name, value, min = 0, max = 100, percentOnly=false, stri
   useLayoutEffect(()=>()=>restore.current?.retire(),[])
   useLayoutEffect(()=>{
     const field=input.current,request=restore.current
-    if(!field||!request||field.matches(':disabled')||request.value!==Math.round(value*100))return
+    if(!field||!request||field.matches(':disabled')||request.value!==saved)return
     request.retire()
     const doc=field.ownerDocument
     if(doc.activeElement===doc.body&&!doc.hidden&&field.getClientRects().length)
@@ -130,7 +136,7 @@ export function Fader({ name, value, min = 0, max = 100, percentOnly=false, stri
     const n = pending.current
     set()
     if (n !== undefined) {
-      if (n !== Math.round(value * 100)) persist(n,held instanceof Set)
+      if (n !== saved) persist(n,held instanceof Set)
       else listen?.(value)
     }
   }
@@ -144,7 +150,7 @@ export function Fader({ name, value, min = 0, max = 100, percentOnly=false, stri
         if(cancelled.current)return
         const n=+e.target.value
         if(gesture.current===undefined){
-          if(n!==Math.round(value*100))persist(n,true)
+          if(n!==saved)persist(n,true)
           return
         }
         set(n)
@@ -180,10 +186,17 @@ export function Fader({ name, value, min = 0, max = 100, percentOnly=false, stri
     {slider}
     <span aria-hidden="true" className="hidden w-9 text-right text-[11px] tabular-nums text-zinc-300 md:block">{level}</span>
   </label>
-  return <label className={strip ? vertical ? 'strip-level' : 'strip-pan' : undefined}>
+  if(vertical)return <div className="strip-level">
+    <span className="slider-vertical-control">{slider}</span>
+    <div className="strip-db">
+      <MixerLevelInput name={name.replace(/ volume$/,'')} value={gain>0?20*Math.log10(gain):-Infinity}
+        editOwner={levelOwner} unityCeiling onChange={next=>commit(next<=MIXER_LEVEL_MIN_DB?0:10**(next/20))}/>
+    </div>
+  </div>
+  return <label className={strip ? 'strip-pan' : undefined}>
     {!strip && name}
-    {vertical ? <span className="slider-vertical-control">{slider}</span> : slider}
-    <span>{min ? pan : strip ? db : percent + '%'}</span>
+    {slider}
+    <span>{min ? pan : percent + '%'}</span>
   </label>
 }
 
@@ -271,7 +284,7 @@ export function MixerStrips({ doc, channel, choose, effects, update:save, docked
               commit={pan => patch({ pan }, 'channel balance')}/>
             <div className="strip-output">
               <Meter index={i} name={name} live={live}/>
-              <Fader strip name={name + ' volume'} value={t.volume}
+              <Fader strip levelOwner={doc} name={name + ' volume'} value={t.volume}
                 listen={live && (volume=>live.preview(editChannel(doc,t,{volume})))}
                 commit={volume => patch({ volume }, 'channel volume')}/>
             </div>
@@ -306,7 +319,7 @@ export function MixerStrips({ doc, channel, choose, effects, update:save, docked
               listen={live && (pan=>live.preview(editGroup(doc,i,{pan})))} commit={pan => patch({ pan })}/>
             <div className="strip-output">
               <Meter index={doc.tracks.length+i} name={name} live={live}/>
-              <Fader strip name={name + ' volume'} value={bus.gain}
+              <Fader strip levelOwner={doc} name={name + ' volume'} value={bus.gain}
                 listen={live && (gain=>live.preview(editGroup(doc,i,{gain})))} commit={gain => patch({ gain })}/>
             </div>
             <div className="strip-route">{name} → {bus.output===undefined?'Out':bus.output+1}</div>
@@ -325,7 +338,7 @@ export function MixerStrips({ doc, channel, choose, effects, update:save, docked
         </div>
         <div className="strip-output">
           <Meter index={doc.tracks.length+4} name="Master" live={live}/>
-          <Fader strip name="Master" value={doc.master ?? 1}
+          <Fader strip levelOwner={doc} name="Master" value={doc.master ?? 1}
             listen={live && (master=>live.preview({...doc,master}))} commit={master => update({ ...doc, master }, 'master')}/>
         </div>
         <div className="strip-route">{doc.masterMuted ? 'Muted' : 'Output'}</div>
