@@ -283,9 +283,27 @@ jobs:
           npx --no-install vitest run --config cloud/vitest.config.ts
           npx --no-install tsc -p web/tsconfig.json --noEmit
 
-      - name: Install browsers on Linux
+      # Distinguish an unresponsive apt mirror from a stalled browser download.
+      # Retry only package acquisition. Never retry a failed UI assertion.
+      - name: Install Linux browser dependencies
         if: runner.os == 'Linux'
-        run: npx playwright install --with-deps chromium webkit
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          config=$(sudo mktemp /etc/apt/apt.conf.d/99openstudio-XXXXXXXX)
+          trap 'sudo rm -f -- "$config"' EXIT
+          sudo tee "$config" >/dev/null <<'APT'
+          Acquire::Retries "2";
+          Acquire::http::Timeout "30";
+          Acquire::https::Timeout "30";
+          DPkg::Lock::Timeout "120";
+          APT
+          ./node_modules/.bin/playwright install-deps chromium webkit
+
+      - name: Download Linux browsers
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        run: ./node_modules/.bin/playwright install chromium webkit
 
       - name: Install browsers on Windows and macOS
         if: runner.os != 'Linux'

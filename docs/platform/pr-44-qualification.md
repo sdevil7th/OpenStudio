@@ -39,6 +39,6 @@ All 20 rows remain **Testing**. Each has a working local path and at least one a
 
 ## Evidence and limits
 
-The initial seven browser groups passed 654 cases and skipped 117 conditional cases. Later targeted runs above overlap the first pass. Do not add the counts. The initial accelerated sync run preceded the backoff change. All six direct transfer cases and all six sign-in timing cases passed again on the corrected code with intercepted provider responses.
+The initial seven browser groups passed 654 cases and skipped 117 conditional cases. Later targeted runs above overlap the first pass. Do not add the counts. The initial accelerated sync run preceded the backoff change. All six direct transfer cases and six sign-in timing cases passed on the corrected code. A second eight-day simulation added pitch edits, printed audio and a stalled save in all six combinations. Both providers were intercepted throughout.
 
 Private evidence lives under `platform-qa/pr44-ffc25e58`. The staff reviewer checked storage, both CI fixes, sync, input discovery, layout, exports, MIDI and instrument returns, local AI and speech, picture, dialogue and creator privacy. These checks cover behavior and signal integrity. Listening quality and physical hardware performance are **not_asserted**. Synthetic timings are **diagnostic_only**.

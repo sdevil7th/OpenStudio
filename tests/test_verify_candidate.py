@@ -58,6 +58,19 @@ class VerifyCandidateTests(unittest.TestCase):
         self.assertIn("--shard=${{ matrix.shard }}", runs[0]["run"])
         self.assertNotIn("if", runs[0])
 
+    def test_linux_browser_setup_is_bounded_and_keeps_both_engines(self):
+        steps = self.jobs["verify-input-profiles"]["steps"]
+        setup = [s for s in steps if s.get("if") == "runner.os == 'Linux'"
+                 and "playwright install" in s.get("run", "")]
+        self.assertEqual(len(setup), 2)
+        for step, command in zip(setup, ("install-deps", "install")):
+            self.assertIn(f"playwright {command} chromium webkit", step["run"])
+            self.assertTrue(0 < int(step["timeout-minutes"]) <= 10)
+            self.assertNotIn("continue-on-error", step)
+        self.assertIn("trap 'sudo rm -f -- \"$config\"' EXIT", setup[0]["run"])
+        self.assertLess(steps.index(setup[-1]), next(i for i, s in enumerate(steps)
+                        if s.get("run", "").startswith("npm run test:e2e --")))
+
     def test_diagnostics_do_not_wait_for_support_or_consume_its_payload(self):
         arm = self.jobs["verify-macos"]
         intel = self.jobs["verify-macos-intel"]
