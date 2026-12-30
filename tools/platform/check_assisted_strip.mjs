@@ -1,5 +1,5 @@
 // Compile assisted_strip_probe.cpp with C++17 and pass the executable as
-// the first argument. Requires Node 24 or newer with native TS stripping.
+// the first argument. Requires Node 26 LTS with native TS stripping.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {AssistedStrip,stripParameters} from '../../frontend/src/utils/assistedStrip.ts'

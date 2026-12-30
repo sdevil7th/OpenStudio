@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Node 24+. Interactive one-shot receipt. Only the local operator supplies
+// Node 26 LTS. Interactive one-shot receipt. Only the local operator supplies
 // paths, authorizes the model and chooses the installed interpreter.
 import { parseArgs } from 'node:util'
 import { createInterface } from 'node:readline/promises'

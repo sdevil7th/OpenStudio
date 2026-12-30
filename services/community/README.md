@@ -11,7 +11,7 @@ Development-only multi-user service. The normal Studio bundle and the public web
 
 ## Operating the private host
 
-Use Node 24 and the existing web build. Choose a dedicated absolute path ending in `.sqlite` on a private disk and keep that database out of the code and the web build. Protect it like any local account database. In this Mac workspace use a private folder on the verified the external SSD volume.
+Use Node 26 LTS and the existing web build. Choose a dedicated absolute path ending in `.sqlite` on a private disk and keep that database out of the code and the web build. Protect it like any local account database. In this Mac workspace use a private folder on the verified the external SSD volume.
 
 ```sh
 node services/community/server.mjs invite "$ROOM_DB" moderator
@@ -83,7 +83,7 @@ Use the matching Studio bundle and room service for showcase submissions. Start 
 
 The move preserves comment receipts and existing showcase selections. It retires artist submission permissions and replaces curator decision receipts. Review the latest listing after reconnecting. A removed, expired or re-entered listing requires a new review.
 
-One operator can move a current room between two private SQLite paths on **one local volume**. This is an offline operator command. There is no network transfer, public address, shared project storage, federation or automatic replay. Both hosts keep the existing loopback restriction. An operator needs access to both paths and their private parent folders. Use Node 24 on a Unix system with rollback journaling. Keep both folders outside the served bundle, owned by the operator and accessible only to that account.
+One operator can move a current room between two private SQLite paths on **one local volume**. This is an offline operator command. There is no network transfer, public address, shared project storage, federation or automatic replay. Both hosts keep the existing loopback restriction. An operator needs access to both paths and their private parent folders. Use Node 26 LTS on a Unix system with rollback journaling. Keep both folders outside the served bundle, owned by the operator and accessible only to that account.
 
 1. Let members finish saving and confirm that each has their latest recovery code. Reopening an account rotates the code. A missing code cannot be replaced by the operator.
 2. Stop the existing service. Use the updated local service on the original database before moving if the room predates this feature. Do not run an older version against the retired database. Choose a new absolute path ending in `.sqlite` inside a private folder on the same volume. Neither an existing destination nor a symlink is accepted.

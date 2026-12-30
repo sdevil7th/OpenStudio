@@ -1,4 +1,4 @@
-// Node 24. Pass tempo-consensus-controls.json from the native render regression.
+// Node 26 LTS. Pass tempo-consensus-controls.json from the native render regression.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {decideTempo, refinePulse, roundBpm} from '../../frontend/src/utils/importTempo.ts'

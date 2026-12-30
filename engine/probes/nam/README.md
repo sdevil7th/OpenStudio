@@ -6,7 +6,7 @@ The [optimization history](../../../docs/nam-optimization-history.md) and [live 
 
 ## Reproduce
 
-From the repository root, use the existing CMake build cache, a C++20 compiler and a writable temporary directory. Native comparison requires the existing static archive at `build/libopenstudio_namcore.a`. Use Zig 0.14.1 on PATH or via `ZIG` for WASM, and Node 24 for the harness. Browser checks use the installed Playwright dependency in `frontend/` and cached headless browsers. The runner never installs dependencies or fetches models. On this Mac use the verified external disk for temporary files and caches.
+From the repository root, use the existing CMake build cache, a C++20 compiler and a writable temporary directory. Native comparison requires the existing static archive at `build/libopenstudio_namcore.a`. Use Zig 0.14.1 on PATH or via `ZIG` for WASM, and Node 26 LTS for the harness. Browser checks use the installed Playwright dependency in `frontend/` and cached headless browsers. The runner never installs dependencies or fetches models. On this Mac use the verified external disk for temporary files and caches.
 
 ```sh
 # Native control

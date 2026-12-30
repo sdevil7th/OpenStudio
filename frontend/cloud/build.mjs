@@ -1,13 +1,15 @@
 // Build a separate, application-owned process. No Node modules or credentials
 // are loaded into the DAW WebView, and the user never runs a companion.
 import {rolldown} from 'rolldown'
+import {checkSyncRuntime} from './node-runtime.mjs'
 import {fileURLToPath} from 'node:url'
 import {copyFileSync,mkdirSync,existsSync,chmodSync,constants,lstatSync,renameSync,unlinkSync} from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {join,resolve} from 'node:path'
 
 const root=fileURLToPath(new URL('.',import.meta.url))
-if (!process.argv[2] || +process.versions.node.split('.')[0]<22)throw Error('Choose a private build directory and Node 22 or newer.')
+if (!process.argv[2]) throw Error('Choose a private build directory.')
+checkSyncRuntime()
 const dir=resolve(process.argv[2])
 mkdirSync(dir,{recursive:true})
 function owned(path){

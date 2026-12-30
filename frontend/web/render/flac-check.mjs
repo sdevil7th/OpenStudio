@@ -1,4 +1,4 @@
-// Local interoperability check. Run with Node 24 and an existing FFmpeg.
+// Local interoperability check. Run with Node 26 LTS and an existing FFmpeg.
 // No downloads, files or live audio. Encoded data and decoded PCM use pipes.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'

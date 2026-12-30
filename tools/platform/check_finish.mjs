@@ -1,5 +1,5 @@
 // Build finish_probe.cpp with C++17 or newer and pass the executable path.
-// Run with Node 24 or a newer Node that supports TypeScript type stripping.
+// Run with Node 26 LTS or a newer Node that supports TypeScript type stripping.
 import {spawnSync} from 'node:child_process'
 import assert from 'node:assert/strict'
 import {styles,preset,finishParameters,StereoFinish} from '../../frontend/src/utils/masterFinish.ts'

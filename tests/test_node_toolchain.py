@@ -1,4 +1,5 @@
 """Keep the Node version used by CI and the offline QA bootstrap aligned."""
+import json
 from pathlib import Path
 import unittest
 
@@ -8,6 +9,21 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class NodeToolchainTests(unittest.TestCase):
+    def test_desktop_web_and_android_share_node_lts(self):
+        frontend = ROOT / "frontend"
+        version = (frontend / ".nvmrc").read_text().strip()
+        self.assertRegex(version, r"^26\.\d+\.\d+$")
+        self.assertEqual((ROOT / ".nvmrc").read_text().strip(), version)
+        package = json.loads((frontend / "package.json").read_text(encoding="utf-8"))
+        lock = json.loads((frontend / "package-lock.json").read_text(encoding="utf-8"))
+        self.assertEqual(package["engines"]["node"], "^" + version)
+        self.assertEqual(lock["packages"][""]["engines"], package["engines"])
+        self.assertEqual(package["devEngines"]["runtime"],
+                         {"name": "node", "version": "^" + version, "onFail": "error"})
+        gradle = (ROOT / "apps/android/app/build.gradle.kts").read_text(encoding="utf-8")
+        self.assertIn('workingDir(frontend)', gradle)
+        self.assertIn('"run", "build:web"', gradle)
+
     def test_workflows_use_the_frontend_pin(self):
         workflows = ROOT / ".github/workflows"
         for path in workflows.glob("*.yml"):

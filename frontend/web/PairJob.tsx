@@ -28,7 +28,7 @@ export function PairJob({ current, clip, ready, nc, budget, review, save, run, p
 
   return <details className="mt-3 text-sm">
     <summary className="cursor-pointer py-3 text-sky-300">Pair a desktop for one encrypted job</summary>
-    <p>On your trusted desktop, open a private terminal in OpenStudio. Use Node 24.2+ and existing folders for encrypted files and private scratch space.</p>
+    <p>On your trusted desktop, open a private terminal in OpenStudio. Use Node 26 LTS and existing folders for encrypted files and private scratch space.</p>
     <label className="mt-2 block">Desktop command for
       <select value={example} className="block min-h-11 w-full rounded border border-neutral-700 bg-neutral-950 px-2"
         onChange={e=>{const model=models.find(m=>m===e.target.value);if(model){forget();chooseExample(model)}}}>

@@ -75,11 +75,11 @@ Studio checks source matching, layout, page integrity when available, finite val
     node tools/platform/check_stems.mjs
     npm --prefix frontend run test:web -- web/stems.test.ts web/transcribe/separate.test.ts
 
-Use `node tools/platform/check_stems.mjs --full` for both six-group and twelve-track three-minute synthetic stereo tests with Node 24. Set `TMPDIR` to a local QA directory with at least 3 GiB free for generated fixtures and scratch data. Python and Node use the same temporary volume. The check removes the temporary files after the run.
+Use `node tools/platform/check_stems.mjs --full` for both six-group and twelve-track three-minute synthetic stereo tests with Node 26 LTS. Set `TMPDIR` to a local QA directory with at least 3 GiB free for generated fixtures and scratch data. Python and Node use the same temporary volume. The check removes the temporary files after the run.
 
 ### Optional installed-model check
 
-For a permitted private noncommercial DeFormer run, use a verified `frontend/dist-web` build, Node 24.2+, the three installed Playwright engines and your local Python and FFmpeg tools. Set `TMPDIR` to a private directory with adequate free space. Use your actual local paths.
+For a permitted private noncommercial DeFormer run, use a verified `frontend/dist-web` build, Node 26 LTS, the three installed Playwright engines and your local Python and FFmpeg tools. Set `TMPDIR` to a private directory with adequate free space. Use your actual local paths.
 
     node tools/platform/check_local_model.mjs --model deformer-s --noncommercial --individual \
       --models-dir /path/to/models --runtime-root /path/to/runtimes \
@@ -107,7 +107,7 @@ In Studio, open **Pair a desktop for one encrypted job → Desktop command for**
 
 ## One-time encrypted exchange
 
-Use this when the handoff crosses devices. It works through ordinary file pickers and requires no server. Both computers must be trusted. Check the model, scratch space and runtime requirements above first. Use Node 24.2 or later on desktop with the source checkout. Create an exchange folder for encrypted files and a separate private scratch directory outside sync. On the Mac use the external SSD for both. Use only a checkpoint you have permission to run.
+Use this when the handoff crosses devices. It works through ordinary file pickers and requires no server. Both computers must be trusted. Check the model, scratch space and runtime requirements above first. Use Node 26 LTS on desktop with the source checkout. Create an exchange folder for encrypted files and a separate private scratch directory outside sync. On the Mac use the external SSD for both. Use only a checkpoint you have permission to run.
 
     node tools/platform/pair.mjs --exchange ./exchange --scratch ./private --model bs-roformer-sw --model-rights
 

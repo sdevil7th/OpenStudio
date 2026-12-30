@@ -3,8 +3,15 @@
   "private": true,
   "version": "0.0.1",
   "packageManager": "npm@11.21.3",
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "^26.15.1",
+      "onFail": "error"
+    }
+  },
   "engines": {
-    "node": ">=24.0.0"
+    "node": "^26.15.1"
   },
   "type": "module",
   "scripts": {
@@ -13,7 +20,7 @@
     "build:web": "npm run notices:check && tsc -p web/tsconfig.json && vite build --config web/vite.config.ts",
     "preview:web": "vite preview --config web/vite.config.ts",
     "test:web:e2e": "playwright test -c web/playwright.config.ts",
-    "test:web": "vitest run --config web/vitest.config.ts",
+    "test:web": "node --test cloud/node-runtime.test.mjs && vitest run --config web/vitest.config.ts",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "test:e2e:types": "tsc -p e2e/tsconfig.json",

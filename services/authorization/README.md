@@ -53,7 +53,7 @@ Use the same verified Workers Free account for both components. Use [Wrangler 4.
 
 ## Offline verification
 
-Use Node 24 from the repository root. The browser test also needs the frontend Playwright browsers and OpenSSL. Keep temporary files and browser caches on the verified external drive on the development Mac. The tests use disposable local TLS, an in-memory SQLite adapter and intercepted provider calls.
+Use Node 26 LTS from the repository root. The browser test also needs the frontend Playwright browsers and OpenSSL. Keep temporary files and browser caches on the verified external drive on the development Mac. The tests use disposable local TLS, an in-memory SQLite adapter and intercepted provider calls.
 
 ```sh
 node --test services/authorization/worker.test.mjs services/authorization/pages.test.mjs
@@ -66,7 +66,7 @@ node --test services/authorization/browser.test.mjs
 
 ## Owner-only pilot checks
 
-Run the following from the application repository root with Node 24. Use a separate tool directory with the operator's installation of Wrangler 4.177.0 and its Miniflare 5 dependency. Set OPENSTUDIO_WRANGLER_ROOT to that directory, which contains the tool package.json and node_modules. Keep the QA tools, packages, build output and temporary files on the verified external disk on the development Mac.
+Run the following from the application repository root with Node 26 LTS. Use a separate tool directory with the operator's installation of Wrangler 4.177.0 and its Miniflare 5 dependency. Set OPENSTUDIO_WRANGLER_ROOT to that directory, which contains the tool package.json and node_modules. Keep the QA tools, packages, build output and temporary files on the verified external disk on the development Mac.
 
 ```sh
 (cd services/authorization && node --test *.test.mjs)

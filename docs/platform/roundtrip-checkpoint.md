@@ -35,7 +35,7 @@ Each simulated day advances only the broker clock. One provider rejection on eac
 
 **pass** · The final 32-day check ran on Chromium, WebKit and Firefox with each provider. That gives 192 offline edits and verified adoptions across six runs, including 384 forced device renewals. Drive retired eight obsolete fixture records in each browser. Hugging Face received zero retirement requests. The final pitch edit state and stereo PCM checks passed.
 
-The clock simulation cannot establish actual provider refresh lifetimes, weekly availability, rate limits or OS background behavior. Real elapsed time and simulated days are separate measurements. No credentials, live quotas or production records are needed. Use the existing browser environment on the external SSD with Node 24 and the verified web build.
+The clock simulation cannot establish actual provider refresh lifetimes, weekly availability, rate limits or OS background behavior. Real elapsed time and simulated days are separate measurements. No credentials, live quotas or production records are needed. Use the existing browser environment on the external SSD with Node 26 LTS and the verified web build.
 
 ```sh
 OPENSTUDIO_CHECK_SYNC_WEEK=1 OPENSTUDIO_CHECK_PITCH_SYNC=1 node --test tools/platform/check_direct.test.mjs

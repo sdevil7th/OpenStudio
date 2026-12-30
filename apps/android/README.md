@@ -1,5 +1,7 @@
 # OpenStudio Android development build
 
+Use Node.js 26 LTS (26.15.1) and npm 11 for the shared editor. Run `nvm use` at the repository root before starting Gradle. The Android build runs `npm run build:web` in `frontend/`. The APK runs those assets in WebView and does not install Node on the device.
+
 The test APK opens the [shared Studio](../../frontend/web/README.md) on Android phones and tablets. It runs offline with a local workspace on this device. The development package ID is `org.openstudio.recorder.prototype`. This is a debug build with private test data only. The app requests microphone and audio settings permissions. Direct sync adds Internet and network state access. Android requires the boot permission to retain an opted-in periodic job across a restart. The microphone remains optional and making music offline requires no account. Uninstalling or clearing app data removes local work. Export before doing either.
 
 For [local AI separation](../../docs/platform/on-device-stems.md) the APK uses the same dedicated worker as the web editor. Choose a permitted file in the Android picker. BS-RoFormer requires WebAssembly SIMD. DeFormer S and M need a hardware WebGPU adapter inside the WebView worker. The Android 16 emulator separated a short synthetic clip with BS and reported no suitable DeFormer adapter. Measure both on target hardware before promising compatibility.

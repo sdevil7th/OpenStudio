@@ -9,6 +9,8 @@
 - **Check model file only** verifies a selected separation model locally. It does not load project audio or run inference. Existing model-use restrictions and hardware requirements still apply.
 - For interrupted local collaboration, re-pair with the same file until the displayed deadline or choose **Discard partial copy**. Resume still requires both people to approve. If the deadline passes, explicitly receive from the start.
 
+Build the web, iPhone/iPad PWA and Android editor with Node.js 26 LTS. Run `nvm use` in `frontend/` to match CI (26.15.1). Users need only a supported browser or the Android app.
+
 This is a standalone browser entry built with the existing frontend dependencies. The desktop build continues using its previous entry point. Use this preview on a secure localhost origin. Treat each origin, browser profile and installed web app as a separate storage location.
 
 Use **Session options → Hardware routing** for up to four MIDI outputs, external clock following, MPE and additional audio output pairs. **Follow** defaults to **Preserve pitch** and offers **Varispeed**. Record a microphone take or punch against the incoming clock. Completed takes fit project time. **MIDI → Import MIDI** detects fixed MPE zones and offers manual interpretation. Use **Tempo map → Capture MIDI clock** for undoable changes. See the [private hardware guide](../../docs/platform/hardware-routing.md) for controller feedback, monitoring, export and device limits.

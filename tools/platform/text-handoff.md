@@ -6,7 +6,7 @@ The job contains the selected text, task, project ID, starting frame, tempo and 
 
 ## Desktop operation
 
-Use Node 24.2 or later from this checkout. Select a private workspace on an appropriate disk with a new output filename. The helper asks for the code on standard input. It checks the operation before starting an engine and ignores paths from the job. No shell, credential arguments or public endpoint are needed.
+Use Node 26 LTS from this checkout. Select a private workspace on an appropriate disk with a new output filename. The helper asks for the code on standard input. It checks the operation before starting an engine and ignores paths from the job. No shell, credential arguments or public endpoint are needed.
 
 ```sh
 node tools/platform/render-text.mjs speech /private/input.osjob /private/reply.osjob
