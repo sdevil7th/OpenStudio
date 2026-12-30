@@ -6,7 +6,7 @@ import type { Snapshot } from './library'
 import { detectTransients, normalizeAudio, reverseAudio, splitAtTransients, type ClipTask } from './clipAudio'
 import { FadeCurves } from './FadeCurves'
 import { levelFor, partners, setLevel } from './clipLevel'
-import { asFields, editTiming, parseTiming, sourceLength, type Units } from './clipTiming'
+import { asFields, editTiming, parseTiming, slipWindow, sourceLength, type Units } from './clipTiming'
 import { rangeSeconds } from './stream/range'
 
 export function ClipProperties({ doc, media, download, budget, clip, playhead=clip.start, save, browseLanes }: {
@@ -224,4 +224,59 @@ export function ClipProperties({ doc, media, download, budget, clip, playhead=cl
     {busy && !saving && <button type="button" className="action secondary" onClick={()=>work.current?.abort()}>Cancel processing</button>}
     {error && <p role="alert" className="text-red-300">{error}</p>}
   </form>
+}
+
+// The primary clip supplies the numeric source position. Every selected
+// member slips by the same delta in a single edit, even across channels.
+export function SlipSource({state,ids,linked,clip,busy,close,commit}:{
+  state:Snapshot;ids:ReadonlySet<string>;linked:boolean;clip:Clip;busy:boolean
+  close():void;commit(delta:number):Promise<void>
+}){
+  const [base]=useState(()=>{
+    try{return {state,ids,linked,clip,bounds:slipWindow(state,ids,clip.id,linked)}}
+    catch(error){return {state,ids,linked,clip,error:error instanceof Error?error.message:'Select an audio clip.'}}
+  })
+  const [field,write]=useState(String(clip.offset))
+  const [issue,report]=useState('')
+  if(base.state!==state||base.ids!==ids||base.linked!==linked||base.clip!==clip)
+    return <p role="alert">The selection changed. Reopen Slip audio.</p>
+  if(!base.bounds)return <p role="alert">{base.error}</p>
+  const bounds=base.bounds
+  const low=clip.offset+bounds.min,high=clip.offset+bounds.max
+  const value=/^\d{1,10}$/.test(field)?Number(field):NaN
+  const valid=value>=low&&value<=high
+  const current=valid?value:clip.offset
+  const amount=current-clip.offset
+  function set(value:number){write(String(Math.max(low,Math.min(value,high))));report('')}
+  async function apply(){
+    if(busy||!valid||!amount)return
+    try{await commit(amount)}catch(error){report(error instanceof Error?error.message:'Could not slip audio.')}
+  }
+  return <fieldset disabled={busy} className="grid min-w-0 grid-cols-1 gap-3 text-sm [overflow-wrap:anywhere]">
+    <p><strong><bdi>{clip.name}</bdi></strong> · {bounds.ids.size} {bounds.ids.size===1?'clip':'clips together'}</p>
+    <p>Choose which part of the source plays. Clip edges, fades and track automation stay in place.</p>
+    {bounds.ids.size>1&&<p>Each source moves by the same number of frames. The shortest handles limit the range.</p>}
+    <label className="grid gap-1">Source position (frames)
+      <input className="choice min-w-0 w-full tabular-nums" maxLength={10} inputMode="numeric" value={field}
+        aria-invalid={!valid} aria-describedby="slip-bounds" onChange={e=>{write(e.target.value);report('')}}/>
+    </label>
+    <p id="slip-bounds" className="tabular-nums text-zinc-300">Available · {low}–{high} frames at {RATE} Hz</p>
+    <input type="range" min={low} max={high} step={1} value={current}
+      className="h-11 min-w-0 w-full accent-sky-400" aria-label="Adjust source position"
+      aria-valuetext={current+' frames'} onChange={e=>set(Number(e.target.value))}/>
+    {valid?<p className="tabular-nums">Start · {rangeSeconds(current)} s · {amount>0?'+':''}{amount} frames</p>
+      :<p role="alert">Enter a whole frame in the available range.</p>}
+    <div className="grid grid-cols-2 gap-2">
+      {[-1,1,-RATE/100,RATE/100].map(step=><button key={step} className="action secondary min-h-11"
+        disabled={!valid||(step<0?current===low:current===high)} onClick={()=>set(current+step)}>
+        {step<0?'Earlier':'Later'} {Math.abs(step)===1?'1 frame':'10 ms'}
+      </button>)}
+    </div>
+    {issue&&<p role="alert">{issue}</p>}
+    <div className="flex flex-wrap gap-2">
+      <button className="action secondary" onClick={()=>set(clip.offset)}>Reset</button>
+      <button className="action secondary" onClick={close}>Cancel</button>
+      <button className="action primary grow" disabled={!valid||!amount} onClick={()=>void apply()}>Apply slip</button>
+    </div>
+  </fieldset>
 }

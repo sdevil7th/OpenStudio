@@ -1,6 +1,7 @@
 import { FRAME_LIMIT, RATE, framesOf, validate, type Clip, type Media } from './session'
 import type { Snapshot } from './library'
-import { locked, lockMessage } from './shell/clipPolicy'
+import { locked, lockMessage, members, pinnedTimeSources, protectSource } from './shell/clipPolicy'
+import { computeSlipOffset } from '../src/utils/timelineClipGestures'
 import { rangeSeconds } from './stream/range'
 
 export type Units = 'seconds' | 'frames'
@@ -35,6 +36,44 @@ export function sourceLength(media: Media, clip: Clip) {
     available = Math.min(available, framesOf(original) - clip.processing.offset)
   }
   return available
+}
+
+// All selected clips move through their source files by exactly the same
+// number of samples. Intersect available handles before preview or commit.
+export function slipWindow({doc,media}:Snapshot, selected:ReadonlySet<string>, id:string, linked:boolean) {
+  const requested=selected.has(id)?[...selected]:[id]
+  const clips=members(doc,requested,linked)
+  const ids=new Set(clips.map(c=>c.id))
+  if(!ids.has(id)||requested.some(key=>!ids.has(key)))throw Error('Choose the current clips again.')
+  if(doc.desktop&&doc.tracks[0].clips.some(c=>ids.has(c.id)))throw Error('The desktop print is locked.')
+  if(clips.some(locked))throw Error(lockMessage)
+  const pinned=pinnedTimeSources(doc)
+  let min=-FRAME_LIMIT,max=FRAME_LIMIT
+  for(const clip of clips){
+    if(clip.pattern||clip.processing?.pattern)throw Error('Select audio clips only. Use Clip properties for an instrument slice.')
+    protectSource(doc,clip.id,pinned)
+    min=Math.max(min,0-clip.offset)
+    max=Math.min(max,sourceLength(media,clip)-clip.length-clip.offset)
+  }
+  if(min>0||max<0) throw Error('The source audio changed. Reopen the project.')
+  if(!min&&!max)throw Error('Trim one or both edges first. All selected clips need spare audio on the same side.')
+  return {min,max,ids}
+}
+
+export function slipDragDelta(bounds:{min:number;max:number}, frames:number) {
+  // Apply the desktop drag direction and clamp once for the whole group.
+  return bounds.min+computeSlipOffset(-bounds.min,frames,bounds.max-bounds.min)
+}
+
+export function slipSources(state:Snapshot, selected:ReadonlySet<string>, id:string, linked:boolean, delta:number) {
+  const {min,max,ids}=slipWindow(state,selected,id,linked)
+  if(!Number.isSafeInteger(delta)||!delta||delta<min||delta>max)
+    throw Error('Choose a different source position inside the available audio.')
+  const tracks=state.doc.tracks.map(t=>!t.clips.some(c=>ids.has(c.id))?t:{...t,
+    clips:t.clips.map(c=>ids.has(c.id)?{...c,offset:c.offset+delta}:c)})
+  const doc={...state.doc,tracks}
+  validate(doc,state.media)
+  return {next:{doc,media:state.media},ids:[id,...[...ids].filter(key=>key!==id)]}
 }
 
 // No source copy or processing mutation. Trimmed ramp anchors follow the

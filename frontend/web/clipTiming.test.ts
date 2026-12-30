@@ -1,8 +1,9 @@
 import { it, expect } from 'vitest'
 import { archiveAsync, unpack } from './archive'
 import { rampAt } from './clipLevel'
-import { asFields, editTiming, parseTiming, sourceLength } from './clipTiming'
+import { asFields, editTiming, parseTiming, slipDragDelta, slipSources, slipWindow, sourceLength } from './clipTiming'
 import { drySound, printRack, restoreDry } from './process/editable'
+import { emptyBank } from './instruments/padSchema'
 import { rackDefaults } from './process/rack'
 import { addTake, blank, diskCopy, edit, FRAME_LIMIT, RATE, validate } from './session'
 
@@ -109,4 +110,75 @@ it('requires both printed and dry asset windows, preserves processing offset and
   expect(() => editTiming(printed, clip, { ...clip, length: 481 })).toThrow()
   printed.media.delete('audio')
   expect(() => editTiming(printed, clip, clip)).toThrow('dry source')
+})
+
+it('slips linked clips by the intersection of their handles and preserves fixed fades, IDs, automation and ZIP audio',async()=>{
+  const {doc,clip,media}=fixture()
+  const state={doc:addTake(doc,'audio','Two',330,500),media}
+  const [first,second]=state.doc.tracks
+  const other=second.clips[0]
+  clip.groupId=other.groupId='cue'
+  clip.offset=200
+  clip.length=700
+  clip.level={skip:120,span:1000,gain:.6,muted:false,fadeIn:220,fadeOut:270}
+  other.offset=50
+  first.automation=[{frame:3,gain:1},{frame:90,gain:.25}]
+  const selected=new Set([other.id])
+  const plan=slipWindow(state,selected,other.id,true)
+  expect(plan).toMatchObject({min:-50,max:100})
+  expect(slipDragDelta(plan,80)).toBe(-50)
+  expect(slipDragDelta(plan,-600)).toBe(100)
+  expect(slipDragDelta(plan,31)).toBe(-31)
+  for(const delta of [-51,0,101,1.5,NaN])
+    expect(()=>slipSources(state,selected,other.id,true,delta)).toThrow(/available/)
+  const {next,ids}=slipSources(state,selected,other.id,true,-50)
+  expect(ids).toEqual([other.id,clip.id])
+  expect(next.doc.tracks[0].clips[0]).toEqual({...clip,offset:150})
+  expect(next.doc.tracks[1].clips[0]).toEqual({...other,offset:0})
+  expect(next.doc.tracks[0].automation).toBe(first.automation)
+  expect(next.doc.tracks[0].clips[0].level).toBe(clip.level)
+  expect(next.media).toBe(media)
+  expect(clip.offset).toBe(200)
+  expect(other.offset).toBe(50)
+  const saved=await unpack(await archiveAsync(next.doc,next.media))
+  expect(saved.doc.tracks.map(t=>t.clips[0].offset)).toEqual([150,0])
+  expect(saved.doc.tracks[0].clips[0].groupId).toBe('cue')
+  expect(saved.doc.tracks[0].automation).toEqual(first.automation)
+  expect(slipSources(state,selected,other.id,false,350).next.doc.tracks[0]).toBe(first)
+  clip.locked=true
+  expect(()=>slipSources(state,selected,other.id,true,1)).toThrow(/Unlock/)
+  expect(()=>slipSources(state,new Set([clip.id,'missing']),clip.id,false,1)).toThrow(/current/)
+})
+
+it('rejects slip on a full source, a pad, pattern or protected desktop print before moving any selection',()=>{
+  const state=fixture()
+  const {clip,doc}=state
+  const slip=()=>slipSources(state,new Set([clip.id]),clip.id,true,1)
+  expect(slip).toThrow(/Trim/)
+  clip.length=500
+  doc.pads=emptyBank()
+  doc.pads[1]={id:clip.id,shift:0,gain:1,loop:false}
+  expect(slip).toThrow(/pad 2/)
+  delete doc.pads
+  clip.pattern={version:1,voice:'keys',tempo:120,bars:1,notes:[]}
+  expect(slip).toThrow(/audio clips only/)
+  delete clip.pattern
+  doc.desktop={version:1,projectHash:'a'.repeat(64),trackId:doc.tracks[0].id}
+  expect(slip).toThrow(/locked/)
+  expect(clip.offset).toBe(0)
+})
+
+it('retains dry and rendered windows during a partial slip of a printed effect',async()=>{
+  const state=fixture()
+  state.clip.offset=130
+  state.clip.length=800
+  const printed=printRack(state,state.clip,[new Float32Array(800)],{version:1,rack:{...rackDefaults,mid:3}})
+  const clip=printed.doc.tracks[0].clips[0]
+  const cut=editTiming(printed,clip,{start:500,offset:105,length:400})
+  const {next}=slipSources(cut,new Set([clip.id]),clip.id,true,295)
+  const final=next.doc.tracks[0].clips[0]
+  expect(final.processing).toBe(clip.processing)
+  expect(final).toMatchObject({offset:400,start:500,length:400})
+  expect((await drySound(next,final))[0]).toEqual(state.source.slice(530,930))
+  expect(restoreDry(next,final).doc.tracks[0].clips[0].offset).toBe(530)
 })

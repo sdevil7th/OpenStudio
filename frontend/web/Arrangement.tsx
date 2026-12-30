@@ -30,7 +30,8 @@ import type { Snapshot } from './library'
 
 type Vars = CSSProperties & Record<`--${string}`, string | number>
 
-const Waveform = memo(function Waveform({ clip, sound, display, left, right, scale, amplitude }: {
+const Waveform = memo(function Waveform({ clip, sound, display, left, right, scale, amplitude, shift }: {
+  shift?:number
   amplitude: number
   clip: Clip; sound: Source; display: WaveDisplay; left: number; right: number; scale: number
 }) {
@@ -61,7 +62,8 @@ const Waveform = memo(function Waveform({ clip, sound, display, left, right, sca
   if (!range) return null
   return <>
     <canvas aria-hidden="true" data-amplitude={amplitude} ref={canvas} className="absolute bottom-0 h-[72%] max-w-none"
-      style={{ left: range.x, width: range.width }}/>
+      style={{ left: range.x, width: range.width,
+        transform:shift===undefined?undefined:'translateX('+shift+'px)',opacity:shift===undefined?undefined:.75 }}/>
     {error && <span className="absolute bottom-1 text-xs" style={{ left: Math.max(0, range.x) }}>Waveform unavailable</span>}
   </>
 })
@@ -116,6 +118,7 @@ interface Props extends Snapshot, PaintControls {
   pointer: PointerProfile
   linked: boolean
   resizeTracks(delta:number):void
+  slipClip(id:string,delta:number):void
   pasteAt?(frame:number, track?:Track):void
   dragClip(id:string,delta:number,copy:boolean,rowDelta?:DragTarget):void
   autoScroll?:boolean
@@ -266,7 +269,7 @@ export function Arrangement(p: Props) {
   const [chunk, setChunk] = useState(0)
   const edgeScroll=useEdgeScroll(scroll,timeline)
   const painter=useRazorPaint(p,edgeScroll,scroll)
-  const {ghost,clipHandlers,active,cancel:cancelDrag}=useClipDrag(p.areas?.length || p.painting ? {...p,busy:true} : p,edgeScroll)
+  const {ghost:previewDrag,clipHandlers,active,cancel:cancelDrag}=useClipDrag(p.areas?.length || p.painting ? {...p,busy:true} : p,edgeScroll)
   const activeDrag=active
   const marquee=useMarquee(p.painting ? {...p,busy:true} : p,edgeScroll,active,scroll,timeline,rulerStack)
   const [gains,scaleWave]=useState(()=>new Map<string,number>())
@@ -426,10 +429,17 @@ export function Arrangement(p: Props) {
   },[p.drawRange,p.inspecting,p.focused,p.mixing])
   const takeX=p.recordStart*p.scale/RATE
   const first = !p.doc.tracks.length && !p.recording
+  const ghost=previewDrag?.slip?undefined:previewDrag
+  const slip=previewDrag?.slip
   const creating=ghost?.rowDelta==='new'
   const full=ghost && p.doc.tracks.length+ghost.rows>TRACK_LIMIT
   const beforeStart=ghost && ghost.anchor+ghost.delta<0
   return <section className="arrangement relative flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Arrangement">
+    {slip && previewDrag && <span aria-hidden="true" data-clip-preview="slip"
+      className="pointer-events-none absolute top-1 right-2 z-40 max-w-[88%] rounded bg-zinc-950 px-2 py-1 text-xs text-amber-200 tabular-nums">
+      {previewDrag.outside?'Cancel':slip.problem??('Slip · Source '+clock(slip.offset+previewDrag.delta)+' · '+(slip.offset+previewDrag.delta)+' frames'+
+        (previewDrag.ids.size>1?' · '+previewDrag.ids.size+' clips':''))}
+    </span>}
     <span className="sr-only" role="status" aria-live="polite" aria-atomic="true" aria-label="Clip selection">{announcement}</span>
     <span className="sr-only" aria-live="polite" aria-atomic="true">
       {p.range ? (p.range.mode==='edit'?'Selection':p.range.mode==='loop'?'Loop':'Punch')+' from '+clock(p.range.from)+' to '+clock(p.range.to) : 'No time range'}
@@ -672,7 +682,11 @@ export function Arrangement(p: Props) {
                 {...(p.busy ? {onClick:(event:MouseEvent)=>event.stopPropagation()} :
                   clipHandlers(clip,index,()=>!!marquee.active.current || gestures.busyGesture()))}>
                 <span className="absolute inset-x-0 top-0 truncate px-2 py-0.5 text-xs font-medium">{clip.locked && <LockKeyhole size={12} className="mr-1 inline" aria-hidden/>}{clip.groupId && <Link2 size={13} className="mr-1 inline" aria-hidden/>}{clip.level?.muted && 'Muted · '}{clip.name}</span>
-                <Waveform amplitude={gains.get(track.id)??1} clip={clip} display={display} left={left} right={right} scale={p.scale} sound={p.media.get(clip.asset)!} />
+                {/* Translate existing waveform pixels during the drag. Request
+                    the new source window once, on commit, not on every move. */}
+                <Waveform shift={slip && !slip.problem && previewDrag && !previewDrag.outside && previewDrag.ids.has(clip.id)
+                    ? -previewDrag.delta*p.scale/RATE : undefined}
+                  amplitude={gains.get(track.id)??1} clip={clip} display={display} left={left} right={right} scale={p.scale} sound={p.media.get(clip.asset)!} />
                 {marks?.has(clip.id) && <i aria-hidden="true" className="razor-preview pointer-events-none absolute inset-0"
                   style={{backgroundImage:marks.get(clip.id)}}/>}
                 {!p.painting && !p.areas?.length && p.selectedIds.has(clip.id) && !p.busy && size>=144 &&

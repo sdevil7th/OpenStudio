@@ -100,6 +100,7 @@ export function gestureGuide(profile:PointerProfile) {
     if (caption) rows.push([name ? name+' + wheel' : 'Wheel',caption])
     if (name && profile.header(mods)==='solo') rows.push([name+' + track name','Toggle solo'])
     const drag = profile.drag(mods)
+    if (drag === 'slip') rows.push([name+' + drag','Slip audio inside fixed clip edges'])
     if (drag === 'copy') rows.push([name+' + drag','Copy to this or another track'])
     if (drag === 'bypass_snap') rows.push([name+' + drag','Move without snapping'])
     if (profile.trim(mods) === 'fine') rows.push([name+' + trim','Fine trim'])

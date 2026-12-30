@@ -114,7 +114,8 @@ import { Queue } from './renderQueue/Queue'
 import { RenderRange } from './RenderRange'
 import { JoinPatterns } from './JoinPatterns'
 import { renderName, type RenderOptions } from './render/plan'
-import { ClipProperties } from './ClipProperties'
+import { ClipProperties, SlipSource } from './ClipProperties'
+import { slipSources } from './clipTiming'
 import { LinkedMixer, useLinkedMixer } from './shell/LinkedMixer'
 import { MixerDock, useMixerDock } from './shell/MixerDock'
 import { Mastering } from './render/Mastering'
@@ -240,7 +241,7 @@ function RippleConfirmation({plan,close,busy,commit}:{plan:RippleReview['plan'];
 }
 
 type Mode = 'finishing' | 'idle' | 'playing' | 'recording' | 'starting' | 'loading' | 'rendering'
-type SheetName = 'navigate' | 'ripple' | 'review-ripple' | 'switch' | 'move-to' | 'paste-to' | 'glue' | 'manage-tracks' | 'track-lanes' | 'batch-import' | 'guitar' | 'bass' | 'kit' | 'share' | 'share-track' | 'starters' | 'mastering' | 'screensets' | 'text-jobs' | 'beats' | 'cues' | 'balance' | 'pads' | 'chords' | 'repeat' | 'templates' | 'tuner' | 'clock-input' | 'hardware' | 'queue' | 'detect-tempo' | 'meter-map' | 'tempo-map' | 'custom' | 'toolbar' | 'mix-snapshots' | 'project' | 'history' | 'shortcuts' | 'properties' | 'takes' | 'markers' | 'named-marker' | 'region' | 'collaboration' | 'help' | 'palette' | 'metronome' | 'track' | 'grid' | 'range' | 'render-range' | 'input' | 'add' | 'edits' | 'session' | 'desktop' | 'desktop-mix' | 'artist' | 'export' | 'instrument' | 'edit-pattern' | 'pitch-from-input' | 'process' | 'comp' | 'versions' | 'analysis' | 'transcribed' | 'device' | null
+type SheetName = 'navigate' | 'ripple' | 'review-ripple' | 'switch' | 'move-to' | 'paste-to' | 'slip' | 'glue' | 'manage-tracks' | 'track-lanes' | 'batch-import' | 'guitar' | 'bass' | 'kit' | 'share' | 'share-track' | 'starters' | 'mastering' | 'screensets' | 'text-jobs' | 'beats' | 'cues' | 'balance' | 'pads' | 'chords' | 'repeat' | 'templates' | 'tuner' | 'clock-input' | 'hardware' | 'queue' | 'detect-tempo' | 'meter-map' | 'tempo-map' | 'custom' | 'toolbar' | 'mix-snapshots' | 'project' | 'history' | 'shortcuts' | 'properties' | 'takes' | 'markers' | 'named-marker' | 'region' | 'collaboration' | 'help' | 'palette' | 'metronome' | 'track' | 'grid' | 'range' | 'render-range' | 'input' | 'add' | 'edits' | 'session' | 'desktop' | 'desktop-mix' | 'artist' | 'export' | 'instrument' | 'edit-pattern' | 'pitch-from-input' | 'process' | 'comp' | 'versions' | 'analysis' | 'transcribed' | 'device' | null
 export function Studio({ host, initial, journal:readJournal }: { host: Host; journal?:JournalReader; initial: Snapshot & { recovered: boolean; recoveredPrefix?: RecordedPrefix; pendingRecovery?: boolean; orphan?:boolean; advanced?: boolean; localOnly?:boolean } }) {
   const [checkingTake,checkTake]=useState(false)
   const [picture,linkPicture]=useState<PictureLink>()
@@ -778,6 +779,13 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
   }
   function chooseMoveTracks() {
     setSheet('move-to')
+  }
+  async function slipClip(id:string,delta:number) {
+    if(busy || painting || areas.length || history.isBusy() || activeWorkspace.current!==state)
+      throw Error('The selection changed. Select the clips again.')
+    report('')
+    const result=slipSources(state,selectedIds,id,linked,delta)
+    await apply('slip audio',result.next,false,false,result.ids)
   }
   async function dragClip(id:string, delta:number, copy:boolean, rowDelta:DragTarget=0) {
     if (busy || areas.length || (!delta && !rowDelta) || history.isBusy() || activeWorkspace.current!==state) return
@@ -1445,6 +1453,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
       ...(android ? [{ id: 'portable.quickRecord', name: 'Quick recorder', disabled: busy, run: quickRecord }] : []),
     ] },
     { title: 'Item', items: [
+      { id:'portable.slip', name:'Slip audio', disabled:busy||!clip||hasLock||!!areas.length||!!painting, run:()=>setSheet('slip') },
       { id: 'view.clipProperties', name: 'Clip properties', disabled: busy || multiple || !clip || hasLock, run: () => setSheet('properties') },
       { id: 'edit.nudgeLeft', name: 'Nudge earlier', disabled: busy || !clip || hasLock, run: () => void selectionEdit('earlier') },
       { id: 'edit.nudgeRight', name: 'Nudge later', disabled: busy || !clip || hasLock, run: () => void selectionEdit('later') },
@@ -1726,6 +1735,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
         }
         if(drawRange) setDrawRange(false)
       }} linked={linked} pointer={pointer} dragClip={dragClip}
+      slipClip={(id,delta)=>void slipClip(id,delta).catch(fail)}
       pasteAt={clipboard&&!areas.length&&!painting?(at,track)=>{
         if(busy||history.isBusy()||activeWorkspace.current!==state)return
         try{
@@ -2144,6 +2154,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
       <button className="choice" onClick={() => { close(); showInspector(true) }}><PanelRight size={18}/> Mixer & automation</button>
       <button className="choice" disabled={!bases.length || doc.tracks.length >= TRACK_LIMIT} onClick={() => setSheet('comp')}><Layers size={18}/> Comp with another take</button>
       </>}
+      <button className="choice" disabled={busy||hasLock} onClick={()=>setSheet('slip')}><MoveHorizontal size={18}/> Slip audio</button>
       {multiple && <button className="choice" disabled={busy} onClick={()=>setSheet('glue')}><AudioLines size={18}/> Glue selected audio</button>}
       {multiple && <JoinPatterns state={state} selected={selectedIds} busy={busy} commit={async(next,id)=>{
         setMode('loading')
@@ -2189,6 +2200,10 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
             close()
           } finally {setMode('idle')}
         }}/>}
+    </Sheet>}
+    {sheet==='slip' && clip && <Sheet title="Slip audio" close={close}>
+      <SlipSource state={state} ids={selectedIds} linked={linked} clip={clip} busy={busy} close={close}
+        commit={async delta=>{await slipClip(clip.id,delta);close()}}/>
     </Sheet>}
     {sheet==='glue' && <Sheet title="Glue selected audio" close={close}>
       <GluePanel state={state} ids={selectedIds} budget={host.budget} busy={busy} close={close}
