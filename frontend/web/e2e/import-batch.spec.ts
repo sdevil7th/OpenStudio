@@ -1,4 +1,4 @@
-import {expect,test} from '@playwright/test'
+import {expect,test,type Page} from '@playwright/test'
 import {wav} from '../wav'
 const sample=(name:string,n:number)=>({name:name+'.wav',mimeType:'audio/wav',buffer:Buffer.from(wav([new Float32Array(n).fill(.03)]))})
 
@@ -36,7 +36,58 @@ test('review a mixed batch, cancel, reorder, exclude, then commit only selected 
   await trackCount(2)
   await page.reload()
   await trackCount(2)
-  const result=await page.evaluate(async()=>{
+  const result=await savedSong(page)
+  expect(result).toEqual({tracks:[['Bass',0,36000],['Voice',36000,48000]],sources:2})
+})
+
+test('a single oversized WAV explains limited local storage and leaves the saved song usable',async({page})=>{
+  test.setTimeout(60000)
+  await page.addInitScript(()=>{
+    const put=IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put=function(value,key){
+      if(key==='blob-capability') throw new DOMException('Unavailable','DataCloneError')
+      return put.call(this,value,key)
+    }
+  })
+  await page.setViewportSize({width:320,height:670})
+  await page.goto('/')
+  const input=page.getByLabel('Import audio file')
+  const clips=page.locator('.audio-clip')
+  await input.setInputFiles(sample('Keep',48000))
+  await expect(clips).toHaveCount(1)
+  await expect(page.getByRole('button',{name:'Export',exact:true})).toBeEnabled()
+  // One 350s mono source needs 67,200,000 decoded bytes. Reuse one second of
+  // silent PCM to avoid transferring a large buffer to the browser harness.
+  const header=new DataView(wav([new Float32Array(0)]))
+  const bytes=350*48000*2
+  header.setUint32(4,36+bytes,true)
+  header.setUint32(40,bytes,true)
+  await input.evaluate((field:HTMLInputElement,bytes)=>{
+    const block=new Blob([new Uint8Array(48000*2)])
+    const data=new DataTransfer()
+    data.items.add(new File([new Uint8Array(bytes),...Array(350).fill(block)],
+      'Long.wav',{type:'audio/wav'}))
+    field.files=data.files
+    field.dispatchEvent(new Event('change',{bubbles:true}))
+  },Array.from(new Uint8Array(header.buffer)))
+  const alert=page.getByRole('alert').filter({hasText:'64 MiB'})
+  await expect(alert).toContainText('shorter clip',{timeout:30000})
+  await expect(alert).not.toContainText('batch')
+  for(const size of [{width:320,height:670},{width:667,height:320}]){
+    await page.setViewportSize(size)
+    await expect(alert.getByRole('button',{name:'Dismiss'})).toBeInViewport({ratio:.95})
+    expect(await alert.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true)
+  }
+  await alert.getByRole('button',{name:'Dismiss'}).click()
+  await expect(clips).toHaveCount(1)
+  await page.reload()
+  await expect(clips).toHaveCount(1)
+  await expect(page.getByRole('button',{name:'Export',exact:true})).toBeEnabled()
+  expect(await savedSong(page)).toEqual({tracks:[['Keep',0,48000]],sources:1})
+})
+
+async function savedSong(page:Page) {
+  return page.evaluate(async()=>{
     const db=await new Promise<IDBDatabase>(resolve=>{
       const r=indexedDB.open('openstudio-workspace')
       r.onsuccess=()=>resolve(r.result)
@@ -51,5 +102,4 @@ test('review a mixed batch, cancel, reorder, exclude, then commit only selected 
     db.close()
     return {tracks,sources}
   })
-  expect(result).toEqual({tracks:[['Bass',0,36000],['Voice',36000,48000]],sources:2})
-})
+}

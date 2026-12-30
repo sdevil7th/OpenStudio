@@ -1,4 +1,4 @@
-import {addTake, bounded, end, framesOf, sourceBytes, storageBytes, TRACK_LIMIT, FRAME_LIMIT, uid, type Source} from './session'
+import {addTake, bounded, BYTE_LIMIT, end, framesOf, sourceBytes, storageBytes, TRACK_LIMIT, FRAME_LIMIT, uid, type Source} from './session'
 import type {Snapshot} from './library'
 
 interface Entry {id:string; file:string; name:string}
@@ -23,7 +23,14 @@ export async function stageFiles(files:File[],workspace:Snapshot,position:number
       const data=await decode(f,signal)
       signal.throwIfAborted()
       if(!framesOf(data)||framesOf(data)>FRAME_LIMIT) throw Error('Choose audio up to 30 minutes long.')
-      if(sourceBytes(data)>remaining) throw Error('Not enough project space to stage this file. Try a smaller batch.')
+      const bytes=sourceBytes(data)
+      if(bytes>remaining) {
+        if(budget===BYTE_LIMIT && bytes>budget)
+          throw Error('This window allows 64 MiB of decoded audio per project. Try a shorter clip or open a regular window if browsing privately.')
+        throw Error(files.length===1
+          ? 'Not enough project space. Try a shorter clip or a new project.'
+          : 'Not enough project space. Import fewer files or shorten this clip.')
+      }
       const source=bounded(data,media)
       media.set(entry.id,source)
       remaining-=sourceBytes(source)
