@@ -741,3 +741,101 @@ for(const state of ['hidden','none'] as const)test('status-only withdrawal retir
     expect(requests).toEqual([{type:'reviewWithdrawal'},{type:'confirmWithdrawal',receipt}])
   }else await expect(button('Confirm withdrawal')).toHaveCount(0)
 })
+
+for(const event of ['pagehide','offline'])test('room restoration interrupted by '+event+' requires explicit reconnect',async({page})=>{
+  const sent:string[]=[]
+  const button=(name:string)=>page.getByRole('button',{name,exact:true}).first()
+  await page.route('**/private-room/v1',async route=>{
+    const {type}=route.request().postDataJSON()
+    sent.push(type)
+    if(sent.length===1)await page.evaluate(event=>{
+      window.dispatchEvent(new Event(event))
+      window.dispatchEvent(new Event(event==='pagehide'?'pageshow':'online'))
+    },event)
+    if(type==='me')return route.fulfill({json:{actor:{id:'test',artist:'Fixture',handle:'member',bio:''}}})
+    if(type==='feed')return route.fulfill({json:{validFor:300000,rows:[],next:0,blocked:[]}})
+    return route.abort()
+  })
+  await page.goto('/')
+  await page.evaluate(()=>{
+    const meta=document.createElement('meta')
+    meta.name='openstudio-private-room'
+    meta.content='enabled'
+    document.head.append(meta)
+    sessionStorage.setItem('openstudio-room-session-v1','synthetic-session')
+  })
+  await button('Artist preview').click()
+  await button('Room').click()
+  const reconnect=button('Reconnect to room')
+  await expect(reconnect).toBeEnabled()
+  expect(sent).toEqual(['me'])
+  await expect(page.getByText('@member')).toHaveCount(0)
+  await reconnect.click()
+  await expect(page.getByLabel('Room feed')).toBeEnabled()
+  expect(sent).toEqual(['me','me','feed'])
+})
+
+test('expired room restoration cannot abort the one-use recovery response',async({page})=>{
+  const sent:string[]=[]
+  const button=(name:string)=>page.getByRole('button',{name,exact:true}).first()
+  await page.route('**/private-room/v1',async route=>{
+    const {type}=route.request().postDataJSON()
+    sent.push(type)
+    if(type==='me')return route.fulfill({status:401,json:{}})
+    if(type==='recover'){
+      await page.evaluate(()=>{
+        window.dispatchEvent(new Event('pagehide'))
+        window.dispatchEvent(new Event('pageshow'))
+      })
+      return route.fulfill({json:{token:'new-synthetic-session',actor:{id:'test',artist:'Fixture',handle:'member',bio:''}}})
+    }
+    if(type==='feed')return route.fulfill({json:{validFor:300000,rows:[],next:0,blocked:[]}})
+    return route.abort()
+  })
+  await page.goto('/')
+  await page.evaluate(()=>{
+    const meta=document.createElement('meta')
+    meta.name='openstudio-private-room'
+    meta.content='enabled'
+    document.head.append(meta)
+    sessionStorage.setItem('openstudio-room-session-v1','synthetic-session')
+  })
+  await button('Artist preview').click()
+  await button('Room').click()
+  await expect(page.getByText(/The session or code expired/)).toBeVisible()
+  await button('Sign in').click()
+  await page.getByLabel('Current recovery code').fill('private-fixture')
+  await page.getByLabel(/I saved my new recovery code/).check()
+  await button('Sign in with recovery code').click()
+  await expect(page.getByLabel('Room feed')).toBeEnabled()
+  expect(sent).toEqual(['me','recover','feed'])
+  expect(await page.evaluate(()=>sessionStorage.getItem('openstudio-room-session-v1'))).toBe('new-synthetic-session')
+})
+
+test('losing the first feed after identity succeeds offers Refresh without signing in again',async({page})=>{
+  const sent:string[]=[]
+  const button=(name:string)=>page.getByRole('button',{name,exact:true}).first()
+  await page.route('**/private-room/v1',async route=>{
+    const {type}=route.request().postDataJSON()
+    sent.push(type)
+    if(type==='me')return route.fulfill({json:{actor:{id:'test',artist:'Fixture',handle:'member',bio:''}}})
+    if(type!=='feed')return route.abort()
+    if(sent.length===2)await page.evaluate(()=>window.dispatchEvent(new Event('offline')))
+    return route.fulfill({json:{validFor:300000,rows:[],next:0,blocked:[]}})
+  })
+  await page.goto('/')
+  await page.evaluate(()=>{
+    const meta=document.createElement('meta')
+    meta.name='openstudio-private-room'
+    meta.content='enabled'
+    document.head.append(meta)
+    sessionStorage.setItem('openstudio-room-session-v1','synthetic-session')
+  })
+  await button('Artist preview').click()
+  await button('Room').click()
+  await expect(page.getByText(/Connection interrupted\. Refresh/)).toBeVisible()
+  await expect(button('Reconnect to room')).toHaveCount(0)
+  await button('Refresh').click()
+  await expect(page.getByLabel('Room feed')).toBeEnabled()
+  expect(sent).toEqual(['me','feed','feed'])
+})

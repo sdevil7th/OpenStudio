@@ -186,3 +186,7 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 ### Field pass · 76 and 77
 
 - Reviewed decoded picture seeks and approved-voice export. Added explicit ZIP cancellation before native handoff and corrected WebKit keyboard return. All three engines passed targeted cases. [Details](field-cfa09f1d.md#4b--picture-and-dialogue).
+
+### Field pass · 94
+
+- Interrupted private room startup now requires an explicit retry. Fixed stale recovery listeners and first-feed instructions. Passed 102 local browser, 48 service and six host scenarios. Staff reviewed each correction. No public service or account access. Clarified the earlier test type-check history. [Details](field-cfa09f1d.md#5--artist-workspace-and-private-rooms).

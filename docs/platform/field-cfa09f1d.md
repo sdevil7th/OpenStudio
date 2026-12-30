@@ -34,7 +34,7 @@ The mixed recording, transport, storage and layout suite passed 201 tests and sk
 - [x] **79** Decode actual short and 31-second synthetic track exports, including a partial last block. FFmpeg and macOS AVFoundation read all 22 files with 48,001 or 1,488,137 frames, stereo at 48 kHz. All engines produced WAV, AIFF and FLAC. Chromium also produced AAC/M4A and still-cover MP4. Both MP4 middle frames decoded at 720 × 720. No playback or sharing. The longer test uses independent channel sweeps to detect lost or repeated pages.
 - [ ] Test more destination players and system pickers, interrupted sharing, very large files and other operating systems.
 
-Staff reviewed the changes and the local results. The revised browser group passed 99 with six conditional skips. The original 105 keyboard and 84 vocal and delivery checks overlap this run. To retain only the generated synthetic files for a second decoder, use `OPENSTUDIO_KEEP_TEST_EXPORTS=1` alongside `OPENSTUDIO_VERIFY_EXPORTS=1` and `OPENSTUDIO_VERIFY_LONG_EXPORTS=1` for `track-share.spec.ts`. See `focus2`, `green-tuning`, `decoder.swift` and `av-final`.
+Staff reviewed the changes and the local results. The revised browser group passed 99 with six conditional skips. The original 105 keyboard and 84 vocal and delivery checks overlap this run. To retain only the generated synthetic files for a second decoder, use `OPENSTUDIO_KEEP_TEST_EXPORTS=1` alongside `OPENSTUDIO_VERIFY_EXPORTS=1` and `OPENSTUDIO_VERIFY_LONG_EXPORTS=1` for `track-share.spec.ts`. The first `green-tuning` run passed 154 tests but reported two test type errors, a picker variable and a mock postMessage signature. Both were corrected. The subsequent `unit-full` run passed both TypeScript checks. See `focus2`, `decoder.swift` and `av-final` for the other results.
 
 ## 3e · MIDI, guitar and native returns
 
@@ -73,3 +73,11 @@ Staff reviewed code and coverage. The revised group passed 110 browser cases wit
 - [ ] Real spoken take, punch, returned edits and listening at joins.
 
 Staff reviewed the privacy and keyboard behavior. The initial combined group caught a WebKit focus loss after cancellation. The corrected focused set including room tests passed 15/15. See `red-roomcue`, `post4`, `picture-rgb` and `target45b`.
+
+## 5 · Artist workspace and private rooms
+
+- [x] **94** Interrupt the first identity request with page exit or offline status. No old feed is shown on return. Recheck with Reconnect or forget just the tab's session. An expired session no longer leaves a listener that can cancel a subsequent one-use sign-in. If the identity is known and only the feed was lost, the message points to Refresh.
+- [x] Run 102 private workspace and room browser cases and 48 service tests. Repeat with temporary SQLite, independent browser profiles, restart, a second local host, recovery, revocation, concurrent replies, withdrawal, erasure and showcase races. Three handoff scenarios and three race scenarios passed. All activity stayed in synthetic profiles on this Mac. No service was activated for real users.
+- [ ] Check file selection, recovery and actor isolation on independent physical devices. Keep the privacy review separate from product tests. Public distribution and analytics remain deferred.
+
+Staff reviewed the failed restoration, stale listener and first-feed guidance cases and their corrections. Logs include `red-roomcue`, `red-stale-listener`, `red-firstfeed`, `room-final`, `community` and `host-qa`.

@@ -22,6 +22,7 @@ type Removal={id:number;reasons:string;title?:string;link?:string;body?:string;m
 type Decisions={rows:Removal[];restored?:number}
 type Access={actor:Actor;token:string}
 const cache='openstudio-room-session-v1'
+const interruptedRequest='Connection interrupted.'
 function currentPermit(value:unknown):value is string{
   return typeof value==='string'&&/^[a-f0-9-]{36}$/.test(value)
 }
@@ -60,6 +61,7 @@ function Report({id,send}:{id:string;send:(c:Command)=>void}) {
 export function PrivateRoom({preview,download,local}:{local?:LocalActivity;preview:Preview|null;download:(body:string)=>Promise<void>}) {
   const [actor,setActor]=useState<Actor>()
   const token=useRef(saved())
+  const hasSession=!!token.current
   const [busy,working]=useState(false)
   const [message,report]=useState('')
   const [returning,recover]=useState(false)
@@ -133,13 +135,17 @@ export function PrivateRoom({preview,download,local}:{local?:LocalActivity;previ
     signal?.throwIfAborted()
     return data as T
   }
-  async function run(fn:()=>Promise<void>) {
+  async function run(fn:(signal:AbortSignal)=>Promise<void>) {
     if(operation.current)return
     const life=operation.current=new AbortController()
     working(true);report('')
     const timer=window.setTimeout(()=>life.abort(),15000)
-    try {await fn()}
-    catch(e){if(operation.current===life){hidePrivateRows();report(life.signal.aborted?'Connection interrupted. Refresh to check the room.':e instanceof Error?e.message:'Check the private room connection.')}}
+    try {await fn(life.signal)}
+    catch(e){
+      if(operation.current!==life)return
+      hidePrivateRows()
+      report(life.signal.aborted?interruptedRequest:e instanceof Error?e.message:'Check the private room connection.')
+    }
     finally {window.clearTimeout(timer);if(operation.current===life){operation.current=undefined;working(false)}}
   }
   async function refresh(before=0,choice=filter,query=search) {
@@ -193,13 +199,18 @@ export function PrivateRoom({preview,download,local}:{local?:LocalActivity;previ
   }
   // Closing the sheet also closes the in-flight authorization window.
   useLayoutEffect(()=>()=>{operation.current?.abort();operation.current=undefined},[])
-  useEffect(()=>{
-    if (token.current) void run(async()=>{
-      setActor((await call<{actor:Actor}>({type:'me'})).actor)
+  function reconnect(){
+    if(!token.current||document.hidden)return
+    void run(async signal=>{
+      const {actor}=await call<{actor:Actor}>({type:'me'})
+      signal.throwIfAborted()
+      if(document.hidden)throw Error('Room hidden. Reconnect to check access.')
+      setActor(actor)
       await refresh()
     })
-    // Open once per visit. Only explicit refresh or a successful change reads the feed again.
-  },[])
+  }
+  // Do not retry a retired session automatically on pageshow or reconnect.
+  useEffect(()=>{reconnect()},[])
 
   // Expiry and visibility guards must be active by the first paint. A
   // restored WebView can dispatch pageshow before passive effects run.
@@ -214,11 +225,13 @@ export function PrivateRoom({preview,download,local}:{local?:LocalActivity;previ
   },[manual])
 
   useLayoutEffect(()=>{
-    if(!actor)return
+    // Protect the saved session while its first identity request is pending.
+    // A new join or recovery can consume a one-time code and must settle.
+    if(!actor&&!hasSession)return
     const invalidate=()=>{
       operation.current?.abort()
       hidePrivateRows()
-      report('Room details hidden. Refresh to check access and new replies.')
+      report(actor?'Room details hidden. Refresh to check access and new replies.':'Room hidden. Reconnect to check access.')
     }
     const available=()=>Math.min(...[feed,safety].map(limit=>limit?remaining(limit):Infinity))
     const wake=()=>{if(document.hidden||available()<=0)invalidate()}
@@ -235,7 +248,7 @@ export function PrivateRoom({preview,download,local}:{local?:LocalActivity;previ
       window.removeEventListener('offline',invalidate)
       window.removeEventListener('pagehide',invalidate)
     }
-  },[actor,feed,safety])
+  },[actor,hasSession,feed,safety])
 
   useLayoutEffect(()=>{
     if(!withdrawal)return
@@ -359,8 +372,13 @@ export function PrivateRoom({preview,download,local}:{local?:LocalActivity;previ
   return <fieldset className="artist-stack" disabled={busy}>
     <p className="artist-small">Private room · invitation only. Members on this test host can see shared links, profiles and comments. No audio or projects are uploaded.</p>
     {history.control}{history.prompt}
-    {message && <p role="status" className="artist-notice">{message}</p>}
-    {!actor ? <form className="artist-stack" onSubmit={event=>{
+    {message && <p role="status" className="artist-notice">{message}
+      {message===interruptedRequest && hasSession && (actor?' Refresh to check the room.':' Reconnect to check the room.')}
+    </p>}
+    {!actor && hasSession ? <div className="artist-row">
+      <button onClick={reconnect}>Reconnect to room</button>
+      <button onClick={clear}>Forget local session</button>
+    </div> : !actor ? <form className="artist-stack" onSubmit={event=>{
       event.preventDefault()
       const fields=new FormData(event.currentTarget)
       void run(async()=>{
