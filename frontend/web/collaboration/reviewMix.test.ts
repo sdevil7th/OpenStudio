@@ -46,6 +46,21 @@ it('requires the same timeline, selected offer and unchanged baselines',async()=
   expect(()=>applyMix(doc,[[32,'mute',0,1]])).toThrow(/values changed/)
   expect(()=>applyMix(doc,[[3,'volume',1,.3]])).toThrow(/values changed/)
 })
+it('refuses a solo proposal after another strip gains Solo Safe and retains legacy routes when off',async()=>{
+  const doc=session(),timeline=await timelineId(doc)
+  const before=mixTopology(doc),routing=await routingId(before)
+  expect(before).toBe(JSON.stringify([doc.id,doc.tracks.map(t=>[t.id,t.bus,false,false,[]]),doc.buses!.map(b=>b.output)]))
+  const solo:Change[]=[[0,'solo',0,1]]
+  doc.tracks[1].soloSafe=true
+  await expect(acceptMix(doc,timeline,routing,solo,solo)).rejects.toThrow(/routing changed/)
+  expect(doc.tracks[0].soloed).toBe(false)
+  const current=await acceptMix(doc,timeline,await routingId(mixTopology(doc)),solo,solo)
+  expect(current.tracks[0].soloed).toBe(true)
+  expect(current.tracks[1].soloSafe).toBe(true)
+  delete doc.tracks[1].soloSafe
+  expect(mixTopology(doc)).toBe(before)
+})
+
 it('edits one draft value per strip control and resets by matching its starting value',()=>{
   const doc=session()
   let edits=changeMix(doc,[],1,'pan',.37)

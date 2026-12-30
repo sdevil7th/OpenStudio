@@ -25,7 +25,7 @@ export function workspaceEntries(doc:Session,linked:boolean) {
     const desktop=doc.desktop?.trackId===track.id
     const label='Track '+number+' · '+track.name
     const info=[track.folderPath?.join(' › '),desktop&&'Locked desktop mix',track.muted&&'Track muted',
-      track.soloed&&'Solo',track.recordSafe&&'Record-safe']
+      track.soloed&&'Solo',track.soloSafe&&'Solo Safe',track.recordSafe&&'Record-safe']
     const count=track.clips.length
     add({track,number,label,detail:[count?count+(count===1?' clip':' clips'):'Empty',...info].filter(Boolean).join(' · '),edit:'track'})
     const layout=track.layers?clipLanes(track.clips):undefined

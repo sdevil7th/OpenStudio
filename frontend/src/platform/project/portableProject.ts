@@ -187,17 +187,19 @@ export function readCollectedProject(json: string) {
     endTime,
     data,
     append(tracks: readonly (AudioTrackInput & {
-      pan?: number; phase?: boolean; recordSafe?: boolean; assistedMix?: AssistedMix;
+      pan?: number; phase?: boolean; recordSafe?: boolean; soloSafe?: true; assistedMix?: AssistedMix;
     })[]): PortableProject {
       check(tracks.length > 0 && tracks.every(track => track.clips.length), "Add an audio take first.");
       const additions = tracks.map(track => {
         const pan = track.pan ?? 0;
         check(Number.isFinite(pan) && Math.abs(pan) <= 1, "Invalid overdub pan.");
+        check(track.soloSafe === undefined || track.soloSafe === true, "Invalid overdub Solo Safe setting.");
         if (track.assistedMix !== undefined) checkAssistedMix(track.assistedMix);
         return JSON.stringify({
           ...serializeTrack(track), pan,
           ...(track.phase === true && {phaseInverted:true}),
           ...(track.recordSafe === true && {recordSafe:true}),
+          ...(track.soloSafe === true && {soloSafe:true}),
           ...(track.assistedMix && {assistedMix:track.assistedMix}),
         });
       }).join(",");

@@ -27,7 +27,7 @@ export const storageKey = 'openstudio.portable.keyboard.v1'
 // Use the native registry IDs where the portable action has the same meaning.
 // Keep the existing portable clipboard, nudge and selection keys as aliases.
 // Desktop reuses M, S and Delete in the arrangement and track controls.
-const trackBindings = new Set(['track.toggleSelectedMute','track.toggleSelectedSolo','track.deleteSelected'])
+const trackBindings = new Set(['track.toggleSelectedMute','track.toggleSelectedSolo','track.toggleSelectedSoloSafe','track.deleteSelected'])
 const defaults: Record<string, string[]> = {
   'track.toggleSelectedMute':['M'], 'track.toggleSelectedSolo':['S'], 'track.deleteSelected':['Delete'],
   'file.projectSettings':['Alt+Enter'], 'view.toggleUndoHistory':['Ctrl+Alt+Z'],

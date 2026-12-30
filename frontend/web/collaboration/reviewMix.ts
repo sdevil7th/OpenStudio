@@ -10,7 +10,8 @@ export function mixTopology(doc:Session) {
   return JSON.stringify([
     doc.id,
     doc.tracks.map(t=>[t.id,t.bus,!!t.mainOff,!!t.phase,
-      (t.sends??[]).map(s=>[s.bus,s.pre,s.muted,!!s.phase,...(s.preFx?[true]:[])]),...(t.duck?[t.duck.key]:[])]),
+      (t.sends??[]).map(s=>[s.bus,s.pre,s.muted,!!s.phase,...(s.preFx?[true]:[])]),
+      ...(t.duck?[t.duck.key]:[]),...(t.soloSafe?[true]:[])]),
     groups(doc).map(b=>b.output),
   ])
 }

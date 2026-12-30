@@ -61,7 +61,7 @@ export async function readFrames(src: Source, start: number, count: number): Pro
 }
 export interface Clip { warpSource?:WarpSource; locked?:boolean; groupId?:string; level?:Level; processing?: Processing; pattern?: Pattern;  id: string; asset: string; name: string; start: number; offset: number; length: number }
 export interface Bus { output?: number; soloed?:boolean; name: string; gain: number; pan: number; muted: boolean }
-export interface Track extends ChannelProcessing { duck?:Duck; folderPath?:string[]; spacer?:true; assistedMix?:AssistedMix; recordSafe?:true; layers?:true; sendLines?:SendLines[]; takeGroup?:string; phase?:boolean; bypassAutomation?:boolean; panLine?:Point[]; bus?: number; pan?: number; automation?: Point[];  id: string; name: string; color: string; muted: boolean; soloed: boolean; volume: number; clips: Clip[] }
+export interface Track extends ChannelProcessing { duck?:Duck; folderPath?:string[]; spacer?:true; assistedMix?:AssistedMix; recordSafe?:true; soloSafe?:true; layers?:true; sendLines?:SendLines[]; takeGroup?:string; phase?:boolean; bypassAutomation?:boolean; panLine?:Point[]; bus?: number; pan?: number; automation?: Point[];  id: string; name: string; color: string; muted: boolean; soloed: boolean; volume: number; clips: Clip[] }
 interface DesktopReference { version: 1; projectHash: string; trackId: string }
 export interface ProjectKey {root:number; scale:'major'|'minor'}
 export function checkKey(key:unknown):asserts key is ProjectKey{
@@ -146,7 +146,7 @@ export function validate(doc: Session, media: Media) {
   if (doc.meterMarkers !== undefined) checkMeters(doc.meterMarkers,FRAME_LIMIT)
   if (doc.tempoMarkers !== undefined) checkTempoMarkers(doc.tempoMarkers,FRAME_LIMIT)
   if (doc.markers !== undefined) checkMarkers(doc.markers, FRAME_LIMIT)
-  if (doc.snapshots !== undefined) checkSnapshots(doc.snapshots)
+  if (doc.snapshots !== undefined) checkSnapshots(doc.snapshots,doc.desktop?.trackId)
   if (doc.metronome !== undefined) readClick(doc.metronome)
   if (doc.buses !== undefined) checkGroups(doc.buses)
   const ids = new Set<string>()
@@ -155,6 +155,8 @@ export function validate(doc: Session, media: Media) {
     checkLayout(track,track.id===doc.desktop?.trackId)
     if(track.recordSafe!==undefined && (track.recordSafe!==true || track.id===doc.desktop?.trackId))
       throw Error('Invalid record-safe setting.')
+    if(track.soloSafe!==undefined && (track.soloSafe!==true || track.id===doc.desktop?.trackId))
+      throw Error('Invalid solo-safe setting.')
     if(track.assistedMix!==undefined){
       if(track.id===doc.desktop?.trackId)throw Error('Cannot process the protected desktop reference.')
       checkAssistedMix(track.assistedMix)

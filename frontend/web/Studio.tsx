@@ -1273,6 +1273,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
     switch(command){
       case 'track.toggleSelectedMute': action='toggleMute'; break
       case 'track.toggleSelectedSolo': action='toggleSolo'; break
+      case 'track.toggleSelectedSoloSafe': action='toggleSoloSafe'; break
       case 'track.deleteSelected': {
         const label=targets.length===1?track.name+' and all its clips':targets.length+' tracks and all their clips'
         if(!confirm('Remove '+label+'? Undo can restore this edit.'))return
@@ -1495,6 +1496,9 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
         run:()=>void batchTracks(trackIds.filter(id=>id!==doc.desktop?.trackId),'toggleMute').catch(fail) },
       { id:'track.toggleSelectedSolo', name:trackIds.length>1?'Toggle solo on '+trackIds.length+' tracks':'Solo track', checked:trackIds.length===1?!!channel?.soloed:undefined, disabled:busy||!channel||printChannel&&trackIds.length===1,
         run:()=>void batchTracks(trackIds.filter(id=>id!==doc.desktop?.trackId),'toggleSolo').catch(fail) },
+      { id:'track.toggleSelectedSoloSafe',name:trackIds.length>1?'Toggle Solo Safe on selected tracks':'Solo Safe',
+        checked:trackIds.length===1?!!channel?.soloSafe:undefined,disabled:busy||!channel||printChannel,
+        run:()=>channel&&runTrackCommand('track.toggleSelectedSoloSafe',channel.id) },
       { id:'track.deleteSelected',name:trackIds.length>1?'Remove selected tracks':'Remove selected track',
         disabled:busy||!channel||printChannel,run:()=>channel&&runTrackCommand('track.deleteSelected',channel.id) },
       { id:'portable.firstTrackClip',name:'Select first clip on track',disabled:busy||!channel?.clips.length||printChannel,
@@ -2043,8 +2047,9 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
         const color = String(form.get('color'))
         if (!name || !/^#[0-9a-f]{6}$/i.test(color)) return
         const recordSafe=form.has('recordSafe')?true:undefined
-        if (channel.name !== name || channel.color !== color || channel.recordSafe!==recordSafe)
-          patch(channel, { name, color, recordSafe })
+        const soloSafe=form.has('soloSafe')?true:undefined
+        if (channel.name !== name || channel.color !== color || channel.recordSafe!==recordSafe || channel.soloSafe!==soloSafe)
+          patch(channel, { name, color, recordSafe, soloSafe })
         close()
       }}>
         <label className="flex flex-col gap-2 text-sm">Track name
@@ -2053,6 +2058,9 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
         </label>
         {!printChannel && <label className="flex min-h-11 items-center gap-2 text-sm">
           <input type="checkbox" name="recordSafe" defaultChecked={!!channel.recordSafe}/>Record-safe · prevent recording onto this track
+        </label>}
+        {!printChannel && <label className="flex min-h-11 items-center gap-2 text-sm">
+          <input type="checkbox" name="soloSafe" defaultChecked={!!channel.soloSafe}/>Solo Safe · keep this track audible when soloing others
         </label>}
         <fieldset className="my-3 flex flex-wrap gap-1"><legend className="mb-1 text-sm">Track color</legend>
           {[...new Set([channel.color, ...colors])].map(color =>

@@ -1,5 +1,5 @@
 import type { Send } from './channels'
-import { signalPath } from './groups'
+import { excludedBySolo, signalPath } from './groups'
 import { valueAt } from './mix'
 import type { Session, Track } from './session'
 
@@ -29,7 +29,7 @@ export function traceRoute(doc: Session, track: Track, frame: number, send?: Sen
   if (!send && track.mainOff) blocks.push('Main output off')
   if (send?.muted) blocks.push('Send muted')
   if (track.muted) blocks.push('Track muted')
-  if (solo && !track.soloed) blocks.push('Another track is soloed')
+  if (excludedBySolo(track,solo)) blocks.push('Another track is soloed')
   if (!path.pre && !track.volume) blocks.push('Track level at zero')
   if (send && !send.gain) blocks.push('Send level at zero')
   if (!channelGain) blocks.push('Track automation at zero')

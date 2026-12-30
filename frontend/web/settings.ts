@@ -55,13 +55,14 @@ export function extras(doc: Session) {
     return bank.push(entry) - 1
   }
   const groupSolo=doc.buses?.some(b=>b.soloed)
-  const tracks = doc.tracks.filter(t => groupSolo || t.duck || t.spacer || t.folderPath || t.assistedMix || t.recordSafe || t.layers || t.mainOff || t.sendLines || t.sends || t.inserts || t.takeGroup || t.bus !== undefined || t.pan !== undefined || t.panLine || t.phase || t.bypassAutomation || t.automation || t.clips.some(c => c.warpSource || c.pattern || c.processing || c.level || c.groupId || c.locked))
+  const tracks = doc.tracks.filter(t => groupSolo || t.duck || t.spacer || t.folderPath || t.assistedMix || t.recordSafe || t.soloSafe || t.layers || t.mainOff || t.sendLines || t.sends || t.inserts || t.takeGroup || t.bus !== undefined || t.pan !== undefined || t.panLine || t.phase || t.bypassAutomation || t.automation || t.clips.some(c => c.warpSource || c.pattern || c.processing || c.level || c.groupId || c.locked))
     .map(t => ({
       id: t.id,
       ...(t.duck && {duck:{...t.duck}}),
       ...(t.folderPath && {folderPath:t.folderPath.slice()}),
       ...(t.spacer && {spacer:true}),
       ...(t.recordSafe && {recordSafe:true}),
+      ...(t.soloSafe && {soloSafe:true}),
       ...(t.assistedMix && {assistedMix:t.assistedMix}),
       ...(t.layers && {layers:true}),
       ...(t.inserts && {inserts:t.inserts}),
@@ -192,7 +193,7 @@ export function restoreSettings(doc: Session, value: unknown) {
   }
   if ('snapshots' in value) {
     check(value.version === 2)
-    checkSnapshots(value.snapshots)
+    checkSnapshots(value.snapshots,doc.desktop?.trackId)
     next.snapshots = structuredClone(value.snapshots)
   }
   if ('master' in value) { check(typeof value.master === 'number'); next.master = value.master }
@@ -223,7 +224,7 @@ export function restoreSettings(doc: Session, value: unknown) {
   if ('click' in value) { check(typeof value.click === 'boolean'); next.click = value.click }
   const seen = new Set<string>()
   for (const settings of value.tracks) {
-    fields(settings, ['id','duck','folderPath','spacer','recordSafe','assistedMix','layers','edits','sends','inserts','sendLines','mainOff','takeGroup','levels','warpSources','pan','panLine','phase','bypassAutomation','automation','patterns','processing','bus','channelVolume','channelMute'])
+    fields(settings, ['id','duck','folderPath','spacer','recordSafe','soloSafe','assistedMix','layers','edits','sends','inserts','sendLines','mainOff','takeGroup','levels','warpSources','pan','panLine','phase','bypassAutomation','automation','patterns','processing','bus','channelVolume','channelMute'])
     const t = next.tracks.find(t => t.id === settings.id)
     check(t && !seen.has(t.id) && Array.isArray(settings.patterns) && settings.patterns.length <= t.clips.length)
     seen.add(t.id)
@@ -252,6 +253,10 @@ export function restoreSettings(doc: Session, value: unknown) {
     if ('recordSafe' in settings) {
       check(value.version===2 && t.id!==doc.desktop?.trackId && settings.recordSafe===true)
       t.recordSafe=true
+    }
+    if ('soloSafe' in settings) {
+      check(value.version===2 && t.id!==doc.desktop?.trackId && settings.soloSafe===true)
+      t.soloSafe=true
     }
     if ('layers' in settings) {
       check(value.version===2 && t.id!==doc.desktop?.trackId && settings.layers===true)

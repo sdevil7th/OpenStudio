@@ -241,6 +241,7 @@ export function nativeInventory(project:PortableProject) {
     }
     if(Array.isArray(track.unavailableFX) && track.unavailableFX.length)
       alerts.push('Desktop saved unavailable effects. Check recovery there. '+missingSlots(track))
+    if(track.soloSafe===true)alerts.push('Solo Safe keeps this destination in the mix when other tracks are soloed.')
     if(track.muted) alerts.push('This destination is muted.')
     if(track.volume===0 || typeof track.volumeDB==='number' && track.volumeDB<=-150)
       alerts.push('This destination has no output level.')

@@ -127,7 +127,7 @@ export function TrackManager({doc,selected,submit,keep,properties,close,folder}:
               {i+1}. {track.name}
               <span className="block text-xs text-zinc-300">{[
                 track.id===doc.desktop?.trackId?'Desktop print':track.clips.length?track.clips.length+' clips':'Empty',
-                track.spacer&&'Space above',track.muted&&'Muted',track.soloed&&'Solo',track.recordSafe&&'Record-safe'
+                track.spacer&&'Space above',track.muted&&'Muted',track.soloed&&'Solo',track.soloSafe&&'Solo Safe',track.recordSafe&&'Record-safe'
               ].filter(Boolean).join(' · ')}</span>
             </span>
           </label>

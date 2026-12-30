@@ -88,6 +88,11 @@ export function Inspector({ activeChannel, selectTrack, openFX,requestFX,masteri
           {doc.tracks.map((t,i) => <option key={t.id} value={t.id}>{i+1} · {t.name}</option>)}
         </select>
         {track.id!==doc.desktop?.trackId && <div>
+          <label>
+            <input type="checkbox" checked={!!track.soloSafe}
+              onChange={e=>patch({soloSafe:e.target.checked?true:undefined},'toggle solo safe')}/>
+            Solo Safe · keep this track audible when soloing others
+          </label>
           <button className="action secondary w-full" aria-pressed={!!track.layers} disabled={!!layered}
             onClick={()=>update(setLayers(doc,track,!track.layers),track.layers?'disable layers':'enable layers')}>
             <Layers3 size={15} aria-hidden/>Allow clip overlaps

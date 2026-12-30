@@ -23,7 +23,7 @@ export const desktopActions=new Set([
   'edit.toggleClipLock','edit.undo','edit.ungroupClips','edit.unmuteSelectedClips','file.importAudio','file.new',
   'file.projectSettings','help.contextualHelp','insert.marker','insert.markerNamed','insert.regionFromSelection',
   'navigate.nextBoundary','navigate.nextGridLine','navigate.previousBoundary','navigate.previousGridLine',
-  'track.deleteSelected','track.toggleSelectedMute','track.toggleSelectedSolo','transport.metronome','transport.metronomePractice',
+  'track.deleteSelected','track.toggleSelectedMute','track.toggleSelectedSolo','track.toggleSelectedSoloSafe','transport.metronome','transport.metronomePractice',
   'transport.metronomeSettings','transport.pause','transport.play','transport.record','transport.rewind','transport.stop',
   'view.clipProperties','view.commandPalette','view.workspaceNavigator','view.customActions','view.customToolbar','view.keyboardShortcuts',
   'view.regionMarkerManager','view.toggleMixer','view.toggleSnap','view.toggleUndoHistory','view.toolbarEditor',

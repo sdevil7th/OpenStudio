@@ -371,6 +371,7 @@ function arrangementDescriptor(doc:Session,media:Media|undefined,withMix:boolean
       return {...clip,...(groupId && {groupId}),...(locked && {locked:true})}
     })
     return {...track,clips,pan:source.pan ?? 0,phaseInverted:!!source.phase,recordSafe:!!source.recordSafe,
+      ...(source.soloSafe && {soloSafe:true}),
       ...(source.assistedMix&&{assistedMix:source.assistedMix})}
   })
   const project = readPortableProject(JSON.stringify({ ...base.data, tracks, timeSignature: { numerator, denominator },

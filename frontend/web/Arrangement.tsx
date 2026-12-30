@@ -13,7 +13,7 @@ import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, 
 import { ChevronDown, ChevronRight, MoreHorizontal, FolderTree, Flag, Move, AudioLines, Layers3, Plus, Link2, LockKeyhole, Headphones, Mic, Music2, Maximize2, Monitor, FolderOpen, Piano } from 'lucide-react'
 import { clock, end, RATE, FRAME_LIMIT, TRACK_LIMIT, type Clip, type Source, type Track } from './session'
 import { Button } from '../src/components/ui/Button'
-import {Fader} from './MixerStrips'
+import {Fader,SoloButton} from './MixerStrips'
 import { DrumsIcon, KeysIcon, MicrophoneIcon } from '../src/components/icons'
 import type { Marker } from './shell/markers'
 import { bars, gridLines, mappedLines, nextGridFrame, type Grid } from './shell/grid'
@@ -584,7 +584,7 @@ export function Arrangement(p: Props) {
               if(compact)p.compactTracks([track.id],false)
               p.expandMixer()
             }}
-              aria-description={['Track '+(index+1),folderLabel,track.muted?'Muted':'',track.soloed?'Solo':'',track.recordSafe?'Record-safe':'',armed?'Armed for next take':'',hint].filter(Boolean).join(' · ')}>
+              aria-description={['Track '+(index+1),folderLabel,track.muted?'Muted':'',track.soloed?'Solo':'',track.soloSafe?'Solo Safe':'',track.recordSafe?'Record-safe':'',armed?'Armed for next take':'',hint].filter(Boolean).join(' · ')}>
               <span>{String(index + 1).padStart(2, '0')}</span>
               {track.muted || track.soloed ? <span className="track-state" aria-hidden="true">
                 {track.muted ? 'Mute' : 'Solo'}{track.muted && track.soloed && ' + S'}
@@ -618,8 +618,8 @@ export function Arrangement(p: Props) {
                 onClick={()=>p.armTrack(track)}>{track.recordSafe?'Safe':'R'}</button>
               <Button size="icon-md" variant="success" className="channel-toggle" disabled={p.busy} aria-label={'Mute ' + track.name}
                 active={track.muted} onClick={() => p.patch(track, { muted: !track.muted })}>M</Button>
-              <Button size="icon-md" variant="warning" className="channel-toggle" disabled={p.busy} aria-label={'Solo ' + track.name}
-                active={track.soloed} onClick={() => p.patch(track, { soloed: !track.soloed })}>S</Button>
+              <SoloButton header disabled={p.busy} track={track} label={'Solo '+track.name}
+                canProtect={editable&&!p.busy} change={change=>p.patch(track,change)}/>
               <div className="flex w-full min-w-0 md:flex-1"><Fader header name={track.name+' volume'} value={track.volume}
                 disabled={p.busy} commit={volume=>p.patch(track,{volume})}/></div>
             </div>

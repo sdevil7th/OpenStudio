@@ -4,7 +4,7 @@ import { MixerLevelInput } from '../src/components/MixerLevelInput'
 import { MIXER_LEVEL_MIN_DB } from '../src/utils/mixerLevel'
 import { Button } from '../src/components/ui/Button'
 import '../src/components/ui/Slider/Slider.css'
-import { groups, feedsGroup, groupPath } from './groups'
+import { groups, feedsGroup, groupPath, excludedBySolo } from './groups'
 import type { Bus, Session, Track } from './session'
 
 export interface LiveStrips {
@@ -203,6 +203,26 @@ export function Fader({ name, levelOwner, value, min = 0, max = 100, percentOnly
   </label>
 }
 
+// Share the desktop right-click action between the header and both mixers.
+// Touch and keyboard users also have explicit controls in Track and Channel.
+export function SoloButton({track,label,header=false,disabled=false,canProtect,change}:{
+  track:Track; label:string; header?:boolean; disabled?:boolean; canProtect:boolean
+  change(patch:Partial<Track>):void
+}){
+  const status=track.soloSafe?'Solo Safe enabled':'Solo Safe off'
+  return <Button variant="warning" size="icon-md" className={header?'channel-toggle':undefined}
+    aria-label={label} active={track.soloed} disabled={disabled}
+    title={canProtect?'Solo · Right-click to toggle Solo Safe':status+' · Stop playback and select an editable track to change it'}
+    aria-description={status} data-solo-safe={!!track.soloSafe}
+    onContextMenu={event=>{
+      event.preventDefault()
+      event.stopPropagation()
+      if(canProtect && !disabled && !event.currentTarget.matches(':disabled'))
+        change({soloSafe:track.soloSafe?undefined:true})
+    }}
+    onClick={()=>change({soloed:!track.soloed})}>{track.soloSafe?'S\u0338':'S'}</Button>
+}
+
 export function editChannel(doc: Session, track: Track, patch: Partial<Track>) {
   return { ...doc, tracks: doc.tracks.map(t => t === track ? { ...t, ...patch } : t) }
 }
@@ -267,7 +287,7 @@ export function MixerStrips({ doc, channel, choose, effects, update:save, docked
           const name = 'Strip ' + (i + 1)
           const selected = t.id === channel
           const group = t.bus === undefined ? undefined : buses[t.bus]
-          const route = solo && !t.soloed ? 'Solo excluded' : t.mainOff ? 'Main off' :
+          const route = excludedBySolo(t,solo) ? 'Solo excluded' : t.mainOff ? 'Main off' :
             groupPath(doc,t.bus).muted ? 'Path muted' : group?.name ?? 'Master'
           const fx=t.inserts
           const status=fx?.bypass?'bypassed':fx?'active':'empty'
@@ -279,8 +299,8 @@ export function MixerStrips({ doc, channel, choose, effects, update:save, docked
             <div className="strip-buttons">
               <Button variant="success" size="icon-md" aria-label={name + ' mute'} active={t.muted} title="Mute"
                 onClick={() => patch({ muted: !t.muted }, 'mute channel')}>M</Button>
-              <Button variant="warning" size="icon-md" aria-label={name + ' solo'} active={t.soloed} title="Solo"
-                onClick={() => patch({ soloed: !t.soloed }, 'solo channel')}>S</Button>
+              <SoloButton label={name+' solo'} track={t} canProtect={!live && t.id!==doc.desktop?.trackId}
+                change={change=>patch(change,'soloSafe' in change?'toggle solo safe':'solo channel')}/>
             </div>
             <Fader strip name={name + ' balance'} min={-100} value={t.pan ?? 0}
               listen={live && (pan=>live.preview(editChannel(doc,t,{pan})))}

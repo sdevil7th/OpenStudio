@@ -90,9 +90,11 @@ export function arrangementSession(data:PortableProject['data'],asset:(path:stri
   const tracks:Track[]=data.tracks.map(t=>{
     check(typeof t.name==='string'&&typeof t.color==='string'&&typeof t.muted==='boolean'&&typeof t.soloed==='boolean'&&
       typeof t.pan==='number'&&typeof t.volume==='number'&&Array.isArray(t.clips))
+    check(t.soloSafe===undefined||t.soloSafe===true)
     if(t.assistedMix!==undefined) checkAssistedMix(t.assistedMix)
     return {id:t.id,name:t.name,color:t.color,muted:t.muted,soloed:t.soloed,volume:t.volume,
       pan:t.pan,...(t.phaseInverted===true&&{phase:true}),...(t.recordSafe===true&&{recordSafe:true as const}),
+      ...(t.soloSafe&&{soloSafe:true as const}),
       ...(t.assistedMix&&{assistedMix:structuredClone(t.assistedMix)}),
       clips:t.clips.map(c=>{
         check(++count<=512 && typeof c.name==='string' && typeof c.filePath==='string')

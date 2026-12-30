@@ -5,7 +5,7 @@ import {colors,end,TRACK_LIMIT,uid,validate,type Session,type Track} from '../se
 import {locked} from './clipPolicy'
 import {audibleTrack} from '../groups'
 
-export type TrackAction='mute'|'unmute'|'toggleMute'|'solo'|'unsolo'|'toggleSolo'|'duplicate'|'remove'|'safe'|'unsafe'
+export type TrackAction='mute'|'unmute'|'toggleMute'|'solo'|'unsolo'|'toggleSolo'|'toggleSoloSafe'|'duplicate'|'remove'|'safe'|'unsafe'
   |FolderEdit|{create:number;name:string;beside?:{id:string;side:'before'|'after';path:string[]}}|{move:'before'|'after';destination:string}
 
 function editable({doc}:Snapshot,t:Track){
@@ -63,6 +63,12 @@ function setFlag(track:Track,action:Exclude<TrackAction,object|'duplicate'|'remo
     if(!track.recordSafe) return track
     const next={...track}
     delete next.recordSafe
+    return next
+  }
+  if(action==='toggleSoloSafe'){
+    const next={...track}
+    if(track.soloSafe)delete next.soloSafe
+    else next.soloSafe=true
     return next
   }
   if(action==='toggleMute') return {...track,muted:!track.muted}

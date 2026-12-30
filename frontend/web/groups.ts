@@ -59,6 +59,12 @@ export function feedsGroup(doc: Session, index:number) {
     t.sends?.some(s=>groupPath(doc,s.bus).mask & (1<<index)))
 }
 
+// Solo Safe exempts only this track from another track's solo. Explicit
+// mutes, group isolation and send routing still apply to every path.
+export function excludedBySolo(t:Track,solo:boolean) {
+  return solo && !t.soloed && !t.soloSafe
+}
+
 // Compile the linear controls once per mix edit, outside the audio callback.
 // Pan is a stereo balance, so opposite moves on successive stages attenuate
 // both channels rather than cancelling each other.
@@ -66,7 +72,7 @@ export function signalPath(doc:Session,t:Track,solo:boolean,send?:Send) {
   const group=groupPath(doc,send?.bus ?? t.bus)
   const pre=!!send?.pre
   const pan=pre?0:t.pan??0, balance=send?.pan??0
-  const muted=doc.masterMuted || t.muted || (solo && !t.soloed) || group.muted || (send?send.muted:t.mainOff)
+  const muted=doc.masterMuted || t.muted || excludedBySolo(t,solo) || group.muted || (send?send.muted:t.mainOff)
   const sign=!!t.phase!==!!send?.phase ? -1 : 1
   const gain=muted?0:sign*(pre?1:t.volume)*(send?.gain??1)*group.gain*(doc.master??1)
   return {

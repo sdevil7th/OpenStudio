@@ -99,6 +99,12 @@ describe('atomic track selection commands',()=>{
     a.clips[0].locked=true
     a.soloed=true
     const ids=[c.id,a.id]
+    a.soloSafe=true
+    const safe=manageTracks(state,ids,'toggleSoloSafe').next
+    expect(safe.doc.tracks.map(track=>track.soloSafe)).toEqual([undefined,undefined,true])
+    expect(safe.doc.tracks[1]).toBe(b)
+    protectLocked(state.doc,safe.doc)
+    expect(manageTracks(safe,ids,'toggleSoloSafe').next).toEqual(state)
     const both=manageTracks(manageTracks(state,ids,'toggleSolo').next,ids,'toggleMute').next
     expect(both.doc.tracks[0]).toMatchObject({muted:true,soloed:false,recordSafe:true})
     expect(both.doc.tracks[1]).toBe(b)
@@ -228,7 +234,7 @@ describe('atomic track selection commands',()=>{
     const before=await desktopOverdub(original,[new Float32Array(256)])
     const print=before.doc.desktop!.trackId
     const added=manageTracks(before,[],{create:1,name:'Blank'})
-    for(const action of ['mute','toggleMute','toggleSolo','safe','duplicate','remove'] as const)
+    for(const action of ['mute','toggleMute','toggleSolo','toggleSoloSafe','safe','duplicate','remove'] as const)
       expect(()=>manageTracks(added.next,[print,...added.tracks],action)).toThrow(/editable/)
     const doc=addTake(added.next.doc,'take','Audio',0,256)
     const media=new Map(added.next.media).set('take',[new Float32Array(256)])

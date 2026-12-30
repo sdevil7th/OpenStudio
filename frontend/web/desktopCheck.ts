@@ -65,6 +65,10 @@ export function collectedMediaPaths(data:PortableProject['data']) {
 // A validated path is a dependency, not evidence that a file exists.
 export function checkDesktop(project:PortableProject) {
   const media=collectedMediaPaths(project.data).size
+  // Desktop coerces this switch to a boolean when opening a project.
+  // Do not admit malformed values such as "false" that defeat isolation.
+  if(project.data.tracks.some(t=>t.soloSafe!==undefined && typeof t.soloSafe!=='boolean'))
+    throw Error('Invalid desktop Solo Safe setting. Check track solos and save a new collected copy.')
   try { parseValidatedProject(project.json) }
   catch {
     throw Error('Desktop cannot open this project structure. Check routing, linked media and plug-in state on desktop, then make a new collected copy.')
