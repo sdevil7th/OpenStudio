@@ -274,6 +274,15 @@ jobs:
         if: startsWith(matrix.shard, '1/')
         run: npm run test:e2e:types
 
+      # The portable readers share desktop schemas. Exercise both runtimes
+      # offline in an existing Linux checkout, including the worker boundary.
+      - name: Check portable editor and isolated desktop sync
+        if: matrix.os == 'ubuntu-24.04' && matrix.shard == '1/4'
+        run: |
+          npm run test:web
+          npx --no-install vitest run --config cloud/vitest.config.ts
+          npx --no-install tsc -p web/tsconfig.json --noEmit
+
       - name: Install browsers on Linux
         if: runner.os == 'Linux'
         run: npx playwright install --with-deps chromium webkit
