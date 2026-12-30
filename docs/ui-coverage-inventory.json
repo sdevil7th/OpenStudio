@@ -449,6 +449,12 @@
       "coverage": []
     },
     {
+      "id": "frontend/src/components/CloudSyncPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/CloudSyncPanel.tsx",
+      "coverage": []
+    },
+    {
       "id": "frontend/src/components/CollaborationPanel.tsx",
       "kind": "component",
       "source": "frontend/src/components/CollaborationPanel.tsx",
@@ -613,6 +619,18 @@
       ]
     },
     {
+      "id": "frontend/src/components/DesktopFinish.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/DesktopFinish.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/DesktopImportTempo.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/DesktopImportTempo.tsx",
+      "coverage": []
+    },
+    {
       "id": "frontend/src/components/DetachablePanel.tsx",
       "kind": "component",
       "source": "frontend/src/components/DetachablePanel.tsx",
@@ -772,6 +790,12 @@
       "coverage": []
     },
     {
+      "id": "frontend/src/components/FinishPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/FinishPanel.tsx",
+      "coverage": []
+    },
+    {
       "id": "frontend/src/components/FirstSessionGuide.tsx",
       "kind": "component",
       "source": "frontend/src/components/FirstSessionGuide.tsx",
@@ -835,6 +859,12 @@
       "id": "frontend/src/components/HubModelSetup.tsx",
       "kind": "component",
       "source": "frontend/src/components/HubModelSetup.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/ImportTempo.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/ImportTempo.tsx",
       "coverage": []
     },
     {
@@ -914,6 +944,12 @@
           "sourceRevision": "e989f7af + local development changes, 2026-12-14"
         }
       ]
+    },
+    {
+      "id": "frontend/src/components/LocalJobInbox.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/LocalJobInbox.tsx",
+      "coverage": []
     },
     {
       "id": "frontend/src/components/LyricsPanel.tsx",
