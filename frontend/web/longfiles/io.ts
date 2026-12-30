@@ -1,4 +1,4 @@
-export { readBytes } from '../../src/utils/blobRange'
+export { readBytes } from '../../src/utils/blobRange.ts'
 
 // File reads may complete in the same event loop turn. Yield even if all input is cached.
 export function cooperate(signal?: AbortSignal) {

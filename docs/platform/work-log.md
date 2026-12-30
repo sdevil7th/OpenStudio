@@ -94,3 +94,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 - Staff reviewed MIDI reset, transport and NAM validation. The first group passed 143 cases with one WebKit synthetic mic and Follow skip. Physical controllers and an approved instrument route remain untested.
 - All five original instrument probes required Apple Audio Units, including the three built-in voices. The current host cannot load that format. Separated the historical AU run behind an explicit option and documented both paths after review. Current tests exercise two ordered native effects and fail on missing controls or changed samples.
 - Passed 18 recall and reopen cases for synth, piano and drums with 75 controls each, matching active and bypass PCM per mode across three browsers. The installed AmpliTube 5 VST3 passed six control and signal checks. No sound device opened. Subjective quality and vendor-wide support remain unasserted.
+
+### Priority 4 · local models and speech (60, 61, 65, 73)
+
+- Standalone Node failed to load the extensionless shared Blob reader. Specified the TypeScript filename. Passed ten installed inbox and renderer tests and 45 browser cases, including the nine previously gated speech returns. Local English to Spanish translation ran. ACE-Step routing and refusal checks passed without generating a song or fetching missing assets.
+- Private synthetic BS-RoFormer SW returned six tracks. DeFormer S and M each returned twelve. All three exercised cancellation, review, Undo, Redo and reopen in Chromium. Only SW and S exercised two window pauses. Timings are diagnostic only. Staff reviewed model, privacy, recovery and speech checks. No model redistribution.
