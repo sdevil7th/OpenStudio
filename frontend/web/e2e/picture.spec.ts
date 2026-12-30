@@ -289,7 +289,7 @@ test('continuous playback keeps a late fractional picture in step without replay
   const report=await video.evaluate(async(v:HTMLVideoElement,{seconds,start})=>{
     const ruler=document.querySelector('.ruler')!
     const begin=performance.now(),deadline=begin+(seconds+12)*1000
-    let cursor=0,rewinds=0,seeks=0,busy=0,within=begin,longest=0
+    let cursor=0,rewinds=0,seeks=0,busy=0,within=begin,longest=0,previous=begin,maxPollGap=0
     const samples:number[]=[]
     const track=()=>seeks++
     v.addEventListener('seeking',track)
@@ -300,18 +300,21 @@ test('continuous playback keeps a late fractional picture in step without replay
         if(next+.1<cursor)rewinds++
         cursor=next
         const now=performance.now()
+        // Include a stalled poll even when the first sample after it is in sync.
+        maxPollGap=Math.max(maxPollGap,Math.round(now-previous))
+        previous=now
+        longest=Math.max(longest,Math.round(now-within))
         if(v.seeking||v.paused||v.readyState<2)busy++
         else{
           const ms=Math.round(1000*Math.abs(v.currentTime-start-cursor))
           samples.push(ms)
           if(ms<=120)within=now
         }
-        longest=Math.max(longest,Math.round(now-within))
       }
     }finally{v.removeEventListener('seeking',track)}
     samples.sort((a,b)=>a-b)
     return {cursor,elapsed:Math.round(performance.now()-begin),rewinds,seeks,busy,count:samples.length,
-      longest,p95:samples[Math.floor(samples.length*.95)],peak:samples.at(-1)}
+      longest,maxPollGap,p95:samples[Math.floor(samples.length*.95)],peak:samples.at(-1)}
   },{seconds,start})
   console.info('diagnostic_only · continuous picture clock',JSON.stringify(report))
   await button('Pause').click()

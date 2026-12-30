@@ -25,9 +25,17 @@ All 20 rows remain **Testing**. Each has a working local path and at least one a
 | 61 · Twelve stems | Private DeFormer S processed 288,001 frames with two pauses. M processed 16,383 frames without stepped pauses. Both returned twelve tracks and passed cancel, review, Undo, Redo and reopen. | Same sustained device and listening checks. Retain noncommercial restrictions. |
 | 65 · Song generation | Exercised encrypted requests, model selection, missing assets, cancellation and return handling. | A complete permitted local ACE-Step runtime, actual generation, time and peak memory. No new model download or cloud job. |
 | 73 · Speech and translation | Restored direct Node loading of the shared file reader. Ten inbox and renderer cases and 45 browser cases passed, including Spanish, German and French voice returns and local English to Spanish translation. | Additional installed voices and translation pairs, cue alignment and audition. |
-| 76 · Picture | Tested a muted 30-minute fixture near the end, three wraps and 90 seconds continuous playback per browser. Diagnostic p95 clock differences were 41, 39 and 51 ms in Chromium, WebKit and Firefox. | Long uninterrupted runs, real device decoder stalls and audiovisual alignment. Firefox sought once during the continuous check. |
+| 76 · Picture | Tested a 30-minute fixture, three wraps, and 1,790 seconds of real-time playback with muted picture on three engines. A five-minute rerun also counted delays across recovery. See the clock measurements below. | Verify visible frames and audible timing with real footage, device decoding under load and interruption recovery. |
 | 77 · Dubbing and post | Cue, overlap, return, timing, reload and reversible edits. The combined picture and dialogue group passed 61 with two Chromium-specific capture cases skipped on other engines. | Real dialogue take, punch, desktop edit and re-import. Check lip sync and listen to the joins. |
 | 94 · Artist dashboard | All 87 local creator, version, private listening and privacy cases passed. | Independent device file selection, owner recovery, account isolation and privacy review. Public analytics and distribution remain deferred. |
+
+## Picture clock and file storage
+
+A silent mono source played for 29 minutes 50 seconds starting at picture offset 4.125 s. For settled samples, the 95th percentile absolute difference between the picture clock and the displayed playhead was 41 ms on Chromium, 61 ms on Firefox and 64 ms on persistent WebKit. They reported zero, eight and three seek events respectively. None reported a backwards playhead jump over 100 ms. These are diagnostic measurements of clocks. They do not establish visible frame timing or audible sync.
+
+Temporary WebKit rejected the same single-file import because its IndexedDB Blob write failed. The 345,600,000 decoded bytes exceeded the 64 MiB fallback. With one three-minute source and nine additional references the same duration passed at 64 ms p95. The import warning now suggests a shorter clip or a regular window when browsing privately. The saved track survived rejection, dismissal and reload in three engines.
+
+The first long test understated polling gaps on recovery. A corrected five-minute repeat measured the interval before resetting the last good sample. The longest poll intervals were 111 ms on Chromium, 125 ms on Firefox and 113 ms on WebKit. The longest intervals between good samples were 200, 213 and 113 ms. The earlier duration results do not establish a bound on stalls.
 
 ## One future phone session
 
