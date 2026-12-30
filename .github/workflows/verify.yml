@@ -558,7 +558,18 @@ jobs:
       - name: Verify desktop workers (Windows Release)
         shell: pwsh
         timeout-minutes: 15
-        run: python -B tools/check_desktop_workers.py --app "$env:BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio.exe"
+        run: |
+          cmake --build "$env:BUILD_DIR" --config Release --target openstudio_windows_runtime_checks
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:OPENSTUDIO_WINDOWS_RUNTIME_CHECKS = (Resolve-Path "$env:BUILD_DIR/Release/openstudio_windows_runtime_checks.exe").Path
+          python -B -m unittest tests.test_windows_runtime tests.test_install_ai_tools_runtime_repair
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location tools
+          try {
+            python -B -m unittest test_collaboration
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
+          python -B tools/check_desktop_workers.py --app "$env:BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio.exe"
 
       - name: Verify signed updater and restart persistence (Windows Release)
         shell: pwsh

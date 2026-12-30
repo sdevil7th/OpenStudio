@@ -948,12 +948,16 @@ if(WIN32)
         "${webview2_SOURCE_DIR}/build/native/include"
     )
 
+    target_link_libraries(OpenStudio PRIVATE crypt32 ncrypt advapi32 dxgi)
+    add_executable(openstudio_windows_runtime_checks EXCLUDE_FROM_ALL tests/WindowsRuntimeChecks.cpp)
+    target_compile_features(openstudio_windows_runtime_checks PRIVATE cxx_std_20)
+    target_include_directories(openstudio_windows_runtime_checks PRIVATE Source)
+    target_link_libraries(openstudio_windows_runtime_checks PRIVATE crypt32 ncrypt advapi32 dxgi)
     if(MSVC)
         target_link_libraries(OpenStudio PRIVATE
             "${webview2_SOURCE_DIR}/build/native/x64/WebView2LoaderStatic.lib"
             dbghelp
             dwmapi
-            crypt32
         )
     endif()
 endif()
@@ -1555,7 +1559,11 @@ set(OPENSTUDIO_SPEECH_ASSETS
 foreach(VOICE_CLONE_FILE IN LISTS OPENSTUDIO_SPEECH_ASSETS)
     openstudio_copy_runtime_file("${CMAKE_CURRENT_SOURCE_DIR}/tools/${VOICE_CLONE_FILE}" "scripts/${VOICE_CLONE_FILE}" "Copying local cloning worker/lock")
 endforeach()
-foreach(COLLABORATION_FILE collaboration_server.py collaboration_client.py collaboration_private.py collaboration-certificate.ps1)
+# Also retire the previous helper in incremental build outputs.
+add_custom_command(TARGET OpenStudio POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E rm -f "${OPENSTUDIO_RUNTIME_ASSET_ROOT}/scripts/collaboration-certificate.ps1"
+    VERBATIM)
+foreach(COLLABORATION_FILE collaboration_server.py collaboration_client.py collaboration_private.py)
     openstudio_copy_runtime_file("${CMAKE_CURRENT_SOURCE_DIR}/tools/${COLLABORATION_FILE}" "scripts/${COLLABORATION_FILE}" "Copying local collaboration prototype")
 endforeach()
 openstudio_copy_runtime_file("${INTERCHANGE_VENDOR}/LICENSE" "licenses/pyaaf2-LICENSE.txt" "Copying pyaaf2 MIT license")

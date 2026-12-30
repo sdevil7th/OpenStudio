@@ -85,7 +85,7 @@ jobs:
           $bundle = Join-Path $env:GITHUB_WORKSPACE "$env:BUILD_DIR/OpenStudio_artefacts/Debug"
           foreach ($file in @('OpenStudio.exe', 'webui/index.html', 'onnxruntime.dll', 'ffmpeg.exe',
                               'scripts/voice_clone.py', 'scripts/indic_speech.py', 'scripts/indic_speech_install.py',
-                              'scripts/collaboration-certificate.ps1', 'scripts/stock_speech.py')) {
+                              'scripts/collaboration_private.py', 'scripts/stock_speech.py')) {
             if (!(Test-Path -LiteralPath (Join-Path $bundle $file) -PathType Leaf)) {
               throw "Missing Debug runtime file: $file"
             }
@@ -96,7 +96,11 @@ jobs:
 
       - name: Check Windows voice cloning, DPAPI, translation and local TLS protocols
         working-directory: tools
-        run: python -B -m unittest -v test_voice_clone test_reference_asr test_cue_translation test_stock_speech test_collaboration
+        run: |
+          cmake --build "$env:GITHUB_WORKSPACE/$env:BUILD_DIR" --config Debug --target openstudio_windows_runtime_checks
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:OPENSTUDIO_WINDOWS_RUNTIME_CHECKS = (Resolve-Path "$env:GITHUB_WORKSPACE/$env:BUILD_DIR/Debug/openstudio_windows_runtime_checks.exe").Path
+          python -B -m unittest -v test_voice_clone test_reference_asr test_cue_translation test_stock_speech test_collaboration
 
   indic:
     name: IndicF5 and BanglaBox worker contracts on Windows x64
