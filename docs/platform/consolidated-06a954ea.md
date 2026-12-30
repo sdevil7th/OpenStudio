@@ -6,7 +6,7 @@
 
 - [x] Pushed the nine commits in [cfa09f1d…06a954ea](https://github.com/sdevil7th/OpenStudio/compare/cfa09f1d...06a954ea) to `codex/web-mobile-platform` without force. Confirmed the open PR into `develop` points to `06a954ea891a76f072aa2e6935f726ec50604177`.
 - [x] The first [automatic verification attempt](https://github.com/sdevil7th/OpenStudio/actions/runs/52755061373/attempts/1) passed 29 jobs, including Windows certification, Intel Mac diagnostics, Linux, installed Snap and all input-profile shards. GitHub [could not assign an Apple Silicon runner](https://github.com/sdevil7th/OpenStudio/actions/runs/52755061373/job/163296405840). No step ran in that job. Its dependent installed DMG check could not start. The separate diagnostic Snap dispatch was out of scope.
-- [ ] Follow the [targeted retry](https://github.com/sdevil7th/OpenStudio/actions/runs/52755061373/attempts/2) for Apple Silicon and the resulting Intel DMG check. No source changes or new workflow dispatch.
+- [x] The [targeted retry](https://github.com/sdevil7th/OpenStudio/actions/runs/52755061373/attempts/2) passed both the [Apple Silicon build](https://github.com/sdevil7th/OpenStudio/actions/runs/52755061373/job/163320183875) and the [installed universal DMG on Intel](https://github.com/sdevil7th/OpenStudio/actions/runs/52755061373/job/163343518326). GitHub reported success on the same SHA, with **31 passed, one optional diagnostic skipped and no failures**. Rechecked the open PR into `develop` at 14:51 UTC. It was mergeable. No CI source changes, new workflow dispatch, merge or publication.
 
 ## Which APK to use
 
