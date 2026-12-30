@@ -146,13 +146,13 @@ for(const packaged of [false,true])test((packaged?'USB':'Web MIDI')+' output fol
   await expect(button(p,'Active hardware routing')).toHaveCount(0)
 })
 
-test('receive two external clock speeds, import as one edit, undo, redo and reopen',async({page:p})=>{
+for(const interrupt of ['','pagehide','delayed start','delayed pulse'])test(interrupt?'MIDI clock rejects queued pulses after '+interrupt:'receive two external clock speeds, import as one edit, undo, redo and reopen',async({page:p})=>{
   await p.setViewportSize({width:360,height:760})
   await p.goto('/')
   await p.evaluate(()=>{
     const port=Object.assign(new EventTarget(),{name:'Clock source',state:'connected',open:async()=>{},close:async()=>{}})
     Object.defineProperty(navigator,'requestMIDIAccess',{configurable:true,value:async()=>({inputs:new Map([['clock',port]])})})
-    Object.assign(window,{cycle:()=>{
+    Object.assign(window,{cycle:(pause:string)=>{
       const instant=performance.now()-1100
       const send=(code:number,ms:number)=>{
         const e=Object.assign(new Event('midimessage'),{data:Uint8Array.of(code)})
@@ -160,7 +160,13 @@ test('receive two external clock speeds, import as one edit, undo, redo and reop
         port.dispatchEvent(e)
       }
       send(250,0)
-      for(let i=0;i<=48;i++) send(248,Math.min(i,24)*25+Math.max(0,i-24)*20)
+      for(let i=0;i<=48;i++) {
+        if((pause==='delayed start' && i===0)||(pause==='delayed pulse' && i===1)){
+          const now=Date.now()
+          Date.now=()=>now+(i===0?30000:1500)
+        }
+        send(248,Math.min(i,24)*25+Math.max(0,i-24)*20)
+      }
       send(252,1090)
     }})
   })
@@ -172,7 +178,15 @@ test('receive two external clock speeds, import as one edit, undo, redo and reop
   await go(p,'Listen for clock')
   await expect(p.getByText('Waiting for clock pulses…')).toBeVisible()
   await p.waitForFunction(()=>performance.now()>1200)
-  await p.evaluate(()=>(window as unknown as {cycle:()=>void}).cycle())
+  if(interrupt==='pagehide')await p.evaluate(()=>window.dispatchEvent(new Event('pagehide')))
+  await p.evaluate(mode=>(window as unknown as {cycle:(mode:string)=>void}).cycle(mode),interrupt)
+  if(interrupt){
+    await expect(button(p,'Find clock inputs')).toBeVisible()
+    await expect(button(p,'Apply clock at playhead')).toHaveCount(0)
+    if(interrupt==='delayed start')await expect(p.getByText(/No MIDI clock received/)).toBeVisible()
+    if(interrupt==='delayed pulse')await expect(p.getByText(/Clock stopped/)).toBeVisible()
+    return
+  }
   await expect(p.getByText(/2 quarter notes · 111.1 BPM/)).toBeVisible()
   await expect(p.getByText(/3 markers/)).toBeVisible()
   await go(p,'Apply clock at playhead')
@@ -244,6 +258,20 @@ test('clock follow waits at cursor, plays external notes, stops and fails closed
   await go(p,'MIDI & sync')
   await p.getByLabel('Send sync').selectOption('off')
   await go(p,'Apply routing')
+  await go(p,'Play')
+  await expect(p.getByText(/Waiting for MIDI Start/)).toBeVisible()
+  const initial=(await events(p)).length
+  await p.evaluate(()=>{
+    const now=Date.now
+    try{
+      Date.now=()=>now()+30001
+      ;(window as unknown as {remote(n:number):void}).remote(250)
+    }finally{ Date.now=now }
+  })
+  await expect(p.getByText(/No MIDI clock received/)).toBeVisible()
+  await remote(0)
+  await expect(button(p,'Play')).toBeEnabled()
+  expect((await events(p)).slice(initial).some(d=>d[0]===148)).toBe(false)
   for(const command of [250,251]){
     await go(p,'Play')
     await expect(p.getByText(/Waiting for MIDI Start/)).toBeVisible()
@@ -362,7 +390,7 @@ test('Follow journals a microphone take, honors external Stop and recovers a sec
   await expect(button(p,'Active hardware routing')).toHaveCount(0)
 })
 
-for(const mode of ['Web MIDI','Android USB','same-ID input replacement']) test('live thru with '+mode+' releases held keys and retires callbacks',async({page:p,baseURL})=>{
+for(const mode of ['Web MIDI','Android USB','same-ID input replacement','pagehide during open']) test('live thru with '+mode+' releases held keys and retires callbacks',async({page:p,baseURL})=>{
   const usb=mode==='Android USB'
   const origin='https://appassets.androidplatform.net'
   if(usb) await p.route('**/*',async route=>{
@@ -370,9 +398,15 @@ for(const mode of ['Web MIDI','Android USB','same-ID input replacement']) test('
     if(url.origin!==origin || route.request().method()!=='GET') return route.abort()
     await route.fulfill({response:await p.request.get(baseURL+url.pathname)})
   })
-  await p.addInitScript(({usb,replace})=>{
+  await p.addInitScript(({usb,replace,stall})=>{
     const wire:number[][]=[]
-    const input=Object.assign(new EventTarget(),{state:'connected',id:'keyboard',name:'Keys',open:async()=>{},close:async()=>{}})
+    const input=Object.assign(new EventTarget(),{state:'connected',id:'keyboard',name:'Keys',open:async()=>{
+      if(stall)await new Promise<void>(resolve=>window.addEventListener('finish-open',()=>resolve(),{once:true}))
+    },close:async()=>{}})
+    if(stall){
+      const open=input.open
+      input.open=()=>{document.body.dataset.opening='true';return open()}
+    }
     const output=Object.assign(new EventTarget(),{state:'connected',id:'receiver',name:'Synth',open:async()=>{},close:async()=>{},
       send:(bytes:number[])=>wire.push(bytes),clear:()=>{}})
     const access=Object.assign(new EventTarget(),{inputs:new Map([[input.id,input]]),outputs:new Map([[output.id,output]])})
@@ -399,7 +433,7 @@ for(const mode of ['Web MIDI','Android USB','same-ID input replacement']) test('
       }}
       window[incoming?'OpenStudioMidi':'OpenStudioMidiOut']=bridge
     }
-  },{usb,replace:mode==='same-ID input replacement'})
+  },{usb,replace:mode==='same-ID input replacement',stall:mode==='pagehide during open'})
   await p.setViewportSize({width:360,height:780})
   await p.goto(usb?origin+'/':'/')
   await go(p,'Session options')
@@ -410,6 +444,19 @@ for(const mode of ['Web MIDI','Android USB','same-ID input replacement']) test('
   expect((await p.getByLabel('Destination channel').boundingBox())!.height).toBeGreaterThanOrEqual(44)
   await p.getByLabel('Thru transpose').selectOption('12')
   await go(p,'Start MIDI thru')
+  if(mode==='pagehide during open'){
+    await expect(p.locator('body')).toHaveAttribute('data-opening','true')
+    await p.evaluate(()=>{
+      window.dispatchEvent(new Event('pagehide'))
+      window.dispatchEvent(new Event('finish-open'))
+    })
+    await p.evaluate(()=>(window as unknown as {playKeys(b:number[]):void}).playKeys([144,60,92]))
+    expect(await events(p)).not.toContainEqual([147,72,92])
+    await expect(button(p,'Start MIDI thru')).toHaveCount(0)
+    await expect(button(p,'Stop MIDI thru')).toHaveCount(0)
+    await expect(button(p,'Find thru devices')).toBeVisible()
+    return
+  }
   await expect(button(p,'Stop MIDI thru')).toBeVisible()
   const play=(bytes:number[])=>p.evaluate(b=>(window as unknown as {playKeys:(b:number[])=>void}).playKeys(b),bytes)
   await play([145,60,94]);await play([144,60,92]);await play([176,64,127]);await play([128,60,0])
@@ -423,7 +470,7 @@ for(const mode of ['Web MIDI','Android USB','same-ID input replacement']) test('
   expect(await events(p)).toEqual(end)
 })
 
-test('use MIDI song position once while stopped and retire the listener before Follow',async({page:p})=>{
+for(const interrupt of ['','pagehide','timeout'])test(interrupt?'reject MIDI song position after '+interrupt:'use MIDI song position once while stopped and retire the listener before Follow',async({page:p})=>{
   await p.goto('/')
   await p.evaluate(()=>{
     const input=Object.assign(new EventTarget(),{id:'clock',name:'Clock',state:'connected',open:async()=>{},close:async()=>{}})
@@ -444,6 +491,22 @@ test('use MIDI song position once while stopped and retire the listener before F
   await go(p,'Locate from sequencer')
   await expect(p.getByText(/Move the stopped sequencer/)).toBeVisible()
   const position=(n:number)=>p.evaluate(a=>(window as unknown as {locate:(n:number)=>void}).locate(a),n)
+  if(interrupt){
+    const before=await p.locator('.clock').innerText()
+    await p.evaluate(mode=>{
+      if(mode==='pagehide')window.dispatchEvent(new Event('pagehide'))
+      else {
+        const now=Date.now()
+        Date.now=()=>now+30001
+      }
+    },interrupt)
+    await position(4)
+    await expect(button(p,'Locate from sequencer')).toBeVisible()
+    if(interrupt==='timeout')await expect(p.getByText(/No song position received/)).toBeVisible()
+    await expect(p.getByText(/Cued to .*position 4/)).toHaveCount(0)
+    expect(await p.locator('.clock').innerText()).toBe(before)
+    return
+  }
   await position(4)
   await expect(p.getByText(/Cued to .*position 4/)).toBeVisible()
   await position(1)

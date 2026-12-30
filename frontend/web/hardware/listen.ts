@@ -10,7 +10,9 @@ export async function listen(input:Follow,ctx:AudioContext,output:MessagePort,si
   const port=ports.inputs.get(input.id)
   if(!port || port.state!=='connected') throw Error('Clock source unavailable. Check Hardware routing.')
   const tracker=new ClockTracker(input.start)
-  let ready=false,reported=-Infinity
+  const timeout='No MIDI clock received. Press Play to rearm.'
+  const waitMs=30000
+  let ready=false,reported=-Infinity,wall=0,armed=0
   let timer:ReturnType<typeof setTimeout>|undefined
   signal.addEventListener('abort',()=>clearTimeout(timer),{once:true})
   const finish=(reason?:string)=>{
@@ -21,12 +23,14 @@ export async function listen(input:Follow,ctx:AudioContext,output:MessagePort,si
   }
   const verify=await connectClock(ports,port,signal,(bytes,time)=>{
     if(!ready || bytes?.length!==1) return
+    if(timer!==undefined && (Date.now()-wall>=waitMs || performance.now()-armed>=waitMs)) return finish(timeout)
     try{
       const reading=tracker.receive(bytes[0],time)
       if(!reading) return
       if(reading==='stop') return finish()
       if(reading==='restart') return finish('Clock restarted. Press Play to rearm.')
       clearTimeout(timer)
+      timer=undefined
       const now=performance.now(),frame=ctx.currentTime*48000
       const sample=frame+(time-origin(ctx,frame,now))*48
       output.postMessage({type:'pulse',tick:reading.tick,period:reading.period,sample})
@@ -38,6 +42,8 @@ export async function listen(input:Follow,ctx:AudioContext,output:MessagePort,si
     if(!verify()) return stop('MIDI clock source changed. Check Hardware routing.')
     ready=true
     status(input.start==='transport'?'Waiting for MIDI Start or Continue…':'Waiting for MIDI clock…')
-    timer=setTimeout(()=>finish('No MIDI clock received. Press Play to rearm.'),30000)
+    wall=Date.now()
+    armed=performance.now()
+    timer=setTimeout(()=>finish(timeout),waitMs)
   }
 }

@@ -27,9 +27,15 @@ export function Locate({doc,id,seek}:{doc:Session;id:string;seek?:(frame:number)
     show(message)
   }
   useEffect(()=>{
-    const hide=()=>{if(document.hidden) stop('')}
+    const leave=()=>stop('')
+    const hide=()=>{if(document.hidden) leave()}
     document.addEventListener('visibilitychange',hide)
-    return ()=>{owner.current?.abort();document.removeEventListener('visibilitychange',hide)}
+    window.addEventListener('pagehide',leave)
+    return ()=>{
+      owner.current?.abort()
+      document.removeEventListener('visibilitychange',hide)
+      window.removeEventListener('pagehide',leave)
+    }
   },[])
   const [mtc,setMtc]=useState(false)
   async function receive() {
@@ -37,7 +43,11 @@ export function Locate({doc,id,seek}:{doc:Session;id:string;seek?:(frame:number)
     const token=owner.current=new AbortController(),signal=token.signal
     arm(true);show('Opening sequencer…')
     const timestamp=quarterFrames()
-    const timeout=setTimeout(()=>stop(mtc?'No complete forward timecode received in 30 seconds.':'No song position received in 30 seconds.'),30000)
+    const wall=Date.now(),start=performance.now()
+    const expire=()=>{
+      if(owner.current===token)stop(mtc?'No complete forward timecode received in 30 seconds.':'No song position received in 30 seconds.')
+    }
+    const timeout=setTimeout(expire,30000)
     signal.addEventListener('abort',()=>clearTimeout(timeout),{once:true})
     try {
       const inputs=await awaitRoute(requestInputs(signal,true),signal)
@@ -46,6 +56,8 @@ export function Locate({doc,id,seek}:{doc:Session;id:string;seek?:(frame:number)
       if (!input || input.state!=='connected') throw Error('Sequencer unavailable.')
       await connectClock(inputs,input,signal,(bytes,time)=>{
         if (signal.aborted) return
+        if (document.hidden) return stop('')
+        if (Date.now()-wall>=30000 || performance.now()-start>=30000) return expire()
         try {
           if(mtc){
             const stamp=timestamp(bytes,time)

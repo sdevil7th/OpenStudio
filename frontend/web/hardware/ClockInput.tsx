@@ -27,7 +27,12 @@ export function ClockInput({doc,frame,save}:{doc:Session;frame:number;save:(doc:
   useEffect(()=>{
     const hide=()=>{if(document.hidden) release()}
     document.addEventListener('visibilitychange',hide)
-    return ()=>{document.removeEventListener('visibilitychange',hide);owner.current?.abort()}
+    window.addEventListener('pagehide',release)
+    return ()=>{
+      document.removeEventListener('visibilitychange',hide)
+      window.removeEventListener('pagehide',release)
+      owner.current?.abort()
+    }
   },[])
   function fail(reason:unknown){
     release()
@@ -50,16 +55,26 @@ export function ClockInput({doc,frame,save}:{doc:Session;frame:number;save:(doc:
     if(!input||!signal||signal.aborted||!access.current) return
     show('Connecting…');warn('');review(emptyTake())
     const capture=new ClockRecorder(stride)
-    let timer=setTimeout(()=>fail(Error('No MIDI clock received in 30 seconds. Reconnect and try again.')),30000)
+    let wall=Date.now(),start=performance.now(),limit=30000
+    const expire=()=>{
+      if(!signal.aborted)fail(Error(limit===30000?'No MIDI clock received in 30 seconds. Reconnect and try again.':
+        'Clock stopped. Review any complete intervals.'))
+    }
+    let timer=setTimeout(expire,limit)
     signal.addEventListener('abort',()=>clearTimeout(timer),{once:true})
     try{
       await connectClock(access.current,input,signal,(bytes,time)=>{
-        if(!bytes || bytes.length!==1) return
+        if(signal.aborted || !bytes || bytes.length!==1) return
+        if(document.hidden)return release()
+        if(Date.now()-wall>=limit || performance.now()-start>=limit)return expire()
         try{
           const update=capture.receive(bytes[0],time)
           if(bytes[0]===248){
             clearTimeout(timer)
-            timer=setTimeout(()=>fail(Error('Clock stopped. Review any complete intervals.')),1500)
+            wall=Date.now()
+            start=performance.now()
+            limit=1500
+            timer=setTimeout(expire,limit)
           }
           if(!update) return
           review(update.take)

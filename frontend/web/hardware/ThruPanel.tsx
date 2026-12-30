@@ -56,8 +56,10 @@ export function ThruPanel({control,follow}:{control:ThruControl;follow:boolean})
   useEffect(()=>{
     const hide=()=>{if(document.hidden) clear()}
     document.addEventListener('visibilitychange',hide)
+    window.addEventListener('pagehide',clear)
     return ()=>{
       document.removeEventListener('visibilitychange',hide)
+      window.removeEventListener('pagehide',clear)
       opening.current?.abort()
       scan.current?.abort()
     }

@@ -227,3 +227,16 @@ it('keeps the opposite end channel under a full zone and does not turn it into a
   await expect(readMidi(smf([...divideZones(15,0),...highest,...divideZones(14,0),...highest])))
     .rejects.toThrow(/ordinary and expressive/)
 })
+
+for(const upper of [false,true]) it('distinguishes manager program zero from an absent program in the '+(upper?'upper':'lower')+' MPE zone',async()=>{
+  const setup=zoneSetup.map(n=>upper && n===176?191:n)
+  const member=upper?14:1
+  const part=async(program?:number)=>{
+    const manager=program===undefined?[]:[0,upper?207:192,program]
+    const file=smf([...setup,0,192+member,32,...manager,0,144+member,60,90,120,128+member,60,0])
+    return (await readMidi(file)).parts[0].voice
+  }
+  expect(await part()).toBe('bass')
+  expect(await part(0)).toBe('keys')
+  expect(await part(16)).toBe('organ')
+})

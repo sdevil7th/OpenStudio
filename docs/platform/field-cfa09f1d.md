@@ -35,3 +35,18 @@ The mixed recording, transport, storage and layout suite passed 201 tests and sk
 - [ ] Test more destination players and system pickers, interrupted sharing, very large files and other operating systems.
 
 Staff reviewed the changes and the local results. The revised browser group passed 99 with six conditional skips. The original 105 keyboard and 84 vocal and delivery checks overlap this run. To retain only the generated synthetic files for a second decoder, use `OPENSTUDIO_KEEP_TEST_EXPORTS=1` alongside `OPENSTUDIO_VERIFY_EXPORTS=1` and `OPENSTUDIO_VERIFY_LONG_EXPORTS=1` for `track-share.spec.ts`. See `focus2`, `green-tuning`, `decoder.swift` and `av-final`.
+
+## 3e · MIDI, guitar and native returns
+
+- [x] **31** Reproduced a delayed Thru connection sending after page exit. Retire it and pending input discovery when the page goes away. Exercise replacement, loss and reset with simulated ports.
+- [ ] Verify physical USB routing, held notes, disconnect and reconnect.
+- [x] **34** Preserve an explicit MPE master program 0 (piano) over a member's bass patch. Verify the member fallback when there is no master program. Check expression and keyswitches.
+- [ ] Confirm zone boundaries, bends, pressure and sustain with a real MPE receiver.
+- [x] **56** Exercise NAM admission, saved models, re-linking, cabinet identity and simulated monitoring loss.
+- [ ] Measure thermal behavior and audition each selected model on an approved instrument and monitoring route.
+- [x] **57** Repeated 18 native synth, piano and drum returns with ordered effects, plus six AmpliTube 5 VST3 returns. Recall and reopen matched the corresponding controls and PCM. Active and bypass renders were distinct. No sound was sent to devices.
+- [ ] Check physical transfers, additional vendors, automation and MIDI effects. This Mac configuration does not host Audio Units.
+- [x] **59** Prevent late SPP, timecode and clock callbacks on page exit. Capture and Follow now reject pulses that arrive after the deadline even when the timeout callback is delayed. Checked Start, Continue, Stop and rearming.
+- [ ] Exercise clock loss, locate, surface feedback and four physical ports together.
+
+Staff reviewed the changes including the late Start regression. 303 hardware and instrument tests passed. Final browser group passed 170 with one conditional skip. See `red-midi`, `red-follow`, `midi-final` and `native-voices`. Audio quality is not_asserted.

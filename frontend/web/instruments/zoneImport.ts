@@ -81,7 +81,7 @@ export function decodeZones(parts:Part[],ports:Map<number,Message[]>,mode:Import
     const channels=Array.from({length:16},(_,channel)=>{
       const manager=(lower>0&&channel===0)||(upper>0&&channel===15)
       const member=!manager&&((lower>0&&channel<=lower)||(upper>0&&channel>=15-upper))
-      return {owner:manager?channel:-1,member,pedalFrom:Infinity,range:manager?2:48,rpn:16383,program:0,
+      return {owner:manager?channel:-1,member,pedalFrom:Infinity,range:manager?2:48,rpn:16383,program:undefined as number|undefined,
         state:{...neutral},active:undefined as EventNote|undefined}
     })
     for(const part of local){
@@ -103,7 +103,7 @@ export function decodeZones(parts:Part[],ports:Map<number,Message[]>,mode:Import
           if (member.active && (member.active.end>e.tick || member.active.end>=channels[member.owner].pedalFrom))
             throw Error('Changing MPE membership during a held note or sustain is unsupported. Release the note and pedal first.')
           member.owner=next
-          member.program=0
+          member.program=undefined
           member.active=undefined
           member.state={...neutral}
           member.range=48
@@ -138,7 +138,7 @@ export function decodeZones(parts:Part[],ports:Map<number,Message[]>,mode:Import
         if(!part){
           const source=origin.get(e.note)!
           part={...source,zone:manager?'upper':'lower',channel:manager+1,notes:[],
-            voice:voiceFor(manager,channels[manager].program||ch.program)}
+            voice:voiceFor(manager,channels[manager].program ?? ch.program ?? 0)}
           owners.set(manager,part)
           group.get(source)!.push(part)
         }
