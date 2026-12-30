@@ -164,6 +164,7 @@ export type NAMSourceFlowDesignConfig = {
   authState: "connected" | "local" | "offline" | "warning";
   authTitle: string;
   authDetail: string;
+  authNotice?: ReactNode;
   signedInUser?: TONE3000User | null;
   authBusy?: boolean;
   actionBusy?: boolean;
@@ -6460,6 +6461,7 @@ function SourceFlowSurface({
           </span>
         </div>
         {config.mode !== "fx" && <TONE3000LibraryHeader embedded user={config.signedInUser} connected={config.authState === "connected"} busy={Boolean(config.authBusy || config.actionBusy)} onBrowse={() => emit("browse-tone3000")} />}
+        {config.authNotice}
       </section>
       <div className="tone-source-v2-workspace">
         <main
@@ -6586,7 +6588,7 @@ function SourceFlowSurface({
               {config.statusAction && <button type="button" disabled={config.authBusy} onClick={() => emit(config.statusAction!.id)}>{config.statusAction.label}</button>}
             </div>
           </div>
-          {config.authState !== "connected" && config.authState !== "local" && <p role="status" className="px-2 text-xs text-neutral-300">{config.authDetail}</p>}
+          {!config.authNotice && config.authState !== "connected" && config.authState !== "local" && <p role="status" className="px-2 text-xs text-neutral-300">{config.authDetail}</p>}
           <div className="tone-search-panel">
             <Search aria-hidden="true" />
             <input

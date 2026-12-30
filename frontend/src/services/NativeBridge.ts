@@ -897,6 +897,7 @@ export interface TONE3000AuthFlowOptions {
 
 export interface TONE3000AuthFlowResult {
   success: boolean;
+  selectionCanceled?: boolean;
   status: "opened_browser" | "connected" | "failed" | "canceled" | string;
   error?: string;
   authUrl?: string;

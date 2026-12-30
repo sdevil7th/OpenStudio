@@ -24,6 +24,7 @@
     "release-review-ui.spec.ts",
     "audio-settings-switching.spec.ts",
     "nam-fuzz-workflow.spec.ts",
+    "tone3000-return.spec.ts",
     "free-suite-design03.spec.ts",
     "free-suite-effects.spec.ts",
     "free-suite-precision.spec.ts"

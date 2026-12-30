@@ -3019,6 +3019,15 @@ stale requests. Perceived click/noise behavior on a real interface is still a
 release audition item, especially at small buffers; automation alone is not a
 substitute for listening to the exact build.
 
+**Returning from TONE3000**
+
+Choose **Browse** or **Connect TONE3000** in the amp, pedal or cabinet IR library.
+If prompted, choose **Continue**. After signing in, select a tone in the browser
+or click **× in TONE3000’s toolbar** to connect without one. Keep the tab open
+until **Connected to OpenStudio** appears, then switch back to NAM Rack. Closing
+the browser tab early prevents the return. Choose **Cancel request** if still
+waiting, then **Browse** again.
+
 See the [NAM Rack guide](nam-rack.md) for the complete signal chain,
 Guitar/Bass mapping, state migration, TONE3000 connection, and QA contract.
 

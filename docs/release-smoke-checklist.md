@@ -318,8 +318,10 @@ Linux Xvfb/Openbox evidence as X11/XWayland, not native Wayland qualification.
   Confirm the cabinet appears before playback. Check that a genuinely missing
   file still offers recovery.
 - In the installed release, choose **Open Capture Library → Connect TONE3000**.
-  Confirm sign-in opens without entering a developer ID, completes in the
-  app and survives a restart. Check that the signed-in library loads.
+  Confirm sign-in opens without a developer ID. Select a tone, wait for
+  **Connected to OpenStudio**, switch back and verify the pack. Repeat with
+  **Browse** and the TONE3000 toolbar **×** after sign-in. Verify connection
+  without selection, no rack changes and the signed-in library after restart.
 
 ## Updater And Release Metadata
 
