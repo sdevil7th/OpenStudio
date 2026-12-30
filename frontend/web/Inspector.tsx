@@ -65,6 +65,9 @@ export function Inspector({ activeChannel, selectTrack, openFX,requestFX,masteri
         onClick={() => recording.current?.scrollIntoView({ block: 'start' })}>Recording</button>
       <button className="tool" aria-label="Close mixer settings" onClick={close}><X size={17}/></button>
     </div>
+    <fieldset disabled={live?live.saving:busy}>
+      <MixerStrips doc={doc} channel={track?.id} choose={chooseChannel} effects={requestFX} update={update} live={live}/>
+    </fieldset>
     {live && track && <TouchAutomation key={track.id} {...{doc,track,frame,live}}/>}
     <MidiLearn {...{doc,live,update,transport,blocked}}/>
     <fieldset disabled={live?live.saving:busy}>
@@ -75,7 +78,6 @@ export function Inspector({ activeChannel, selectTrack, openFX,requestFX,masteri
           onClick={()=>(live?.commit??update)({...doc,tone:{...doc.tone!,bypass:!doc.tone!.bypass}},'toggle mastering')}>
           {doc.tone.bypass?'Bypassed':'On'}</button>}
       </div>
-      <MixerStrips doc={doc} channel={track?.id} choose={chooseChannel} effects={requestFX} update={update} live={live}/>
       {track && <ChannelTools panel={effects} key={track.id} {...{doc,track,update,live}}/>}
       {track && <GroupRouting {...{doc,update,live,frame}}/>}
       <MasterAnalysis peaks={live?.peaks}/>

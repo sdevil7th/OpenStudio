@@ -23,6 +23,14 @@ test('phone strip bank scrolls independently, commits a drag once and remembers 
   await expect(page.getByLabel('Strip 4 volume')).toBeInViewport()
   await expect(page.getByLabel('Strip 1 volume')).not.toBeInViewport()
   await expect(page.getByLabel('Master',{exact:true})).toBeInViewport()
+  // The starting view must expose the selected fader and its level without
+  // making a phone user hunt below unrelated panels or a pending tempo review.
+  const tempo=page.getByRole('region',{name:'Imported tempo'})
+  await expect(tempo).not.toBeVisible()
+  for(const name of ['Strip 4','Master']){
+    await expect(page.getByRole('textbox',{name:'Volume in decibels for '+name,exact:true}))
+      .toBeInViewport({ratio:.99})
+  }
   await page.screenshot({path:info.outputPath('phone.png')})
   if (browserName === 'chromium') {
     const touch = await page.context().newCDPSession(page)

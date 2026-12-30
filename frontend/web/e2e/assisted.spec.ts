@@ -185,3 +185,34 @@ test('the tap fallback keeps its target stable through multiple beats and commit
   await expect(tempo(p)).toHaveValue('120')
   await expect(p.locator('.audio-clip')).toHaveCount(1)
 })
+
+test('phone mixer keeps a pending tempo decision without transferring Undo to another edit',async({page:p})=>{
+  await p.setViewportSize({width:320,height:700})
+  await p.goto('/')
+  await p.evaluate(()=>localStorage.setItem('openstudio.importTempo.v1','auto'))
+  await p.getByLabel('Import audio file').setInputFiles([file('Drums.wav'),file('Vocal.wav')])
+  await button(p,'Import selected tracks').click()
+  const notice=p.getByRole('region',{name:'Imported tempo'})
+  await expect(notice).toContainText('Check the beat division')
+  for(const edit of [false,true]){
+    await button(p,'Mixer and recording settings').click()
+    await expect(notice).toBeHidden()
+    if(edit){
+      await button(p,'Strip 1 mute').click()
+      await expect(button(p,'Strip 1 mute')).toHaveAttribute('aria-pressed','true')
+    }
+    await button(p,'Close mixer settings').click()
+    await expect(notice).toContainText('Check the beat division')
+  }
+  await button(p,'Review').click()
+  await button(p,'Use 192').click()
+  await expect(tempo(p)).toHaveValue('192')
+  await expect(notice.getByRole('button',{name:'Undo'})).toBeVisible()
+  await button(p,'Mixer and recording settings').click()
+  await button(p,'Strip 1 mute').click()
+  await expect(button(p,'Strip 1 mute')).not.toHaveAttribute('aria-pressed','true')
+  await button(p,'Close mixer settings').click()
+  await expect(notice).toBeHidden()
+  await button(p,'Undo').click()
+  await expect(tempo(p)).toHaveValue('192')
+})

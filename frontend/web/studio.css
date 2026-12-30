@@ -464,8 +464,12 @@ select.choice, .hardware-panel select {
 @media (max-height:500px) and (max-width:1023px) {
   .studio[data-inspecting="true"] :is(.clip-actions,[aria-label="Imported tempo"]),
   .studio[data-inspecting="true"][data-hardware="false"] .tools { display:none; }
-  .inspector > fieldset:has(> .mix-bank) { display:flex; flex-direction:column; }
-  .inspector > fieldset > .mix-bank { order:-1; }
+}
+@media (max-width:767px) {
+  /* The inspector takes over the arrangement. Restore the pending tempo
+     review when it closes instead of taking height from the faders. */
+  .studio[data-inspecting="true"] [aria-label="Imported tempo"] { display:none; }
+  .inspector .mix-strip .slider-vertical-control { height:clamp(84px, 15vh, 132px); }
 }
 @media (max-height:500px) and (max-width:767px) {
   .studio[data-mix="true"] :is(.clip-actions,[aria-label="Imported tempo"]) { display:none; }
@@ -480,7 +484,7 @@ select.choice, .hardware-panel select {
 @media (max-width:1023px), (pointer:coarse) {
   .studio[data-review-taps="true"] .transport-tap { display:none; }
 }
-@media (max-height:500px) and (max-width:1023px) {
+@media (max-width:767px), (max-height:500px) and (max-width:1023px) {
   .studio[data-inspecting="true"] .transport-tap { display:inline-flex; }
 }
 @media (max-height:500px) and (max-width:767px) {

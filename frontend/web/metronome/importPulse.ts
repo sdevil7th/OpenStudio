@@ -1,3 +1,4 @@
+import type {Snapshot} from '../library'
 import {beginPulse,answerPulseRead} from './pulseTask'
 import {type Session, type Media, RATE} from '../session'
 import {tempoPolicy, type PulseEvidence} from '../../src/utils/importTempo'
@@ -7,6 +8,20 @@ export function firstImportEligible(doc:Session) {
   return doc.tempoIntent==='unset' && (doc.tempo??120)===120 && tempoPolicy()!=='off' &&
     !doc.desktop && !doc.tempoMarkers?.length && !doc.meterMarkers?.length && !doc.chords &&
     doc.tracks.every(t=>!t.clips.length&&!t.automation?.length&&!t.panLine?.length&&!t.sendLines?.length)
+}
+
+// Only reuse completed evidence for the same immutable clips, source objects
+// and grid. Fader commits create a fresh media map with the same values.
+export function sameImportPulseInputs(before:Snapshot,after:Snapshot) {
+  const a=before.doc,b=after.doc
+  if(a.id!==b.id || a.desktop || b.desktop || a.tempoIntent!=='unset' || b.tempoIntent!=='unset' ||
+      a.tempo!==b.tempo || a.meterMarkers!==b.meterMarkers || a.tempoMarkers!==b.tempoMarkers ||
+      a.metronome!==b.metronome || a.chords!==b.chords || a.tracks.length!==b.tracks.length)return false
+  return a.tracks.every((track,i)=>{
+    const next=b.tracks[i]
+    return track.id===next.id && track.clips===next.clips &&
+      track.clips.every(({asset})=>before.media.has(asset) && before.media.get(asset)===after.media.get(asset))
+  })
 }
 
 // One worker per batch. Never clone the entire media collection for an analysis.

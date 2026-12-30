@@ -21,7 +21,7 @@ import { NewSession } from './sync/direct/NewSession'
 import { Metronome } from './metronome/Metronome'
 import {ImportTempoNotice,type TempoReview} from '../src/components/ImportTempo'
 import {decideTempo,tempoPolicy} from '../src/utils/importTempo'
-import {firstImportEligible,importPulse} from './metronome/importPulse'
+import {firstImportEligible,importPulse,sameImportPulseInputs} from './metronome/importPulse'
 import { DetectTempo } from './metronome/DetectTempo'
 import { TempoEditor } from './metronome/TempoEditor'
 import { meterAt,meterMap } from './metronome/meterMap'
@@ -679,7 +679,11 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
       }
       if(nextTracks) focusTrack(undo?trackFocus:nextTracks)
       if(boundary||replacingMix) setRouting(undefined)
-      reviewImport(undefined)
+      // Never move an applied suggestion's Undo button to a later edit.
+      const previous=undo?next:state
+      reviewImport(current=>!boundary && !replacingMix && current?.doc===previous.doc &&
+        current.review?.done && !current.review.applied && sameImportPulseInputs(previous,snapshot)
+        ? {...current,doc:snapshot.doc}:undefined)
       setState(snapshot)
     }
     // A recorded take owns its pending draft only until its first successful save.

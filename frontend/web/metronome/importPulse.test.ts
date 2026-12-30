@@ -2,7 +2,7 @@ import {expect,it} from 'vitest'
 import {addTake,blank, RATE} from '../session'
 import {archiveAsync,unpack} from '../archive'
 import {decideTempo,type PulseEvidence} from '../../src/utils/importTempo'
-import {firstImportEligible} from './importPulse'
+import {firstImportEligible,sameImportPulseInputs} from './importPulse'
 import {measurePulse} from './pulse'
 
 const strong:PulseEvidence={name:'Beat',id:'a',bpm:105.5,strength:.81,sections:[105.5,105.4,105.6],varied:false,rival:.45}
@@ -50,4 +50,17 @@ it('distinguishes a corrupt analysis window from a clip without a pulse',async()
     return [channel]
   }
   await expect(measurePulse(undefined,0,24*RATE,undefined,read)).rejects.toThrow('Invalid audio samples')
+})
+
+it('retains only the same untouched tempo evidence through mixer updates',()=>{
+  const doc=addTake(blank(true),'a','beat',0,3*RATE)
+  const media=new Map([['a',[new Float32Array(3*RATE)]]])
+  const original={doc,media}
+  const mixed={doc:{...doc,tracks:[{...doc.tracks[0],volume:.75}]},media:new Map(media)}
+  expect(sameImportPulseInputs(original,mixed)).toBe(true)
+  expect(sameImportPulseInputs(original,{...mixed,media:new Map([['a',[new Float32Array(3*RATE)]]])})).toBe(false)
+  for(const docChange of [{tempo:121},{tempoIntent:'manual' as const},{id:'another'},
+    {tracks:[{...doc.tracks[0],clips:doc.tracks[0].clips.map(c=>({...c,offset:1}))}]}]){
+    expect(sameImportPulseInputs(original,{...mixed,doc:{...mixed.doc,...docChange}})).toBe(false)
+  }
 })
