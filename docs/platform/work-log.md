@@ -83,3 +83,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - Staff review found an unresolved inventory request could leave setup stuck. Reproduced in a test. Bound input discovery, the second scan with a stream and output discovery to five seconds. An expired scan does not request the microphone. Preserve existing routes and allow a retry.
 - Passed 354 focused live and sync unit cases and 20 Android host checks. The focused browser rerun including authorization passed 91 with 86 conditional skips. No phone, physical channel mapping, loopback signal or monitoring was used.
+
+### Priority 3 · controls, tuning and delivery (27, 53, 79)
+
+- Staff review found that a 95-character track title widened the Save As sheet. Reproduced before preparation on narrow and rotated screens. Bound the fieldset and grid and allow long words to wrap without truncating the filename.
+- All six new cases passed before and after preparing the download. The follow-up export and mixer run passed all 84 cases with long exports enabled. The keyboard and layout group passed 75. Screen readers, physical pickers and listening remain open.

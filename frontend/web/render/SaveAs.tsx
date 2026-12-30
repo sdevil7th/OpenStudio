@@ -85,8 +85,8 @@ export function SaveAs({host,state,track,save,picture}:{host:Host;picture?:Pictu
     }
     finally{send(false)}
   }
-  return <fieldset className="grid gap-3 text-sm" disabled={sending} data-saving={sending}>
-    <p className="break-words font-semibold">{title}</p>
+  return <fieldset className="grid min-w-0 grid-cols-1 gap-3 text-sm" disabled={sending} data-saving={sending}>
+    <p className="font-semibold [overflow-wrap:anywhere]">{title}</p>
     <p>{track?'Just this track with its FX, pan and routing. Includes silence from project start. Ignores track mute and solo.':'The current stereo mix with audible tracks and mixer settings.'} Video uses a still cover. Nothing leaves this device until you save or share.</p>
     <p className="text-xs text-neutral-300" role="status">{!codecs?'Checking local encoders…':!codecs.aac?
       'M4A and cover MP4 unavailable. Use WAV or FLAC and PNG.':!codecs.mp4?

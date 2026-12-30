@@ -358,3 +358,27 @@ for(const failed of ['AAC timing','AVC cover'])test('Save As revises its choices
   await expect(page.getByRole('alert')).toHaveCount(0)
   expect(await page.getByRole('dialog').evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1)
 })
+
+for(const [width,height] of [[320,700],[667,320]])test('long unbroken track names keep export controls inside the sheet at '+width,async({page})=>{
+  await page.setViewportSize({width,height})
+  await page.goto('/')
+  const title='W'.repeat(95)
+  await page.getByLabel('Import audio file').setInputFiles({name:title+'.wav',mimeType:'audio/wav',
+    buffer:Buffer.from(wav([new Float32Array(4800).fill(.12)]))})
+  await expect(page.locator('.audio-clip')).toHaveCount(1)
+  await page.getByRole('button',{name:'Track mixer',exact:true}).click()
+  await page.getByRole('button',{name:/^Track properties for W/}).click()
+  await page.getByRole('button',{name:'Export track',exact:true}).click()
+  const sheet=page.locator('fieldset[data-saving]')
+  const check=async()=>{
+    await expect(sheet).toBeVisible()
+    expect(await sheet.evaluate(el=>{
+      const rect=el.getBoundingClientRect()
+      return Math.max(el.scrollWidth-el.clientWidth,rect.right-innerWidth,-rect.left)
+    })).toBeLessThanOrEqual(1)
+  }
+  await check()
+  await sheet.getByRole('button',{name:/WAV/}).first().click()
+  await expect(sheet.getByRole('button',{name:'Save file',exact:true})).toBeVisible()
+  await check()
+})
