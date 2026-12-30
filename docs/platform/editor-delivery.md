@@ -12,7 +12,7 @@ The [0.1.10 feature checklist](feature-checkpoints.md) tracks separate operation
 
 The [21-workflow test ledger](field-9ba1f91a.md) records regressions, staff review and the remaining test for each workflow. Private showcase 96 reached Local with independently signed-in profiles and a real SQLite host. The other 20 still need field evidence. The live sync pilots stayed offline.
 
-See the [development and testing split](delivery-b9515eeb.md) for private source `2b0bd123`. Of the 21 previously partial workflows, 20 needed code changes during the audit. Hardware MIDI (31) required field testing only. All 21 now await external checks. An unchecked Testing entry records a working path with a specific unverified condition. New defects move it back into Development.
+See the [development and testing split](delivery-b9515eeb.md) for private source `2b0bd123`. Of the 21 previously partial workflows, 20 needed code changes during the audit. Hardware MIDI (31) required field testing only. At that checkpoint all 21 awaited external checks. An unchecked Testing entry records a working path with a specific unverified condition. New defects move it back into Development.
 
 The [21-workflow follow-up](verification-1aa20328.md) covers the private builds from `1aa20328` through `a3e339b1`. All 21 rows have new evidence. See the [remaining acceptance cases](parity-99.md) before treating any of them as complete.
 

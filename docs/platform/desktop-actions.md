@@ -1,5 +1,9 @@
 # Desktop actions and editor gaps
 
+## Current comparison · 30 December 2026
+
+The [expanded scanner](../../tools/platform/audit_surfaces.mjs) processed 3,954 files without a parse error using desktop `9ecf4210` and client `5fd7fd1a`. It found **505 desktop action IDs, 140 portable IDs and 67 exact matches**. Matching IDs alone cannot establish equivalent behavior. See the [individual feature checks](feature-checkpoints.md) for reachability, interaction and test coverage.
+
 ## Component and command audit · 29 December 2026
 
 For desktop `bb76fd1` and client `5390e27` the older object-only comparison returns **305 desktop IDs, 111 portable IDs and 48 exact matches**. The [expanded scanner](../../tools/platform/audit_surfaces.mjs) includes known helper calls and finite registration tables. It finds **505 distinct desktop IDs, 128 portable IDs and 63 exact matches**. This leaves **442 desktop IDs to trace through alternate interactions or implement**. Some are already reachable under a different name. Others depend on a native engine. Treat both counts as a navigation aid. Dynamically generated actions, custom bindings and commands inside panels need separate review. See the [current implementation plan](desktop-parity-plan.md).

@@ -32,6 +32,11 @@ Private branch `codex/web-mobile-platform`. The reference is `9ecf4210` on devel
 | Mute tool | 15 | `62060c89` | Mute the hit clip on successive taps and Undo the individual edits. |
 | Numeric channel gain | 44 | `0f7890fe` | Reuse the desktop editor. Validate the 0 dB ceiling, fader endpoints and recalled levels. |
 | Numeric master gain | 44 | `0f7890fe`, `69253d2c` | Reject invalid text and avoid duplicate history for silence. |
+| Solo Safe control | 44 | `f46c4f33` | Explicit phone checkbox, context click on either S button and multi-track command. Printed reference excluded. |
+| Solo Safe render | 47 | `f46c4f33` | Compare the guide mix before and after a solo. Verify explicit mute, send, stem, bus and master isolation. |
+| Solo Safe save and transfer | 49, 83 | `f46c4f33` | Recall snapshots and archives, review desktop returns and reject a peer proposal after isolation changes. Use a current reader when this field is set. |
+| Phone mixer visibility | 26 | `5fd7fd1a` | Open directly on strips above MIDI, mastering and automation. Check the active channel and master numeric fields at 320 × 700. |
+| Import tempo review | 08 | `5fd7fd1a` | Preserve pending evidence on identical audio and timing. Never reassign an applied tempo's Undo to a later mixer edit. |
 
 Staff reviewed each change above. Chromium, WebKit and Firefox ran in local automation. Phone and tablet sizes were simulated. No physical device or cloud sign-in was used.
 
