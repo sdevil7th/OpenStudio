@@ -1,5 +1,5 @@
 import {afterEach,expect,it,vi} from 'vitest'
-import {inputInventory} from './inputInventory'
+import {inputInventory,scanDevices} from './inputInventory'
 
 afterEach(()=>vi.unstubAllGlobals())
 
@@ -62,6 +62,41 @@ it('releases the live grant if the second device list hangs',async()=>{
     await vi.advanceTimersByTimeAsync(5000)
     await result
     expect(track.stop).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  }finally{vi.useRealTimers()}
+})
+
+it('does not start a permission request when the first scan times out or resolves late',async()=>{
+  vi.useFakeTimers()
+  try{
+    const {getUserMedia,enumerateDevices}=browser()
+    let finish!:(rows:typeof found)=>void
+    enumerateDevices.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
+    const pending=expect(inputInventory(new AbortController().signal,'desk')).rejects.toThrow(/timed out/)
+    await vi.advanceTimersByTimeAsync(5000)
+    finish([])
+    await pending
+    expect(getUserMedia).not.toHaveBeenCalled()
+    expect(enumerateDevices).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  }finally{vi.useRealTimers()}
+})
+
+it.each(['timeout','cancel'])('can retry a hung output scan after %s without reopening inputs',async reason=>{
+  vi.useFakeTimers()
+  try{
+    const {getUserMedia,enumerateDevices}=browser()
+    let finish!:(rows:typeof found)=>void
+    enumerateDevices.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
+    const ctrl=new AbortController()
+    const pending=expect(scanDevices(ctrl.signal,'Output')).rejects.toThrow(
+      reason==='cancel'?/cancelled/:/Output discovery timed out/)
+    if(reason==='cancel')ctrl.abort(Error('cancelled'))
+    else await vi.advanceTimersByTimeAsync(5000)
+    await pending
+    expect(await scanDevices(new AbortController().signal,'Output')).toBe(found)
+    finish([])
+    expect(getUserMedia).not.toHaveBeenCalled()
     expect(vi.getTimerCount()).toBe(0)
   }finally{vi.useRealTimers()}
 })

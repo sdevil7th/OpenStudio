@@ -78,3 +78,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 - Reproduced ignored Retry-After delays on sign-in. Both clients respect bounded waits. Staff review also identified a polling bypass on resume or reopening the panel. Store the deadline with the exact sign-in ticket and reject stale replies. The gateway change exposes only the retry header and remains undeployed.
 - All six two-provider delay cases passed across Chromium, WebKit and Firefox. The initial offline endurance run passed six eight-day simulations with two clients. Four browser and Python transfers and the Drive cleanup checks passed against isolated fixtures. Custom QA output can now be selected explicitly without relaxing the release bundle checks.
 - Private accounts stayed offline. Simulated time cannot qualify seven elapsed days, real token expiry or a physical phone return.
+
+### Priority 2 · audio routes (02, 03, 04, 05)
+
+- Staff review found an unresolved inventory request could leave setup stuck. Reproduced in a test. Bound input discovery, the second scan with a stream and output discovery to five seconds. An expired scan does not request the microphone. Preserve existing routes and allow a retry.
+- Passed 354 focused live and sync unit cases and 20 Android host checks. The focused browser rerun including authorization passed 91 with 86 conditional skips. No phone, physical channel mapping, loopback signal or monitoring was used.

@@ -11,7 +11,7 @@ import { savedFile, type LocalAmp } from '../process/ampStorage'
 import { checkNam, type NamReport } from './namCheck'
 import {controlsAvailable,formatLabel} from './captureFormat'
 import { assignPin,patchPins,InputUnavailable,defaultPatch, deviceShift, inputPin, inputName, inputs, resetShift, type InputRoute, type InputMode } from './input'
-import { inputInventory } from './inputInventory'
+import { inputInventory, scanDevices } from './inputInventory'
 import { awaitRoute, hasOutputPicker, outputSupported, pickOutput, selectedOutput, selectOutput, type OutputChoice } from './output'
 import { calibrate, CalibrationRouteChanged, calibrationUnavailable } from './calibration'
 import {calibrationRoute, reusableCalibration, type Calibration} from './delays'
@@ -206,7 +206,7 @@ export function InputSettings({ arm, applied, input, change, children, passage, 
     warn('')
     try {
       if(action==='find') {
-        const devices=await awaitRoute(navigator.mediaDevices.enumerateDevices(),ctrl.signal)
+        const devices=await scanDevices(ctrl.signal,'Output')
         if(ctrl.signal.aborted) return
         const available=devices.filter(d=>d.kind==='audiooutput' && d.deviceId && d.deviceId!=='default')
           .map((d,i)=>({id:d.deviceId,label:d.label || 'Output '+(i+1)}))
