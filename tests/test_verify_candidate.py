@@ -22,7 +22,7 @@ class VerifyCandidateTests(unittest.TestCase):
         candidate = max(versions, key=lambda value: tuple(map(int, value.split("."))))
         self.assertEqual(self.workflow["on"]["workflow_dispatch"]["inputs"]["version"]["default"], candidate)
         expected = "${{ inputs.version || '" + candidate + "' }}"
-        for name in ("verify-windows", "verify-macos", "verify-linux", "qualify-macos-candidate-intel"):
+        for name in ("verify-windows", "verify-macos", "verify-macos-intel", "verify-linux", "qualify-macos-candidate-intel"):
             with self.subTest(job=name):
                 self.assertEqual(self.jobs[name]["env"]["VERSION"], expected)
         for name in ("diagnostic-snap", "qualify-snap", "support-packages"):
@@ -30,7 +30,7 @@ class VerifyCandidateTests(unittest.TestCase):
                 self.assertEqual(self.jobs[name]["with"]["version"], expected)
 
     def test_os_builds_validate_candidate_notes_before_build(self):
-        for name in ("verify-windows", "verify-macos", "verify-linux"):
+        for name in ("verify-windows", "verify-macos", "verify-macos-intel", "verify-linux"):
             with self.subTest(job=name):
                 steps = self.jobs[name]["steps"]
                 build = next(i for i, step in enumerate(steps)
@@ -41,3 +41,47 @@ class VerifyCandidateTests(unittest.TestCase):
                 self.assertEqual(len(gate), 1)
                 self.assertNotIn("if", gate[0])
                 self.assertNotEqual(gate[0].get("continue-on-error"), "true")
+
+    def test_shards_split_browser_coverage_only(self):
+        browser = self.jobs["verify-input-profiles"]
+        matrix = browser["strategy"]["matrix"]["include"]
+        sizes = {"windows-latest": 8, "ubuntu-24.04": 4, "macos-15": 1}
+        self.assertCountEqual(
+            [(row["os"], row["shard"]) for row in matrix],
+            [(os, f"{i}/{size}") for os, size in sizes.items() for i in range(1, size + 1)],
+        )
+        for cmd in ("npm test", "npm run test:e2e:types"):
+            self.assertEqual([s.get("if") for s in browser["steps"] if s.get("run") == cmd],
+                             ["startsWith(matrix.shard, '1/')"])
+        runs = [s for s in browser["steps"] if s.get("run", "").startswith("npm run test:e2e --")]
+        self.assertEqual(len(runs), 1)
+        self.assertIn("--shard=${{ matrix.shard }}", runs[0]["run"])
+        self.assertNotIn("if", runs[0])
+
+    def test_diagnostics_do_not_wait_for_support_or_consume_its_payload(self):
+        arm = self.jobs["verify-macos"]
+        intel = self.jobs["verify-macos-intel"]
+        self.assertEqual(arm["needs"], "support-packages")
+        self.assertNotIn("needs", intel)
+        self.assertEqual(arm["strategy"]["matrix"]["os"], ["macos-15"])
+        self.assertEqual(intel["strategy"]["matrix"]["os"], ["macos-15-intel"])
+        for key in ("name", "if", "runs-on", "env", "steps"):
+            self.assertEqual(arm[key], intel[key])
+        self.assertIn("matrix.os == 'macos-15-intel' && 'ON' || 'OFF'", intel["env"]["CALLBACK_DIAGNOSTICS"])
+        support = [s for s in intel["steps"] if s.get("with", {}).get("name") == "support-macos-universal"]
+        self.assertEqual([s.get("if") for s in support], ["env.CALLBACK_DIAGNOSTICS == 'OFF'"])
+        self.assertCountEqual(self.jobs["qualify-macos-candidate-intel"]["needs"],
+                              ["verify-macos", "verify-macos-intel"])
+
+    def test_universal_support_requires_successful_inputs(self):
+        support = ROOT / ".github/workflows/support-qualification.yml"
+        jobs = yaml.load(support.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["jobs"]
+        self.assertEqual(jobs["universal-macos"]["needs"], "native")
+        self.assertEqual(jobs["universal-macos"]["if"],
+                         "${{ !cancelled() && needs.native.result == 'success' }}")
+
+    def test_only_pull_request_updates_cancel_prior_verification(self):
+        policy = self.workflow["concurrency"]
+        self.assertEqual(policy["cancel-in-progress"], "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}")
+        self.assertIn("github.event.pull_request.number", policy["group"])
+        self.assertIn("github.run_id", policy["group"])
