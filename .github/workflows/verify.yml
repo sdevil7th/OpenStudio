@@ -452,7 +452,7 @@ jobs:
           TONE3000_PUBLISHABLE_KEY: ${{ vars.TONE3000_PUBLISHABLE_KEY }}
         shell: pwsh
         run: |
-          cmake -S . -B $env:BUILD_DIR -A x64 `
+          cmake -S . -B $env:BUILD_DIR -DOPENSTUDIO_YSFX_ARCHIVES=ON -A x64 `
             "-DOPENSTUDIO_TONE3000_CLIENT_ID_VALUE=$env:TONE3000_PUBLISHABLE_KEY" `
             "-DOPENSTUDIO_APP_VERSION=$env:VERSION" `
             "-DJUCE_ASIOSDK_PATH=$env:GITHUB_WORKSPACE/$env:ASIO_SDK_DIR" `
@@ -861,7 +861,7 @@ jobs:
           TONE3000_PUBLISHABLE_KEY: ${{ vars.TONE3000_PUBLISHABLE_KEY }}
         shell: bash
         run: |
-          cmake -S . -B "$BUILD_DIR" \
+          cmake -S . -B "$BUILD_DIR" -DOPENSTUDIO_YSFX_ARCHIVES=ON \
             -DCMAKE_BUILD_TYPE=Release \
             -DOPENSTUDIO_ENABLE_CALLBACK_DIAGNOSTICS="$CALLBACK_DIAGNOSTICS" \
             -DOPENSTUDIO_TONE3000_CLIENT_ID_VALUE="$TONE3000_PUBLISHABLE_KEY" \
@@ -1138,7 +1138,7 @@ jobs:
           TONE3000_PUBLISHABLE_KEY: ${{ vars.TONE3000_PUBLISHABLE_KEY }}
         shell: bash
         run: |
-          cmake -S . -B "$BUILD_DIR" -G Ninja \
+          cmake -S . -B "$BUILD_DIR" -DOPENSTUDIO_YSFX_ARCHIVES=ON -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DOPENSTUDIO_TONE3000_CLIENT_ID_VALUE="$TONE3000_PUBLISHABLE_KEY" \
             -DOPENSTUDIO_APP_VERSION="$VERSION" \

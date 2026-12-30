@@ -85,3 +85,14 @@ class VerifyCandidateTests(unittest.TestCase):
         self.assertEqual(policy["cancel-in-progress"], "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}")
         self.assertIn("github.event.pull_request.number", policy["group"])
         self.assertIn("github.run_id", policy["group"])
+
+    def test_verify_uses_pinned_ysfx_sources_on_every_native_platform(self):
+        for name in ("verify-macos", "verify-macos-intel", "verify-linux", "verify-windows"):
+            with self.subTest(job=name):
+                commands = [s["run"] for s in self.jobs[name]["steps"] if s.get("name") == "Configure CMake"]
+                self.assertEqual(len(commands), 1)
+                self.assertIn("-DOPENSTUDIO_YSFX_ARCHIVES=ON", commands[0])
+        module = (ROOT / "cmake/OpenStudioYSFX.cmake").read_text(encoding="utf-8")
+        self.assertEqual(len(re.findall(r"URL_HASH SHA256=[0-9a-f]{64}\b", module)), 2)
+        self.assertIn("GIT_SUBMODULES thirdparty/dr_libs", module)
+        self.assertIn("NOT FETCHCONTENT_SOURCE_DIR_YSFX", module)

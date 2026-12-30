@@ -67,3 +67,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - [PR 44, Windows partition 7](https://github.com/sdevil7th/OpenStudio/actions/runs/52685708105/job/163050193041) showed a missing `OfflineAudioContext` in the status region. The failure prevented channel analysis from producing the Role field. Reused the portable WAV parser and resampler in the desktop preview. A browser without an offline decoder can analyze a native PCM preview without opening speakers. Playback still needs an output context.
 - Staff reviewed the fallback and the shared source. Added a native float fixture with a JUCE padding chunk, 44.1 kHz conversion, rejection of invalid input and cancellation. Passed 16 desktop mixer browser cases including forced absence of the API. All 4,757 desktop, 1,643 portable and 68 isolated helper checks passed, as did both frontend builds. Audible quality and hosted Windows playback remain unasserted.
+
+### macOS Intel · hosted dependency setup
+
+- [Intel configuration](https://github.com/sdevil7th/OpenStudio/actions/runs/52685708105/job/163050192253) exhausted three clone attempts for YSFX. Native Verify jobs now use hash-checked archives of the same pinned YSFX and dr_libs commits. Local and release builds keep the existing checkout path. Compared all 270 regular source files to the pinned checkout.
+- The first standalone probe lacked two tracked assembly validation inputs from the application root. Repeating the probe with both files present built YSFX with its validation intact. Staff reviewed source selection, overrides and all four hosted native jobs. Nine workflow and Node tooling tests passed along with actionlint. Hosted rerun required.
