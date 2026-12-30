@@ -166,3 +166,7 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - [Personal sync evidence](field-cfa09f1d.md#1--personal-sync). Staff identified worker restart and desktop history timeout defects. Four worker failures and both repeated-history cases failed before the fixes. Staff also caught missing verified-upload progress, reproduced separately. The corrected 74 desktop and 215 portable tests passed, as did the rebuilt Mac Debug helper with both offline providers.
 - Corrected the browser fixture's early library-only exit and attempted-trash counter. The 32-day simulation is a separate run with two intercepted services. No live sign-in, phone access, automatic scheduling, pushes or deployments.
+
+### Field pass · 02–05
+
+- [Input evidence](field-cfa09f1d.md#2--inputs-and-monitoring). Staff accepted local results for 02–05. One guarded, input-only stereo check ended normally at the meter display floor. The 201 mixed browser and 20 Android host passes cannot establish electrical separation, monitor safety or measured round-trip latency.
