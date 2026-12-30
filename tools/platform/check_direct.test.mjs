@@ -131,6 +131,25 @@ async function arrange(page,restore){
     await click(page,'Save pad bank')
   }
 }
+// The restored pad pins the source window. Exercise the real refusal and
+// explicit release before splitting, including on day one of a longer run.
+async function releasePadForSplit(page) {
+  const clips=page.locator('.audio-clip')
+  assert.equal(await clips.count(),restoredClips)
+  await page.locator('.ruler').click({position:{x:64,y:6}})
+  await click(page,'Split at playhead')
+  const warning=page.getByRole('alert').filter({hasText:'reassign pad 1'})
+  await warning.waitFor()
+  assert.match(await warning.innerText(),/Unassigned/)
+  assert.equal(await clips.count(),restoredClips)
+  await warning.getByRole('button',{name:'Dismiss'}).click()
+  await click(page,'Session options')
+  await click(page,'Sample pads')
+  const pad=page.getByRole('combobox',{name:'Sample for pad 1',exact:true})
+  assert(await pad.inputValue())
+  await pad.selectOption({value:''})
+  await click(page,'Save pad bank')
+}
 const rate=48000, frames=rate*2
 const wav=Buffer.alloc(44+frames*4)
 wav.write('RIFF'); wav.writeUInt32LE(wav.length-8,4); wav.write('WAVEfmt ',8)
@@ -643,6 +662,7 @@ for(const browserName of ['chromium','webkit','firefox']) for(const provider of 
           broker.advance(86400)
           expired.add(1)
           const split=day%2===1
+          if(day===1 && checkArrangement) await releasePadForSplit(a)
           if(day===1) await a.locator('.ruler').click({position:{x:64,y:6}})
           await click(a,day===1?'Split at playhead':split?'Redo':'Undo')
           const expected=split?2:1
@@ -699,6 +719,7 @@ for(const browserName of ['chromium','webkit','firefox']) for(const provider of 
       const baseline=writes
       await click(a,'Close')
       await a.context().setOffline(true)
+      if(checkArrangement && !week) await releasePadForSplit(a)
       await a.locator('.ruler').click({position:{x:64,y:6}})
       await click(a,'Split at playhead')
       await a.locator('.audio-clip').nth(restoredClips).waitFor({state:'attached'})
@@ -731,6 +752,12 @@ for(const browserName of ['chromium','webkit','firefox']) for(const provider of 
       assert(writes>baseline)
       await b.reload()
       await b.locator('.audio-clip').nth(restoredClips).waitFor({state:'attached'})
+      if(checkArrangement){
+        await click(b,'Session options')
+        await click(b,'Sample pads')
+        assert.equal(await b.getByRole('combobox',{name:'Sample for pad 1',exact:true}).inputValue(),'')
+        await click(b,'Close')
+      }
       if(desktopQA) {
         async function arrangement(suffix) {
           await click(b,'Export')
@@ -751,6 +778,12 @@ for(const browserName of ['chromium','webkit','firefox']) for(const provider of 
         await click(b,'Apply clip timing')
         await arrangement('-gap')
         await click(b,'Undo')
+        // Undo is a real local revision. Finish its backup before going
+        // offline and switching projects, just as the editor requires.
+        await click(b,'Session options')
+        await click(b,'Project library & backup')
+        await synced(b)
+        await click(b,'Close')
       }
       if(checkExchange) {
         assert.equal(restoredClips,1)
