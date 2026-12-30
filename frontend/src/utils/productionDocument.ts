@@ -1,6 +1,6 @@
 import { cloneLanguage, type CloneLanguageTag } from "./cloneLanguages";
 import { parseTranslation, parseLocaleBindings, validateTranslationLinks, type TranslationLink } from "./dialogueVariants";
-import { parseCharacterVoiceBinding, type CharacterVoiceBinding } from "./characterVoice";
+import { parseCharacterVoiceBinding, type CharacterVoiceBinding } from "./characterVoiceBinding";
 import {parseSpeechPreparation,type SpeechPreparation} from "./speechPreparation";
 import {parseSpeechProvenance,parseDesignedVoiceOrigin,type DesignedVoiceOrigin,type SpeechProvenance} from "./speechSynthesis";
 import { parseDialogue, isDialogueLanguage, type DialogueCharacter, type DialogueCue } from "./dialogue";
