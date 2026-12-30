@@ -13,6 +13,7 @@ import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, 
 import { ChevronDown, ChevronRight, MoreHorizontal, FolderTree, Flag, Move, AudioLines, Layers3, Plus, Link2, LockKeyhole, Headphones, Mic, Music2, Maximize2, Monitor, FolderOpen, Piano } from 'lucide-react'
 import { clock, end, RATE, FRAME_LIMIT, TRACK_LIMIT, type Clip, type Source, type Track } from './session'
 import { Button } from '../src/components/ui/Button'
+import {Fader} from './MixerStrips'
 import { DrumsIcon, KeysIcon, MicrophoneIcon } from '../src/components/icons'
 import type { Marker } from './shell/markers'
 import { bars, gridLines, mappedLines, nextGridFrame, type Grid } from './shell/grid'
@@ -70,24 +71,6 @@ function TrackType({ track }: { track: Track }) {
   const Icon = !pattern ? MicrophoneIcon : pattern.voice === 'drums' ? DrumsIcon : KeysIcon
   if(track.layers) return <Layers3 className="track-count hidden shrink-0 md:inline" size={15} aria-label="Clip overlaps enabled"/>
   return <Icon className="track-count hidden shrink-0 md:inline" size={15}/>
-}
-
-function Level({ track, disabled, change }: { track: Track; disabled: boolean; change(gain: number): void }) {
-  const [value, setValue] = useState<number | null>(null)
-  const gain = value ?? track.volume
-  function commit() {
-    if (value !== null && value !== track.volume) change(value)
-    setValue(null)
-  }
-  return <label className="flex min-w-0 flex-1 items-center gap-2">
-    <input aria-label={track.name + ' volume'} type="range" min={0} max={100} disabled={disabled}
-      className="w-0 min-w-0 flex-1" value={Math.round(gain * 100)}
-      onChange={event => setValue(Number(event.target.value) / 100)}
-      onPointerUp={commit} onKeyUp={commit} onBlur={commit} onPointerCancel={() => setValue(null)} />
-    <span className="hidden w-10 text-right text-[11px] tabular-nums text-zinc-300 md:block">
-      {gain ? (20 * Math.log10(gain)).toFixed(1) : '−∞'}
-    </span>
-  </label>
 }
 
 function MarkerLane({ markers, scale, open, seek, busy }: {
@@ -618,7 +601,8 @@ export function Arrangement(p: Props) {
                 active={track.muted} onClick={() => p.patch(track, { muted: !track.muted })}>M</Button>
               <Button size="icon-md" variant="warning" className="channel-toggle" disabled={p.busy} aria-label={'Solo ' + track.name}
                 active={track.soloed} onClick={() => p.patch(track, { soloed: !track.soloed })}>S</Button>
-              <div className="flex w-full min-w-0 md:flex-1"><Level track={track} disabled={p.busy} change={volume => p.patch(track, { volume })} /></div>
+              <div className="flex w-full min-w-0 md:flex-1"><Fader header name={track.name+' volume'} value={track.volume}
+                disabled={p.busy} commit={volume=>p.patch(track,{volume})}/></div>
             </div>
             {count>1&&editable&&<button type="button" disabled={!laneAccess}
               className="flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded border border-neutral-600 bg-neutral-900 text-xs text-sky-200 hover:bg-neutral-700"

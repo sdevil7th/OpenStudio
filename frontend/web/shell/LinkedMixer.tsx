@@ -1,6 +1,6 @@
 import {useCallback,useLayoutEffect,useRef,useState} from 'react'
 import {createPortal} from 'react-dom'
-import {MixerEditOwner,MixerStrips,type LiveStrips} from '../MixerStrips'
+import {MixerEditOwner,MixerStrips,type LiveStrips,type StripEffects} from '../MixerStrips'
 import type {Session} from '../session'
 import type {useAppearance} from './WorkspaceTheme'
 import './mixerDock.css'
@@ -92,10 +92,10 @@ export function useLinkedMixer(report:(text:string)=>void){
   return {child,open,close}
 }
 
-export function LinkedMixer({child,close,theme,doc,channel,choose,update,live,blocked,valid}:{
+export function LinkedMixer({child,close,theme,doc,channel,choose,effects,update,live,blocked,valid}:{
   child:Child;close():void;theme:ReturnType<typeof useAppearance>['props']
   doc:Session;channel?:string;choose(id:string):void;update(next:Session,reason:string):void
-  live?:LiveStrips;blocked:boolean;valid():boolean
+  effects:StripEffects;live?:LiveStrips;blocked:boolean;valid():boolean
 }){
   const [hidden,hide]=useState(false)
   const [away,pause]=useState(false)
@@ -146,7 +146,11 @@ export function LinkedMixer({child,close,theme,doc,channel,choose,update,live,bl
       <fieldset disabled={locked}>
         <MixerEditOwner.Provider value={locked?null:doc}>
         <MixerStrips key={doc.id} doc={doc} channel={channel} choose={id=>{if(allowed())choose(id)}} live={levels}
-          update={commit} docked/>
+          effects={(id,button)=>{
+            if(!allowed())return
+            window.focus()
+            effects(id,button)
+          }} update={commit} docked/>
         </MixerEditOwner.Provider>
       </fieldset>
     </section>

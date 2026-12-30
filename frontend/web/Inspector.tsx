@@ -14,8 +14,8 @@ import { groups, routeTrack } from './groups'
 import { end, type Session, type Media, type Bus, type Track } from './session'
 import type { Span } from './stream/range'
 
-export function Inspector({ activeChannel, openFX,handledFX,mastering, balance, transport, blocked, doc, media, live, frame, selected, range, busy, close, update, seek, monitor, metronome, offset, setOffset, measuredSamples, following }: {
-  activeChannel?:string; openFX?:string; handledFX(value:undefined):void
+export function Inspector({ activeChannel, openFX,requestFX,mastering, balance, transport, blocked, doc, media, live, frame, selected, range, busy, close, update, seek, monitor, metronome, offset, setOffset, measuredSamples, following }: {
+  activeChannel?:string; openFX?:string; requestFX(value:string|undefined):void
   mastering():void; balance():void
   transport: LearnTransport; blocked:boolean
   live?:LiveStrips; range?: Span
@@ -43,8 +43,8 @@ export function Inspector({ activeChannel, openFX,handledFX,mastering, balance, 
       el.querySelector('summary')?.focus({preventScroll:true})
       el.scrollIntoView({block:'center'})
     }
-    handledFX(undefined)
-  },[doc.tracks,track?.id,openFX,handledFX])
+    requestFX(undefined)
+  },[doc.tracks,track?.id,openFX,requestFX])
   const buses = groups(doc)
   const layered=track?.layers && clipLanes(track.clips).count>1
   const group = track?.bus === undefined ? undefined : buses[track.bus]
@@ -71,7 +71,7 @@ export function Inspector({ activeChannel, openFX,handledFX,mastering, balance, 
           onClick={()=>(live?.commit??update)({...doc,tone:{...doc.tone!,bypass:!doc.tone!.bypass}},'toggle mastering')}>
           {doc.tone.bypass?'Bypassed':'On'}</button>}
       </div>
-      <MixerStrips doc={doc} channel={track?.id} choose={choose} update={update} live={live}/>
+      <MixerStrips doc={doc} channel={track?.id} choose={choose} effects={requestFX} update={update} live={live}/>
       {track && <ChannelTools panel={effects} key={track.id} {...{doc,track,update,live}}/>}
       {track && <GroupRouting {...{doc,update,live,frame}}/>}
       <MasterAnalysis peaks={live?.peaks}/>

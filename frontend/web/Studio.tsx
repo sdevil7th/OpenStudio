@@ -418,6 +418,11 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
   const workspace=useRef<HTMLDivElement>(null)
   const inspectorToggle=useRef<HTMLButtonElement>(null)
   const fxOrigin=useRef<HTMLButtonElement|null>(null)
+  function openChannelEffects(id:string,origin:HTMLButtonElement){
+    fxOrigin.current=origin
+    requestChannel(id)
+    showInspector(true)
+  }
   // Wide layouts permit explicit clip changes without dismissing the inspector.
   useLayoutEffect(()=>{fxOrigin.current=null},[selected])
   useLayoutEffect(()=>{
@@ -1703,16 +1708,26 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
       inputSettings={openInputs}
       record={() => void run(true)} importAudio={importAudio} addTrack={() => setSheet('add')}
       zoom={zoom} trim={trim} openProject={() => zipPicker.current?.click()} desktopOverdub={() => setSheet('desktop')} expandMixer={() => {setFocusTracks(false);setMix(true)}}
-      openChannel={(id,origin)=>{
-        fxOrigin.current=origin
-        requestChannel(id)
-        showInspector(true)
-      }}/>
-    {inspector && <Inspector activeChannel={channel?.id} openFX={channelRequest} handledFX={requestChannel} media={media} mastering={()=>setSheet('mastering')} balance={()=>setSheet('balance')} transport={controls} blocked={!!sheet || !!relink || recoveryBlocked || mode==='loading' || mode==='rendering'} live={live} range={editRange} metronome={() => setSheet('metronome')} key={doc.id} offset={deviceShift(inputRoute)} measuredSamples={inputRoute.correction?.calibration?.samples}
+      openChannel={openChannelEffects}/>
+    {inspector && <Inspector activeChannel={channel?.id} openFX={channelRequest} requestFX={requestChannel} media={media} mastering={()=>setSheet('mastering')} balance={()=>setSheet('balance')} transport={controls} blocked={!!sheet || !!relink || recoveryBlocked || mode==='loading' || mode==='rendering'} live={live} range={editRange} metronome={() => setSheet('metronome')} key={doc.id} offset={deviceShift(inputRoute)} measuredSamples={inputRoute.correction?.calibration?.samples}
       following={!!rig.hardware?.follow} setOffset={setOffset} monitor={() => { arm(undefined); showInspector(false); setSheet('input') }} {...{ doc, frame, selected, busy, update }} close={() => {
         showInspector(false)
         const opener=fxOrigin.current
-        requestAnimationFrame(()=>(opener?.isConnected?opener:inspectorToggle.current)?.focus({preventScroll:true}))
+        requestAnimationFrame(()=>{
+          // The dock unmounts while inspecting. Restore the launching strip
+          // by stable ID, never by visible name or current selection.
+          const id=opener?.dataset.stripFx
+          const target=opener?.isConnected?opener:id?
+            Array.from(document.querySelectorAll<HTMLButtonElement>('.mixer-dock [data-strip-fx]'))
+              .find(button=>button.dataset.stripFx===id):undefined
+          if(!target||target.matches(':disabled')||!target.getClientRects().length){
+            inspectorToggle.current?.focus({preventScroll:true})
+            return
+          }
+          if(target.ownerDocument!==document)target.ownerDocument.defaultView?.focus()
+          target.focus({preventScroll:true})
+          if(id)target.scrollIntoView({block:'nearest',inline:'nearest'})
+        })
       }} seek={seek}/>}
     </div>
     {!running && !sheet && !drawRange && areas.length>0 &&
@@ -1773,7 +1788,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
       undo={()=>replay(false)}/>}
     <Transport inputs={openInputs} monitoring={!!monitor} learnTempo={learnTempo} editMeter={()=>setSheet('meter-map')} hint={keys.hint} {...{ controls, grid, frame, practice, changeDisplay, toggleClick, togglePractice, tempo, tap }}
       click={!!doc.click} start={() => seek(0)} metronome={() => setSheet('metronome')}/>
-    {canDock && dock.open && !inspector && !detached.child && <MixerDock live={live} dock={dock} doc={doc} channel={channel?.id}
+    {canDock && dock.open && !inspector && !detached.child && <MixerDock effects={openChannelEffects} live={live} dock={dock} doc={doc} channel={channel?.id}
       choose={id=>{
         // Keep the dock's existing shortcut to a populated strip's first clip.
         // Empty strips can be edited without losing an unrelated clip selection.
@@ -2445,7 +2460,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
       <button className="choice mt-4" onClick={() => setSheet('desktop-mix')}><Download size={20}/> Bring back desktop mix</button>
     </Sheet>}
   </main>
-  {detached.child&&<LinkedMixer child={detached.child} close={returnMixer} theme={appearance.props}
+  {detached.child&&<LinkedMixer effects={openChannelEffects} child={detached.child} close={returnMixer} theme={appearance.props}
     doc={doc} channel={channel?.id} choose={selectTrack} update={update} live={live}
     valid={()=>activeWorkspace.current===state&&!history.isBusy()}
     blocked={!!sheet||!!relink||!!checkingTake||recoveryBlocked||busy&&!live||saving||!!painting||inspector||mix}/>}

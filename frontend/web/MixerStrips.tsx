@@ -1,5 +1,5 @@
 import { createContext, useContext, useLayoutEffect, useEffect, useRef, useState, type CSSProperties } from 'react'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Power } from 'lucide-react'
 import { Button } from '../src/components/ui/Button'
 import '../src/components/ui/Slider/Slider.css'
 import { groups, feedsGroup, groupPath } from './groups'
@@ -34,8 +34,8 @@ export const MixerEditOwner=createContext<Session|null|undefined>(undefined)
 
 // A drag is one history entry, including release outside the control. Drop the
 // draft on cancellation and ignore the following lost-capture and blur events.
-export function Fader({ name, value, min = 0, max = 100, percentOnly=false, strip = false, listen, commit }: {
-  name: string; value: number; min?: number; max?:number; percentOnly?:boolean; strip?: boolean; listen?(n:number):void; commit(n: number): void
+export function Fader({ name, value, min = 0, max = 100, percentOnly=false, strip = false, header=false, disabled=false, listen, commit }: {
+  name: string; value: number; min?: number; max?:number; percentOnly?:boolean; strip?: boolean; header?:boolean; disabled?:boolean; listen?(n:number):void; commit(n: number): void
 }) {
   const input=useRef<HTMLInputElement>(null)
   const owner=useContext(MixerEditOwner)
@@ -43,7 +43,8 @@ export function Fader({ name, value, min = 0, max = 100, percentOnly=false, stri
   const pending = useRef<number | undefined>(undefined)
   const percent = draft ?? Math.round(value * 100)
   const gain = draft === undefined ? value : draft / 100
-  const db = gain > 0 ? (20 * Math.log10(gain)).toFixed(1) + ' dB' : '−∞ dB'
+  const level = gain > 0 ? (20 * Math.log10(gain)).toFixed(1) : '−∞'
+  const db = level + ' dB'
   const pan = percent ? Math.abs(percent) + (percent < 0 ? ' L' : ' R') : 'C'
   const vertical = strip && !min
   function set(n?: number) {
@@ -135,7 +136,7 @@ export function Fader({ name, value, min = 0, max = 100, percentOnly=false, stri
   }
   // Reuse the desktop fader's rotation and hit geometry. The desktop Slider
   // component also imports the JUCE store for wheel profiles.
-  const slider = <input ref={input} type="range" min={min} max={max} value={percent} aria-label={name}
+  const slider = <input ref={input} disabled={disabled} type="range" min={min} max={max} value={percent} aria-label={name}
       className={vertical ? 'slider-vertical-input' : undefined}
       aria-orientation={vertical ? 'vertical' : 'horizontal'}
       aria-valuetext={min ? pan : percentOnly ? percent+'%' : percent + '% · ' + db}
@@ -174,6 +175,10 @@ export function Fader({ name, value, min = 0, max = 100, percentOnly=false, stri
         gesture.current.add(e.key)
         if(cancelled.current)e.preventDefault()
       }}/>
+  if(header)return <label className="track-level flex min-w-0 flex-1 items-center gap-1">
+    {slider}
+    <span aria-hidden="true" className="hidden w-9 text-right text-[11px] tabular-nums text-zinc-300 md:block">{level}</span>
+  </label>
   return <label className={strip ? vertical ? 'strip-level' : 'strip-pan' : undefined}>
     {!strip && name}
     {vertical ? <span className="slider-vertical-control">{slider}</span> : slider}
@@ -189,7 +194,10 @@ export function editGroup(doc: Session, index: number, patch: Partial<Bus>) {
   return { ...doc, buses: groups(doc).map((bus, i) => i === index ? { ...bus, ...patch } : bus) }
 }
 
-export function MixerStrips({ doc, channel, choose, update:save, docked, live }: {
+export type StripEffects = (trackId:string,origin:HTMLButtonElement)=>void
+
+export function MixerStrips({ doc, channel, choose, effects, update:save, docked, live }: {
+  effects:StripEffects
   live?:LiveStrips; docked?: boolean; doc: Session; channel?: string; choose(id: string): void; update: Update
 }) {
   const update=live?.commit??save
@@ -242,6 +250,10 @@ export function MixerStrips({ doc, channel, choose, update:save, docked, live }:
           const name = 'Strip ' + (i + 1)
           const selected = t.id === channel
           const group = t.bus === undefined ? undefined : buses[t.bus]
+          const route = solo && !t.soloed ? 'Solo excluded' : t.mainOff ? 'Main off' :
+            groupPath(doc,t.bus).muted ? 'Path muted' : group?.name ?? 'Master'
+          const fx=t.inserts
+          const status=fx?.bypass?'bypassed':fx?'active':'empty'
           const patch = (change: Partial<Track>, reason: string) => update(editChannel(doc, t, change), reason)
           return <div key={t.id} ref={selected ? active : undefined}
             className="mix-strip" data-selected={selected} style={{ '--strip': t.color } as CSSProperties}>
@@ -262,8 +274,18 @@ export function MixerStrips({ doc, channel, choose, update:save, docked, live }:
                 listen={live && (volume=>live.preview(editChannel(doc,t,{volume})))}
                 commit={volume => patch({ volume }, 'channel volume')}/>
             </div>
-            <div className="strip-route" title={group?.name ?? 'Master'}>
-              {solo && !t.soloed ? 'Solo excluded' : t.mainOff ? 'Main off' : groupPath(doc,t.bus).muted ? 'Path muted' : group?.name ?? 'Master'}
+            <div className="strip-fx-row" data-state={status}>
+              <button type="button" data-strip-fx={t.id} className="strip-fx"
+                aria-label={'Channel FX for '+name+' · '+t.name} aria-description={'Channel FX '+status+' · '+route}
+                title={'Channel FX & sends · '+t.name+' · '+route} onClick={e=>effects(t.id,e.currentTarget)}>
+                <strong>FX</strong><span className="strip-route">{route}</span>
+              </button>
+              {fx && <button type="button" className="strip-power" aria-pressed={fx.bypass}
+                aria-label={'Bypass FX for '+name+' · '+t.name}
+                title={(fx.bypass?'Enable':'Bypass')+' channel FX · '+t.name}
+                onClick={()=>patch({inserts:{...fx,bypass:!fx.bypass}},'bypass channel FX')}>
+                <Power aria-hidden size={14}/>
+              </button>}
             </div>
           </div>
         })}

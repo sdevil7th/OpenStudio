@@ -553,3 +553,9 @@ select.choice, .hardware-panel select {
   .studio[data-mix="true"] .rail-controls { justify-content:space-between; column-gap:4px; }
   .studio[data-mix="true"] .rail-controls .channel-toggle { width:44px; min-width:44px; }
 }
+
+.track-level input[type=range] { width:0; min-width:0; flex:1; }
+@media (pointer:coarse) {
+  .track-level input[type=range] { min-width:44px; }
+  .track-level span { min-width:0; overflow:hidden; }
+}

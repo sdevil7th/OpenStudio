@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { PanelsTopLeft, SlidersHorizontal, X } from 'lucide-react'
-import { MixerStrips, type LiveStrips } from '../MixerStrips'
+import { MixerStrips, type LiveStrips, type StripEffects } from '../MixerStrips'
 import { recallMix } from '../mixSnapshots'
 import type { Session } from '../session'
 import './mixerDock.css'
@@ -36,13 +36,13 @@ export function useMixerDock() {
 }
 
 function dockBounds() {
-  const min=matchMedia('(pointer:coarse)').matches?310:250
+  const min=matchMedia('(pointer:coarse)').matches?336:250
   return {min,max:Math.max(min,Math.min(520,Math.floor(innerHeight*.48)))}
 }
 
-export function MixerDock({doc,channel,choose,update,busy,live,inspect,snapshots,dock}:{
+export function MixerDock({doc,channel,choose,effects,update,busy,live,inspect,snapshots,dock}:{
   doc:Session; channel?:string; choose(id:string):void; update(next:Session,reason:string):void
-  live?:LiveStrips; busy:boolean; inspect():void; snapshots():void; dock:ReturnType<typeof useMixerDock>
+  effects:StripEffects; live?:LiveStrips; busy:boolean; inspect():void; snapshots():void; dock:ReturnType<typeof useMixerDock>
 }) {
   const panel=useRef<HTMLElement>(null)
   const drag=useRef<{pointer:number; origin:number; height:number}|undefined>(undefined)
@@ -97,7 +97,7 @@ export function MixerDock({doc,channel,choose,update,busy,live,inspect,snapshots
       <button aria-label="Close docked mixer" title="Close docked mixer" onClick={dock.toggle}><X size={16}/></button>
     </div>
     <fieldset disabled={live?live.saving:busy}>
-      <MixerStrips {...{doc,channel,choose,update,live}} docked/>
+      <MixerStrips {...{doc,channel,choose,effects,update,live}} docked/>
     </fieldset>
   </section>
 }

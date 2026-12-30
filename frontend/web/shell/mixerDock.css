@@ -28,7 +28,10 @@
 .mixer-dock .strip-buttons button { min-width:0; padding:0; height:24px; font-size:11px; }
 .mixer-dock .strip-title { font-size:11px; border-bottom:2px solid var(--strip); margin-block:0; }
 .mixer-dock .strip-title:hover {background:#444}
-.mixer-dock .strip-route {order:1; background:#141414; border-radius:3px; font-size:10px; margin:3px 0; }
+.mixer-dock .mix-strip > :is(.strip-route,.strip-fx-row) {
+  order:1; flex:none; height:var(--touch); margin:3px 0;
+}
+.mixer-dock .mix-strip > .strip-route {line-height:var(--touch); padding-block:0; background:#141414; border-radius:3px; font-size:10px; }
 .mixer-dock .mix-strip label { display:flex; align-items:center; min-height:0; }
 .mixer-dock .mix-strip .strip-pan { order:2; flex-direction:row; margin:4px 0; }
 .mixer-dock .mix-strip .strip-pan input[type=range] { width:54%; min-width:0; }
@@ -63,7 +66,7 @@
 .mixer-dock .mix-strip .strip-level .slider-vertical-control {height:auto; flex:1; margin:3px 0 3px 25px;}
 .mixer-dock .mix-strip .strip-level > span:last-child {font-size:11px}
 @media (pointer: coarse) {
-  .mixer-dock { --touch:44px; min-height:310px; }
+  .mixer-dock { --touch:44px; min-height:336px; }
   .mixer-dock .mix-strip { flex-basis:102px; }
   .dock-header, .dock-header :is(button,select) { min-height:44px; }
   .dock-header button { min-width:44px; justify-content:center; }
