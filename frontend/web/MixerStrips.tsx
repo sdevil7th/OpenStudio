@@ -159,6 +159,7 @@ export function Fader({ name, value, min = 0, max = 100, percentOnly=false, stri
         if(held instanceof Set&&held.delete(e.key)&&!held.size)finish()
       }}
       onKeyDown={e => {
+        if(e.key==='F6'&&gesture.current!==undefined){e.preventDefault();return}
         if(e.key==='Escape'&&pending.current!==undefined){
           e.preventDefault()
           e.stopPropagation()
@@ -256,7 +257,7 @@ export function MixerStrips({ doc, channel, choose, effects, update:save, docked
           const status=fx?.bypass?'bypassed':fx?'active':'empty'
           const patch = (change: Partial<Track>, reason: string) => update(editChannel(doc, t, change), reason)
           return <div key={t.id} ref={selected ? active : undefined}
-            className="mix-strip" data-selected={selected} style={{ '--strip': t.color } as CSSProperties}>
+            className="mix-strip" data-mix-track={t.id} data-selected={selected} style={{ '--strip': t.color } as CSSProperties}>
             <button className="strip-title" aria-label={'Select ' + name + ' · ' + t.name} aria-pressed={selected}
               title={t.name} onClick={() => choose(t.id)}>{i + 1} · {t.name}</button>
             <div className="strip-buttons">

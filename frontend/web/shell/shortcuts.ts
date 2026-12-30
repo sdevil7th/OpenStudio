@@ -26,7 +26,10 @@ export const storageKey = 'openstudio.portable.keyboard.v1'
 
 // Use the native registry IDs where the portable action has the same meaning.
 // Keep the existing portable clipboard, nudge and selection keys as aliases.
+// Desktop reuses M, S and Delete in the arrangement and track controls.
+const trackBindings = new Set(['track.toggleSelectedMute','track.toggleSelectedSolo','track.deleteSelected'])
 const defaults: Record<string, string[]> = {
+  'track.toggleSelectedMute':['M'], 'track.toggleSelectedSolo':['S'], 'track.deleteSelected':['Delete'],
   'file.projectSettings':['Alt+Enter'], 'view.toggleUndoHistory':['Ctrl+Alt+Z'],
   'transport.play': ['Space'], 'transport.record': ['R', 'NumpadMultiply'],
   'transport.rewind': ['Home', '1'], 'portable.end': ['End'],
@@ -89,6 +92,7 @@ export function updateKey(settings: Preferences, id: string, key: string | undef
 
 export function resolveKeys(ids: string[], settings: Preferences, platform = getShortcutPlatform()) {
   const byKey = new Map<string, string>()
+  const trackKeys = new Map<string, string>()
   const labels = new Map<string, string[]>()
   const changes = settings.changes[settings.profile] ?? {}
   const active = activeProfile(settings)
@@ -110,13 +114,14 @@ export function resolveKeys(ids: string[], settings: Preferences, platform = get
         if(customIds.has(id)) warnings.push({id,key:value})
         continue
       }
-      const owner=byKey.get(binding.signature)
+      const scope = trackBindings.has(id) ? trackKeys : byKey
+      const owner=scope.get(binding.signature)
       if (owner) {
         if(owner!==id && (customIds.has(id) || customIds.has(owner)))
           warnings.push({id,key:formatShortcutForPlatform(binding.key,platform),owner})
         continue
       }
-      byKey.set(binding.signature,id)
+      scope.set(binding.signature,id)
       const existing = labels.get(id) ?? []
       existing.push(formatShortcutForPlatform(binding.key,platform))
       labels.set(id,existing)
@@ -124,31 +129,40 @@ export function resolveKeys(ids: string[], settings: Preferences, platform = get
   }
   const display = (id: string) => labels.get(id)?.join(' / ') ?? ''
   const hint = (id: string, name: string) => display(id) ? name + ' (' + display(id) + ')' : name
-  function capture(event: ShortcutKeyEventLike) {
+  function owner(signature:string,track:boolean) {
+    const global = byKey.get(signature)
+    const local = track && trackKeys.get(signature)
+    // Keep a user's explicit global override ahead of stock track bindings.
+    if(local && (!global || !customIds.has(global) || customIds.has(local)))return local
+    return global
+  }
+  function capture(event: ShortcutKeyEventLike, track=false) {
     if (event.repeat || event.isComposing || event.getModifierState?.('AltGraph')) return
     const key = canonicalizeShortcutEvent(event,platform,{modifierStyle:'physical'})
     if (!key) return
     const binding = usable(key,platform)
-    if (binding) return { key:binding.key, label:formatShortcutForPlatform(binding.key,platform), id:byKey.get(binding.signature) }
+    if (binding) return { key:binding.key, label:formatShortcutForPlatform(binding.key,platform), id:owner(binding.signature,track) }
   }
-  function match(event: ShortcutKeyEventLike) {
-    const exact = capture(event)?.id
+  function match(event: ShortcutKeyEventLike,track=false) {
+    const exact = capture(event,track)?.id
     // Earlier mobile builds accepted both Ctrl and Cmd for primary commands.
     if (!exact && platform === 'macos' && event.ctrlKey && !event.metaKey && !event.altKey &&
         !event.repeat && !event.isComposing && !event.getModifierState?.('AltGraph')) {
       const key = canonicalizeShortcutEvent({key:event.key, code:event.code, metaKey:true,shiftKey:event.shiftKey},platform)
       const alternate = key && usable(key,platform)
-      return alternate ? byKey.get(alternate.signature) : undefined
+      return alternate ? owner(alternate.signature,track) : undefined
     }
     return exact
   }
-  return { display, hint, capture, match, warnings, customIds }
+  return { display, hint, capture, match, warnings, customIds, isTrackKey:(id:string)=>trackBindings.has(id) }
 }
 
 export function ownsEditorKey(event: KeyboardEvent) {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
       document.querySelector('dialog[open],[role="menu"]')) return false
   const path = event.composedPath()
+  if(event.key==='F6' && !event.ctrlKey && !event.metaKey && !event.altKey &&
+      event.target instanceof HTMLInputElement && event.target.type==='range')return true
   if (isEditableShortcutTarget(event.target,path) ||
       path.some(target=>target instanceof Element && target.matches('input,textarea,select,[contenteditable]'))) return false
   return !isNonTextControlShortcutTarget(event.target,path) || !shouldPreserveNonTextControlShortcut(event)

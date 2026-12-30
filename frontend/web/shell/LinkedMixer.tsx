@@ -92,7 +92,8 @@ export function useLinkedMixer(report:(text:string)=>void){
   return {child,open,close}
 }
 
-export function LinkedMixer({child,close,theme,doc,channel,choose,effects,update,live,blocked,valid}:{
+export function LinkedMixer({child,close,theme,doc,channel,choose,effects,trackKey,update,live,blocked,valid}:{
+  trackKey(event:KeyboardEvent):void
   child:Child;close():void;theme:ReturnType<typeof useAppearance>['props']
   doc:Session;channel?:string;choose(id:string):void;update(next:Session,reason:string):void
   effects:StripEffects;live?:LiveStrips;blocked:boolean;valid():boolean
@@ -142,7 +143,8 @@ export function LinkedMixer({child,close,theme,doc,channel,choose,effects,update
       <button className="text-choice min-h-11" onClick={close}>Return mixer</button>
     </header>
     {locked&&<p className="p-2 text-sm" role="status">{away?'Keep Studio visible beside this window.':'Finish the current action in Studio to mix.'}</p>}
-    <section className="mixer-dock linked-mixer" aria-label="Linked mixer">
+    <section className="mixer-dock linked-mixer" aria-label="Linked mixer"
+      onKeyDown={event=>{if(!event.defaultPrevented && allowed())trackKey(event.nativeEvent)}}>
       <fieldset disabled={locked}>
         <MixerEditOwner.Provider value={locked?null:doc}>
         <MixerStrips key={doc.id} doc={doc} channel={channel} choose={id=>{if(allowed())choose(id)}} live={levels}

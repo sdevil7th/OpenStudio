@@ -1237,6 +1237,25 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
     else focusTrack(tracks)
     close()
   }
+  async function runTrackCommand(command:string,id:string){
+    if(busy || saving || painting || recoveryBlocked || history.isBusy() || activeWorkspace.current!==state)return
+    const track=doc.tracks.find(t=>t.id===id)
+    if(!track || id===doc.desktop?.trackId)return
+    const targets=trackIds.includes(id)?trackIds.filter(key=>key!==doc.desktop?.trackId):[id]
+    let action:TrackAction
+    switch(command){
+      case 'track.toggleSelectedMute': action='toggleMute'; break
+      case 'track.toggleSelectedSolo': action='toggleSolo'; break
+      case 'track.deleteSelected': {
+        const label=targets.length===1?track.name+' and all its clips':targets.length+' tracks and all their clips'
+        if(!confirm('Remove '+label+'? Undo can restore this edit.'))return
+        action='remove'
+        break
+      }
+      default:return
+    }
+    await batchTracks(targets,action).catch(fail)
+  }
   function selectTrack(id:string,extend=false){
     if(extend) focusTrack(trackIds.includes(id)?trackIds.filter(t=>t!==id):[id,...trackIds])
     else focusTrack([id])
@@ -1446,6 +1465,10 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
         run:()=>void batchTracks(trackIds.filter(id=>id!==doc.desktop?.trackId),'toggleMute').catch(fail) },
       { id:'track.toggleSelectedSolo', name:trackIds.length>1?'Toggle solo on '+trackIds.length+' tracks':'Solo track', checked:trackIds.length===1?!!channel?.soloed:undefined, disabled:busy||!channel||printChannel&&trackIds.length===1,
         run:()=>void batchTracks(trackIds.filter(id=>id!==doc.desktop?.trackId),'toggleSolo').catch(fail) },
+      { id:'track.deleteSelected',name:trackIds.length>1?'Remove selected tracks':'Remove selected track',
+        disabled:busy||!channel||printChannel,run:()=>channel&&runTrackCommand('track.deleteSelected',channel.id) },
+      { id:'portable.firstTrackClip',name:'Select first clip on track',disabled:busy||!channel?.clips.length||printChannel,
+        run:()=>{if(channel?.clips.length)select(channel.clips.reduce((a,b)=>a.start<=b.start?a:b).id)} },
       { id: 'portable.up', name: 'Move track up', disabled: busy || !canMoveUp, run: () => moveTrack(-1) },
       { id: 'portable.down', name: 'Move track down', disabled: busy || !canMoveDown, run: () => moveTrack(1) },
     ] },
@@ -1498,7 +1521,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
   // Until a stroke ends there may be zero staged areas, but the prior clip
   // is still selected. Consume shortcuts without acting on that old selection.
   const menus=painting?commands.map(group=>({...group,items:group.items.map(item=>({...item,disabled:true}))})):commands
-  const { keys, preferences, setPreferences } = useCommands(menus, !!sheet||!!relink||checkingTake)
+  const { keys, preferences, setPreferences, trackKey } = useCommands(menus, !!sheet||!!relink||checkingTake,runTrackCommand)
 
   return <><main {...appearance.props}
     data-back-busy={!recording&&(saving||mode==='starting'||mode==='loading'||mode==='finishing'||mode==='rendering')}
@@ -1718,7 +1741,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
       record={() => void run(true)} importAudio={importAudio} addTrack={() => setSheet('add')}
       zoom={zoom} trim={trim} openProject={() => zipPicker.current?.click()} desktopOverdub={() => setSheet('desktop')} expandMixer={() => {setFocusTracks(false);setMix(true)}}
       openChannel={openChannelEffects}/>
-    {inspector && <Inspector activeChannel={channel?.id} openFX={channelRequest} requestFX={requestChannel} media={media} mastering={()=>setSheet('mastering')} balance={()=>setSheet('balance')} transport={controls} blocked={!!sheet || !!relink || recoveryBlocked || mode==='loading' || mode==='rendering'} live={live} range={editRange} metronome={() => setSheet('metronome')} key={doc.id} offset={deviceShift(inputRoute)} measuredSamples={inputRoute.correction?.calibration?.samples}
+    {inspector && <Inspector selectTrack={selectTrack} activeChannel={channel?.id} openFX={channelRequest} requestFX={requestChannel} media={media} mastering={()=>setSheet('mastering')} balance={()=>setSheet('balance')} transport={controls} blocked={!!sheet || !!relink || recoveryBlocked || mode==='loading' || mode==='rendering'} live={live} range={editRange} metronome={() => setSheet('metronome')} key={doc.id} offset={deviceShift(inputRoute)} measuredSamples={inputRoute.correction?.calibration?.samples}
       following={!!rig.hardware?.follow} setOffset={setOffset} monitor={() => { arm(undefined); showInspector(false); setSheet('input') }} {...{ doc, frame, selected, busy, update }} close={() => {
         showInspector(false)
         const opener=fxOrigin.current
@@ -1798,13 +1821,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
     <Transport inputs={openInputs} monitoring={!!monitor} learnTempo={learnTempo} editMeter={()=>setSheet('meter-map')} hint={keys.hint} {...{ controls, grid, frame, practice, changeDisplay, toggleClick, togglePractice, tempo, tap }}
       click={!!doc.click} start={() => seek(0)} metronome={() => setSheet('metronome')}/>
     {canDock && dock.open && !inspector && !detached.child && <MixerDock effects={openChannelEffects} live={live} dock={dock} doc={doc} channel={channel?.id}
-      choose={id=>{
-        // Keep the dock's existing shortcut to a populated strip's first clip.
-        // Empty strips can be edited without losing an unrelated clip selection.
-        const clip=doc.tracks.find(t=>t.id===id)?.clips[0]
-        if(clip) select(clip.id)
-        else selectTrack(id)
-      }} update={update} busy={busy}
+      choose={selectTrack} update={update} busy={busy}
       snapshots={()=>setSheet('mix-snapshots')} inspect={()=>showInspector(true)}/>}
     {sheet==='text-jobs' && <Sheet title="Desktop render jobs" close={close}>
       <TextJobs range={editRange} doc={doc} frame={frame} save={download} done={warning=>{close();if(warning)report(warning)}} insert={async({brief,text,sound,trimEnd})=>{
@@ -2471,7 +2488,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
       <button className="choice mt-4" onClick={() => setSheet('desktop-mix')}><Download size={20}/> Bring back desktop mix</button>
     </Sheet>}
   </main>
-  {detached.child&&<LinkedMixer effects={openChannelEffects} child={detached.child} close={returnMixer} theme={appearance.props}
+  {detached.child&&<LinkedMixer trackKey={trackKey} effects={openChannelEffects} child={detached.child} close={returnMixer} theme={appearance.props}
     doc={doc} channel={channel?.id} choose={selectTrack} update={update} live={live}
     valid={()=>activeWorkspace.current===state&&!history.isBusy()}
     blocked={!!sheet||!!relink||!!checkingTake||recoveryBlocked||busy&&!live||saving||!!painting||inspector||mix}/>}

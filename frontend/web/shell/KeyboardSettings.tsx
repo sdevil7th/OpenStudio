@@ -386,7 +386,7 @@ function KeySettings({groups, value, save, download}:Props) {
           event.preventDefault()
           if (event.key==='Escape') { record(false); warn(''); return }
           if (event.repeat || event.nativeEvent.isComposing || ['Shift','Control','Alt','Meta'].includes(event.key)) return
-          const result=keys.capture(event.nativeEvent)
+          const result=keys.capture(event.nativeEvent,keys.isTrackKey(selected.id))
           if (!result) { warn('This key is reserved or unavailable. Try a different key.'); return }
           const other=commands.find(c=>c.id===result.id && c.id!==selected.id)
           if (other) {warn(result.label+' is assigned to '+other.name+'. Clear that assignment first.');return}
@@ -399,7 +399,7 @@ function KeySettings({groups, value, save, download}:Props) {
         <button className={action} disabled={!canReset} onClick={()=>assign(undefined)}>{active?'Use shared keys':'Use default'}</button>
       </div>
     </div>}
-    <p className="text-xs text-neutral-400">Only commands available in this editor are shown. Use a hardware keyboard to assign a shortcut. Browser and system shortcuts can take priority. Changes stay on this device.</p>
+    <p className="text-xs text-neutral-400">Track mute, solo and delete apply when a track header or mixer strip button has focus. Use a hardware keyboard to assign a shortcut. Browser and system shortcuts can take priority. Changes stay on this device.</p>
     {error && <p className="text-amber-300" role="alert">{error}</p>}
     <div className="flex flex-wrap justify-between gap-2">
       {!active && <button className={action} disabled={!Object.keys(overrides).length} onClick={()=>{

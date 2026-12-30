@@ -14,8 +14,8 @@ import { groups, routeTrack } from './groups'
 import { end, type Session, type Media, type Bus, type Track } from './session'
 import type { Span } from './stream/range'
 
-export function Inspector({ activeChannel, openFX,requestFX,mastering, balance, transport, blocked, doc, media, live, frame, selected, range, busy, close, update, seek, monitor, metronome, offset, setOffset, measuredSamples, following }: {
-  activeChannel?:string; openFX?:string; requestFX(value:string|undefined):void
+export function Inspector({ activeChannel, selectTrack, openFX,requestFX,mastering, balance, transport, blocked, doc, media, live, frame, selected, range, busy, close, update, seek, monitor, metronome, offset, setOffset, measuredSamples, following }: {
+  activeChannel?:string; selectTrack(id:string):void; openFX?:string; requestFX(value:string|undefined):void
   mastering():void; balance():void
   transport: LearnTransport; blocked:boolean
   live?:LiveStrips; range?: Span
@@ -25,6 +25,10 @@ export function Inspector({ activeChannel, openFX,requestFX,mastering, balance, 
 }) {
   const selectedTrack = activeChannel??doc.tracks.find(t => t.clips.some(c => c.id === selected))?.id
   const [trackId, choose] = useState(selectedTrack)
+  function chooseChannel(id:string){
+    choose(id)
+    selectTrack(id)
+  }
   useEffect(() => { if (selectedTrack) choose(selectedTrack) }, [selectedTrack, selected])
   const track = doc.tracks.find(t => t.id === trackId) ?? doc.tracks[0]
   const channel = useRef<HTMLHeadingElement>(null)
@@ -71,7 +75,7 @@ export function Inspector({ activeChannel, openFX,requestFX,mastering, balance, 
           onClick={()=>(live?.commit??update)({...doc,tone:{...doc.tone!,bypass:!doc.tone!.bypass}},'toggle mastering')}>
           {doc.tone.bypass?'Bypassed':'On'}</button>}
       </div>
-      <MixerStrips doc={doc} channel={track?.id} choose={choose} effects={requestFX} update={update} live={live}/>
+      <MixerStrips doc={doc} channel={track?.id} choose={chooseChannel} effects={requestFX} update={update} live={live}/>
       {track && <ChannelTools panel={effects} key={track.id} {...{doc,track,update,live}}/>}
       {track && <GroupRouting {...{doc,update,live,frame}}/>}
       <MasterAnalysis peaks={live?.peaks}/>
@@ -80,7 +84,7 @@ export function Inspector({ activeChannel, openFX,requestFX,mastering, balance, 
       <MixControls doc={doc} update={update}/>
       {track && <>
         <h3 ref={channel}>Channel</h3>
-        <select aria-label="Mixer channel" value={track.id} onChange={e => choose(e.target.value)}>
+        <select aria-label="Mixer channel" value={track.id} onChange={e => chooseChannel(e.target.value)}>
           {doc.tracks.map((t,i) => <option key={t.id} value={t.id}>{i+1} · {t.name}</option>)}
         </select>
         {track.id!==doc.desktop?.trackId && <div>

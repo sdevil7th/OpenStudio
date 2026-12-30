@@ -1,6 +1,8 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Check, Menu, Search, X } from 'lucide-react'
 import { Button } from '../../src/components/ui/Button'
+import { shouldPreserveNonTextControlShortcut } from '../../src/utils/shortcutContext'
+import { retainTrackButton } from './trackFocus'
 import { placePopup } from '../../src/utils/popupPlacement'
 
 import { loadKeys, ownsEditorKey, resolveKeys, type Preferences } from './shortcuts'
@@ -16,7 +18,9 @@ interface Command {
 
 export interface Group { title: string; items: Command[] }
 
-export function useCommands(groups: Group[], blocked: boolean) {
+type TrackCommand = (command:string,trackId:string)=>Promise<void>
+
+export function useCommands(groups: Group[], blocked: boolean, runTrack:TrackCommand) {
   const [preferences, setPreferences] = useState<Preferences>(() => loadKeys())
   const ids = groups.flatMap(g=>g.items.map(c=>c.id)).join('|')
   // Resolve desktop maps only when commands, a profile or its assignments
@@ -25,14 +29,51 @@ export function useCommands(groups: Group[], blocked: boolean) {
   for(const group of groups) for(const command of group.items) {
     command.shortcut=keys.display(command.id)
   }
+  const pending=useRef<ReturnType<typeof retainTrackButton>>(undefined)
+  useLayoutEffect(()=>()=>pending.current?.retire(),[])
+  useLayoutEffect(()=>{
+    pending.current?.restore()
+    if(pending.current?.retired)pending.current=undefined
+  })
+  // A linked mixer lives in another Window. Do not use the owner's Element
+  // constructor to classify its controls or dispatch unrelated global actions.
+  function trackKey(event:globalThis.KeyboardEvent) {
+    const target=event.target as HTMLElement|null
+    if(!target?.closest || target.closest('input,select,textarea,[contenteditable]'))return false
+    if(target.closest('button') && shouldPreserveNonTextControlShortcut(event))return false
+    const strip=target.closest<HTMLElement>('.mix-strip')
+    const header=target.closest('.track-head')?.closest<HTMLElement>('[data-wave-track]')
+    if(!strip && !header)return false
+    const command=keys.match(event,true)
+    if(!command)return false
+    const id=strip?.dataset.mixTrack ?? header?.dataset.waveTrack
+    if(keys.isTrackKey(command)){
+      event.preventDefault()
+      if(!blocked && id && !event.repeat && !event.isComposing && event.keyCode!==229){
+        pending.current?.retire()
+        const request=retainTrackButton(target)
+        pending.current=request
+        void runTrack(command,id).finally(()=>request?.finish())
+      }
+      return true
+    }
+    // Removing a scoped binding must not uncover a destructive clip action.
+    if(command==='insert.marker' || command.startsWith('edit.') && command!=='edit.undo' && command!=='edit.redo' && command!=='edit.deselectAll'){
+      event.preventDefault()
+      return true
+    }
+    return false
+  }
   // Keep shortcuts in step with the committed controls. A passive effect can
   // leave the previous (busy or unblocked) commands active for one more key.
   useLayoutEffect(()=>{
     if (blocked) return
     function dispatch(event:globalThis.KeyboardEvent) {
-      if (!ownsEditorKey(event)) return
+      if (!ownsEditorKey(event) || trackKey(event)) return
       const id = keys.match(event)
       if (!id) return
+      if(event.target instanceof HTMLInputElement && event.target.type==='range' &&
+          id!=='portable.focusNext' && id!=='portable.focusPrevious')return
       for (const group of groups) {
         const item = group.items.find(c=>c.id===id)
         if (!item) continue
@@ -44,7 +85,7 @@ export function useCommands(groups: Group[], blocked: boolean) {
     window.addEventListener('keydown',dispatch)
     return ()=>window.removeEventListener('keydown',dispatch)
   })
-  return { keys, preferences, setPreferences }
+  return { keys, preferences, setPreferences, trackKey }
 }
 
 function rows(element: HTMLElement) {

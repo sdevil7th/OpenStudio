@@ -85,3 +85,20 @@ it('preserves the active desktop profile for a keyboard focus, mute and undo seq
   expect(pro.match({key:'m',ctrlKey:true})).toBe('edit.muteClips')
   expect(pro.match({key:'u'})).toBeUndefined()
 })
+
+it('resolves overlapping desktop keys only in track controls and respects unbound actions',()=>{
+  const actions=['insert.marker','edit.splitAtCursor','edit.delete','track.toggleSelectedMute',
+    'track.toggleSelectedSolo','track.deleteSelected','transport.metronome']
+  const keys=resolveKeys(actions,initial,'windows')
+  for(const [key,global,track] of [['m','insert.marker','track.toggleSelectedMute'],
+    ['s','edit.splitAtCursor','track.toggleSelectedSolo'],['Delete','edit.delete','track.deleteSelected']]){
+    expect(keys.match({key})).toBe(global)
+    expect(keys.match({key},true)).toBe(track)
+  }
+  const reassigned=resolveKeys(actions,updateKey(initial,'transport.metronome','M'),'windows')
+  expect(reassigned.match({key:'m'},true)).toBe('transport.metronome')
+  const cleared=resolveKeys(actions,updateKey(initial,'track.toggleSelectedSolo',''),'windows')
+  expect(cleared.display('track.toggleSelectedSolo')).toBe('')
+  const strict=resolveKeys(actions,{...initial,profile:'digital_performer'},'windows')
+  expect(strict.match({key:'s'},true)).not.toBe('track.toggleSelectedSolo')
+})
