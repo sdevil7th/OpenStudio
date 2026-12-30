@@ -57,3 +57,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 - The UI inventory check initially failed. Reconciled six new components with empty coverage and checked all 297 component paths. Product naming, coverage, release note validation for 0.1.10 and workflow lint passed. The Python tooling suite ran 491 tests with 57 skipped, zero failures.
 - The primary checkout had stale type dependencies and lacked twelve packages. Restored the matching dependency tree on external storage and kept the existing link. Rebuilt both frontends and the CMake Debug target. Verified the local signature, embedded UI and sync helper. All 81 selected browser cases passed across three engines from the primary checkout.
 - The standard `node tools/platform/check_workflows.mjs` check works from the public tree. Historical desktop comparisons require original build revisions. No new phone, hardware, listening or live account results. This review does not publish a release or deploy services.
+
+## 30 December 2026 · PR 44 follow-up
+
+- Storage review covered inactive QA builds and compiler caches. A staff review flagged that object files may be needed to regenerate crash symbols. Saved two compressed archives, verified all 800 member hashes against the original files and recorded their exact restoration directories. Removed only the verified intermediates and 635 inactive compiler cache entries older than seven days. Free space increased from about 1.5 to 3.7 GiB. Keep the archives and manifests under the private QA folder `pr44-ffc25e58`.
+- Left active build links, dependency trees, private settings, recordings, models, release packages and production project links intact. OpenStudio and its website still have one checkout each.
