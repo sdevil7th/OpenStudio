@@ -6,7 +6,7 @@ import {nativeBridge} from '../services/NativeBridge'
 import {getProjectActivation} from '../utils/projectLifetime'
 import {clipSourceDescriptor} from '../utils/clipSourceDescriptor'
 import {BandProfile} from '../utils/assistedStrip'
-import {analysisWindows,decodePreview,FinishPreview,finishQueueIdle,finishRequests,previewPassage} from '../utils/finishPreview'
+import {analysisWindows,decodePreview,previewDecoder,FinishPreview,finishQueueIdle,finishRequests,previewPassage} from '../utils/finishPreview'
 import {commandManager} from '../store/commands'
 import {preset,type Finish} from '../utils/masterFinish'
 import {proposal,suggest,type Suggestion} from '../utils/mixProposal'
@@ -17,7 +17,7 @@ import {Button,Modal} from './ui'
 async function analyze(tracks:Track[],signal:AbortSignal){
   if(tracks.some(t=>t.soloed))throw Error('Clear solo before analyzing the mix.')
   const result:Suggestion[]=[]
-  const decoder=new OfflineAudioContext(2,1,48000)
+  const decoder=previewDecoder()
   for(const track of tracks.filter(balancePredicate())){
     const clips=track.clips
     let peak=0,sum=0,n=0
@@ -27,7 +27,7 @@ async function analyze(tracks:Track[],signal:AbortSignal){
       const data=await nativeBridge.getClipTempoPreviewData(track.id,c.id,start,length,clipSourceDescriptor(c))
       signal.throwIfAborted()
       if(!data.wavBase64)throw Error('Cannot read '+track.name+'. Check its source media.')
-      const buffer=await decodePreview(decoder,data.wavBase64)
+      const buffer=await decodePreview(decoder,data.wavBase64,signal)
       signal.throwIfAborted()
       // The isolated PlaybackEngine reader already applies clip fades and gain.
       for(let ch=0;ch<buffer.numberOfChannels;ch++){

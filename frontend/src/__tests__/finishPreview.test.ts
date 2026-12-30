@@ -1,6 +1,6 @@
 import {afterEach,expect,it,vi} from 'vitest'
 import {nativeBridge} from '../services/NativeBridge'
-import {analysisWindows,finishRequests,previewLevels,previewPassage,renderSerial,finishQueueIdle} from '../utils/finishPreview'
+import {analysisWindows,decodePreview,finishRequests,previewLevels,previewPassage,renderSerial,finishQueueIdle} from '../utils/finishPreview'
 import {preset} from '../utils/masterFinish'
 import {suggest} from '../utils/mixProposal'
 
@@ -85,4 +85,38 @@ it('reserves a preview without cancelling a tentative automation edit',async()=>
     expect(preflight).not.toHaveBeenCalled()
     expect(bridge.hasAutomationSnapshotRequest()).toBe(false)
   } finally {vi.unstubAllGlobals()}
+})
+
+function floatPreview(rate:number,frames:number,amplitude:number){
+  // JUCE reserves a 52-byte JUNK payload before the format chunk.
+  const bytes=new Uint8Array(104+frames*4)
+  const view=new DataView(bytes.buffer)
+  bytes.set(new TextEncoder().encode('RIFF    WAVEJUNK'))
+  view.setUint32(16,52,true)
+  bytes.set(new TextEncoder().encode('fmt '),72)
+  bytes.set(new TextEncoder().encode('data'),96)
+  for(const [at,n] of [[4,bytes.length-8],[76,16],[84,rate],[88,rate*4],[100,frames*4]])
+    view.setUint32(at,n,true)
+  for(const [at,n] of [[80,3],[82,1],[92,4],[94,32]])view.setUint16(at,n,true)
+  for(let i=0;i<frames;i++)view.setFloat32(104+4*i,amplitude,true)
+  return Buffer.from(bytes).toString('base64')
+}
+
+it('reads native float WAV and resamples across the offline fallback window boundary',async()=>{
+  const pcm=await decodePreview(undefined,floatPreview(44100,22050,.25),new AbortController().signal)
+  expect(pcm.numberOfChannels).toBe(1)
+  expect(pcm.sampleRate).toBe(48000)
+  expect(pcm.length).toBe(24000)
+  for(const frame of [0,16383,16384,23999])expect(pcm.getChannelData(0)[frame]).toBeCloseTo(.25,5)
+})
+
+it('fails closed on invalid, expanded or cancelled preview data without an offline context',async()=>{
+  const {signal}=new AbortController()
+  await expect(decodePreview(undefined,floatPreview(48000,3,NaN),signal)).rejects.toThrow(/finite/)
+  await expect(decodePreview(undefined,floatPreview(8000,80001,.25),signal)).rejects.toThrow(/duration/)
+  await expect(decodePreview(undefined,'YQ==',signal)).rejects.toThrow(/Unsupported/)
+  const ctrl=new AbortController()
+  const pending=decodePreview(undefined,floatPreview(44100,22050,.25),ctrl.signal)
+  ctrl.abort()
+  await expect(pending).rejects.toMatchObject({name:'AbortError'})
 })

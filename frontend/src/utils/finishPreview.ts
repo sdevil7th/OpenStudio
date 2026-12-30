@@ -2,6 +2,7 @@ import {nativeBridge,type FinishWindowRequest} from '../services/NativeBridge'
 import {stripParameters} from './assistedStrip'
 import {finishParameters,type Finish} from './masterFinish'
 import {MasterMeter} from './masterMeter'
+import {filter,locate,resample} from './uncompressedWave'
 import {proposal,type Suggestion} from './mixProposal'
 
 const rate=48000
@@ -84,23 +85,55 @@ export function renderSerial(request:FinishWindowRequest,signal:AbortSignal){
   return next
 }
 
-export function decodePreview(decode:OfflineAudioContext,wav:string){
+export function previewDecoder(){
+  return typeof OfflineAudioContext==='function'?new OfflineAudioContext(2,1,rate):undefined
+}
+
+type PreviewSamples=Pick<AudioBuffer,'numberOfChannels'|'sampleRate'|'length'|'getChannelData'>
+export async function decodePreview(decode:OfflineAudioContext|undefined,wav:string,signal:AbortSignal):Promise<PreviewSamples>{
+  signal.throwIfAborted()
   if(wav.length>6*1024*1024)throw Error('Preview exceeds the audio buffer limit.')
   const raw=atob(wav)
   const bytes=new Uint8Array(raw.length)
   for(let i=0;i<bytes.length;i++)bytes[i]=raw.charCodeAt(i)
-  return decode.decodeAudioData(bytes.buffer)
+  if(decode)return decode.decodeAudioData(bytes.buffer)
+
+  // Some WebViews provide no offline context. Read the bounded native WAV
+  // directly, without creating a live output or requiring microphone access.
+  const wave=await locate(new Blob([bytes]),signal)
+  if(!wave)throw Error('Unsupported preview audio. Use an uncompressed WAV.')
+  const {channels,frames,rate:sourceRate,stride,start,sample}=wave
+  const length=Math.round(frames*rate/sourceRate)
+  if(!length || frames>rate*10 || length>rate*10)throw Error('Invalid preview duration.')
+  const kernel=sourceRate===rate?undefined:filter(sourceRate/rate)
+  const view=new DataView(bytes.buffer)
+  const planes:Float32Array<ArrayBuffer>[]=[]
+  for(let ch=0;ch<channels;ch++){
+    const input=new Float32Array(frames)
+    for(let i=0;i<frames;i++){
+      input[i]=sample(view,start+i*stride+ch*stride/channels)
+      if(!Number.isFinite(input[i]))throw Error('Non-finite preview samples.')
+    }
+    if(!kernel){planes.push(input);continue}
+    const plane=new Float32Array(length)
+    for(let at=0;at<length;at+=16384){
+      if(at)await new Promise(resolve=>setTimeout(resolve,0))
+      signal.throwIfAborted()
+      plane.set(resample(input,0,at,Math.min(length-at,16384),sourceRate,kernel,rate),at)
+    }
+    planes.push(plane)
+  }
+  return {numberOfChannels:channels,length,sampleRate:rate,getChannelData:ch=>planes[ch]}
 }
 
-async function excerpt(request:FinishWindowRequest,skip:number,frames:number,signal:AbortSignal):Promise<Clip>{
+async function excerpt(output:AudioContext,request:FinishWindowRequest,skip:number,frames:number,signal:AbortSignal):Promise<Clip>{
   const wav=await renderSerial(request,signal)
   signal.throwIfAborted()
-  const decode=new OfflineAudioContext(2,1,rate)
-  const audio=await decodePreview(decode,wav)
+  const audio=await decodePreview(previewDecoder(),wav,signal)
   signal.throwIfAborted()
   if(audio.numberOfChannels!==2 || audio.sampleRate!==rate || audio.length!==skip+frames)
     throw Error('The render window changed. Start the comparison again.')
-  const buffer=decode.createBuffer(2,frames,rate)
+  const buffer=output.createBuffer(2,frames,rate)
   const left=buffer.getChannelData(0),right=buffer.getChannelData(1)
   left.set(audio.getChannelData(0).subarray(skip))
   right.set(audio.getChannelData(1).subarray(skip))
@@ -178,10 +211,10 @@ export class FinishPreview {
     const {signal}=this.request=new AbortController()
     const key=requests.dry.start+'/'+requests.skip+'/'+requests.frames
     const same=key===this.cached?.key
-    const dry=same?this.cached!.dry:await excerpt(requests.dry,requests.skip,requests.frames,signal)
+    const dry=same?this.cached!.dry:await excerpt(this.ctx,requests.dry,requests.skip,requests.frames,signal)
     signal.throwIfAborted()
     if(!valid())throw Error('The session changed. Restart the comparison.')
-    const wet=await excerpt(requests.wet,requests.skip,requests.frames,signal)
+    const wet=await excerpt(this.ctx,requests.wet,requests.skip,requests.frames,signal)
     signal.throwIfAborted()
     if(!valid())throw Error('The session changed. Restart the comparison.')
     const levels=previewLevels(dry,wet)

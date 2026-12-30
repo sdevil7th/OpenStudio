@@ -123,7 +123,11 @@ test('MASTER previews a saved style, commits once and supports bypass and Undo',
   await expect(button('Bypass')).toBeVisible()
 })
 
-test('rendered master A/B stays on one clock and retires stale previews without publishing changes',async({page})=>{
+for(const noOfflineContext of [false,true])test('rendered master A/B stays on one clock and retires stale previews without publishing changes'+
+  (noOfflineContext?' without OfflineAudioContext':''),async({page})=>{
+  if(noOfflineContext)await page.addInitScript(()=>{
+    Object.defineProperty(window,'OfflineAudioContext',{value:undefined,configurable:true})
+  })
   const {wav}=await import('../web/wav')
   const encoded=(gain:number)=>{
     const mono=Float32Array.from({length:48000},(_,i)=>gain*Math.sin(.13*i))
@@ -151,6 +155,10 @@ test('rendered master A/B stays on one clock and retires stale previews without 
       destination={}
       async resume(){}
       async close(){events.closed++}
+      createBuffer(channels:number,length:number,rate:number){
+        const planes=Array.from({length:channels},()=>new Float32Array(length))
+        return {duration:length/rate,getChannelData:(ch:number)=>planes[ch]}
+      }
       createGain(){return {gain:{value:0,cancelScheduledValues(){},setTargetAtTime(){}},connect(){},disconnect(){}}}
       createBufferSource(){return {connect:(gain:unknown)=>gain,disconnect(){},start:(time:number,offset:number)=>events.starts.push([time,offset]),stop(){}}}
     }

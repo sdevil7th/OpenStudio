@@ -62,3 +62,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - Storage review covered inactive QA builds and compiler caches. A staff review flagged that object files may be needed to regenerate crash symbols. Saved two compressed archives, verified all 800 member hashes against the original files and recorded their exact restoration directories. Removed only the verified intermediates and 635 inactive compiler cache entries older than seven days. Free space increased from about 1.5 to 3.7 GiB. Keep the archives and manifests under the private QA folder `pr44-ffc25e58`.
 - Left active build links, dependency trees, private settings, recordings, models, release packages and production project links intact. OpenStudio and its website still have one checkout each.
+
+### Windows WebKit · master comparison
+
+- [PR 44, Windows partition 7](https://github.com/sdevil7th/OpenStudio/actions/runs/52685708105/job/163050193041) showed a missing `OfflineAudioContext` in the status region. The failure prevented channel analysis from producing the Role field. Reused the portable WAV parser and resampler in the desktop preview. A browser without an offline decoder can analyze a native PCM preview without opening speakers. Playback still needs an output context.
+- Staff reviewed the fallback and the shared source. Added a native float fixture with a JUCE padding chunk, 44.1 kHz conversion, rejection of invalid input and cancellation. Passed 16 desktop mixer browser cases including forced absence of the API. All 4,757 desktop, 1,643 portable and 68 isolated helper checks passed, as did both frontend builds. Audible quality and hosted Windows playback remain unasserted.
