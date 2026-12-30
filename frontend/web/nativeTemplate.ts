@@ -86,7 +86,8 @@ function missingSlots(track:Header) {
     for(const slot of track.unavailableFX.slice(0,8)) {
       if(!slot || (slot.chain!=='track'&&slot.chain!=='input'))continue
       const index=slot.originalIndex
-      const position=Number.isInteger(index)&&index>=0&&index<=128?' '+(index+1):''
+      // Match desktop's validateUnavailableFXSlots bound for both chains.
+      const position=Number.isInteger(index)&&index>=0&&index<512?' '+(index+1):''
       labels.push((slot.chain==='input'?'Input':'Insert')+position+' · '+
         (label(slot.pluginPath)||'Plug-in')+(slot.state?'':' (no saved state)'))
     }

@@ -89,13 +89,15 @@ it('flags saved recovery slots and reserves clean backup tracks without changing
   const {suggestBackups}=await import('./nativeTemplate')
   const {doc}=session()
   const data=JSON.parse(json)
-  data.tracks[0].unavailableFX=[{chain:'track',pluginPath:'/private/unknown.clap',state:'hidden blob'}]
+  data.tracks[0].unavailableFX=[{chain:'track',key:'private-slot',originalIndex:255,pluginPath:'/private/unknown.clap',state:'hidden blob'}]
   data.tracks.push({id:'muted',muted:true,type:'audio',clips:[]},
     {id:'spare',type:'audio',clips:[]},{id:'free',type:'audio',clips:[]},
     {id:'no-state',type:'instrument',instrumentPlugin:'Vendor.vst3',midiClips:[]},
     {id:'no-synth',type:'midi',midiClips:[]})
   const {targets}=await inspectTemplate(doc,file(JSON.stringify(data)))
-  expect(targets[0].warning).toMatch(/unavailable/)
+  expect(targets[0].warning).toContain('unavailable effects')
+  expect(targets[0].warning).toContain('Insert 256 · unknown.clap')
+  expect(targets[0].plain).toBe(false)
   expect(JSON.stringify(targets)).not.toMatch(/private|hidden blob/)
   expect(targets.find(t=>t.id==='no-state')?.warning).toMatch(/No instrument state/)
   expect(targets.find(t=>t.id==='no-synth')?.warning).toMatch(/No instrument is configured/)

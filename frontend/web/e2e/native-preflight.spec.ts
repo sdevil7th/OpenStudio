@@ -20,11 +20,12 @@ test('phone preflights a large desktop collection, retains paged choices and kee
   const choose=page.getByLabel('Plug-in template')
   const send=page.getByLabel('Send Voice to')
   const rows=Array.from({length:4096},(_,i)=>({id:'slot'+i,name:'Empty '+i,type:'audio',clips:[]}))
+  const pendingFX={chain:'input',key:'private-slot',originalIndex:0,pluginPath:'/private/Recovered.clap',state:'hidden-data'}
   const collection=template([
     {...rows[0],recordSafe:true,linkedVideoOwner:true},
     {...rows[1],soloed:true,originalFilePath:'media/retained.wav'},
     ...rows.slice(2,-1),
-    {...rows[4095],trackFXPaths:['AudioUnit:Effects/aufx,hpas,appl'],trackFXStates:['retained-preset'],automationSafeParams:['plugin_track_0_hidden-contract']},
+    {...rows[4095],unavailableFX:[pendingFX],trackFXPaths:['AudioUnit:Effects/aufx,hpas,appl'],trackFXStates:['retained-preset'],automationSafeParams:['plugin_track_0_hidden-contract']},
   ],{isMasterMuted:true,unavailableFXStages:{master:[{pluginPath:'/private/master',state:'opaque'}]}})
   await choose.setInputFiles(collection)
   await expect(page.getByText(/Reserved for linked video/)).toBeVisible()
@@ -50,7 +51,8 @@ test('phone preflights a large desktop collection, retains paged choices and kee
   await search.fill('No such track')
   await expect(send).toHaveValue('slot4095')
   await expect(page.getByText(/Audio Unit effects. Keep a rendered copy/)).toBeVisible()
-  await expect(page.getByText(/retained-preset/)).toHaveCount(0)
+  await expect(page.getByText(/Input 1 · Recovered.clap/)).toBeVisible()
+  await expect(page.getByText(/retained-preset|private-slot|hidden-data|private\/Recovered/)).toHaveCount(0)
   await expect(send.locator('option')).toHaveCount(2)
   expect(await page.getByRole('dialog').evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1)
   const pending=page.waitForEvent('download')
@@ -65,6 +67,7 @@ test('phone preflights a large desktop collection, retains paged choices and kee
   expect(tracks[4095].automationSafeParams).toEqual(['plugin_track_0_hidden-contract'])
   expect(tracks[4095].trackFXPaths).toEqual(['AudioUnit:Effects/aufx,hpas,appl'])
   expect(tracks[4095].trackFXStates).toEqual(['retained-preset'])
+  expect(tracks[4095].unavailableFX).toEqual([pendingFX])
   expect(tracks[4095].clips).toMatchObject([{name:'Voice',duration:1}])
 })
 
@@ -81,6 +84,14 @@ test('a blocked template removes stale mappings and an invalid overdub leaves th
   const choose=page.getByLabel('Plug-in template')
   const slot={id:'take',type:'audio',clips:[]}
   const bad=template([slot],{metronomeClickPath:'../private/secret.wav'})
+  await choose.setInputFiles(template([slot]))
+  await page.getByLabel('Send Voice to').selectOption('take')
+  await expect(page.getByRole('button',{name:'Export mapped tracks · ZIP'})).toBeEnabled()
+  const corrupt={chain:'track',pluginPath:'/private/Missing.clap',state:'private-state'}
+  await choose.setInputFiles(template([{...slot,unavailableFX:[corrupt]}]))
+  await expect(page.getByText(/Desktop cannot open this project structure/)).toBeVisible()
+  await expect(page.getByText(/private-state|Missing.clap/)).toHaveCount(0)
+  await expect(page.getByRole('button',{name:'Export mapped tracks · ZIP'})).toHaveCount(0)
   await choose.setInputFiles(template([slot]))
   await page.getByLabel('Send Voice to').selectOption('take')
   await expect(page.getByRole('button',{name:'Export mapped tracks · ZIP'})).toBeEnabled()

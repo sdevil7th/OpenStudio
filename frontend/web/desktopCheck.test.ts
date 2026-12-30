@@ -80,7 +80,8 @@ describe('desktop return preflight',()=>{
 
   it('retains unknown integers, unavailable effects and private origins in a new descriptor only',async()=>{
     const unknown='"future":[9223372036854775807,{"text":"private recording"}]'
-    const text=project([{...audio,unavailableFX:[{chain:'track',pluginPath:'/private/x.clap',state:'opaque'}]},
+    const pending={chain:'track',key:'private-slot',originalIndex:0,pluginPath:'/private/x.clap',state:'opaque'}
+    const text=project([{...audio,unavailableFX:[pending]},
       {id:'template',type:'instrument',samplerSamplePath:'media/keys.wav',midiClips:[]}],
       {mediaOrigins:[{relative:'media/keys.wav',original:'/private/source.wav'}],
         unavailableFXStages:{monitor:[{pluginPath:'/private/monitor.clap',state:'monitor state'}]}})
@@ -93,12 +94,30 @@ describe('desktop return preflight',()=>{
     const mapped=await nativeReturn(doc,media,{original,hash:info.hash,routes:[{source:doc.tracks[0].id,destination:audio.id}]})
     const result=await extract(mapped)
     expect(result).toContain(unknown)
+    expect(result).toContain(JSON.stringify(pending))
     expect(result).toContain('"original":"/private/source.wav"')
     expect(parseValidatedProject(result)).toMatchObject({
-      tracks:[{unavailableFX:[{state:'opaque'}],clips:[{duration:64/48000}]},{samplerSamplePath:'media/keys.wav'}],
+      tracks:[{unavailableFX:[pending],clips:[{duration:64/48000}]},{samplerSamplePath:'media/keys.wav'}],
       unavailableFXStages:{monitor:[{state:'monitor state'}]},
     })
     expect(await original.text()).toBe(text)
+  })
+
+  it('rejects damaged desktop recovery slots without inventing keys or positions, even for a matching template hash',async()=>{
+    const slot={key:'private-key',chain:'track',originalIndex:0,pluginPath:'/private/Missing.clap',state:'opaque'}
+    for(const unavailableFX of [
+      [{...slot,key:undefined}], [{...slot,originalIndex:undefined}], [{...slot,originalIndex:512}],
+      [slot,{...slot,chain:'input'}], [{...slot,state:{}}],
+    ]) {
+      const text=project([{...audio,unavailableFX}])
+      const original=file(text)
+      const hash=Buffer.from(await crypto.subtle.digest('SHA-256',await original.arrayBuffer())).toString('hex')
+      const routes=[{source:doc.tracks[0].id,destination:audio.id}]
+      await expect(inspectTemplate(doc,original)).rejects.toThrow(/Desktop cannot open/)
+      await expect(desktopOverdub(original,[new Float32Array(64)])).rejects.toThrow(/Desktop cannot open/)
+      await expect(nativeReturn(doc,media,{original,hash,routes})).rejects.toThrow(/Desktop cannot open/)
+      expect(await original.text()).toBe(text)
+    }
   })
 
   it('flags global solo isolation, zero and muted master states without changing the template',async()=>{
