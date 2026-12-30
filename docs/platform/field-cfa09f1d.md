@@ -64,3 +64,12 @@ Staff reviewed the changes including the late Start regression. 303 hardware and
 - [ ] More translation pairs, real cue alignment, route changes and listening remain unverified.
 
 Staff reviewed code and coverage. The revised group passed 110 browser cases with four conditional skips, 205 targeted units, web type checking and 11 installed-helper and renderer cases. The Debug build, strict signature check and copied desktop UI comparison passed. Evidence includes `red-preflight`, `red-text`, `red-send`, `testAI`, `ai4`, `mac-final`, `inbox-final` and `local-snapshot`. The expanded installed-language test uses `OPENSTUDIO_CHECK_LOCAL_TEXT=1` and `OPENSTUDIO_CHECK_ALL_VOICES=1`.
+
+## 4b · Picture and dialogue
+
+- [x] **76** Added an opt-in silent, three-color VP8 fixture generated locally by FFmpeg. Ruler seeks to 0.5, 2.5, 1.5 and 0.5 seconds showed the correct decoded cards in Chromium, WebKit and Firefox. Checked extracted pixels as well as visibility and mute. WebKit decoded green as RGB (63, 251, 0). Replaced a brittle 60-point secondary channel limit with a test requiring the intended channel above 200 and more than 150 above both others. The earlier test failure was in the assertion. The player did not change. Run with `OPENSTUDIO_VERIFY_EXPORTS=1`.
+- [ ] Validate continuous visible sync with real footage, audibility and interruption under device load. Still-frame color alone cannot establish drift or lip sync.
+- [x] **77** Cancel approved voice ZIP preparation by button, navigation or hiding the page. Stop before file handoff. Once handed off, a native file picker may open without triggering cancellation. During a delayed identity check, interruption produced no downloads. Retry returned both approved and alternate recordings. Return keyboard focus to Export unless it was deliberately moved to Close.
+- [ ] Real spoken take, punch, returned edits and listening at joins.
+
+Staff reviewed the privacy and keyboard behavior. The initial combined group caught a WebKit focus loss after cancellation. The corrected focused set including room tests passed 15/15. See `red-roomcue`, `post4`, `picture-rgb` and `target45b`.

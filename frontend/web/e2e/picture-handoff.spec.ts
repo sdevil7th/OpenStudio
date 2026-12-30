@@ -197,3 +197,38 @@ test('a single project Undo and Redo move audio and the local reference together
   await expect.poll(offset).toBe(original+12000)
   await expect.poll(left).not.toBe(initial)
 })
+
+test('muted picture shows the correct decoded color after forward and backward ruler seeks',async({page},info)=>{
+  test.skip(process.env.OPENSTUDIO_VERIFY_EXPORTS!=='1','Requires local FFmpeg with the VP8 encoder.')
+  await page.setViewportSize({width:370,height:730})
+  await page.goto('/')
+  test.skip(!await page.evaluate(()=>!!document.createElement('video').canPlayType('video/webm; codecs="vp8"')),'Requires VP8.')
+  // Three one-second color cards exercise real decoding, including a seek
+  // backwards across a keyframe. A correct currentTime alone is insufficient.
+  const file=info.outputPath('cards.webm')
+  execFileSync('ffmpeg',['-nostdin','-loglevel','error','-n',
+    ...['red','lime','blue'].flatMap(color=>['-f','lavfi','-i','color=c='+color+':s=64x64:r=10:d=1']),
+    '-filter_complex','[0:v][1:v][2:v]concat=n=3:v=1:a=0','-an','-c:v','libvpx','-g','10',file])
+  await page.getByLabel('Import audio file').setInputFiles({name:'Silence.wav',mimeType:'audio/wav',
+    buffer:Buffer.from(wav([new Float32Array(144000)]))})
+  await expect(page.locator('.audio-clip')).toHaveCount(1)
+  await page.getByRole('button',{name:'Session options',exact:true}).click()
+  await page.getByLabel('Link video at playhead').setInputFiles(file)
+  const video=page.getByLabel('Muted reference picture')
+  await expect(video).toBeVisible()
+  await expect(video).toHaveJSProperty('muted',true)
+  await expect.poll(()=>video.evaluate((v:HTMLVideoElement)=>v.duration)).toBeCloseTo(3,1)
+  for(const second of [0,2,1,0]){
+    await page.locator('.ruler').click({position:{x:(second+.5)*80,y:8}})
+    await expect.poll(()=>video.evaluate((v:HTMLVideoElement)=>{
+      if(v.readyState<2||v.seeking)return -1
+      const canvas=document.createElement('canvas')
+      const ctx=canvas.getContext('2d')!
+      ctx.drawImage(v,0,0,1,1)
+      const rgb=ctx.getImageData(0,0,1,1).data.slice(0,3)
+      // Match the card by dominance, allowing different YUV to RGB conversions.
+      return rgb.findIndex((value,i)=>value>200 && rgb.every((other,j)=>j===i||value-other>150))
+    })).toBe(second)
+    await expect(video).toBeVisible()
+  }
+})

@@ -31,7 +31,21 @@ export function CuePanel({doc,media,frame,span,commit,jump,save,splitStereo,guid
   const [evidence,note]=useState('')
   const slot=useRef<(()=>void)|undefined>(undefined)
   const pending=useRef<AbortController|undefined>(undefined)
-  useEffect(()=>()=>pending.current?.abort(),[])
+  const [preparing,prepare]=useState(false)
+  const cancelZip=useRef<HTMLButtonElement>(null)
+  const submitZip=useRef<HTMLButtonElement>(null)
+  const returnToZip=useRef(false)
+  useLayoutEffect(()=>{
+    const leave=()=>pending.current?.abort()
+    const hide=()=>{if(document.hidden)leave()}
+    window.addEventListener('pagehide',leave)
+    document.addEventListener('visibilitychange',hide)
+    return ()=>{
+      window.removeEventListener('pagehide',leave)
+      document.removeEventListener('visibilitychange',hide)
+      leave()
+    }
+  },[])
   useEffect(()=>{declare('');note('');include(false)},[doc.id,doc.cues])
   const list=doc.cues??[]
   const extra=list.reduce((sum,c)=>sum+(c.alternates?.length??0),0)
@@ -58,6 +72,16 @@ export function CuePanel({doc,media,frame,span,commit,jump,save,splitStereo,guid
     return ()=>window.removeEventListener('storage',changed)
   },[])
   const [busy,setBusy]=useState(false)
+  useLayoutEffect(()=>{
+    if(preparing)cancelZip.current?.focus()
+    else if(!busy && returnToZip.current){
+      returnToZip.current=false
+      const submit=submitZip.current
+      const active=document.activeElement
+      if(submit && !document.hidden && (!active || active===document.body || active===submit.closest('dialog')))
+        submit.focus()
+    }
+  },[preparing,busy])
   const current=list.find(c=>c.id===active)
   const [choice,chooseTake]=useState(returned?review!.clip:'')
   const candidates=current?overlapping(doc,current):[]
@@ -96,7 +120,7 @@ export function CuePanel({doc,media,frame,span,commit,jump,save,splitStereo,guid
     return install(editCue(list,active,{speaker,language,text,
       from:Math.round(Number(from)*RATE),to:Math.round(Number(to)*RATE)}))
   }
-  return <fieldset className="grid w-full min-w-0 grid-cols-1 gap-3 text-sm [&>*]:min-w-0 [&_label]:min-w-0 [&_select]:max-w-full [&_select]:text-ellipsis" disabled={busy} data-saving={busy}>
+  return <><fieldset className="grid w-full min-w-0 grid-cols-1 gap-3 text-sm [&>*]:min-w-0 [&_label]:min-w-0 [&_select]:max-w-full [&_select]:text-ellipsis" disabled={busy} data-saving={busy}>
     <p>Cues follow playback and recording. Editable projects include the text. Audio exports do not.</p>
     <label>Saved cues<select className={field+' truncate'} value={active} onChange={e=>choose(list.find(c=>c.id===e.target.value))}>
       <option value="">New cue</option>
@@ -230,14 +254,26 @@ export function CuePanel({doc,media,frame,span,commit,jump,save,splitStereo,guid
       <label>Provenance note<textarea className={field} value={evidence} maxLength={4000}
         onChange={e=>note(e.target.value)}/></label>
       <p>The ZIP contains this note, the lines and their WAV files. Extract privately and open Approved-dialogue.osproj. The backup track starts muted.</p>
-      <button className="choice" disabled={dirty||!rights||!evidence.trim()} onClick={()=>void run(async()=>{
-        if(!rights)return
+      <button ref={submitZip} className="choice" disabled={dirty||!rights||!evidence.trim()} onClick={()=>void run(async()=>{
+        if(!rights||document.hidden)return
         const ctrl=pending.current=new AbortController()
+        prepare(true)
+        let file:Blob
         try{
-          const file=await desktopDialogue(doc,media,rights,evidence,ctrl.signal,alternates)
+          file=await desktopDialogue(doc,media,rights,evidence,ctrl.signal,alternates)
           ctrl.signal.throwIfAborted()
-          await save(file,'Approved-dialogue.zip')
-        }finally{pending.current=undefined}
+        }catch(e){
+          if(ctrl.signal.aborted)throw Error('Export cancelled. No recordings were shared.')
+          throw e
+        }finally{
+          const active=document.activeElement
+          returnToZip.current=!active || active===cancelZip.current || active===document.body ||
+            active===submitZip.current?.closest('dialog')
+          pending.current=undefined
+          prepare(false)
+        }
+        // The system destination picker can legitimately background Studio.
+        await save(file,'Approved-dialogue.zip')
       })}>Export approved voices · ZIP</button>
     </details>}
     <details>
@@ -269,6 +305,9 @@ export function CuePanel({doc,media,frame,span,commit,jump,save,splitStereo,guid
     <button className="action secondary" disabled={dirty||!list.length} onClick={()=>void run(()=>save(
       new Blob([subtitles(list)],{type:'application/x-subrip'}),doc.name+'.srt'))}>Export SRT</button>
   </fieldset>
+  {preparing&&<button ref={cancelZip} className="action secondary sticky bottom-0 w-full"
+    onClick={()=>pending.current?.abort()}>Cancel ZIP preparation</button>}
+  </>
 }
 
 // Microphone previews and take comparisons share a single local playback

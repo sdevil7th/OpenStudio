@@ -182,3 +182,7 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 ### Field pass · 60, 61, 65 and 73
 
 - Protected separation preparation and restore, output checks, private job preparation and short history reads. Verified private synthetic outputs twice for each model. Corrected Arabic voice recognition. All 13 language returns passed on each engine. Rebuilt and verified Mac Debug. Staff approved. ACE-Step generation, physical routes and listening remain open. [Details](field-cfa09f1d.md#4a--device-separation-and-private-render-jobs).
+
+### Field pass · 76 and 77
+
+- Reviewed decoded picture seeks and approved-voice export. Added explicit ZIP cancellation before native handoff and corrected WebKit keyboard return. All three engines passed targeted cases. [Details](field-cfa09f1d.md#4b--picture-and-dialogue).

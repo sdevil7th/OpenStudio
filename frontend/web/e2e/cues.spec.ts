@@ -184,6 +184,29 @@ test('alternate audio transfer requires renewed consent and leaves the approved 
   await page.getByLabel(/Include all 1 alternate/).check()
   await expect(submit).toBeDisabled()
   await consent()
+  let downloads=0
+  page.on('download',()=>{downloads++})
+  for(const action of ['pagehide','cancel','close-focus']){
+    await page.evaluate(()=>{
+      const digest=crypto.subtle.digest.bind(crypto.subtle)
+      crypto.subtle.digest=async(...args)=>{
+        crypto.subtle.digest=digest
+        await new Promise(resolve=>window.addEventListener('release-hash',resolve,{once:true}))
+        return digest(...args)
+      }
+    })
+    await submit.click()
+    const cancel=button('Cancel ZIP preparation')
+    await expect(cancel).toBeFocused()
+    if(action==='close-focus')await button('Close').focus()
+    if(action==='cancel')await cancel.click()
+    else await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')))
+    await page.evaluate(()=>window.dispatchEvent(new Event('release-hash')))
+    await expect(page.getByText('Export cancelled. No recordings were shared.')).toBeVisible()
+    await expect(submit).toBeEnabled()
+    await expect(action==='close-focus'?button('Close'):submit).toBeFocused()
+    expect(downloads).toBe(0)
+  }
   const pending=page.waitForEvent('download')
   await submit.click()
   const bytes=await readFile(await (await pending).path())
