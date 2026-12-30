@@ -504,7 +504,10 @@ export default {
       result = isApi ? json(status) : html(status,'Connection unavailable',
         'Return to OpenStudio and try again. Begin a new connection if your code expired. Keep this code private.')
     }
-    if (isApi && origin!==DESKTOP) result.headers.set('Access-Control-Allow-Origin',origin)
+    if (isApi && origin!==DESKTOP) {
+      result.headers.set('Access-Control-Allow-Origin',origin)
+      if (result.headers.has('Retry-After')) result.headers.set('Access-Control-Expose-Headers','Retry-After')
+    }
     if (path==='/v1/start' && origin===STUDIO)
       result.headers.set('Access-Control-Allow-Credentials','true')
     return result

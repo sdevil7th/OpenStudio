@@ -8,11 +8,11 @@ import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
-import { readBundle, verify } from './static_release.mjs'
+import { verifyTestBundle } from './qa_bundle.mjs'
 import { serve } from './static_browser.mjs'
 
 const {chromium} = createRequire(new URL('../../frontend/package.json', import.meta.url))('playwright')
-const bundle = verify(readBundle('frontend/dist-web'))
+const bundle = verifyTestBundle()
 const server = createServer((req,res)=>serve(bundle,req,res)).listen(0,'127.0.0.1')
 await once(server,'listening')
 let browser

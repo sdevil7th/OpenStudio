@@ -36,3 +36,9 @@ export function retryDelay(after:string|null, fallback=60000, now=Date.now()) {
   }
   return Math.min(maximum,delay>0?delay:fallback)
 }
+
+// Keep each client's existing minimum cooldown. A longer server pause wins,
+// bounded by the same one-day limit as project retries.
+export function signInWait(header:string|null, minimum=300000, now=Date.now()) {
+  return Math.max(minimum,retryDelay(header,minimum,now))
+}

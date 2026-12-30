@@ -12,7 +12,7 @@ import { parseArgs } from 'node:util'
 import { pairing } from '../../frontend/web/pair.ts'
 import { prepare, receive } from './pair.mjs'
 import { serve } from './static_browser.mjs'
-import { readBundle, verify } from './static_release.mjs'
+import { verifyTestBundle } from './qa_bundle.mjs'
 
 const require = createRequire(new URL('../../frontend/package.json',import.meta.url))
 const { chromium, webkit, firefox } = require('playwright')
@@ -135,7 +135,7 @@ async function main() {
     'deformer-adapter':{type:'string'},model:{type:'string'},'model-rights':{type:'boolean'},
     noncommercial:{type:'boolean'},individual:{type:'boolean'},
   }})
-  const bundle=verify(readBundle('frontend/dist-web'))
+  const bundle=verifyTestBundle()
   const root=await mkdtemp(join(tmpdir(),'studio-local-model-'))
   const server=createServer((req,res)=>serve(bundle,req,res))
   try {

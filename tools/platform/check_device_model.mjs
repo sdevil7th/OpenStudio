@@ -8,7 +8,7 @@ import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { catalog, confirm } from '../../frontend/web/deviceStems/catalog.ts'
-import { verify,readBundle } from './static_release.mjs'
+import { verifyTestBundle } from './qa_bundle.mjs'
 import { serve } from './static_browser.mjs'
 
 const require=createRequire(new URL('../../frontend/package.json',import.meta.url))
@@ -50,7 +50,7 @@ function fixture() {
   return {name:'Sweep.wav',mimeType:'audio/wav',buffer:data}
 }
 
-const bundle=verify(readBundle('frontend/dist-web'))
+const bundle=verifyTestBundle()
 const server=createServer((req,res)=>serve(bundle,req,res))
 server.listen(0,'127.0.0.1')
 await once(server,'listening')

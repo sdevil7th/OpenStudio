@@ -14,7 +14,7 @@ import { account, completeTicket, browserSignIn, forget, start, studioWebsite, t
 import { request } from './client'
 import {libraryRead,libraryWait} from './libraryWait'
 import { capacity, limitText } from './capacity'
-import { Reconnect, type Destination } from './transport'
+import { Reconnect, Retry, type Destination } from './transport'
 import '../companion.css'
 
 type Review={link:Link;index:MirrorIndex;key:CryptoKey;recoveryKind?:RecoveryKind}
@@ -129,6 +129,7 @@ export default function CloudPanel({backups,current,open,run,back,readVersion}:{
     const poll=async()=>{
       if (!active || busy || document.hidden) return
       busy=true
+      let nextCheck=5000
       try {
         const verified=await completeTicket(auth)
         if (!active || canceled.current===auth.id) return
@@ -146,12 +147,13 @@ export default function CloudPanel({backups,current,open,run,back,readVersion}:{
       } catch(reason) {
         if (!active || canceled.current===auth.id) return
         warn(reason instanceof Error?reason.message:'Unable to check sign-in.')
+        if(reason instanceof Retry)nextCheck=Math.max(nextCheck,reason.delayMs)
         if (reason instanceof Reconnect || ticket.until<=Date.now()) {
           setRetryLogin(true)
           return
         }
       } finally {busy=false}
-      if (active) timer=window.setTimeout(poll,5000)
+      if (active) timer=window.setTimeout(poll,Math.min(nextCheck,Math.max(0,ticket.until-Date.now())))
     }
     const resume=()=>{clearTimeout(timer);if(!document.hidden)timer=window.setTimeout(poll,500)}
     timer=window.setTimeout(poll,3500)

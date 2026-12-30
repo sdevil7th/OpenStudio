@@ -7,12 +7,12 @@ import { createRequire } from 'node:module'
 import { readFile, writeFile } from 'node:fs/promises'
 import { extname, resolve } from 'node:path'
 import { environment, APP, ANDROID, HOST } from '../../services/authorization/fixture.mjs'
-import { readBundle,verify } from './static_release.mjs'
+import { verifyTestBundle } from './qa_bundle.mjs'
 import { driveFixture } from './direct_drive_fixture.mjs'
 import { hfFixture } from './direct_hf_fixture.mjs'
 
 const engines=createRequire(new URL('../../frontend/package.json',import.meta.url))('playwright')
-const bundle=verify(readBundle('frontend/dist-web'))
+const bundle=verifyTestBundle()
 const types={'.html':'text/html','.js':'text/javascript','.css':'text/css','.onnx':'application/octet-stream',
   '.wasm':'application/wasm','.png':'image/png','.webmanifest':'application/manifest+json'}
 const headers=Object.fromEntries(bundle.files.get('/_headers').toString().split('/sw.js')[0].trim().split('\n').slice(1)

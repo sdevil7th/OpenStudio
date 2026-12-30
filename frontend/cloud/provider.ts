@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto'
 import { drive, reconcileDriveWrites } from '../web/sync/direct/drive'
 import { huggingface } from '../web/sync/direct/huggingface'
 import { Pause, Reconnect, Retry } from '../web/sync/direct/transport'
+import { signInWait } from '../web/sync/direct/retry'
 import { newCode } from '../web/sync/private'
 import type {Login, Provider, Vault} from './vault'
 
@@ -14,7 +15,8 @@ export async function grant(provider:Provider,account:Login,op:'start'|'token'|'
     body:JSON.stringify({provider,session:account.session,...(renew?{renew:true}:{})})
   }).catch(()=>{throw new Retry('Sign-in service unavailable. Check your connection.')})
   if(reply.status===401||reply.status===403)throw new Reconnect(loginError)
-  if(reply.status===429||reply.status===503)throw new Retry('Private sign-in is unavailable or at its limit. Try again later.')
+  if(reply.status===429||reply.status===503)throw new Retry('Private sign-in is unavailable or at its limit. Try again later.',
+    signInWait(reply.headers.get('Retry-After'),60000))
   if(!reply.ok)throw new Retry('Sign-in failed. Try again later.')
   if(op==='disconnect'){
     if(reply.status!==204)throw new Pause('Disconnected here. Check access in your provider settings.')

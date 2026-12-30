@@ -4,14 +4,14 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { createRequire } from 'node:module'
-import { readBundle, verify } from './static_release.mjs'
+import { verifyTestBundle } from './qa_bundle.mjs'
 import { serve } from './static_browser.mjs'
 const { chromium } = createRequire(new URL('../../frontend/package.json', import.meta.url))('playwright')
 const seconds = Number(process.argv[2] ?? 900)
 const tracks = Number(process.argv[3] ?? 15)
 assert(Number.isInteger(seconds) && seconds > 0 && seconds <= 900)
 assert(Number.isInteger(tracks) && tracks >= 1 && tracks <= 31)
-const bundle = verify(readBundle('frontend/dist-web'))
+const bundle = verifyTestBundle()
 const server = createServer((req, res) => serve(bundle, req, res)).listen(0, '127.0.0.1')
 await once(server, 'listening')
 let browser

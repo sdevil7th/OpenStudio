@@ -72,3 +72,9 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - [Intel configuration](https://github.com/sdevil7th/OpenStudio/actions/runs/52685708105/job/163050192253) exhausted three clone attempts for YSFX. Native Verify jobs now use hash-checked archives of the same pinned YSFX and dr_libs commits. Local and release builds keep the existing checkout path. Compared all 270 regular source files to the pinned checkout.
 - The first standalone probe lacked two tracked assembly validation inputs from the application root. Repeating the probe with both files present built YSFX with its validation intact. Staff reviewed source selection, overrides and all four hosted native jobs. Nine workflow and Node tooling tests passed along with actionlint. Hosted rerun required.
+
+### Priority 1 · private library (84)
+
+- Reproduced ignored Retry-After delays on sign-in. Both clients respect bounded waits. Staff review also identified a polling bypass on resume or reopening the panel. Store the deadline with the exact sign-in ticket and reject stale replies. The gateway change exposes only the retry header and remains undeployed.
+- All six two-provider delay cases passed across Chromium, WebKit and Firefox. The initial offline endurance run passed six eight-day simulations with two clients. Four browser and Python transfers and the Drive cleanup checks passed against isolated fixtures. Custom QA output can now be selected explicitly without relaxing the release bundle checks.
+- Private accounts stayed offline. Simulated time cannot qualify seven elapsed days, real token expiry or a physical phone return.

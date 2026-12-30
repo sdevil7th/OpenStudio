@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { readFile, writeFile } from 'node:fs/promises'
-import { verify, readBundle } from './static_release.mjs'
+import { verifyTestBundle } from './qa_bundle.mjs'
 import { serve } from './static_browser.mjs'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -12,7 +12,7 @@ const { chromium, webkit, firefox } = createRequire(new URL('../../frontend/pack
 const root = resolve(process.argv[2])
 const voice = process.argv[3]
 if (voice) assert(['synth', 'piano', 'drums', 'dls', 'sampler'].includes(voice))
-const bundle = verify(readBundle('frontend/dist-web'))
+const bundle = verifyTestBundle()
 const descriptor = await readFile(resolve(root, 'template.osproj'))
 const signal = Buffer.alloc(44 + 48000 * 4)
 signal.write('RIFF')

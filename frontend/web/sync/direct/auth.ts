@@ -2,6 +2,7 @@ import { newCode, seal, unseal } from '../private'
 import { android } from '../../android'
 import { androidCode } from './googleAndroid'
 import type { Provider } from '../companion'
+import { signInWait } from './retry'
 import { Pause, Reconnect, Retry, type Token } from './transport'
 
 export const authority = 'https://auth.openstudio.org.in'
@@ -9,14 +10,15 @@ export const studioWebsite = typeof location!=='undefined' && location.origin===
 export interface Authorization { provider:Provider; id:string }
 type Session = Authorization & { owner?:string; previous?:Session; generation?:string; key:CryptoKey; capability:ArrayBuffer; ticket?:Ticket; bearer?:ArrayBuffer; expires?:number }
 export type Login={auth:Authorization;ticket?:Ticket;owner?:string;generation?:string}
-export type Ticket = { url:string; code:string; until:number }
+export type Ticket = { url:string; code:string; until:number; pollAfter?:number }
 type Result = { accessToken:string; expiresIn:number }
 const pending = 'Sign-in is still pending. Finish it in the browser.'
 const missing = 'Sign in again to continue. Your project is saved locally.'
 
 // Use a separate object store outside every editable project and export.
 // Only a non-extractable CryptoKey and its sealed capabilities persist.
-export async function local<T>(store:'account'|'cache', name:string, value?:T|null, expected?:string|null):Promise<T|undefined> {
+export async function local<T>(store:'account'|'cache', name:string, value?:T|null, expected?:string|null,
+    merge?:(prior:T,next:T)=>T):Promise<T|undefined> {
   const db = await new Promise<IDBDatabase>((resolve,reject)=>{
     const req = indexedDB.open('openstudio-personal-sync',1)
     req.onupgradeneeded = ()=>{ req.result.createObjectStore('account'); req.result.createObjectStore('cache') }
@@ -38,7 +40,7 @@ export async function local<T>(store:'account'|'cache', name:string, value?:T|nu
             const prefix=read.result.id+'/'
             tx.objectStore('cache').delete(IDBKeyRange.bound(prefix,prefix+'\uffff'))
           }
-          else source.put(value,name)
+          else source.put(merge && read.result && value!==undefined?merge(read.result,value):value,name)
         }
         tx.onabort=()=>reject(tx.error ?? new Reconnect(missing))
         tx.oncomplete=()=>resolve(undefined)
@@ -69,8 +71,8 @@ async function call(session:Session, op:'start'|'token'|'disconnect'|'android', 
   if (op==='android' && reply.status===428) throw new RenewConsent('Drive needs renewed consent for this device.')
   if (reply.status === 202) return
   if (reply.status === 401 || reply.status === 403) throw new Reconnect(missing)
-  if (reply.status === 429) throw new Retry('Sign-in limit reached. Retrying later.',300000)
-  if (reply.status === 404 || reply.status === 503) throw new Retry('Studio sign-in is unavailable for this provider.',300000)
+  if (reply.status === 429) throw new Retry('Sign-in limit reached. Retrying later.',signInWait(reply.headers.get('Retry-After')))
+  if (reply.status === 404 || reply.status === 503) throw new Retry('Studio sign-in is unavailable for this provider.',signInWait(reply.headers.get('Retry-After')))
   if (!reply.ok) throw new Retry('The sign-in service is unavailable. Try again later.')
   if (op === 'disconnect') {
     if (reply.status===200 && (await reply.json()).providerRevoked===false) throw new Pause('Revoke access in your provider settings.')
@@ -163,9 +165,33 @@ async function active(auth:Authorization) {
 
 export async function completeTicket(auth:Authorization):Promise<Login|undefined>{
   const session=await active(auth)
-  if(!session.ticket)throw new Reconnect(missing)
-  const result=await call(session,'token')
-  if(result && 'accessToken' in result)return approve(session,result,generation(session))
+  const ticket=session.ticket
+  if(!ticket)throw new Reconnect(missing)
+  const now=Date.now()
+  const paused='Sign-in checks paused. Studio will retry automatically. Your project is saved here.'
+  const expired='Sign-in will expire before the next check. Try again later. Your project is saved here.'
+  if(!Number.isSafeInteger(ticket.until)||ticket.until<=now||ticket.until-now>600000)
+    throw new Reconnect('Sign-in expired. Your project is saved here.')
+  if(ticket.pollAfter!==undefined){
+    if(!Number.isSafeInteger(ticket.pollAfter)||ticket.pollAfter>=ticket.until)throw new Reconnect(expired)
+    if(ticket.pollAfter>now)throw new Retry(paused,ticket.pollAfter-now)
+  }
+  try {
+    const result=await call(session,'token')
+    if(result && 'accessToken' in result)return await approve(session,result,generation(session))
+  } catch(error) {
+    if(!(error instanceof Retry))throw error
+    const pollAfter=Date.now()+error.delayMs
+    try {
+      // Concurrent sheets must never shorten a wait on the same ticket.
+      await local<Session>('account',auth.provider,{...session,ticket:{...ticket,pollAfter}},generation(session),
+        (prior,next)=>(prior.ticket?.pollAfter??0)>pollAfter?prior:next)
+    } catch {
+      throw new Reconnect('Unable to save the sign-in pause. Reopen storage before trying again.')
+    }
+    if(pollAfter>=ticket.until)throw new Reconnect(expired)
+    throw new Retry(paused,error.delayMs)
+  }
 }
 
 async function authorize(auth:Authorization,force=false) {
