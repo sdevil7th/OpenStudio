@@ -58,6 +58,24 @@ class VerifyCandidateTests(unittest.TestCase):
         self.assertIn("--shard=${{ matrix.shard }}", runs[0]["run"])
         self.assertNotIn("if", runs[0])
 
+    def test_linux_jobs_select_ubuntu_mirrors_before_downloading_packages(self):
+        for job, install in (("verify-input-profiles", "playwright install-deps"),
+                             ("verify-linux", "setup-linux-prereqs.sh")):
+            with self.subTest(job=job):
+                steps = self.jobs[job]["steps"]
+                first_install = next(i for i, step in enumerate(steps)
+                                     if install in step.get("run", ""))
+                mirrors = [s for s in steps[:first_install]
+                           if "tee /etc/apt/apt-mirrors.txt" in s.get("run", "")]
+                self.assertEqual(len(mirrors), 1)
+                self.assertEqual(mirrors[0]["if"], "runner.os == 'Linux'")
+                self.assertNotIn("continue-on-error", mirrors[0])
+                script = mirrors[0]["run"]
+                self.assertIn("if [ -f /etc/apt/apt-mirrors.txt ]", script)
+                self.assertIn("https://archive.ubuntu.com/ubuntu/", script)
+                self.assertIn("https://security.ubuntu.com/ubuntu/", script)
+                self.assertNotIn("azure.archive.ubuntu.com", script)
+
     def test_linux_browser_setup_is_bounded_and_keeps_both_engines(self):
         steps = self.jobs["verify-input-profiles"]["steps"]
         setup = [s for s in steps if s.get("if") == "runner.os == 'Linux'"

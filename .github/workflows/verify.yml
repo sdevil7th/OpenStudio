@@ -283,6 +283,18 @@ jobs:
           npx --no-install vitest run --config cloud/vitest.config.ts
           npx --no-install tsc -p web/tsconfig.json --noEmit
 
+      # Azure's preferred mirror can trickle data for minutes without hitting
+      # an idle timeout. Use the same Ubuntu mirrors on both hosted Linux jobs.
+      - &ubuntu-mirrors
+        name: Prefer Ubuntu's HTTPS mirrors
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\n' \
+              | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+          fi
+
       # Distinguish an unresponsive apt mirror from a stalled browser download.
       # Retry only package acquisition. Never retry a failed UI assertion.
       - name: Install Linux browser dependencies
@@ -1127,16 +1139,12 @@ jobs:
       - name: Validate AppImage release notes
         run: python3 tools/validate-release-notes.py --version "$VERSION"
 
+      - *ubuntu-mirrors
+
       - name: Install system dependencies
         shell: bash
         timeout-minutes: 15
         run: |
-          # The hosted image prefers Azure's mirror, which has stalled package
-          # downloads in this job. Use its existing official HTTPS fallbacks.
-          if [ -f /etc/apt/apt-mirrors.txt ]; then
-            printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\n' \
-              | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
-          fi
           bash ./tools/setup-linux-prereqs.sh
           sudo apt-get install -y xvfb xauth openbox python3-tk dbus-daemon gnome-keyring
 
