@@ -1,13 +1,11 @@
+import { savedAutomationAddress } from "./savedAutomationAddress";
 import type { AutomationLane } from "../store/useDAWStore";
 import { automationParameterMetadata, type AutomationParameterMetadata } from "../store/automationParams";
 import type { PluginParameterInfo } from "../services/NativeBridge";
 import { normalizeSavedMIDILearnMappings, type SavedMIDILearnMapping } from "./midiLearnRecovery";
 
 export interface SavedSafeParameter { param: string; metadata?: AutomationParameterMetadata }
-export function savedAutomationAddress(param: string) {
-  const match = /^((builtin|plugin)_(input|track|instrument)_\d+_|(builtin|plugin)_(master|monitor)_[^:]+:)(.+)$/.exec(param);
-  return match ? { prefix: match[1], kind: match[2] ?? match[4], chain: match[3] ?? match[5], suffix: match[6] } : undefined;
-}
+export { savedAutomationAddress };
 export function normalizeSavedSafeParameters(value: unknown): SavedSafeParameter[] {
   if (!Array.isArray(value)) return [];
   // The 8192 SDK limit is per plugin; a document can protect several plugins.

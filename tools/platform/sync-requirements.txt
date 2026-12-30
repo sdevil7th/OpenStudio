@@ -1,0 +1,7 @@
+# Optional, separate from the editor, desktop app and AI runtimes.
+boto3>=1.36,<2
+cryptography>=45,<52
+google-auth>=2.40,<3
+google-auth-oauthlib>=1.2.2,<2
+keyring>=25,<26
+requests>=2.32.4,<3

@@ -22,6 +22,7 @@ import {
 } from "../utils/takeComp";
 import { createWarpedClip, warpIsCurrent } from "../utils/audioWarp";
 import { createLauncherDocument, resizeLauncher } from "../utils/clipLauncher";
+import { preparePhoneMix } from "../services/phoneExport";
 import { advanceProjectEpoch } from "../utils/projectLifetime";
 
 const initial = useDAWStore.getState();
@@ -622,6 +623,36 @@ describe("collection snapshots and archive publication", () => {
       projectName: "Session",
     });
   });
+  it("prepares a local phone print and refuses a stale snapshot or existing destination", async () => {
+    vi.spyOn(nativeBridge, "hasNativeBackend").mockReturnValue(true);
+    vi.spyOn(state(), "syncClipsWithBackend").mockResolvedValue();
+    const projectPersistentId = crypto.randomUUID();
+    useDAWStore.setState({ projectPersistentId });
+    const path = "D:/Collected/session.osproj";
+    const filePath = `D:/Collected/StudioMix-${projectPersistentId}-7.wav`;
+    const descriptor = JSON.stringify({ projectPersistentId, savedAt: 7 });
+    const read = vi.spyOn(nativeBridge, "loadProjectFromFile").mockResolvedValue(descriptor);
+    const render = vi.spyOn(nativeBridge, "renderProject").mockResolvedValue(true);
+    const prepare = () => preparePhoneMix("D:/", () => true, new AbortController().signal);
+    const before = state().tracks;
+    await expect(prepare()).rejects.toThrow(/overwritten/);
+    expect(render).not.toHaveBeenCalled();
+    vi.mocked(nativeBridge.fileExists).mockImplementation(async name => name !== filePath || render.mock.calls.length > 0);
+    expect(await prepare()).toBe(path);
+    expect(render).toHaveBeenCalledWith(expect.objectContaining({
+      source: "master", startTime: 0, endTime: 2, filePath, sampleRate: 48000,
+      channels: 2, bitDepth: 32, normalize: false, includeMetronome: false, tailLength: 3000,
+    }));
+    expect(state().tracks).toBe(before);
+    expect(state().projectPath).toBe("C:/Session.osproj");
+    read.mockImplementationOnce(async () => {
+      useDAWStore.setState({ masterVolume: .3 });
+      return descriptor;
+    });
+    await expect(prepare()).rejects.toThrow(/project changed/);
+    expect(render).toHaveBeenCalledTimes(1);
+  });
+
   describe("project savepoints across command replay", () => {
     beforeEach(() => {
       vi.stubGlobal("localStorage", {setItem:vi.fn(),getItem:vi.fn()});
@@ -702,6 +733,7 @@ describe("collection snapshots and archive publication", () => {
       expect(state().isModified).toBe(true);
     });
   });
+
   it("collects a strict current snapshot without changing the active project, dirty flag or history", async () => {
     useDAWStore.setState({ isModified: true });
     const before = state().tracks;

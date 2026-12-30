@@ -1,0 +1,4 @@
+<resources>
+    <dimen name="gutter">72dp</dimen>
+    <dimen name="clock_size">68sp</dimen>
+</resources>

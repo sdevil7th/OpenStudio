@@ -559,6 +559,7 @@ target_sources(OpenStudio PRIVATE
     Source/Main.cpp
     Source/ApplicationLaunchState.cpp
     Source/MainComponent.cpp
+    Source/DesktopCloud.cpp
     Source/MixerWindowManager.cpp
     Source/AppUpdater.cpp
     Source/UpdateManifest.cpp
@@ -1797,6 +1798,7 @@ add_custom_command(TARGET OpenStudio POST_BUILD
 if(APPLE AND (CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Debug"))
     set(OPENSTUDIO_MACOS_DEV_CODESIGN_IDENTITY "" CACHE STRING
         "Optional SHA-1 fingerprint of a local macOS development code signing certificate")
+    target_link_libraries(OpenStudio PRIVATE "-framework Security")
     add_custom_target(OpenStudioDebugBundle ALL
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/finalize-macos-debug.py"
             --configuration "$<CONFIG>" --version "${OPENSTUDIO_APP_VERSION}"

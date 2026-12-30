@@ -1,0 +1,63 @@
+# Mixer, instruments and handoff work record
+
+Local development on `codex/web-mobile-platform` from `f119e8e`. Outputs and fresh test runs use external QA directory `platform-qa/mixer-f119e8e`. No public release, account operation, model download or service deployment. Device and cloud checks are logged by the coordinator.
+
+## 51 · Parallel effects
+
+- Added a bounded, editable parallel range inside the existing ordered FX rack. Choose Start at, End at and Parallel wet. The path follows its named endpoints when effects move. Removing an optional endpoint shrinks the range. Removing its only processor retires the path. The branch blends immediately after the last slot, before downstream processing. Rack blend still applies across the entire rack.
+- At most one extra mono or stereo copy is made for the branch in the offline render worker, with the existing two-minute limit. A zero-wet range skips its processing and file requirements. Explicit bypass remains independent. Re-enabling a file slot requires the matching local file. Named device presets and editable archives carry the branch.
+- Staff review identified stale file requirements for zero-wet branches and unnecessary copies for fully bypassed branches. Addressed both. Local pass for first and last stereo impulses, limiter lookahead, no duplicate path, reorder, bypass, missing cabinet relink, stored presets, render, reopen and Undo. Hold open for physical listening, live switching and latency qualification of arbitrary models and acoustic impulses.
+
+## 35 · Long chord sequences
+
+- Expanded the portable chord lane to 128 regions and 256 quarter notes, with sixteenth-note pickups and eight region editors per page. New tracks use the project tempo and meter map for long, fractional and mapped sequences. The existing MIDI window compiler retains cut offsets and timing phase. A single project command stores every inserted clip and the chord lane.
+- Preview starts at the first attack and loops up to 30 seconds. Review requested route-loss cancellation, validation of incomplete beat fields and protection against transposed roots outside C2–B4. Added guards and small-screen tests. Existing short, steady-tempo patterns keep the prior insertion path.
+- Local pass for a pickup, a 3/4 to 7/8 change, an inverted chord across a variable clock, desktop note-on comparisons, media capacity rejection, cancellation, undo, redo and reload. Desktop block chords use a 95% gate. Portable blocks still sustain to their grid end and held notes restart at segment cuts. Editing an existing selected pattern across variable tempos remains open.
+
+## 47 and 57 · Desktop mix reference
+
+- Added an optional desktop-only arrangement with a separate active stereo reference, preserving the project ID for explicit return. The originals remain as muted, unsoloed tracks. All portable sends, solo, automation, inserts and master processing are in the single reference WAV. The desktop master is neutral to avoid applying processing twice. The existing editable ZIP and standard desktop arrangement stay distinct.
+- The host renders the entire timeline as stereo 48 kHz float WAV, without normalization. Validate the complete format and sample count, then scan and checksum bounded pages. Reject muted, silent, nonfinite, over-level, partial and oversized references. Append the original Blob and preserve cancellation throughout. Default native linear pan has unity center. A changed desktop pan law requires separate level verification.
+- Direct import of Host initially pulled web dependencies into desktop type checking. Replaced it with a narrow local renderer interface. Local pass for desktop and web type checks, 24 archive cases including real offline renderer byte equality for a send-only solo track, cancellation and rejection cases. Browser and native return checks are recorded separately.
+
+## Combined local evidence
+
+- The final targeted unit run passed 244 cases across 35 files covering instruments, processing and archives. The final browser run passed 24 cases across Chromium, WebKit and Firefox in `harmony.spec.ts` and `rackOrder.spec.ts`. Logs are `test-combined-final` and `e2e-combined-final` in the QA directory.
+- Automated checks cover deterministic routing, timing, sample bounds and state restoration. Subjective sound quality and installed plug-in behavior are not asserted. Browser emulation does not qualify physical devices.
+
+## 47 · Sidechain ducking
+
+- Mixer and recording settings can analyze another channel before its fader and effects, including a muted key. The local worker reads the current clip prints with their source offsets and fades. Independent stereo RMS windows avoid anti-phase cancellation. Set threshold, reduction and release, then review the phrase count before a single undoable volume-lane edit. Existing lanes stay intact. Up to 32 phrases fit the 128-point limit.
+- Review identified a lost-selection fallback and abrupt automation at boundaries. Keep the scope control visible and block analysis until a selection returns or the user explicitly clears it. Preserve at least 10 ms for each edge of a duck, including clipped passages. Reject shorter spans.
+- Pass for eight sidechain and routing units plus three narrow browser checks across Chromium, WebKit and Firefox. Evidence in `test-duck2` and `e2e-duck2`. The checks include live versus streamed versus memory render, parent bus, unaffected pre-fader send, archive recall, rejected overflow, mobile fit, Undo and Redo. This writes editable points once. A moving sidechain, cue hardware and physical output behavior remain open.
+
+## 53 · Vocal monitoring
+
+- Tuning now starts a cancellable local worker check with a voiced synthetic input through the same monitor, low cut and compressor. It checks 32 batches of 64 quanta after warmup. A failed, unavailable or overloaded check blocks the tuned path. Clearing tuning keeps ordinary monitoring available. The input and output remain unopened during the check. A measured matching loopback contributes its exact sample count to the nominal 16 ms tuning delay. A manually shifted track is still labeled unmeasured. A stale measured route must be cleared or remeasured.
+- Review passed the route, dry input and disposal guards and clarified fallback wording. Seven deterministic tests and six mobile-width browser cases passed in `test-voice` and `e2e-voice`, including dry identity, isolated impulse placement, simulated overload and route change. Worker timings are diagnostic only. Real worklet deadlines, actual wired latency and subjective tuning quality remain unasserted.
+
+## 54 · Keep attack dry
+
+- Added a pitch editor control to split off a 40–200 ms onset, bypass the onset and keep the remaining correction selected. Both halves retain original bends, target, drift and sub-bin phase. This is one private draft command, with the existing project command on Apply. The saved geometry uses ordinary bypassed segments. Other rack FX still apply.
+- Staff review passed the immutable split and draft history. The local suite passed 62 processing tests and 15 cross-browser cases in `test-attack` and `e2e-attack`. Coverage includes stereo attack identity across fixed and moving ±400-cent relative requests, a 61 ms cut, malformed overlap rejection, repeated A/B, Undo, Redo and dry recall. This does not establish naturalness or physical listening quality.
+
+## 79 · Device rendering and sharing
+
+- Added 24-bit FLAC to Save as & share for a mix or one isolated track using the existing streaming renderer. Android permits that file extension through the same single-file share path. A blocked browser share API leaves local saving available. M4A and MP4 now check support, timing and the still frame before rendering a long project. Bound audio and video codec waits, reject stalled encoder queues, release codecs after a timeout or cancellation and offer independent local formats.
+- Staff review passed explicit one-file action, cancellation and Android allowlist. Local pass in `test-share`, `e2e-share` and `test-transfer` for nine render tests, 12 browser cases and the independent Java transfer policy test. The six-case follow-up `codec-matrix.json` includes decoded FLAC and PNG, a simulated single-file sharing target, and a check of the one-frame video duration. Chromium decoded AAC packets and validated delay for both M4A and MP4. Firefox and WebKit reported unsupported codecs and offered alternatives. A real receiving app, hardware encoders and sustained playback are unasserted. No file was sent to an external service.
+
+## 86 · Interrupted private transfers
+
+- Added wall-clock limits around pairing, confirmation, transmission, verification and waking the sheet. A suspended tab cannot accept a stale approval when its timeout task has yet to run. An interrupted receiver can keep a single encrypted prefix only for the remainder of its existing retry window. An expired receiver can choose the original encrypted file instead. No pairing text, exchange code or partial file is persisted. A copy already delivered cannot be recalled.
+- Staff review passed the expiry, abort and retry bounds. Local pass for 58 collaboration units in `test-collab`. The first real-channel run timed out on a changed retry message. Restored the original three-minute text for fresh retries and retained shorter durations for late wakeups. `nearby-retry` passed same-engine Chromium, Firefox and WebKit pairs, two isolated profiles per pair, rejection, interruption after one full chunk, fresh pairing and approval, resumed invitation, explicit review and reply. These are same-machine checks. Independent physical networks remain open.
+
+## 88 · Local release versions
+
+- Save up to twelve explicit snapshots of release details on this device. Opening a version populates the form without publishing, modifying the listener preview or granting export permission. Unsaved edits require confirmation before replacement. Duplicate versions, stale writes and silent eviction are rejected. Clearing artist data under Safety also deletes the versions. Individual versions can be removed separately.
+- Review found a maximum timestamp edge. Revalidate the newly serialized list before accepting a write. The local evidence in `test-history` and `e2e-history` includes 87 collaboration, version and creator tests plus 24 Chromium, WebKit and Firefox cases across encrypted exchanges, rights drafts, selected-version export and Safety erase. A subsequent combined check in `test-final` passed 138 units across 23 files. Web and desktop TypeScript passed after a concurrent file-name collision in job history was corrected. No public page, account, room or service was activated. Exported copies and third-party links are outside local revocation.
+
+## 85 · Private bands
+
+- Added a local, opt-in roster under Room → Private bands. One band per owner and up to eight people per band. The host checks room credentials and applies command budgets as before. Only the owner can invite, revoke or dissolve. A 24-hour invitation shows the inviter and role until accepted. Viewers can read the roster and band status. Editors can also update that status. These roles never grant media, project, moderation or publishing access.
+- Ownership transfer needs both an offer and an explicit acceptance. The previous owner becomes an editor and pending invitations end. A block separates the parties and cancels any affected offer. Removing the owner account dissolves the band. A transaction checks the current roster revision before each command. The account export includes only that artist’s own band IDs, role and invitation expiry.
+- Staff review requested explicit accessibility labels, an isolated account projection in the data export and tests for stale transfers after a block. Addressed all three. Local pass for 17 cases in `bands-final`, including two independent room databases, a cold restart, account recovery and old session refusal, stale changes, acceptance, cancellation, block, invitation expiry, erasure and owner transfer. The first concurrent Vite build encountered a temporary syntax error in the picture controls. That change was corrected and `build-band2` passed. The `room-band.mjs` local smoke script and its results in `room-band-result` cover two 320-pixel isolated profiles in each of Chromium, WebKit and Firefox. They exercised creating a band, joining as editor, changing status, transferring ownership and revoking membership. The private test server used loopback and in-memory SQLite. No external traffic, account activation, store or production rollout.

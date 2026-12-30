@@ -165,6 +165,7 @@ export function TransportBar() {
     loop: getEffectiveShortcutLabel("transport.loop", "L"),
   }), [keyboardShortcutProfileId, customShortcuts]);
 
+  const learnTempo=useDAWStore(s=>s.transport.tempoIntent==='unset'&&!s.tempoMarkers.length&&s.tracks.every(t=>!t.clips.length&&!t.midiClips.length))
   const [tempTempo, setTempTempo] = useState(tempo.toString());
   const [showMetronomeSettings, setShowMetronomeSettings] = useState(false);
 
@@ -206,17 +207,20 @@ export function TransportBar() {
     await goToStart();
   };
 
-  const handleTempoBlur = () => {
+  const handleTempoBlur = (event: React.FocusEvent<HTMLInputElement>) => {
+    if (!event.currentTarget.dataset.edited) return;
+    delete event.currentTarget.dataset.edited;
     const newTempo = parseFloat(tempTempo);
-    if (isNaN(newTempo) || newTempo < 10 || newTempo > 300) {
+    if (isNaN(newTempo) || newTempo < 20 || newTempo > 400) {
       setTempTempo(tempo.toString());
     } else {
       setTempo(newTempo);
     }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
+      e.currentTarget.dataset.edited="1";
       (e.target as HTMLInputElement).blur();
     }
   };
@@ -352,7 +356,7 @@ export function TransportBar() {
             </Button>
           </div>
           <div className="flex flex-col items-center gap-1">
-            <span className="text-neutral-500 text-[9px] uppercase">BPM</span>
+            <span className="text-neutral-500 text-[9px] uppercase">{learnTempo?"Auto · BPM":"BPM"}</span>
             <div className="flex items-center gap-1">
               <Input
                 type="text"
@@ -361,7 +365,7 @@ export function TransportBar() {
                 centerText
                 aria-label="Tempo in beats per minute"
                 value={tempTempo}
-                onChange={(e) => setTempTempo(e.target.value)}
+                onChange={(e) => {e.currentTarget.dataset.edited="1";setTempTempo(e.target.value)}}
                 onBlur={handleTempoBlur}
                 onKeyDown={handleKeyDown}
                 className="w-8"

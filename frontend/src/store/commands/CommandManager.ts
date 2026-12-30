@@ -78,6 +78,18 @@ export class CommandManager {
   private error = "";
   constructor(private maxHistory = 50) {}
 
+  /** Rebind validated edits to a fresh document owner. No previous listeners,
+   * pending calls, navigation commands or native resources are inherited. */
+  static resumeEdits(limit: number, undo: Command[], redo: Command[]) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || undo.length + redo.length > limit ||
+        [...undo, ...redo].some(command => command.documentBoundary))
+      throw new Error("Invalid document history");
+    const manager = new CommandManager(limit);
+    manager.undoStack = undo.slice();
+    manager.redoStack = redo.slice();
+    return manager;
+  }
+
   isBusy(): boolean { return this.pending !== null || this.batchPending !== null; }
   getError(): string { return this.error; }
   whenIdle(): Promise<boolean> { return this.batchPending ?? this.pending ?? Promise.resolve(true); }
@@ -265,6 +277,20 @@ export class CommandManager {
     const result = this.perform(command.execute, () => { this.redoStack.pop(); this.undoStack.push(command); this.notifyChange(); });
     return typeof result === "boolean" ? result : true;
   }
+  /** The inactive document was archived. Retire only the transition to
+   * that exact slot, preserving edits reachable in the open document. */
+  retireDocumentBoundary(command:Command): boolean {
+    if (!command.documentBoundary || this.isBusy() || this.activeBatch) return false;
+    for (const stack of [this.undoStack,this.redoStack]) {
+      const index=stack.indexOf(command);
+      if (index<0) continue;
+      stack.splice(0,index+1);
+      this.notifyChange();
+      return true;
+    }
+    return false;
+  }
+
   canUndo(): boolean { return !this.isBusy() && this.undoStack.length > 0; }
   canRedo(): boolean { return !this.isBusy() && this.redoStack.length > 0; }
   getUndoStack(): Command[] { return [...this.undoStack]; }

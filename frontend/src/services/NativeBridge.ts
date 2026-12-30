@@ -2383,12 +2383,22 @@ export interface ProjectRateCopyResult {
   cancelled?: boolean; error?: string;
 }
 
+export interface FinishWindowRequest {
+  start: number;
+  end: number;
+  finish?: number[];
+  tracks?: {id:string; db:number; pan:number; strip:number[]}[];
+}
+
 export interface ClipTempoAnalysis {
+  abstained?: boolean;
+  attacks?:number[];
+  rival?: number;
   analysisStartSeconds?: number;
   analysisDurationSeconds?: number;
   analyzedDurationSeconds?: number;
   tempoSpreadBpm?: number;
-  segments?: Array<{startSeconds: number; durationSeconds: number; bpm: number; confidence: number}>;
+  segments?: Array<{startSeconds: number; durationSeconds: number; rawBpm?:number; bpm: number; confidence: number}>;
   bpm: number;
   confidence: number;
   beatOffsetSeconds: number;
@@ -2494,6 +2504,7 @@ declare global {
         ) => Promise<boolean>;
         setAutomationTrimValue?: (trackId: string, db: number, param?: string) => Promise<boolean>;
         getAutomationTrimValue?: (trackId: string) => Promise<number>;
+        setAssistedStrip?: (trackId: string, coefficients: number[]) => Promise<boolean>;
         setTrackPan?: (trackId: string, pan: number) => Promise<boolean>;
         setTrackMute?: (trackId: string, muted: boolean) => Promise<boolean>;
         setTrackSolo?: (trackId: string, soloed: boolean) => Promise<boolean>;
@@ -2616,6 +2627,7 @@ declare global {
         openMasterFXEditor?: (fxIndex: number) => Promise<boolean>;
         setMasterVolume?: (volume: number) => Promise<boolean>;
         setMasterMute?: (muted: boolean) => Promise<boolean>;
+        setStudioFinish?: (parameters:number[])=>Promise<boolean>;
         setMasterPan?: (pan: number) => Promise<boolean>;
         getMasterPan?: () => Promise<number>;
         setMasterMono?: (mono: boolean) => Promise<boolean>;
@@ -2939,6 +2951,8 @@ declare global {
         downloadUpdate?: () => Promise<AppUpdateStatus>;
         cancelUpdateDownload?: () => Promise<boolean>;
         installDownloadedUpdate?: () => Promise<AppUpdateStatus>;
+        desktopInbox?: (id: string, command: string) => Promise<unknown>;
+        desktopCloud?: (command: string) => Promise<unknown>;
         openExternalURL?: (url: string) => Promise<boolean>;
         revealLocalPath?: (path: string) => Promise<boolean>;
 
@@ -2963,6 +2977,7 @@ declare global {
 
         // Render/Export (F3)
         showRenderSaveDialog?: (defaultFileName: string, formatExtension: string, initialDirectory?: string) => Promise<string>;
+        renderFinishWindow?: (request: FinishWindowRequest, jobId: string) => Promise<string>;
         renderProject?: (
           source: string, startTime: number, endTime: number,
           filePath: string, format: string, sampleRate: number,
@@ -4759,6 +4774,13 @@ class NativeBridge {
     }
   }
 
+  async setAssistedStrip(trackId: string, coefficients: number[]): Promise<boolean> {
+    if (!this.isNative) return true;
+    const apply = window.__JUCE__?.backend.setAssistedStrip;
+    if (!apply) return coefficients.length === 0;
+    return await apply(trackId, coefficients);
+  }
+
   async setTrackPan(trackId: string, pan: number): Promise<boolean> {
     if (this.isNative && window.__JUCE__?.backend.setTrackPan) {
       return await window.__JUCE__.backend.setTrackPan(trackId, pan);
@@ -5948,6 +5970,13 @@ class NativeBridge {
     }
   }
 
+  async setStudioFinish(parameters:number[]): Promise<boolean> {
+    if (!this.isNative) return true;
+    const apply=window.__JUCE__?.backend.setStudioFinish;
+    if (!apply) return !parameters.length;
+    return await apply(parameters);
+  }
+
   async setMasterPan(pan: number): Promise<boolean> {
     if (this.isNative && window.__JUCE__?.backend.setMasterPan) {
       return await window.__JUCE__.backend.setMasterPan(pan);
@@ -6840,6 +6869,26 @@ class NativeBridge {
     } finally {
       signal.removeEventListener("abort", cancel);
     }
+  }
+
+  async renderFinishWindow(request: FinishWindowRequest, signal: AbortSignal): Promise<string> {
+    const render = this.getBackend()?.renderFinishWindow;
+    if (!this.isNative || !render) throw Error("This preview requires the current desktop audio engine.");
+    // Reserve the engine while rendering, but do not run the export preflight.
+    // It would cancel a user's tentative automation edits. Native admission
+    // rejects an active preview under the same lock used to create one.
+    ++this.automationSnapshotRequests;
+    try {
+      let wav = "";
+      const ok = await this.runAudioRender(signal, async jobId => {
+        if (!jobId) return false;
+        wav = await render(request, jobId);
+        return typeof wav === "string" && wav.length > 0;
+      });
+      signal.throwIfAborted();
+      if (!ok) throw Error("Cannot compare this passage. Stop playback, finish automation edits and check media and effects.");
+      return wav;
+    } finally { --this.automationSnapshotRequests; }
   }
 
   async renderProject(options: {

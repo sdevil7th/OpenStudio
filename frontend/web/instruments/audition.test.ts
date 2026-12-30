@@ -1,0 +1,58 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { Player } from './player'
+import { emptyPattern, type Pattern } from './pattern'
+import { factorySynth } from './synth'
+
+afterEach(()=>vi.unstubAllGlobals())
+
+it('reserves headroom for a chord, retires the oldest key and drops late audition calls after dismissal',async()=>{
+  const pattern:Pattern={...emptyPattern(),starter:'Clear lead',voice:'lead',
+    synth:{...factorySynth('Clear lead'),outputGain:0,filterQ:10}}
+  const starts:Float32Array[]=[]
+  const active=new Set<Source>()
+  class Source {
+    buffer!:Float32Array
+    connect() {}
+    start() {
+      starts.push(this.buffer)
+      active.add(this)
+    }
+    stop() { active.delete(this) }
+  }
+  const closed=vi.fn(async()=>{})
+  class Context extends EventTarget {
+    state='running'
+    destination={}
+    createBuffer(_:number,size:number) {
+      const samples=new Float32Array(size)
+      return {getChannelData:()=>samples}
+    }
+    createBufferSource() {
+      const source=new Source()
+      return {
+        set buffer(value:{getChannelData():Float32Array}) { source.buffer=value.getChannelData() },
+        connect:()=>source.connect(),start:()=>source.start(),stop:()=>source.stop(),
+      }
+    }
+    close=closed
+  }
+  vi.stubGlobal('AudioContext',Context)
+  vi.stubGlobal('cancelAnimationFrame',vi.fn())
+  vi.stubGlobal('fetch',async()=>new Response(readFileSync(new URL('./voices.wasm',import.meta.url))))
+  const player=new Player()
+  for (const key of [36,48,52,55,60]) await player.trySound(pattern,key,127)
+  expect(starts).toHaveLength(5)
+  expect(active.size).toBe(4)
+  expect([...active].map(source=>source.buffer===starts[0])).toEqual([false,false,false,false])
+  for (const pcm of starts) {
+    expect(pcm.some(Boolean)).toBe(true)
+    expect(pcm.every(x=>Number.isFinite(x) && Math.abs(x)<=.235001)).toBe(true)
+  }
+  const pending=player.trySound(pattern,64,96)
+  player.dispose()
+  await pending
+  expect(active.size).toBe(0)
+  expect(starts).toHaveLength(5)
+  expect(closed).toHaveBeenCalledOnce()
+})

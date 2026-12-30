@@ -1,0 +1,122 @@
+import {neutral,stamp,trimGesture,type Zone} from './mpe'
+import { compact } from './expression'
+import { noteOn } from './controllerInput'
+import { noteLimit, validatePattern, type Pattern, type Note, type Control } from './pattern'
+
+// A single armed take. Keep at most two controller changes per step even
+// when a wheel sends many messages in rapid succession. First strike sets zero.
+export class MidiTake {
+  private first?:number
+  private last=0
+  private steps:number
+  private voices=new Map<number,{note:Note;channel:number;released:boolean}>()
+  private pedals=new Set<number>()
+  private points=new Map<number,Control>()
+  private notes:Note[]=[]
+  private members=new Map<number,Note>()
+  private values=new Map<number,typeof neutral>()
+  quantize=true
+  zone?:Zone
+  private armed=true
+  constructor(readonly pattern:Pattern) { this.steps=pattern.bars*16 }
+  align(time:number){
+    if(!Number.isFinite(time)||time<0||this.started||!this.armed)throw Error('Cannot align a running take.')
+    this.first=time
+  }
+  get started() { return this.first!==undefined }
+  get count() { return this.notes.length }
+  get held() { return [...this.voices.keys()] }
+  position(time:number) {
+    return this.first===undefined ? 0 : Math.max(0,(time-this.first)*this.pattern.tempo/15000)
+  }
+  private release(pitch:number,step:number) {
+    const old=this.voices.get(pitch)
+    if (!old) return
+    old.note.length=Math.max(1,Math.min(step,this.steps)-old.note.step)
+    this.voices.delete(pitch)
+    if(this.members.get(old.channel)===old.note){
+      this.members.delete(old.channel)
+      this.values.delete(old.channel)
+    }
+  }
+  receive(data: Uint8Array|null,time:number) {
+    if (!this.armed || (this.first!==undefined&&time<this.first) || !Number.isFinite(time) || time<0 || !data ||
+        !(data.length===3 || (data.length===2 && data[0]>>4===13)) ||
+        data[1]>127 || data[2]>127) return
+    const kind=data[0]>>>4,channel=data[0]&15,pitch=data[1],value=data[2]
+    this.last=Math.max(this.last,time)
+    const member=!!this.zone && channel!==(this.zone==='lower'?0:15)
+    if(member && (kind===14 || kind===13 || kind===11 && pitch===74)){
+      const p={...this.values.get(channel)??neutral}
+      if(kind===14) p.bend=(value<<7)+pitch-8192
+      if(kind===13) p.pressure=pitch
+      if(kind===11) p.slide=value
+      this.values.set(channel,p)
+      const voice=this.members.get(channel)
+      if(voice) stamp(voice,{...p,at:Math.max(0,Math.round((this.position(this.last)-voice.step)*4))})
+      return
+    }
+    if(this.zone&&!member&&(kind===8||kind===9)) return
+    const attack=noteOn(data,this.pattern.voice,0)
+    if (attack && this.first===undefined) this.first=this.last
+    const precise=this.position(this.last)
+    if (precise>=this.steps) return
+    const edge=Math.round(precise),step=Math.min(this.steps-1,this.quantize?edge:Math.floor(precise))
+    if (attack) {
+      if(member && this.members.has(channel)) this.release(this.members.get(channel)!.pitch,step)
+      const previous=this.voices.get(pitch)
+      if(member && previous && previous.channel!==channel) throw Error('Use distinct pitches for simultaneous MPE notes.')
+      if (previous) this.release(pitch,step)
+      if (this.notes.length>=noteLimit(this.pattern.bars)) throw Error('Note limit reached. Try a shorter phrase.')
+      const delay=this.quantize?0:Math.min(119,Math.round((precise-step)*120))
+      const note={...attack,step,length:1,...(delay&&{delay})}
+      if(member){
+        this.members.set(channel,note)
+        stamp(note,{at:0,...this.values.get(channel)??neutral})
+      }
+      this.notes.push(note)
+      if (this.pattern.voice!=='drums') this.voices.set(pitch,{note,channel,released:false})
+      return attack
+    }
+    if (this.pattern.voice==='drums') return
+    if (kind===8 || kind===9 && !value) {
+      const old=this.voices.get(pitch)
+      if (old?.channel===channel) {
+        if (this.pedals.has(channel)) old.released=true
+        else this.release(pitch,edge)
+      }
+    }
+    if (kind===11 && [64,120,121,123].includes(pitch)) {
+      if (pitch===64 && value>=64) this.pedals.add(channel)
+      else {
+        this.pedals.delete(channel)
+        for (const [key,item] of this.voices)
+          if (item.channel===channel && (item.released || pitch===120 || pitch===123)) this.release(key,edge)
+      }
+    }
+    if(member) return
+    if (kind===14 || kind===11 && pitch===121)
+      this.points.set(step*2,{lane:'bend',step,value:kind===14 ? (value<<7)+pitch-8192 : 0})
+    if (kind===11 && (pitch===11 || pitch===121))
+      this.points.set(step*2+1,{lane:'expression',step,value:pitch===11 ? value : 127})
+  }
+  finish(time:number) {
+    if (!this.armed || !this.notes.length) throw Error('Play a note before finishing the take.')
+    this.armed=false
+    const edge=Math.round(this.position(Math.max(time,this.last)))
+    for (const pitch of this.voices.keys()) this.release(pitch,edge)
+    const controls=compact([...this.points.values()])
+    const next={...this.pattern,notes:this.notes.map(trimGesture)}
+    delete next.controls
+    if (controls.length) next.controls=controls
+    return validatePattern(next)
+  }
+}
+
+// Preserve every earlier event. Refuse collisions before touching the draft.
+export function overdub(original:Pattern,take:Pattern){
+  const points=new Map<string,Control>()
+  for(const p of [...original.controls??[],...take.controls??[]]) points.set(p.step+'/'+p.lane,p)
+  const controls=[...points.values()].sort((a,b)=>a.step-b.step||a.lane.localeCompare(b.lane))
+  return validatePattern({...original,notes:[...original.notes,...take.notes],...(controls.length&&{controls})})
+}

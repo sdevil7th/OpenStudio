@@ -1,0 +1,40 @@
+import {expect,test} from '@playwright/test'
+import {RATE} from '../session'
+import {wav} from '../wav'
+
+test('runs Basic Pitch locally, auditions a selected register and commits only the chosen part',async({page:p})=>{
+  await p.setViewportSize({width:320,height:680})
+  await p.goto('/')
+  const click=(name:string)=>p.getByRole('button',{name,exact:true}).click()
+  const mono=Float32Array.from({length:RATE*3},(_,i)=>.45*Math.sin(2*Math.PI*440*i/RATE))
+  await p.getByLabel('Import audio file').setInputFiles({name:'Check.wav',mimeType:'audio/wav',buffer:Buffer.from(wav([mono]))})
+  await click('More edits')
+  await click('Audio to notes & stems')
+  await p.getByText('Separate by note range · Basic Pitch',{exact:true}).click()
+  await p.getByLabel('Stem start (s)').fill('0.25')
+  await p.getByLabel('Stem end (s)').fill('2.5')
+  await p.getByLabel('Lowest note').selectOption('69')
+  await expect(p.getByRole('button',{name:'Separate selected notes'})).toBeDisabled()
+  await p.getByLabel('Highest note').selectOption('69')
+  const outside:string[]=[]
+  const origin=new URL(p.url()).origin
+  p.on('request',r=>{if(r.method()!=='GET' || new URL(r.url()).origin!==origin) outside.push(r.method()+' '+r.url())})
+  await click('Separate selected notes')
+  const review=p.getByRole('group',{name:'Review stems'})
+  await expect(review).toBeVisible({timeout:15000})
+  await expect(review).toContainText('Basic Pitch')
+  expect(await review.evaluate(d=>d.scrollWidth-d.clientWidth)).toBeLessThanOrEqual(1)
+  await click('Preview remainder')
+  await expect(p.getByRole('button',{name:'Stop remainder'})).toBeVisible()
+  await click('Stop remainder')
+  await p.getByRole('checkbox',{name:'remainder'}).uncheck()
+  await click('Add selected tracks')
+  await expect(p.locator('.audio-clip')).toHaveCount(4)
+  await click('Undo')
+  await expect(p.locator('.audio-clip')).toHaveCount(1)
+  await click('Redo')
+  await expect(p.locator('.audio-clip')).toHaveCount(4)
+  expect(outside).toEqual([])
+  await p.reload()
+  await expect(p.locator('.audio-clip')).toHaveCount(4)
+})

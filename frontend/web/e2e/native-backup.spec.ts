@@ -1,0 +1,77 @@
+import { test,expect } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
+
+test('send notes and a separate muted audio backup to a trusted template from a narrow phone',async({page})=>{
+  await page.setViewportSize({width:320,height:740})
+  await page.goto('/')
+  const click=(name:string)=>page.getByRole('button',{name,exact:true}).click()
+  await click('Instruments & drums')
+  await page.getByLabel('Note length').selectOption('16')
+  await click('C4 step 1')
+  await page.getByRole('dialog',{name:'Instruments',exact:true}).getByRole('button',{name:'Add track',exact:true}).click()
+  await expect(page.locator('.audio-clip')).toHaveCount(1)
+  await click('More edits')
+  await click('Clip properties')
+  await page.getByLabel('Fade in (ms)').fill('100')
+  await click('Apply clip properties')
+  await click('Export')
+  await page.getByText('Use desktop plug-ins',{exact:true}).click()
+  await page.getByLabel('Plug-in template').setInputFiles({name:'Demo.osproj',mimeType:'application/octet-stream',
+    buffer:Buffer.from(JSON.stringify({version:'1.2.0',mediaPathMode:'project-relative-v1',tracks:[
+      {id:'synth',name:'Lead',type:'instrument',clips:[],midiClips:[],instrumentPlugin:'/private/Lead.vst3',instrumentState:'opaque'},
+      {id:'busy',name:'Microphone',type:'audio',armed:true,clips:[]},
+      {id:'print',name:'Safety',type:'audio',clips:[]},
+      {id:'mono',name:'Side',type:'audio',clips:[],outputChannelCount:1,outputStartChannel:1},
+      {id:'none',type:'midi',midiClips:[],clips:[]},
+      {id:'balanced',name:'Processed',type:'audio',clips:[],assistedMix:{version:1,role:'Lead',
+        originalDb:0,appliedDb:0,originalPan:0,appliedPan:0,strip:{low:1,high:1,compression:.5}}},
+    ],monitorFXStageState:[{pluginPath:'/private/Review.vst3',state:'opaque',automationKey:'unused',
+      name:'Stage',type:'vst3',pluginFormat:'VST3',bypassed:true,forceFloat:false}]}))})
+  await expect(page.getByText('Disarm and turn off monitoring on desktop')).toBeVisible()
+  await expect(page.getByText(/private\/Lead|opaque/)).toHaveCount(0)
+  const route=page.getByRole('combobox',{name:/^Send .* to$/})
+  await route.selectOption('synth')
+  const backup=page.getByRole('combobox',{name:/^Backup for /})
+  const save=page.getByRole('button',{name:'Export mapped tracks · ZIP'})
+  const omit=page.getByRole('checkbox',{name:/as notes without these audio edits/})
+  await expect(page.getByText(/Notes omit fades/)).toBeVisible()
+  await expect(save).toBeDisabled()
+  await omit.check()
+  await expect(save).toBeEnabled()
+  await backup.selectOption('print')
+  await expect(omit).toHaveCount(0)
+  await route.selectOption('print')
+  await expect(backup).toHaveCount(0)
+  await route.selectOption('synth')
+  await expect(backup).toHaveValue('')
+  await expect(page.getByText(/No instrument is configured/)).toBeVisible()
+  await expect(page.getByText('Monitor · 1 · Review.vst3 (bypassed)')).toBeVisible()
+  const protect=page.getByLabel('Require plain audio backups for notes')
+  await expect(omit).not.toBeChecked()
+  await expect(save).toBeDisabled()
+  await protect.check()
+  await expect(save).toBeDisabled()
+  await backup.selectOption('balanced')
+  await expect(page.getByText('Backup · Desktop balance applies channel EQ or compression.')).toBeVisible()
+  await expect(save).toBeDisabled()
+  await backup.selectOption('mono')
+  await expect(page.getByText('Muted clips · Output 2 · Mono')).toBeVisible()
+  await expect(save).toBeDisabled()
+  await backup.selectOption('')
+  await click('Assign available backups · 1')
+  await expect(save).toBeEnabled()
+  await expect(page.getByText('Muted clips · Outputs 1–2')).toBeVisible()
+  await expect(backup).toHaveValue('print')
+  await expect(page.getByText(/Instrument tracks without audio backups/)).toHaveCount(0)
+  expect(await page.getByRole('dialog').evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1)
+  const pending=page.waitForEvent('download')
+  await click('Export mapped tracks · ZIP')
+  const bytes=await readFile(await (await pending).path())
+  const offset=30+bytes.readUInt16LE(26)
+  const {tracks}=JSON.parse(bytes.subarray(offset,offset+bytes.readUInt32LE(18)).toString())
+  expect(tracks[0].instrumentState).toBe('opaque')
+  expect(tracks[0].midiClips).toHaveLength(1)
+  expect(tracks[1].clips).toEqual([])
+  expect(tracks[2].clips).toMatchObject([{muted:true,fadeIn:.1}])
+  expect(tracks[2].clips[0].id).not.toBe(tracks[0].midiClips[0].id)
+})

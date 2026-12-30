@@ -134,9 +134,11 @@ export function MasterTrackHeader() {
       >
         <div className="flex min-h-6 items-center gap-1.5">
           {/* Label */}
-          <span className="self-center leading-none text-[10px] font-bold uppercase text-daw-text-muted shrink-0">
-            Master
-          </span>
+          <button type="button" title="Mix & Master" aria-label="Mix & Master"
+            onClick={()=>useDAWStore.setState({showMasterFinish:true})}
+            className="self-center leading-none text-[10px] font-bold uppercase text-sky-300 hover:underline shrink-0">
+            Master ▾
+          </button>
 
           {/* Mute */}
           <Button

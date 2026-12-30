@@ -87,7 +87,25 @@ def finalize(app: Path, frontend: Path, identity: str, version: str) -> None:
         if not child.is_file() or child.is_symlink() or child.parent.is_symlink() or contents.is_symlink():
             raise ValueError(f"Missing or linked Debug bundle component: {child.name}")
     refresh_frontend(app, frontend, version)
-    for path in (helper, app):
+    # Only the private development Mac bundle has this client. Keep the
+    # runtime outside webui so it is never a WebView-served resource.
+    builder = frontend.parent / "cloud" / "build.mjs"
+    signing = [helper, app]
+    if builder.is_file():
+        runtime = contents / "Helpers/OpenStudioSyncNode"
+        worker = contents / "Resources/StudioSync"
+        if runtime.is_symlink() or worker.is_symlink() or worker.parent.is_symlink():
+            raise ValueError("Linked private sync components are not supported.")
+        subprocess.run(["node", str(builder), str(worker), str(runtime.parent), "--runtime"], check=True)
+        # Keep the relative import of the existing bundled translator intact.
+        scripts = contents / "Resources/scripts"
+        adapter = scripts / "platform/multilingual.py"
+        if scripts.is_symlink() or adapter.parent.is_symlink() or adapter.is_symlink():
+            raise ValueError("Linked local job components are not supported.")
+        adapter.parent.mkdir(exist_ok=True)
+        shutil.copyfile(builder.parents[2] / "tools/platform/multilingual.py", adapter)
+        signing.insert(0, runtime)
+    for path in signing:
         if matches(path, identity):
             continue
         sign(path, identity)

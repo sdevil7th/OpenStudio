@@ -1,0 +1,73 @@
+import type { ControllerPort, PortList } from '../instruments/androidMidi'
+import { connectInput } from '../instruments/controllerInput'
+import { awaitRoute } from '../live/output'
+
+// A MIDIInput can disappear from MIDIAccess without changing its own state
+// first. A replacement using the same ID must wait for an explicit new arm.
+export function connectClock(access:PortList,port:ControllerPort,owner:AbortSignal,
+  receive:(bytes:Uint8Array|null,time:number)=>void, lost:(message:string)=>void) {
+  return connectRoutedInput('clock',access,port,owner,receive,lost)
+}
+
+export function inputPresent(access:PortList,port:ControllerPort,opened=false) {
+  try {
+    if(port.state!=='connected'||(opened&&'connection' in port&&port.connection!=='open'))return false
+    return port.id?access.inputs.get(port.id)===port:Array.from(access.inputs.values()).includes(port)
+  }catch{return false}
+}
+
+// Clock and thru both forward a live source to external devices. Require
+// the exact selected input before and after open, on every event and poll.
+export async function connectRoutedInput(kind:'clock'|'thru',access:PortList,port:ControllerPort,owner:AbortSignal,
+  receive:(bytes:Uint8Array|null,time:number)=>void, lost:(message:string)=>void) {
+  owner.throwIfAborted()
+  const connection=new AbortController()
+  const {signal}=connection
+  const close=()=>connection.abort(owner.reason)
+  const label=kind==='clock'?'Clock':'Thru'
+  const expires=setTimeout(()=>connection.abort(Error(label+' input did not open. Reconnect and try again.')),12000)
+  let opened=false,armed=false
+  function verify() {
+    if(signal.aborted) return false
+    if(inputPresent(access,port,opened)) return true
+    const message=kind==='clock'?'MIDI clock input disconnected or replaced. Check the source and rearm.':
+      'MIDI thru input disconnected or replaced. Find the devices again to reconnect.'
+    connection.abort(Error(message))
+    if(armed) lost(message)
+    return false
+  }
+  owner.addEventListener('abort',close,{once:true})
+  port.addEventListener('statechange',verify)
+  access.addEventListener?.('statechange',verify)
+  signal.addEventListener('abort',()=>{
+    clearTimeout(expires)
+    owner.removeEventListener('abort',close)
+    port.removeEventListener('statechange',verify)
+    access.removeEventListener?.('statechange',verify)
+  },{once:true})
+  try {
+    verify()
+    signal.throwIfAborted()
+    await awaitRoute(connectInput(port,signal,(bytes,time)=>{
+      if(!armed || !verify()) return
+      // A device-wide reset ends this input lease. Never forward it to
+      // the whole output, or join a clock/location across the reset.
+      if(bytes?.length===1 && bytes[0]===0xff){
+        const message='MIDI system reset received. Reconnect the '+kind+' input to continue.'
+        connection.abort(Error(message))
+        lost(message)
+        return
+      }
+      receive(bytes,time)
+    }),signal)
+    opened=true
+    verify()
+    signal.throwIfAborted()
+    clearTimeout(expires)
+    armed=true
+    return verify
+  } catch(e) {
+    connection.abort()
+    throw e
+  }
+}

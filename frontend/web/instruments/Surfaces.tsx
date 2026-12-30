@@ -1,0 +1,176 @@
+import { useEffect, useEffectEvent, useRef, useState, type CSSProperties } from 'react'
+import { noteKey, position, type Meter } from './grid'
+import { lanes, pads, pitchName, pitches, type Note, type Pattern } from './pattern'
+
+const keys=['KeyA','KeyW','KeyS','KeyE','KeyD','KeyF','KeyT','KeyG','KeyY','KeyH','KeyU','KeyJ']
+const digits=pads.map((_,i)=>'Digit'+(i+1))
+const expanded=[...digits,'Digit9','Digit0','Minus','Equal']
+const padShortcuts='1234567890-='
+
+export function Performance({ drums, kit, base, play, active, release, second }: {
+  second?:boolean; kit?:Pattern['kit']; drums: boolean; base: number; play(pitch: number): void; active: number[]; release?(pitch:number):void
+}) {
+  // Map each press to its original pitch. A second finger or a physical
+  // key sharing a note must not release another player's held take early.
+  const presses=useRef(new Map<string|number,number>())
+  const [held,update]=useState<number[]>([])
+  const full=drums&&kit?.pieces.length===lanes.length
+  const pieces=full?lanes:pads
+  const bindings=drums?(full?expanded:digits):keys
+  function start(id:string|number,pitch:number) {
+    const down=presses.current
+    if(down.has(id)) return
+    const first=![...down.values()].includes(pitch)
+    down.set(id,pitch)
+    update([...down.values()])
+    if(first) play(pitch)
+  }
+  function lift(id:string|number) {
+    const down=presses.current
+    const pitch=down.get(id)
+    if(pitch===undefined) return
+    down.delete(id)
+    update([...down.values()])
+    if(![...down.values()].includes(pitch)) release?.(pitch)
+  }
+  function reset(){
+    for(const id of presses.current.keys()) lift(id)
+  }
+  const clearHeld=useEffectEvent(reset)
+  useEffect(()=>{
+    function hidden(){if(document.hidden)clearHeld()}
+    window.addEventListener('blur',clearHeld)
+    document.addEventListener('visibilitychange',hidden)
+    return ()=>{
+      window.removeEventListener('blur',clearHeld)
+      document.removeEventListener('visibilitychange',hidden)
+    }
+  },[])
+  const surface={
+    tabIndex:0,
+    title:full?'Focus here and use 1–9, 0, − and =':drums?'Focus here and use 1–8':'Focus here and use A W S E D F T G Y H U J',
+    onBlur(e:React.FocusEvent<HTMLDivElement>){
+      if(!e.currentTarget.contains(e.relatedTarget))reset()
+    },
+    onKeyDown(e:React.KeyboardEvent<HTMLDivElement>){
+      const index=bindings.indexOf(e.code)
+      if(index<0||e.altKey||e.ctrlKey||e.metaKey||e.nativeEvent.isComposing||e.currentTarget.closest('fieldset:disabled'))return
+      e.preventDefault()
+      e.stopPropagation()
+      if(!e.repeat)start(e.code,drums?pieces[index]:base+index)
+    },
+    onKeyUp(e:React.KeyboardEvent<HTMLDivElement>){lift(e.code)},
+  }
+  function hit(pitch:number){
+    return {
+      'aria-keyshortcuts':drums?padShortcuts[pieces.indexOf(pitch)]:keys[pitch-base].slice(3),
+      onPointerDown(e:React.PointerEvent<HTMLButtonElement>){
+        if(e.button!==0)return
+        e.preventDefault()
+        e.currentTarget.focus({preventScroll:true})
+        e.currentTarget.setPointerCapture(e.pointerId)
+        start(e.pointerId,pitch)
+      },
+      onPointerUp(e:React.PointerEvent){lift(e.pointerId)},
+      onPointerCancel(e:React.PointerEvent){lift(e.pointerId)},
+      onLostPointerCapture(e:React.PointerEvent){lift(e.pointerId)},
+      onClick(e:React.MouseEvent){
+        if(!e.detail){start('activate',pitch);lift('activate')}
+      },
+    }
+  }
+  if (drums) return <div className={full?'os-pads expanded':'os-pads'} {...surface} role="group" aria-label={second?"Soft drum pads":"Drum pads"}>
+    {pieces.map((pitch, i) => <button type="button" key={pitch} {...hit(pitch)}
+      data-active={active.includes(pitch)||held.includes(pitch)} aria-label={(second?'Soft ':'Play ') + pitchName(pitch, true)}>
+      <small>{full?padShortcuts[i]:String(i + 1).padStart(2, '0')}</small>{pitchName(pitch, true)}
+    </button>)}
+  </div>
+  let natural = 0
+  return <div className="os-keys" {...surface} role="group" aria-label={second?"Upper piano keyboard":"Piano keyboard"}>
+    {pitches.map((label, i) => {
+      const pitch = base + i, black = label.endsWith('♯'), left = natural / 7 * 100
+      if (!black) natural++
+      return <button type="button" key={pitch} {...hit(pitch)} className={black ? 'black' : 'white'}
+        data-active={active.includes(pitch)||held.includes(pitch)} aria-label={'Play ' + pitchName(pitch, false)}
+        style={black ? { left: left + '%' } : undefined}>
+        {black ? '' : pitchName(pitch, false)}
+      </button>
+    })}
+  </div>
+}
+
+interface GridProps {
+  pattern: Pattern
+  snap:boolean
+  toggleSnap():void
+  base: number
+  count: number
+  first: number
+  playing: number
+  cursor: number
+  selection:ReadonlySet<string>
+  meter:Meter
+  multi:boolean
+  audition(pitch: number): void
+  place(pitch: number, step: number, note?: Note, extend?:boolean,gain?:number,delay?:number): void
+  seek(step: number): void
+}
+export function Roll({ pattern, snap, toggleSnap, base, count, first, playing, cursor, selection, meter, multi, audition, place, seek }: GridProps) {
+  const drums = pattern.voice === 'drums'
+  const rows = drums ? lanes : pitches.map((_, i) => base + 11 - i)
+  const columns = Array.from({ length: count }, (_, i) => ({step:first+i,...position(first+i,meter)}))
+  const roll = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    // A newly mounted dialog is still closed in child effects. Wait until
+    // showModal has established its scrollport, then reveal an actual note.
+    // Don't recenter on every edit or steal a player's manual scroll.
+    const frame=requestAnimationFrame(()=>{
+      const node=roll.current
+      if(!node)return
+      const note=node.querySelector<HTMLElement>('.os-row:not(.os-steps) [aria-pressed="true"]')
+      if(!note){node.scrollTop=drums?0:node.scrollHeight;return}
+      const head=node.querySelector<HTMLElement>('.os-steps')?.offsetHeight??0
+      const box=note.getBoundingClientRect()
+      node.scrollTop+=box.top-node.getBoundingClientRect().top-(head+node.clientHeight-box.height)/2
+    })
+    return ()=>cancelAnimationFrame(frame)
+  }, [base, drums])
+  return <div className="os-roll" ref={roll} style={{ '--columns': count } as CSSProperties}
+    role="group" aria-label={drums ? 'Drum sequencer' : 'Piano roll'}>
+    <div className="os-row os-steps">
+      <button aria-label="Snap notes to grid" aria-pressed={snap} onClick={toggleSnap}
+        title={'Snap to sixteenths · '+meter.numerator+'/'+meter.denominator}>{snap?'1/16':'Free'}<small>{meter.numerator}/{meter.denominator}</small></button>
+      {columns.map(({step,bar,beat,onBeat,downbeat,accent}) => <button key={step}
+        aria-label={'Start entry at step ' + (step + 1)} title={'Bar '+bar+' · Beat '+beat+' · Step '+(step+1)}
+        data-beat={onBeat} data-bar={downbeat} data-accent={accent} data-cursor={cursor === step}
+        data-playing={step === playing} onClick={() => seek(step)}>
+        {step + 1}{downbeat && <small>B{bar}</small>}
+      </button>)}
+    </div>
+    {rows.map(pitch => {
+      const name = pitchName(pitch, drums)
+      const notes = pattern.notes.filter(note => note.pitch === pitch)
+      return <div key={pitch} className="os-row" data-sharp={name.includes('♯')}>
+        <button className="os-pitch" onClick={() => audition(pitch)} aria-label={'Audition ' + name}>{name}</button>
+        {columns.map(({step,onBeat,downbeat}) => {
+          const note = notes.find(n => step >= n.step && step < n.step + n.length)
+          return <button key={step} aria-label={name + ' step ' + (step + 1)}
+            aria-pressed={!!note}
+            aria-description={note ? (multi && selection.has(noteKey(note))?'Selected · ':'')+
+              'Velocity '+note.velocity+' · '+Number((note.length-((note.releaseTrim??0)+(note.delay??0))/120).toFixed(3))+' steps' : 'Empty'}
+            data-playing={step === playing} data-beat={onBeat} data-bar={downbeat}
+            data-selected={!!note && selection.has(noteKey(note))}
+            onClick={e=>{
+              const box=e.currentTarget.getBoundingClientRect()
+              const delay=snap||!e.detail?0:Math.max(0,Math.min(119,Math.round(120*(e.clientX-box.left)/box.width)))
+              place(pitch,step,note,e.shiftKey || e.ctrlKey || e.metaKey,undefined,delay)
+            }}>
+            {note && <span data-start={note.step === step} data-end={note.step + note.length === step + 1}
+              style={{ right:note.step+note.length===step+1&&note.releaseTrim?'min(calc(100% - 6px), '+note.releaseTrim/1.2+'%)':undefined,
+                left:note.step===step&&note.delay?'min(calc(100% - 6px), '+note.delay/1.2+'%)':undefined, '--note-level': 0.45 + 0.55 * note.velocity / 127 } as CSSProperties}/> }
+          </button>
+        })}
+      </div>
+    })}
+  </div>
+}

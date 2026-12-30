@@ -213,6 +213,7 @@ import {
   reconcileTimelineTrackTopology,
 } from "../utils/timelineGestureUndo";
 import { midiExportOptions } from "../utils/midiExportOptions";
+import { withAudioImportGroup } from "../services/mediaImport";
 import { getProjectActivation, getProjectEpoch } from "../utils/projectLifetime";
 import { WaveformRequestQueue } from "../utils/waveformRequestQueue";
 import { queryTimelineClips } from "../utils/timelineClipIndex";
@@ -2948,7 +2949,8 @@ export function Timeline({
       const dropActivation = getProjectActivation();
       const baseInsertIndex = actualInsertIndex(preview.target.kind === "insertTrack"
         ? preview.target.insertIndex : preview.target.trackIndex);
-      void (async () => {
+      const audioCount=mediaFiles.every(file=>getExternalMediaKind(file)==="audio")?mediaFiles.length:0;
+      void withAudioImportGroup(audioCount,async step=>{
       for (let index = 0; index < mediaFiles.length; index++) {
         if (getProjectActivation() !== dropActivation) return;
         const file = mediaFiles[index];
@@ -2997,7 +2999,7 @@ export function Timeline({
             ? baseInsertIndex + index
             : tracksRef.current.length + index;
 
-        await importExternalMediaAtTimeline({
+        await step(()=>importExternalMediaAtTimeline({
           filePath: file.path,
           name,
           trackId: useExisting ? targetTrack.id : undefined,
@@ -3006,9 +3008,9 @@ export function Timeline({
           duration: index === 0 ? preview.duration : undefined,
           sampleRate: index === 0 ? preview.sampleRate : undefined,
           waveformStatus: index === 0 && preview.peaks ? "preview" : "building",
-        }).catch((error) => console.error("[audio.import] external drop import failed", error));
+        })).catch((error) => console.error("[audio.import] external drop import failed", error));
       }
-      })().catch((error) => console.error("[Timeline] Media drop batch failed", error));
+      }).catch((error) => console.error("[Timeline] Media drop batch failed", error));
 
       clearDragContext(preview.dragId);
     };

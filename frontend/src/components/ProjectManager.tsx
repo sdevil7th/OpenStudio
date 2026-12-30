@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { useDAWStore } from "../store/useDAWStore";
 import { nativeBridge } from "../services/NativeBridge";
+import { preparePhoneMix } from "../services/phoneExport";
 import { getProjectEpoch } from "../utils/projectLifetime";
 import {
   projectMediaInventory,
@@ -15,7 +16,11 @@ import {
 import { Modal, Button, Input } from "./ui";
 import { FXChainPanel } from "./FXChainPanel";
 
-type Tab = "Tracks" | "Media" | "Groups" | "FX & windows";
+import {LocalJobInbox} from "./LocalJobInbox";
+import {CloudSyncPanel} from "./CloudSyncPanel";
+import {supported as cloudSupported} from "../services/desktopCloud";
+
+type Tab = "Tracks" | "Media" | "Groups" | "FX & windows" | "Cloud sync" | "Local jobs";
 type Chain = {
   trackId: string;
   trackName: string;
@@ -54,6 +59,9 @@ export function ProjectManager({ onClose }: { onClose: () => void }) {
       masterFxCount: state.masterFxCount,
     })),
   );
+  const tabs:Tab[]=["Tracks","Media","Groups","FX & windows"];
+  if(cloudSupported())tabs.push("Cloud sync");
+  if(typeof window!=="undefined" && window.__JUCE__?.backend?.desktopInbox)tabs.push("Local jobs");
   const [tab, setTab] = useState<Tab>("Tracks"),
     [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string[]>(() => [
@@ -77,6 +85,8 @@ export function ProjectManager({ onClose }: { onClose: () => void }) {
     [monitorNames, setMonitorNames] = useState<string[]>([]),
     [windows, setWindows] = useState<Editor[]>([]),
     [fxChain, setFXChain] = useState<Chain | null>(null);
+  const [phoneJob, setPhoneJob] = useState<AbortController>();
+  useEffect(() => () => phoneJob?.abort(), [phoneJob]);
   const generation = useRef(0),
     fxRequest = useRef(0);
   useEffect(
@@ -275,7 +285,7 @@ export function ProjectManager({ onClose }: { onClose: () => void }) {
             aria-label="Project inventory"
             className="flex flex-wrap gap-2"
           >
-            {(["Tracks", "Media", "Groups", "FX & windows"] as Tab[]).map(
+            {tabs.map(
               (name) => (
                 <Button
                   key={name}
@@ -284,12 +294,6 @@ export function ProjectManager({ onClose }: { onClose: () => void }) {
                   aria-controls="project-inventory-panel"
                   tabIndex={tab === name ? 0 : -1}
                   onKeyDown={(event) => {
-                    const tabs: Tab[] = [
-                      "Tracks",
-                      "Media",
-                      "Groups",
-                      "FX & windows",
-                    ];
                     const delta =
                       event.key === "ArrowRight"
                         ? 1
@@ -326,7 +330,7 @@ export function ProjectManager({ onClose }: { onClose: () => void }) {
               ),
             )}
           </div>
-          <Input
+          {tab!=="Cloud sync" && tab!=="Local jobs" && <Input
             label="Search project"
             aria-label="Search project"
             placeholder="Names, paths, clip names or notes"
@@ -334,7 +338,7 @@ export function ProjectManager({ onClose }: { onClose: () => void }) {
             onChange={(event) => setQuery(event.target.value)}
             fullWidth
             inputClassName="min-w-0"
-          />
+          />}
           {s.locked && <p role="status">Project editing is locked.</p>}
           <div
             role="tabpanel"
@@ -342,6 +346,8 @@ export function ProjectManager({ onClose }: { onClose: () => void }) {
             aria-labelledby={`project-tab-${tab.replace(/\W/g, "")}`}
             className="flex max-h-[52dvh] min-h-40 min-w-0 flex-col gap-3 overflow-y-auto"
           >
+            {tab==="Local jobs" && <LocalJobInbox key={s.projectPath||"unsaved"} disabled={mediaDisabled}/>}
+            {tab==="Cloud sync" && <CloudSyncPanel key={s.projectPath||"unsaved"} close={onClose} disabled={mediaDisabled}/>}
             {tab === "Tracks" && (
               <>
                 <div className="flex flex-wrap items-center gap-2">
@@ -988,7 +994,7 @@ export function ProjectManager({ onClose }: { onClose: () => void }) {
             )}
           </div>
           <p role="status" className="min-h-5 break-all text-xs text-amber-300">
-            {busy ? "Working…" : message}
+            {phoneJob ? "Preparing a local copy and stereo mix…" : busy ? "Working…" : message}
           </p>
           <div className="flex flex-wrap gap-2 border-t border-daw-border pt-3">
             <Button
@@ -1013,6 +1019,35 @@ export function ProjectManager({ onClose }: { onClose: () => void }) {
             >
               Collect audio copy…
             </Button>
+            {phoneJob ? (
+              <Button onClick={() => phoneJob.abort()}>Cancel phone mix</Button>
+            ) : (
+              <Button
+                disabled={mediaDisabled}
+                title="Collect this project and render the master from zero at 48 kHz with up to three seconds of tail"
+                onClick={() =>
+                  void run(async (current) => {
+                    const parent = await nativeBridge.browseForFolder("Prepare a local copy for phone and web");
+                    if (!parent || !current()) return;
+                    const job = new AbortController();
+                    setPhoneJob(job);
+                    try {
+                      const path = await preparePhoneMix(parent, current, job.signal);
+                      if (current()) setMessage(
+                        `Ready beside ${path}. In the linked Studio web project, choose Export → Bring back desktop mix. Choose session.osproj and StudioMix WAV together. Keep the desktop folder.`,
+                      );
+                    } catch (error) {
+                      if (!job.signal.aborted) throw error;
+                      if (current()) setMessage("Cancelled. Ignore any unfinished copy in the chosen folder.");
+                    } finally {
+                      setPhoneJob(undefined);
+                    }
+                  })
+                }
+              >
+                Prepare for phone…
+              </Button>
+            )}
             <Button
               disabled={mediaDisabled}
               onClick={() => {

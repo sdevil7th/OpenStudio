@@ -1,0 +1,17 @@
+# S06 · Android scheduling and verified upload receipts
+
+Private development checkpoint for `f8ef28f`. No infrastructure, account changes, scheduled service outside Android, new permissions or publishing.
+
+## Behavior
+
+- The Android foreground editor sends `enable:<random UUID>` through its origin-restricted scheduling channel. An older one-way request remains valid. `CloudJobService` confirms only the persisted periodic job after an accepted submission and readback, or when it already exists. A rejection, missing job, inaccessible service, unsupported bridge, retired WebView or missing reply cannot certify a schedule. The five-second timeout is local to the confirmation and never invalidates a local save.
+- The direct account panel distinguishes the request, Android acceptance and an unconfirmed request. Explicit **Sync now** and returning to the foreground retry a deferred registration. Disconnect retires callbacks and sends disable. A stale reply cannot affect another request. An Android background worker cannot request another schedule. Existing periodic and delayed constraints remain unchanged. Only the periodic job is persisted and Android controls execution. No foreground transfer policy changed.
+- A separate direct-provider receipt stores the just-verified remote base, local revision and device timestamp in the same local grant checkpoint. Only verified page and manifest publication or reconciliation can write it. A reservation, periodic check, scheduling acknowledgment or history cleanup cannot. Current-version UI hides missing, pending, held, future-dated or mismatched receipts. The existing last-check time remains separate. This covers direct Drive and Hugging Face foreground and Android scheduled workers. The receipt belongs to this device and project grant. It is not a guarantee of permanent retention or future provider access.
+
+## Evidence
+
+- `apps/android/tests/test_cloud_job.py` exercised the production service on a host JVM, including scheduler rejection, successful submission without a stored job, restricted profile, duplicate requests, malformed messages, a nonperiodic replacement, stale callbacks, disabled grants and renderer death.
+- `web/androidSync.test.ts`, `web/sync/androidSchedule.test.ts` and `web/sync/direct/continuity.test.ts` passed 38 cases. Missing replies, retries, old request IDs, disconnect, a closed bridge, isolated background workers and incomplete delivery all have explicit checks.
+- `node --test web/sync/direct/retention.smoke.mjs` passed Chromium, Firefox and WebKit using an intercepted in-memory Drive API. Each engine published 30 revisions, checked reservations and durable receipt identity, retried after an expired hold and reopened earlier and latest audio. No provider account was contacted.
+- An offline Android SDK 36 Drive-enabled Debug Java compilation passed from an isolated source copy with a dummy client ID. `:app:stageStudio` was excluded from this Java-only check. No shared distribution, APK, installation, physical reboot, real-account or phone test was used. Web TypeScript checking passed after unrelated in-progress editor changes cleared.
+- Evidence lives in `/Volumes/External/Developer/Builds/OpenStudio/platform-qa/phone-f8ef28f` under `job-tests.log`, `job-sync.log`, `job-worker.log`, `job-tsc.log` and `isolated-android.NdPrXZ/compile.log`. A real reboot, process stop and constrained-network run remain hardware checks.

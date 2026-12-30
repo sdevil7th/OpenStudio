@@ -1,0 +1,131 @@
+import { expect, test, type Page } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
+import { RATE } from '../session'
+import { wav } from '../wav'
+
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+
+async function start(page: Page, width: number) {
+  await page.setViewportSize({ width, height: 760 })
+  await page.goto('/')
+  await expect(button(page, 'Session options')).toBeEnabled()
+  const source = new Float32Array(2 * RATE)
+  source[0] = 0.25
+  source[12003] = -0.25
+  source[24003] = 0.75
+  await page.getByLabel('Import audio file').setInputFiles({
+    name: 'Example.wav', mimeType: 'audio/wav', buffer: Buffer.from(wav([source])),
+  })
+  await expect(page.locator('.audio-clip')).toHaveCount(1)
+}
+
+async function times(page: Page) {
+  await button(page, 'More edits').click()
+  await button(page, 'Clip properties').click()
+  await page.getByLabel('Audio edit').selectOption('timing')
+}
+
+async function mix(page: Page) {
+  await button(page, 'Export').click()
+  const pending = page.waitForEvent('download')
+  await button(page, 'Stereo mix · WAV').click()
+  return readFile(await (await pending).path())
+}
+
+test('phone edits single frames, reopens, undoes, redoes and restores the full audio at a new position', async ({ page }) => {
+  await start(page, 320)
+  const before = await mix(page)
+  await times(page)
+  await page.getByLabel('Time units').selectOption('frames')
+  const position = page.getByLabel('Position (frames)')
+  const length = page.getByLabel('Length (frames)')
+  const offset = page.getByLabel('Source offset (frames)')
+  const apply = button(page, 'Apply clip timing')
+  await position.fill('4801')
+  await offset.fill('12003')
+  await apply.click()
+  await expect(page.getByRole('alert')).toContainText('exceeds the available audio')
+  await length.fill('12000')
+  await page.getByLabel('Time units').selectOption('seconds')
+  await page.getByLabel('Time units').selectOption('frames')
+  await expect(position).toHaveValue('4801')
+  await expect(offset).toHaveValue('12003')
+  await expect(length).toHaveValue('12000')
+  expect(await page.getByRole('dialog').evaluate(d => d.scrollWidth - d.clientWidth)).toBeLessThanOrEqual(1)
+  await apply.click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const trimmed = await mix(page)
+  expect(trimmed.length).toBe(44 + 4 * 16801)
+  expect(trimmed.readInt16LE(44 + 4 * 4801)).toBe(-8192)
+  expect(trimmed.readInt16LE(44 + 4 * 4800)).toBe(0)
+  await button(page, 'Undo').click()
+  expect((await mix(page)).equals(before)).toBe(true)
+  await button(page, 'Redo').click()
+  expect((await mix(page)).equals(trimmed)).toBe(true)
+  await page.reload()
+  await page.locator('.audio-clip').click()
+  await times(page)
+  await page.getByLabel('Time units').selectOption('frames')
+  await expect(offset).toHaveValue('12003')
+  await button(page, 'Use full source at this position').click()
+  await expect(position).toHaveValue('4801')
+  await expect(offset).toHaveValue('0')
+  await expect(length).toHaveValue('96000')
+  await apply.click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const restored = await mix(page)
+  expect(restored.subarray(44 + 4801 * 4).equals(before.subarray(44))).toBe(true)
+})
+
+test('tablet rejects a collision and resets the timing fields without changing the neighboring slice', async ({ page }) => {
+  await start(page, 820)
+  await page.locator('.ruler').click({ position: { x: 80, y: 8 } })
+  await button(page, 'Split at playhead').click()
+  await expect(page.locator('.audio-clip')).toHaveCount(2)
+  await page.locator('.audio-clip').first().click()
+  await times(page)
+  const length = page.getByLabel('Length (seconds)')
+  await length.fill('1.25')
+  await button(page, 'Apply clip timing').click()
+  await expect(page.getByRole('alert')).toContainText('overlaps another clip')
+  await button(page, 'Reset times').click()
+  await expect(length).toHaveValue('1')
+  await length.fill('0.25')
+  await button(page, 'Apply clip timing').click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.locator('.audio-clip').last().click()
+  await times(page)
+  await expect(length).toHaveValue('1')
+  await expect(page.getByLabel('Position (seconds)')).toHaveValue('1')
+  await expect(page.getByLabel('Source offset (seconds)')).toHaveValue('1')
+})
+
+test('heal a split and repeat the same source with single-step undo',async({page})=>{
+  await start(page,360)
+  const original=await mix(page)
+  const clips=page.locator('.audio-clip')
+  await page.locator('.ruler').click({ position:{x:80,y:8} })
+  await button(page,'Split at playhead').click()
+  await expect(clips).toHaveCount(2)
+  await button(page,'More edits').click()
+  await button(page,'Join split to right').click()
+  await expect(clips).toHaveCount(1)
+  expect((await mix(page)).equals(original)).toBe(true)
+  await button(page,'Undo').click()
+  await expect(clips).toHaveCount(2)
+  await button(page,'Redo').click()
+  await expect(clips).toHaveCount(1)
+  await button(page,'More edits').click()
+  await button(page,'Repeat clips').click()
+  await page.getByLabel('Additional copies').fill('3')
+  await button(page,'Insert repeats').click()
+  await expect(clips).toHaveCount(4)
+  const pcm=original.subarray(44)
+  expect((await mix(page)).subarray(44).equals(Buffer.concat([pcm,pcm,pcm,pcm]))).toBe(true)
+  await button(page,'Undo').click()
+  await expect(clips).toHaveCount(1)
+  await button(page,'Redo').click()
+  await expect(clips).toHaveCount(4)
+  await page.reload()
+  await expect(clips).toHaveCount(4)
+})

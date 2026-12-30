@@ -1,4 +1,5 @@
 #pragma once
+#include "AssistedStrip.h"
 #include "LauncherMIDIMerger.h"
 #include "ProcessorSafety.h"
 
@@ -330,6 +331,14 @@ public:
     void setVolume(float newVolume);
     void setTrimVolume(float db) noexcept { if (std::isfinite(db)) { const auto value=juce::jlimit(-60.0f,12.0f,db); trackTrimVolumeDB.store(value); trackTrimGain.store(juce::Decibels::decibelsToGain(value)); if(trimVolumeAutomation.hasWrittenValue())trimVolumeAutomation.setWrittenValue(value); } }
     float getTrimVolume() const noexcept { return trackTrimVolumeDB.load(std::memory_order_relaxed); }
+    // Independent of the user's plug-in list, including during Undo/Redo.
+    bool setAssistedStrip(float low, float high, float compression) noexcept
+    {
+        if (!assistedStrip.publish(low, high, compression)) return false;
+        assistedActive.store(low != 1.f || high != 1.f || compression != 0.f, std::memory_order_release);
+        return true;
+    }
+    bool hasAssistedStrip() const noexcept { return assistedActive.load(std::memory_order_acquire); }
     void setPan(float newPan);  // -1.0 (L) to 1.0 (R)
     float getVolume() const { return trackVolumeDB.load(std::memory_order_relaxed); }  // Returns dB value
     float getPan() const { return trackPan.load(std::memory_order_relaxed); }
@@ -561,7 +570,14 @@ public:
     void setIgnoreStaticMuteForProcessing(bool ignore) { ignoreStaticMuteDuringProcessing.store(ignore, std::memory_order_relaxed); }
     void setForceAutomationReadForProcessing(bool forceRead) { forceAutomationReadDuringProcessing.store(forceRead, std::memory_order_relaxed); }
 
-    bool tryProcessBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&);
+    // The offline renderer owns these scratch controls and DSP state. Never
+    // publish preview values to the track or its automation parameters.
+    struct OfflineBalance {
+        float db = 0.0f, pan = 0.0f;
+        AssistedStrip strip;
+        double nextTime = -1.;
+    };
+    bool tryProcessBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&, OfflineBalance* balance = nullptr);
     // A zero generation is ineligible. This is a hint until the worker checks
     // the same generation under its graph-reader lease. Dependencies, track
     // lifetime, block context and exclusive processing remain the host's job.
@@ -664,12 +680,14 @@ private:
     bool tryProcessTinyEmptyGraph(juce::AudioBuffer<float>&, juce::MidiBuffer&);
     void processTrackPDC(juce::AudioBuffer<float>&);
     float processTrackOutput(juce::AudioBuffer<float>&, bool capturePreFader,
-                             double blockTimeSeconds, double processingSampleRate, PanLaw blockPanLaw);
+                             double blockTimeSeconds, double processingSampleRate, PanLaw blockPanLaw,
+                             OfflineBalance* balance = nullptr);
     void resetEmptyGraphTailState() noexcept;
-    bool tryProcessTrackBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&, bool freezeCapture);
+    bool tryProcessTrackBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&, bool freezeCapture,
+                              OfflineBalance* balance = nullptr);
     void processBlockInternal(juce::AudioBuffer<float>&, juce::MidiBuffer&,
                               const RealtimeGraphSnapshot* workerGraph = nullptr,
-                              bool freezeCapture = false);
+                              bool freezeCapture = false, OfflineBalance* balance = nullptr);
     void timerCallback() override;
     void refreshRealtimeFXTailBudgetOnControlThread();
     void resetExpiredRealtimeFXTailOnControlThread();
@@ -912,6 +930,9 @@ private:
     std::atomic<PanLaw> panLaw { PanLaw::Linear };
 
     // Cached pan gains — pre-computed in setPan()/setVolume(), avoids trig on audio thread
+    AssistedStrip assistedStrip;
+    std::atomic<bool> assistedActive { false };
+    double assistedNextTime = -1.;
     std::atomic<float> cachedPanL { 1.0f };
     std::atomic<float> cachedPanR { 1.0f };
     void recomputePanGains();

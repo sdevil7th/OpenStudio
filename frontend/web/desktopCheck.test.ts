@@ -1,0 +1,173 @@
+import { describe, expect, it } from 'vitest'
+import { parseValidatedProject } from '../src/utils/projectValidation'
+import { readPortableProject } from '../src/platform/project/portableProject'
+import { desktopOverdub, desktopReturn, inspectTemplate, nativeReturn } from './archive'
+import { checkDesktop } from './desktopCheck'
+import { suggestBackups } from './nativeTemplate'
+import { addTake, blank, type Media } from './session'
+
+const descriptor={version:'1.2.0',mediaPathMode:'project-relative-v1'}
+const project=(tracks:object[],extra:object={})=>JSON.stringify({...descriptor,tracks,...extra})
+const file=(text:string)=>new File([text],'session.osproj')
+const audio={id:'audio',name:'Fallback',type:'audio',clips:[]}
+const media:Media=new Map([['take',[new Float32Array(64).fill(-.2)]]])
+const doc=addTake(blank(),'take','Voice',123,64)
+
+async function extract(blob:Blob) {
+  const bytes=Buffer.from(await blob.arrayBuffer())
+  const at=30+bytes.readUint16LE(26)
+  return bytes.subarray(at,at+bytes.readUint32LE(18)).toString('utf8')
+}
+
+describe('desktop return preflight',()=>{
+  it('rejects a linked video owner as an audio or fallback target before inserting anything',async()=>{
+    const owner={...audio,id:'video',linkedVideoOwner:true,recordSafe:true}
+    const keys={id:'keys',type:'instrument',midiClips:[],instrumentPlugin:'/private/keys.vst3',instrumentState:'opaque'}
+    const original=file(project([owner,keys,audio]))
+    const {hash,targets}=await inspectTemplate(doc,original)
+    expect(targets[0].kind).toBeUndefined()
+    expect(targets[0].reason).toMatch(/linked video/)
+    expect(suggestBackups([{source:'voice',destination:'keys'}],targets).next[0].backup).toBe('audio')
+    await expect(nativeReturn(doc,media,{original,hash,routes:[{source:doc.tracks[0].id,destination:'video'}]}))
+      .rejects.toThrow(/compatible/)
+    expect(await original.text()).toBe(project([owner,keys,audio]))
+    // Control: a normal clip on this reserved track really does fail on desktop.
+    expect(()=>parseValidatedProject(project([{...owner,clips:[{id:'v',startTime:0,duration:1}]}]))).toThrow(/linked video/)
+  })
+
+  it('uses the desktop graph validator for templates, overdub and final output even for a matching hash',async()=>{
+    const original=file(project([{...audio,sends:[{destTrackId:'gone'}]}]))
+    await expect(inspectTemplate(doc,original)).rejects.toThrow(/routing/)
+    await expect(desktopOverdub(original,[new Float32Array(64)])).rejects.toThrow(/routing/)
+    const hash=Buffer.from(await crypto.subtle.digest('SHA-256',await original.arrayBuffer())).toString('hex')
+    await expect(nativeReturn(doc,media,{original,hash,routes:[{source:doc.tracks[0].id,destination:audio.id}]}))
+      .rejects.toThrow(/routing/)
+    const locked=addTake(blank(),'print','Print',0,64)
+    locked.desktop={trackId:locked.tracks[0].id,version:1,projectHash:hash}
+    const takes=addTake(locked,'take','New',0,64)
+    await expect(desktopReturn(takes,new Map([...media,['print',[new Float32Array(64)]]]),original))
+      .rejects.toThrow(/routing/)
+  })
+
+  it('refuses invalid collected paths at every root without exposing paths, and skips built-ins and opaque plug-in strings',async()=>{
+    const bad='../private/recording.wav'
+    const roots=[
+      {metronomeAccentPath:bad},
+      {clipLauncher:{slots:[{filePath:bad}]}},
+      {stemSeparations:[{renderedFile:bad}]},
+      {productionDocument:{line:{originalFilePath:bad}}},
+      {aiGenerationHistory:[{artifact:{filePath:bad}}]},
+      {aiGenerationHistory:[{params:{source:{pitchCorrectionSourceFilePath:bad}}}]},
+      {mediaOrigins:[{original:'/secret',relative:bad}]},
+      {mediaOrigins:[{relative:'media/take.wav'}]},
+      {tracks:[{...audio,freezeFilePath:bad}]},
+    ]
+    for(const path of ['/private/take.wav','C:\\private\\take.wav','C:take.wav','..\\a.wav','foo//bar.wav',
+      'foo/PRN.wav','media/a.','media/X ','media/na*me.wav','file:///source.wav','~/original.wav'])
+      roots.push({tracks:[{...audio,freezeFilePath:path}]})
+    for(const fields of roots) {
+      const issue=await inspectTemplate(doc,file(project([audio],fields))).catch(e=>e)
+      expect(issue).toBeInstanceOf(Error)
+      expect(issue.message).toMatch(/Relink.*Collect audio copy/)
+      expect(issue.message).not.toContain('private')
+    }
+    const good=project([{...audio,trackFXPaths:['/private/effect.clap'],trackFXStates:['private state'],
+      originalFilePath:'media/folder/sample.wav',freezeFilePath:'media/folder/sample.wav'}],{
+      metronomeClickPath:'builtin:click',metronomeAccentPath:'media\\accent.wav',
+      mediaOrigins:[{relative:'media/folder/sample.wav',original:'/private/source.wav'}]})
+    expect(checkDesktop(readPortableProject(good))).toEqual({media:2,unavailable:false})
+  })
+
+  it('retains unknown integers, unavailable effects and private origins in a new descriptor only',async()=>{
+    const unknown='"future":[9223372036854775807,{"text":"private recording"}]'
+    const text=project([{...audio,unavailableFX:[{chain:'track',pluginPath:'/private/x.clap',state:'opaque'}]},
+      {id:'template',type:'instrument',samplerSamplePath:'media/keys.wav',midiClips:[]}],
+      {mediaOrigins:[{relative:'media/keys.wav',original:'/private/source.wav'}],
+        unavailableFXStages:{monitor:[{pluginPath:'/private/monitor.clap',state:'monitor state'}]}})
+      .replace('"tracks"',unknown+',"tracks"')
+    const original=file(text)
+    const info=await inspectTemplate(doc,original)
+    expect(info.dependencies).toEqual({media:1,unavailable:true})
+    expect(info.targets[0].warning).toMatch(/unavailable/)
+    expect(JSON.stringify(info)).not.toMatch(/private|opaque|monitor state|keys\.wav/)
+    const mapped=await nativeReturn(doc,media,{original,hash:info.hash,routes:[{source:doc.tracks[0].id,destination:audio.id}]})
+    const result=await extract(mapped)
+    expect(result).toContain(unknown)
+    expect(result).toContain('"original":"/private/source.wav"')
+    expect(parseValidatedProject(result)).toMatchObject({
+      tracks:[{unavailableFX:[{state:'opaque'}],clips:[{duration:64/48000}]},{samplerSamplePath:'media/keys.wav'}],
+      unavailableFXStages:{monitor:[{state:'monitor state'}]},
+    })
+    expect(await original.text()).toBe(text)
+  })
+
+  it('flags global solo isolation, zero and muted master states without changing the template',async()=>{
+    for(const field of [{isMasterMuted:true},{masterVolume:0}]) {
+      const {warnings}=await inspectTemplate(doc,file(project([{...audio,soloed:true}],field)))
+      expect(warnings.join(' ')).toMatch(/master.*soloed/)
+    }
+  })
+
+  it('reserves disconnected, automated, delayed and externally routed backup slots for manual review',async()=>{
+    const rows=[{volume:0},{masterSendEnabled:false},{playbackOffsetMs:50},{automationLanes:[{}]},
+      {sends:[{destTrackId:'audio'}]},{outputStartChannel:2}]
+    const {targets}=await inspectTemplate(doc,file(project([
+      ...rows.map((row,i)=>({...audio,id:'r'+i,...row})),audio,{...audio,id:'plain'},
+      {id:'keys',type:'instrument',instrumentPlugin:'Keys',midiClips:[],instrumentState:'state'},
+    ])))
+    expect(targets.slice(0,rows.length+1).every(t=>!!t.warning && !t.plain)).toBe(true)
+    expect(targets[rows.length].warning).toMatch(/receives audio/)
+    expect(suggestBackups([{source:'voice',destination:'keys'}],targets).next[0].backup).toBe('plain')
+  })
+})
+
+describe('native balance and master restore checks',()=>{
+  const strip={version:1,originalDb:0,appliedDb:0,originalPan:0,appliedPan:0,
+    role:'Lead',strip:{low:1,high:0,compression:.3}}
+  it('checks the master, active assisted channels and every snapshot even when the base schema opens',async()=>{
+    const invalid={...strip,strip:{...strip.strip,compression:4}}
+    const badMaster={version:1,style:'private'}
+    for(const text of [
+      project([{...audio,assistedMix:invalid}]),project([audio],{masterFinish:badMaster}),
+      project([audio],{mixerSnapshots:[{tracks:[{assistedMix:strip},{assistedMix:invalid}]}]}),
+      project([audio],{mixerSnapshots:[{tracks:[],masterFinish:badMaster}]}),
+      project([audio],{mixerSnapshots:[{tracks:[null]}]}),
+    ]){
+      expect(()=>parseValidatedProject(text)).not.toThrow()
+      const original=file(text)
+      await expect(inspectTemplate(doc,original)).rejects.toThrow(/balance or mastering/)
+      await expect(desktopOverdub(original,[new Float32Array(64)])).rejects.toThrow(/balance or mastering/)
+      const hash=Buffer.from(await crypto.subtle.digest('SHA-256',await original.arrayBuffer())).toString('hex')
+      await expect(nativeReturn(doc,media,{original,hash,routes:[{source:doc.tracks[0].id,destination:audio.id}]}))
+        .rejects.toThrow(/balance or mastering/)
+      expect(await original.text()).toBe(text)
+    }
+  })
+
+  it('keeps hidden channel processing and off-centre or boosted tracks out of protected backups',async()=>{
+    const {preset}=await import('../src/utils/masterFinish')
+    const {mappingReview}=await import('./nativeTemplate')
+    const fields=[{assistedMix:strip},{pan:1},{volumeDB:6},{trimVolumeDB:-5}]
+    const rows=fields.map((f,i)=>({...audio,id:'row'+i,...f}))
+    const clean={...audio,volume:1,volumeDB:0,trimVolumeDB:0,pan:0}
+    const masterFinish=preset('Clarity')
+    const snapshot={masterFinish:{...masterFinish,bypass:true},tracks:[{assistedMix:strip}]}
+    const text=project([...rows,clean,{id:'keys',type:'instrument',midiClips:[]}],
+      {masterFinish,masterPan:.2,mixerSnapshots:[snapshot]})
+    const original=file(text)
+    const {targets,hash,warnings}=await inspectTemplate(doc,original)
+    expect(warnings.join(' ')).toMatch(/Clarity.*master level/)
+    expect(targets[0].warning).toMatch(/channel EQ/)
+    const source=doc.tracks[0].id
+    const route={source,destination:'keys'}
+    for(const row of rows)
+      expect(mappingReview([{...route,backup:row.id}],targets,true).issue).toMatch(/stereo audio/)
+    expect(suggestBackups([route],targets).next[0].backup).toBe(audio.id)
+    const zip=await nativeReturn(doc,media,{original,hash,routes:[{source,destination:rows[0].id}]})
+    const mapped=await extract(zip)
+    expect(mapped).toContain(JSON.stringify(snapshot))
+    expect(parseValidatedProject(mapped)).toMatchObject({masterFinish,masterPan:.2})
+    expect(JSON.parse(mapped).tracks[0].assistedMix).toEqual(strip)
+    expect(await original.text()).toBe(text)
+  })
+})

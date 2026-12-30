@@ -1,0 +1,17 @@
+# Local project library and version management
+
+29 December 2026 · Private development after b986a68 · workflows 82–84
+
+Use **Session options → Project library & backup**. Save a version pins the current arrangement, full media and an optional local note. Save a copy starts a new project ID in the library while leaving the active workspace and provider untouched. Comparing an older version offers Restore as copy, which records that saved version as the parent. A desktop return link belongs to the original workspace. Save a version there. Changing a linked identity is blocked. The app never transfers the local library, its notes or provider credentials into the new copy.
+
+- Search by title, version note, project or version ID. Saved versions and Trash are separate. Moving to Trash allows 30 days to restore. Clear recent list in Create hides recent versions while keeping the library intact. Templates have independent titles.
+- The **Compare** screen shows project identity, track and clip counts, duration and logical audio size. It compares track order, clip edits, controls, tempo, meter, guides, notes, cues, pad assignments, routing, master settings, source IDs and dimensions. It does not establish equal PCM, equal plug-in state in a desktop host, equal playback or a complete common history. Older projects lack a saved parent pointer.
+- **Project media and storage** counts a full source once, lists its clip references including muted takes, processed originals, warp sources and pad mappings. Sizes are logical audio bytes. The browser may deduplicate blobs and may change any estimated space limit. This view cannot authorize removal. History, template data, other projects and remote backups can keep additional copies.
+- Snapshot reads check stored IDs, labels and asset keys before publishing. A damaged or duplicated index, conflicting details or clock rollback cannot retire a good copy through an expired alias. A damaged list blocks edits to the list. Recovery choices use a separate read-only path on workspace failure. There is no repair of corrupt media bytes by metadata alone. Inspect or export a good project separately.
+- Each pin and the version list share one strict IndexedDB transaction. Saving a copy leaves Undo history alone, opening a copy creates an undoable switch. Cloud credentials and future-project enrolment remain separate.
+
+## Verification and open work
+
+Staff review caught invalid stored IDs, repeated control descriptions and missing warp-source labels. All received fixes and re-review. 40 focused unit checks passed. The integrated Chromium, WebKit and Firefox run passed 70 cases and skipped two platform-specific cases. It includes duplicated active and expired entries, same-title copies, cancel, reopen, Undo, clearing recent history, templates, repair, media inspection, private review and previously saved projects. Compared screenshots at 320 and 740 CSS pixels. The matrix also checked 768 and 1200 for overflow. Logs under `platform-qa/parity-f8ef28f` include `lib-units` and `lib2-browser`.
+
+Keep open for full provenance across every branch, per-asset digest inspection, corruption repair beyond ZIP relink, history-wide media accounting, a safe reclaim preview and device measurements. Native browser shells, OS storage pressure, concurrent account changes and seven actual elapsed days require separate checks. No automatic deletion of user-selected files or Hugging Face originals.

@@ -1,0 +1,174 @@
+.fx-dialog {
+  margin: auto;
+  width: min(680px, calc(100% - 16px));
+  max-height: calc(100dvh - 20px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  border: 1px solid #414349;
+  border-radius: 10px;
+  background: #1c1d20;
+  color: #eee;
+  font-size: 14px;
+  overscroll-behavior: contain;
+}
+.fx-dialog[open] { display: flex; flex-direction: column; }
+.fx-dialog::backdrop { background: #08090bbb; }
+.fx-heading, .fx-line, .fx-tabs, .fx-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.fx-heading { padding: 12px 16px; }
+.fx-heading div { min-width: 0; }
+.fx-heading h2 { font-weight: 600; font-size: 17px; }
+.fx-heading p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fx-dialog p { color: #bbc1cb; font-size: 13px; line-height: 1.5; }
+.fx-dialog button, .fx-load {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 44px;
+  min-height: 44px;
+  padding-inline: 10px;
+  background: #2a2c30;
+  border: 1px solid #43464c;
+  border-radius: 5px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.fx-dialog button:enabled:hover, .fx-load:hover { border-color: #7bc6ff; }
+.fx-dialog button[aria-pressed="true"] { color: #a6d9ff; background: #163858; border-color: #3a86c8; }
+.fx-dialog button.fx-primary { background: #0078d4; color: white; border-color: #218fe3; }
+.fx-tabs { padding-inline: 16px; }
+.fx-tabs button { flex: 1; }
+.fx-body {
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 14px 16px;
+  scrollbar-color: #444 #1a1a1a;
+  overscroll-behavior: contain;
+}
+.fx-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.fx-dialog section {
+  padding: 11px 13px 5px;
+  background: #151618;
+  border-radius: 6px;
+  border: 1px solid #34363b;
+}
+.fx-dialog h3 { font-size: 14px; font-weight: 600; color: #82caff; margin-bottom: 10px; }
+.fx-line { margin-block: 10px; gap: 12px; }
+.fx-control { display: grid; flex: 1; grid-template-columns: auto auto; font-size: 13px; align-items: center; }
+.fx-control .fx-value { text-align: right; font-variant-numeric: tabular-nums; color: #a6d9ff; }
+.fx-control input[type="range"] { grid-column: 1 / -1; width: 100%; height: 34px; cursor: pointer; accent-color: #439fe8; }
+.fx-control input[type="number"] {
+  width: 77px;
+  height: 44px;
+  text-align: right;
+  font-size: 16px;
+  border: 1px solid #43464c;
+  border-radius: 5px;
+  background: #232528;
+  padding-inline: 4px;
+  margin-block: 4px;
+}
+.fx-control input[aria-invalid="true"] { border-color: #ff9298; }
+.fx-body fieldset > p { margin-bottom: 8px; }
+.fx-dialog .fx-empty { display: grid; justify-items: center; gap: 12px; padding: 24px 16px; margin-bottom: 14px; text-align: center; }
+.fx-empty h3 { margin: 0; }
+.fx-empty p { max-width: 390px; }
+.fx-empty strong, .fx-footer p { overflow-wrap: anywhere; }
+.fx-notes { width: 100%; height: 160px; background: #101113; cursor: pointer; }
+.fx-source { color: #ffc472; }
+.fx-line strong { color: #70c0ff; }
+.fx-load { position: relative; overflow: hidden; }
+.fx-load input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.fx-load:focus-within { outline: 2px solid #77c4ff; }
+.fx-dialog summary { cursor: pointer; min-height: 44px; line-height: 44px; }
+.fx-dialog pre { user-select: text; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12rem; overflow: auto; font-size: 12px; }
+.fx-footer { border-top: 1px solid #37393d; padding: 10px 16px 14px; background: #202225; }
+.fx-footer p { margin-bottom: 8px; }
+.fx-footer .fx-error { color: #ff9298; }
+.fx-actions button { flex: 1; }
+@media (max-width: 540px) {
+  .fx-heading, .fx-body, .fx-tabs, .fx-footer { padding-inline: 10px; }
+  .fx-grid { grid-template-columns: minmax(0, 1fr); }
+  .fx-dialog button { padding-inline: 5px; gap: 3px; }
+  .fx-control input[type="range"] { height: 44px; }
+  .fx-actions, .fx-tabs, .fx-line { gap: 5px; }
+  .fx-line { font-size: 13px; }
+}
+@media (max-height: 440px) {
+  .fx-dialog[open] { display: block; }
+  .fx-heading { padding-block: 5px; }
+  .fx-footer { position: sticky; bottom: 0; padding-block: 6px; }
+}
+.fx-inserts { margin-block: 8px 12px; }
+.fx-inserts details { border-block: 1px solid #393b40; margin-bottom: 8px; }
+.fx-inserts summary { font-weight: 500; }
+.fx-inserts li {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) minmax(72px,auto) 44px 44px;
+  gap: 4px;
+  align-items: center;
+  padding-block: 3px;
+  border-top: 1px solid #303237;
+}
+.fx-inserts li > span { font-size: 13px; overflow-wrap: anywhere; }
+.fx-inserts .fx-skipped { color: #a3a5ad; }
+.fx-inserts li button[aria-pressed="true"] { border-color: #845c29; color: #ffc887; background: #45311d; }
+.fx-inserts li button[aria-pressed="false"] { color: #8fe9cc; }
+.fx-library { min-width: 0; }
+.fx-library input, .fx-library select {
+  display: block;
+  margin-top: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  border: 1px solid #43464c;
+  background: #151618;
+  padding-inline: 8px;
+  border-radius: 5px;
+  font-size: 14px;
+}
+.fx-library p { overflow-wrap: anywhere; }
+.fx-scale { display: grid; grid-template-columns: 1fr 2fr; gap: 8px; }
+.fx-scale label { min-width: 0; }
+.fx-scale select {
+  display: block; width: 100%; min-height: 44px;
+  padding: 0 8px; background: #151618;
+  border: 1px solid #43464c; border-radius: 5px;
+}
+.fx-add {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0,1fr));
+  gap: 6px;
+  margin-block: 8px;
+}
+.fx-dialog .fx-add button { color: #a6d9ff; }
+.fx-choice { display: block; font-size: 13px; margin-block: 6px; }
+.fx-choice select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding-inline: 8px;
+  margin-top: 4px;
+  border: 1px solid #43464c;
+  border-radius: 5px;
+  background: #232528;
+}
+.fx-grid { align-items: start; }
+.fx-grid section { min-width: 0; scroll-margin-top: 8px; }
+.fx-grid section:focus { outline: 1px solid #439fe8; }
+.fx-grid .fx-remove { width: 100%; margin-block: 10px 6px; }
+@media (max-width: 600px) {
+  .fx-add { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+
+.quick-racks { padding:6px 0; border-block:1px solid #414348; }
+.quick-racks summary { cursor:pointer; line-height:44px; font-weight:600; color:#91caff; }
+.quick-racks button { min-height:44px; min-width:44px; }
+.fx-endpoint { display: grid; flex: 1 1 150px; gap: 4px; font-size: 13px; }
+.fx-endpoint select {
+  min-height: 44px;
+  background: #151618;
+  border: 1px solid #43464c;
+  border-radius: 5px;
+  padding-inline: 8px;
+}

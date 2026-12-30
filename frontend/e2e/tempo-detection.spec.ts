@@ -212,3 +212,64 @@ test("manual count, range analysis and source-click audition remain cancellable 
   expect(state.audio.stops).toBeGreaterThanOrEqual(state.audio.starts);
   expect(state.transport.isPlaying).toBe(false); expect(state.transport.tempo).toBe(120); expect(state.history).toBe(0);
 });
+
+for (const mode of ["automatic", "competing pulse", "late reply", "changed source", "read failure"] as const) {
+  test("first audio import protects the grid · "+mode, async ({page})=>{
+    await ready(page,false)
+    await page.evaluate(async()=>{
+      localStorage.setItem("openstudio.importTempo.v1","auto")
+      const {store,pending}=window.__tempoUiQA
+      const bridgeUrl="/src/services/NativeBridge.ts"
+      const {nativeBridge}=await import(/* @vite-ignore */ bridgeUrl) as typeof import("../src/services/NativeBridge")
+      nativeBridge.analyzeClipTempo=async()=>new Promise(resolve=>pending.push(resolve))
+      const {tracks,transport}=store.getState()
+      const clip={...tracks[0].clips[0],importStatus:"ready" as const}
+      store.setState({tracks:[{...tracks[0],clips:[clip]}],transport:{...transport,tempo:120,tempoIntent:"unset",importBatch:[clip.id]}})
+    })
+    await expect.poll(()=>page.evaluate(()=>window.__tempoUiQA.pending.length)).toBe(1)
+    await page.evaluate(async mode=>{
+      const {store,pending}=window.__tempoUiQA
+      if(mode==="late reply") await store.getState().setTempo(120)
+      if(mode==="changed source"){
+        store.setState(s=>({tracks:s.tracks.map(t=>({...t,clips:t.clips.map(c=>({...c,offset:1}))}))}))
+      }
+      if(mode==="read failure"){
+        pending[0]({source:"audio",bpm:0,confidence:0,beatOffsetSeconds:0,candidates:[],error:"Read failed"})
+        return
+      }
+      const bpm=mode==="competing pulse"?96:72
+      pending[0]({source:"audio",bpm,confidence:.86,beatOffsetSeconds:.16,candidates:[],
+        rival:mode==="competing pulse"?.95:.23,segments:[0,8,16].map(startSeconds=>({
+          startSeconds,durationSeconds:8,bpm,rawBpm:bpm,confidence:.8
+        }))})
+    },mode)
+    const review=page.getByRole("region",{name:"Imported tempo"})
+    const bpm=page.getByRole("textbox",{name:"Tempo in beats per minute"})
+    if(mode==="changed source"){
+      await expect.poll(()=>page.evaluate(()=>window.__tempoUiQA.store.getState().transport.importBatch)).toBeUndefined()
+      await expect(review).toHaveCount(0)
+    } else if(mode==="read failure"){
+      await expect(review).toContainText("Some clips could not be analyzed")
+      await expect(review.getByRole("button",{name:"Tap beat"})).toBeEnabled()
+    } else if(mode==="late reply"){
+      await expect(review).toHaveCount(0)
+      expect(await page.evaluate(()=>window.__tempoUiQA.store.getState().transport.tempoIntent)).toBe("manual")
+    } else {
+      if(mode==="competing pulse"){
+        await expect(review).toContainText("Check the beat division")
+        await expect(bpm).toHaveValue("120")
+        await review.getByRole("button",{name:"Review"}).click()
+        await page.evaluate(()=>window.__tempoUiQA.store.setState(s=>({transport:{...s.transport,isPlaying:true}})))
+        await expect(review).toBeHidden()
+        await page.evaluate(()=>window.__tempoUiQA.store.setState(s=>({transport:{...s.transport,isPlaying:false}})))
+        await review.getByRole("button",{name:"Use 192"}).click()
+        expect(await page.evaluate(()=>window.__tempoUiQA.pending.length)).toBe(1)
+        await expect(bpm).toHaveValue("192")
+      } else await expect(bpm).toHaveValue("72")
+      if(mode==="automatic") await review.getByRole("button",{name:"Undo"}).click()
+      else await page.getByRole("button",{name:"Undo",exact:true}).click()
+    }
+    await expect(bpm).toHaveValue("120")
+    expect(await page.evaluate(()=>window.__tempoUiQA.store.getState().tracks[0].clips[0].id)).toBe("a")
+  })
+}

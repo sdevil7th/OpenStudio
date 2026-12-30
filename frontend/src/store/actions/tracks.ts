@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { checkAssistedMix, stripParameters } from "../../utils/assistedStrip";
 import { duplicateTrackCompData } from "../../utils/takeComp";
 import { linkedSegmentSelection } from "../../utils/linkedVideo";
 import { cloneWarpData } from "../../utils/audioWarp";
@@ -646,6 +647,11 @@ export async function syncTrackCoreToBackend(track: any, options?: { includeAddT
     await nativeBridge.addTrack(track.id, track.type);
   }
 
+  if (track.assistedMix !== undefined) {
+    checkAssistedMix(track.assistedMix);
+    if (track.assistedMix.strip && !await nativeBridge.setAssistedStrip(track.id, stripParameters(track.assistedMix.strip)))
+      throw new Error(`Could not restore channel processing for ${track.name}`);
+  }
   if (usesPostInsertFreeze(track)) await setFreezePlayback(track.id, true);
   await nativeBridge.setTrackType(track.id, track.type).catch(() => false);
   await nativeBridge.setAutomationTrimValue(track.id, track.trimVolumeDB ?? 0).catch(() => false);

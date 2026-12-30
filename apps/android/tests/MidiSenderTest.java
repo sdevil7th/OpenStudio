@@ -1,0 +1,57 @@
+package org.openstudio.recorder;
+
+import android.media.midi.MidiDevice;
+import android.media.midi.MidiDeviceInfo;
+import android.media.midi.MidiInputPort;
+import android.media.midi.MidiManager;
+import androidx.webkit.JavaScriptReplyProxy;
+
+public final class MidiSenderTest {
+    private static final String PREFIX="{\"id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"op\":\"";
+    private static final String KEY="usb-12-1-"+Integer.toHexString("Test Device".hashCode());
+
+    public static void main(String[] args) throws Exception {
+        MidiManager manager = new MidiManager();
+        MidiDeviceInfo info = new MidiDeviceInfo(12, 1, 2);
+        manager.devices.add(info);
+        manager.devices.add(new MidiDeviceInfo(43, 2, 2));
+        UsbMidi output = new UsbMidi(manager,true);
+        JavaScriptReplyProxy reply = new JavaScriptReplyProxy();
+        output.receive(PREFIX+"list\"}",reply,true);
+        assert reply.messages.get(0).contains(KEY) && !reply.messages.get(0).contains("usb-43");
+        output.receive(PREFIX+"open\",\"port\":\""+KEY+"\"}",reply,true);
+        MidiDevice device = new MidiDevice(info);
+        manager.opening.onDeviceOpened(device);
+        assert reply.messages.get(1).contains("ready");
+        MidiInputPort port=device.sink;
+        for (String packet:new String[]{"0/250","0/248","0/194/5","0/146/60/108","95000/146/61/80"})
+            output.receive(PREFIX+"write\",\"packet\":\""+packet+"\"}",reply,true);
+        for(int n=0;n<50 && port.events.size()<4;n++) Thread.sleep(1);
+        assert port.events.toString().equals("[/250, /248, /194/5, /146/60/108]"):port.events;
+        output.receive(PREFIX+"write\",\"packet\":\"clear\"}",reply,true);
+        Thread.sleep(140);
+        assert port.events.contains("/252") && port.events.contains("/178/123/0");
+        assert port.events.contains("/130/60/0") && !port.events.contains("/130/61/0");
+        assert !port.events.contains("/146/61/80");
+        output.receive(PREFIX+"write\",\"packet\":\"0/240/123/0\"}",reply,true);
+        for(int n=0;n<100 && !port.closed;n++) Thread.sleep(5);
+        assert port.closed && manager.callback==null;
+
+        MidiInputPort second=new MidiInputPort();
+        java.util.concurrent.CountDownLatch lost=new java.util.concurrent.CountDownLatch(1);
+        MidiSender sender=new MidiSender(second,lost::countDown);
+        for (String invalid:new String[]{"","/","-1/248","0/240","0/255","0/199/18/2","0/144/200/1",
+                "100001/248","0/240/1/2","0/176/0/1","0/176/120/1","0/144/10","0/248/1","0/249","cc/144/7/1","cc/176/32/1","cc/176/64/1",
+                "cc/176/7","cc/176/120/0","cc/176/7/128"})
+            assert !sender.accept(invalid):invalid;
+        for (String valid:new String[]{"cc/191/7/127","0/209/92","0/177/74/80","0/242/127/127","0/251","0/248","0/176/11/105",
+                "0/224/0/64","0/144/60/127"}) assert sender.accept(valid);
+        assert lost.await(3,java.util.concurrent.TimeUnit.SECONDS);
+        assert second.events.contains("/252") && second.events.contains("/176/123/0");
+        assert second.events.contains("/128/60/0") && second.events.contains("/191/7/127");
+        assert second.events.contains("/209/92") && second.events.contains("/177/74/80");
+        assert second.events.contains("/209/0") && second.events.contains("/177/74/64");
+        sender.close(()->{});
+        assert !sender.accept("0/248");
+    }
+}

@@ -267,6 +267,13 @@ private:
     // File jobs must finish before the WebView and completion owner disappear.
     DurableRenderQueue durableRenderQueue { DurableRenderQueue::defaultRoot() };
     juce::ThreadPool projectFilePool { 1 };
+   #if JUCE_MAC && JUCE_DEBUG
+    std::atomic<bool> cloudStopping { false };
+    std::atomic<bool> inboxStopping { false };
+    juce::String inboxJob;
+    juce::ThreadPool inboxPool { 1, juce::Thread::osDefaultStackSize, juce::Thread::Priority::low };
+    juce::ThreadPool cloudPool { 1, juce::Thread::osDefaultStackSize, juce::Thread::Priority::low };
+   #endif
     juce::String projectReadToken, projectReadJSON;
     juce::String projectDocumentContext;
     ProjectFileStore::RecoverySession projectRecovery;

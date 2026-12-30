@@ -1,0 +1,51 @@
+import { readFile } from 'node:fs/promises'
+import { test, expect } from '@playwright/test'
+import { wav } from '../wav'
+import { phoneMixName } from '../../src/platform/project/phoneMix'
+
+test('return a desktop print to the same project, undo, redo, reopen and keep the prior version', async ({page})=>{
+  await page.setViewportSize({width:360,height:740})
+  await page.goto('/')
+  const pcm = new Float32Array(48000).fill(.2)
+  await page.getByLabel('Import audio file').setInputFiles({name:'Voice.wav',mimeType:'audio/wav',buffer:Buffer.from(wav([pcm]))})
+  await expect(page.locator('.audio-clip')).toHaveCount(1)
+  const click=(name:string)=>page.getByRole('button',{name,exact:true}).click()
+  await click('More edits')
+  await click('Lock selected clips')
+  const locked=page.locator('.audio-clip[data-locked=true]')
+  await expect(locked).toHaveCount(1)
+  await click('Export')
+  const download=page.waitForEvent('download')
+  await click('Desktop mix + tracks · ZIP')
+  const zip=await readFile(await (await download).path())
+  const length=zip.readUInt32LE(18)
+  const start=30+zip.readUInt16LE(26)+zip.readUInt16LE(28)
+  expect(zip.toString('utf8',30,30+zip.readUInt16LE(26))).toBe('OpenStudio-reference.osproj')
+  const data=JSON.parse(zip.toString('utf8',start,start+length))
+  expect(data.tracks).toHaveLength(2)
+  expect(data.tracks[1].muted).toBe(true)
+  const savedAt=123
+  const desktop={...data,tempo:131.5,savedAt}
+  await click('Export')
+  await click('Bring back desktop mix')
+  await page.getByLabel('Collected session.osproj').setInputFiles({name:'session.osproj',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(desktop))})
+  await page.getByLabel('StudioMix WAV').setInputFiles({name:phoneMixName(data.projectPersistentId,savedAt),mimeType:'audio/wav',buffer:Buffer.from(wav([pcm,pcm]))})
+  page.once('dialog',async dialog=>{
+    expect(dialog.message()).toContain('edits made after export')
+    expect(dialog.message()).toContain('stays in Project library')
+    await dialog.accept()
+  })
+  await click('Check files')
+  const bpm=page.getByLabel('Tempo in beats per minute',{exact:true})
+  await expect(bpm).toHaveValue('131.5')
+  await click('Undo')
+  await expect(bpm).not.toHaveValue('131.5')
+  await expect(locked).toHaveCount(1)
+  await click('Redo')
+  await expect(bpm).toHaveValue('131.5')
+  await page.reload()
+  await expect(bpm).toHaveValue('131.5')
+  await click('Session options')
+  await click('Project library & backup')
+  await expect(page.getByRole('button',{name:/^Untitled session/}).first()).toBeVisible()
+})

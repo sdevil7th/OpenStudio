@@ -1,0 +1,11 @@
+.cloud-sync { display:flex; flex-direction:column; min-width:0; gap:12px; line-height:1.45; }
+.cloud-sync .cloud-tabs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px; }
+.cloud-sync .cloud-tabs button { padding-inline:4px; min-height:42px; }
+.cloud-sync .cloud-intro { font-size:13px; color:#dedee2; }
+.cloud-sync summary { min-height:40px; padding-block:10px; cursor:pointer; color:#8ed4fa; }
+.cloud-sync details { font-size:13px; border-block-start:1px solid #414247; }
+.cloud-sync code { display:block; padding:9px; margin:6px 0; font-size:12px; font-family:monospace; background:#121212; color:#e0ecff; border-radius:5px; overflow-wrap:anywhere; user-select:text; }
+.cloud-sync .cloud-warning { color:#ffda94; }
+.cloud-receipt { padding:9px; margin-block-start:8px; background:#141518; border:1px solid #34353b; border-radius:5px; font-size:13px; line-height:1.5; }
+.cloud-receipt small { display:block; margin-top:3px; font-size:12px; color:#b5b5bd; }
+.cloud-name { overflow-wrap:anywhere; user-select:text; }

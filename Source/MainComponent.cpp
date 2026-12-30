@@ -6,6 +6,7 @@
 #endif
 #endif
 
+#include "DesktopCloud.h"
 #include "ProductionTools.h"
 #include "DrumPatternPreview.h"
 #include "AudioWarp.h"
@@ -9593,7 +9594,7 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                                    // Completed-take reads consume their native queues. They must
                                    // also retain the reply if another operation delays dispatch.
                                    // Slow project and recovery writes keep ownership until publication finishes.
-                                   const NO_TIMEOUT_FUNCTIONS = ['saveProjectToFile', 'finishLauncherCapture', 'getLauncherCapture', 'discardLauncherCapture', 'durableRenderQueue', 'scanForPlugins', 'renderProject', 'renderProjectWithDither', 'bounceTakeComp', 'freezeTrack', 'applyAudioDeviceSetup', 'setTransportStateWithToken', 'setTransportPlaying', 'setTransportRecording', 'setTransportPosition', 'getLastCompletedClips', 'getLastCompletedMIDIClips'];
+                                   const NO_TIMEOUT_FUNCTIONS = ['desktopInbox', 'desktopCloud', 'saveProjectToFile', 'finishLauncherCapture', 'getLauncherCapture', 'discardLauncherCapture', 'durableRenderQueue', 'scanForPlugins', 'renderProject', 'renderProjectWithDither', 'renderFinishWindow', 'bounceTakeComp', 'freezeTrack', 'applyAudioDeviceSetup', 'setTransportStateWithToken', 'setTransportPlaying', 'setTransportRecording', 'setTransportPosition', 'getLastCompletedClips', 'getLastCompletedMIDIClips'];
                                    // These bindings can wait behind a duration-dependent offline transaction.
                                    // Rejecting them on a browser deadline would leave a live native mutation
                                    // that applies after the caller has already rolled back or reported failure.
@@ -9863,6 +9864,18 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                    .withNativeFunction ("getAutomationTrimValue", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                        completion(args.size() == 1 ? juce::var(audioEngine.getAutomationTrimValue(args[0].toString())) : juce::var());
                    })
+                   .withNativeFunction ("setAssistedStrip", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                       const auto* values = args.size() == 2 && args[0].isString() ? args[1].getArray() : nullptr;
+                       if (!values || (!values->isEmpty() && values->size() != 3)) { completion(false); return; }
+                       std::array<float, 3> settings { 1.f, 1.f, 0.f };
+                       for (int i = 0; i < values->size(); ++i)
+                       {
+                           const auto& v = values->getReference(i);
+                           if (!v.isDouble() && !v.isInt() && !v.isInt64()) { completion(false); return; }
+                           settings[static_cast<size_t>(i)] = static_cast<float>(v);
+                       }
+                       completion(audioEngine.setAssistedStrip(args[0].toString(), settings[0], settings[1], settings[2]));
+                   })
                    .withNativeFunction ("setTrackPan", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                        if (args.size() == 2) {
                            juce::String trackId = args[0].toString();
@@ -10061,6 +10074,31 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                    .withNativeFunction ("getMasterVolume", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                        juce::ignoreUnused(args);
                        completion(audioEngine.getMasterVolume());
+                   })
+                   .withNativeFunction ("renderFinishWindow", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                       if (args.size()!=2 || !args[0].isObject() || !args[1].isString() || args[1].toString().isEmpty())
+                       {
+                           completion(juce::String());
+                           return;
+                       }
+                       auto wav = std::make_shared<juce::String>();
+                       queueAudioRender(args[1], [this, wav, request=args[0]] (const auto& keepRunning, const auto&) {
+                           *wav = audioEngine.renderFinishWindow(request, keepRunning);
+                           return keepRunning() && wav->isNotEmpty();
+                       }, [wav, complete=std::move(completion)] (juce::var ok) {
+                           complete(static_cast<bool>(ok) ? *wav : juce::String());
+                       });
+                   })
+                   .withNativeFunction ("setStudioFinish", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                       StudioFinishControl::Params params {};
+                       const auto* values = args.size()==1 ? args[0].getArray() : nullptr;
+                       if (!values || (!values->isEmpty() && values->size()!=static_cast<int>(params.size()))) { completion(false); return; }
+                       for (int i=0; i<values->size(); ++i) {
+                           const auto& v = values->getReference(i);
+                           if (!v.isDouble() && !v.isInt() && !v.isInt64()) { completion(false); return; }
+                           params[static_cast<size_t>(i)] = static_cast<float>(v);
+                       }
+                       completion(audioEngine.setStudioFinish(params));
                    })
                    .withNativeFunction ("setMasterPan", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                        if (args.size() == 1 && (args[0].isDouble() || args[0].isInt())) {
@@ -15352,6 +15390,54 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                             completion(juce::String("A"));
                         }
                     })
+                   #if JUCE_MAC && JUCE_DEBUG
+                    .withNativeFunction ("desktopInbox", [this] (const auto& args, auto completion) {
+                        if (!isMainWindow() || cloudStopping.load() || args.size() != 2 || !args[0].isString()
+                            || !args[1].isString() || args[0].toString().length() != 32 || args[1].toString().length() > 24576)
+                        {
+                            completion(juce::var());
+                            return;
+                        }
+                        const auto id = args[0].toString();
+                        const auto request = args[1].toString();
+                        if (request == "cancel")
+                        {
+                            if (id == inboxJob) inboxStopping.store(true);
+                            completion(id == inboxJob);
+                            return;
+                        }
+                        if (inboxJob.isNotEmpty()) { completion(juce::var()); return; }
+                        inboxJob = id;
+                        inboxStopping.store(false);
+                        const juce::Component::SafePointer<MainComponent> owner(this);
+                        inboxPool.addJob([this, owner, completion, request] {
+                            auto result = DesktopCloud::localJob(request, inboxStopping);
+                            juce::MessageManager::callAsync([owner, result, completion] {
+                                if (owner && !owner->cloudStopping.load())
+                                {
+                                    owner->inboxJob.clear();
+                                    completion(result);
+                                }
+                            });
+                        });
+                    })
+                    .withNativeFunction ("desktopCloud", [this] (const auto& args, auto completion) {
+                        if (!isMainWindow() || cloudStopping.load() || args.size() != 1 || !args[0].isString()
+                            || args[0].toString().length() > 16384 || cloudPool.getNumJobs() >= 4)
+                        {
+                            completion(juce::var());
+                            return;
+                        }
+                        const auto request = args[0].toString();
+                        const juce::Component::SafePointer<MainComponent> owner(this);
+                        cloudPool.addJob([this, owner, completion, request] {
+                            auto result = DesktopCloud::perform(request, cloudStopping);
+                            juce::MessageManager::callAsync([owner, result, completion] {
+                                if (owner && !owner->cloudStopping.load()) completion(result);
+                            });
+                        });
+                    })
+                   #endif
                     .withNativeFunction ("collectProjectMedia", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         if (args.size() != 4 || !juce::File::isAbsolutePath(args[2].toString()) || (args[1].toString().isNotEmpty() && !juce::File::isAbsolutePath(args[1].toString()))) { completion(juce::var()); return; }
                         const auto json = args[0].toString(), source = args[1].toString(), parent = args[2].toString(), name = args[3].toString();
@@ -17278,6 +17364,12 @@ MainComponent::~MainComponent()
     // while the WebView provider, lifetime flag, and macOS Keychain loader are
     // still alive; queued message-thread completions are additionally gated by
     // SafePointer and the flag above.
+   #if JUCE_MAC && JUCE_DEBUG
+    cloudStopping.store(true);
+    inboxStopping.store(true);
+    drain(inboxPool, "private local job");
+    drain(cloudPool, "private project sync");
+   #endif
     drain(tone3000BridgePool, "NAM library workers");
 
     if (! isMainWindow())

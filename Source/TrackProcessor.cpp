@@ -2339,6 +2339,8 @@ void TrackProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     // Tracks are also prepared directly before a running graph adds its node.
     // Keep AudioProcessor's metadata in sync: the fallback sampler and automation
     // read getSampleRate(), which otherwise remains zero until graph preparation.
+    assistedStrip.reset();
+    assistedNextTime = -1.;
     setRateAndBufferSizeDetails(sampleRate, samplesPerBlock);
     realtimeFXTailSampleRateHz.store(
         juce::roundToInt(juce::jlimit(8000.0, 384000.0,
@@ -2634,9 +2636,10 @@ void TrackProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
     (void) tryProcessBlock(buffer, midiMessages);
 }
 
-bool TrackProcessor::tryProcessBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
+bool TrackProcessor::tryProcessBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages,
+                                     OfflineBalance* balance)
 {
-    return tryProcessTrackBlock(buffer, midiMessages, false);
+    return tryProcessTrackBlock(buffer, midiMessages, false, balance);
 }
 
 bool TrackProcessor::processFreezeCaptureBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
@@ -2645,7 +2648,7 @@ bool TrackProcessor::processFreezeCaptureBlock(juce::AudioBuffer<float>& buffer,
 }
 
 bool TrackProcessor::tryProcessTrackBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages,
-                                          bool freezeCapture)
+                                          bool freezeCapture, OfflineBalance* balance)
 {
     // Main-pair PDC and multichannel processor storage are prepared off-thread.
     // Reject before any DSP, pointer access or send tap can observe a malformed
@@ -2692,11 +2695,11 @@ bool TrackProcessor::tryProcessTrackBlock(juce::AudioBuffer<float>& buffer, juce
             const auto* graph = realtimeGraphSnapshotForAudio.load(std::memory_order_seq_cst);
             processTrackPDC(buffer);
             (void) processTrackOutput(buffer, graph != nullptr && !graph->sends.empty(),
-                blockStartTimeSeconds, juce::jmax(1.0, getSampleRate()), panLaw.load(std::memory_order_acquire));
+                blockStartTimeSeconds, juce::jmax(1.0, getSampleRate()), panLaw.load(std::memory_order_acquire), balance);
         }
     }
-    else if (!tryProcessTinyEmptyGraph(buffer, midiMessages))
-        processBlockInternal(buffer, midiMessages);
+    else if (balance || !tryProcessTinyEmptyGraph(buffer, midiMessages))
+        processBlockInternal(buffer, midiMessages, nullptr, false, balance);
     return true;
 }
 
@@ -3571,7 +3574,8 @@ juce::var TrackProcessor::runPreparedPDCRegression()
 }
 
 float TrackProcessor::processTrackOutput(juce::AudioBuffer<float>& buffer, bool capturePreFader,
-                                        double blockTimeSeconds, double processingSampleRate, PanLaw blockPanLaw)
+                                        double blockTimeSeconds, double processingSampleRate, PanLaw blockPanLaw,
+                                        OfflineBalance* balance)
 {
     const int bufferChannels = buffer.getNumChannels(), numSamps = buffer.getNumSamples();
     // ===== DC OFFSET REMOVAL (after FX, before gain) =====
@@ -3624,6 +3628,19 @@ float TrackProcessor::processTrackOutput(juce::AudioBuffer<float>& buffer, bool 
                 buffer.getWritePointer(ch),
                 buffer.getReadPointer(ch),
                 buffer.getNumSamples());
+    }
+
+    // Process program audio before the pre-fader tap. Inactive tracks keep
+    // the existing path, including JUCE's cleared-buffer flag.
+    if ((balance || hasAssistedStrip()) && bufferChannels > 0)
+    {
+        auto& strip = balance ? balance->strip : assistedStrip;
+        auto& nextTime = balance ? balance->nextTime : assistedNextTime;
+        if (std::abs(blockTimeSeconds - nextTime) * processingSampleRate > 1.)
+            strip.reset();
+        strip.process(buffer.getWritePointer(0), bufferChannels > 1 ? buffer.getWritePointer(1) : nullptr,
+                      numSamps, processingSampleRate);
+        nextTime = blockTimeSeconds + numSamps / std::max(1., processingSampleRate);
     }
 
     // ===== POST-FX WIDTH =====
@@ -3713,6 +3730,8 @@ float TrackProcessor::processTrackOutput(juce::AudioBuffer<float>& buffer, bool 
     {
         float leftGain  = cachedPanL.load(std::memory_order_relaxed);
         float rightGain = cachedPanR.load(std::memory_order_relaxed);
+        if (balance)
+            computePanLawGains(blockPanLaw, balance->pan, MixerGain::fromDecibels(balance->db), leftGain, rightGain);
 
         if (bufferChannels >= 1)
             buffer.applyGain(0, 0, numSamps, leftGain);
@@ -3815,7 +3834,8 @@ bool TrackProcessor::tryProcessTinyEmptyGraph(juce::AudioBuffer<float>& buffer, 
 }
 
 void TrackProcessor::processBlockInternal (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages,
-                                           const RealtimeGraphSnapshot* workerGraph, bool freezeCapture)
+                                           const RealtimeGraphSnapshot* workerGraph, bool freezeCapture,
+                                           OfflineBalance* balance)
 {
     markRealtimeDSPStage("track.enter");
  #if OPENSTUDIO_ENABLE_CALLBACK_DIAGNOSTICS
@@ -5316,7 +5336,7 @@ void TrackProcessor::processBlockInternal (juce::AudioBuffer<float>& buffer, juc
     }
     markRealtimeDSPStage("track.strip");
     const float peak = processTrackOutput(buffer, sendSnapshot && !sendSnapshot->empty(),
-        blockTimeSeconds, processingSampleRate, blockPanLaw);
+        blockTimeSeconds, processingSampleRate, blockPanLaw, balance);
     finishRealtimeFXTailDrain(peak);
     markRealtimeDSPStage("track.output");
 
@@ -7942,6 +7962,8 @@ void TrackProcessor::resetPDCDelayState()
 
 void TrackProcessor::resetOfflineRenderState()
 {
+    assistedStrip.reset();
+    assistedNextTime = -1.;
     // Every fresh offline pass must reconstruct notes/controllers at its start.
     queueAllNotesOff(true);
     resetPDCDelayState();

@@ -1,0 +1,92 @@
+.ruler, .trim-grip { touch-action: none; user-select: none; }
+.track-content { touch-action: pan-x pan-y; }
+.trim-grip {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: min(44px, 38%);
+  height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: ew-resize;
+}
+.trim-start { left: 0; }
+.trim-end { right: 0; justify-content: flex-end; }
+.trim-grip::after {
+  content: "";
+  width: 7px;
+  height: 27px;
+  background: #f7fbff;
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px #090f1a88;
+  margin-inline: 2px;
+}
+.trim-grip:active::after { background: #b7e1ff; }
+.trim-shade {
+  pointer-events: none;
+  position: absolute;
+  inset-block: 0;
+  background: #131419bf;
+}
+.trim-shade.trim-start { border-right: 2px solid white; }
+.trim-shade.trim-end { border-left: 2px solid white; }
+
+.ruler-range .range-grip {
+  position: absolute;
+  top: 0;
+  width: 10px;
+  height: 10px;
+  background: currentColor;
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+  pointer-events: auto;
+  cursor: ew-resize;
+}
+.ruler-range .range-grip.start { left: 0; }
+.ruler-range .range-grip.end { right: 0; transform: scaleX(-1); }
+
+/* Keep native scrolling on the tracks. Only the ruler owns a range drag. */
+.tools .range-tool { width:var(--touch); flex-direction:column; gap:1px; font:500 10px/12px system-ui,sans-serif; }
+.ruler[data-selecting="true"] { background-color:#123853; box-shadow:inset 0 0 0 2px #79c6ff; }
+.ruler[data-selecting="true"] span { color:white; }
+.range-shade { background:#61b4ff14; border-inline:1px solid #61b4ff75; z-index:8; }
+.range-shade[data-mode="punch"] { background:#f2617714; border-color:#f2617775; }
+.range-bar {
+  display:flex;
+  flex:none;
+  align-items:center;
+  gap:4px;
+  padding-inline:6px;
+  color:#e0e4ec;
+  font:500 12px/1.25 system-ui,sans-serif;
+  font-variant-numeric:tabular-nums;
+  background:#1c2630;
+}
+.range-bar .range-position { gap:3px; white-space:nowrap; }
+
+.range-bar .range-position + button, .range-bar.selecting button { margin-left:auto; }
+.range-bar .text-choice { min-width:var(--touch); }
+.range-bar.selecting { background:#153650; color:#cdeaff; }
+@media(max-width:380px) {
+  .range-bar { padding-inline:2px; gap:2px; }
+  .range-bar .text-choice { padding-inline:4px; gap:3px; }
+  .range-bar .range-position { gap:2px; font-size:11px; }
+}
+
+/* Keep armed transport visible even when the edit selection has its own bounds. */
+.range-shade[data-mode="edit"] { background:#65dab214; border-color:#65dab288; }
+.transport-bounds[data-mode="loop"] { background:#61b4ff; }
+.transport-bounds[data-mode="punch"] { background:#f26177; }
+.range-bar .range-position {
+  display:flex;
+  flex-direction:column;
+  align-items:flex-start;
+  min-width:0;
+  line-height:1.2;
+  white-space:normal;
+  text-align:left;
+}
+.range-position span { overflow-wrap:anywhere; }
+.range-bar[data-mode="edit"] .range-position { color:#8be6c6; }
+.range-position .transport-caption[data-mode="loop"] { color:#93cdff; }
+.range-position .transport-caption[data-mode="punch"] { color:#ff9aaa; }
+.range-bar .range-position + button, .range-bar > button:last-child { flex-shrink:0; }

@@ -1,0 +1,29 @@
+.click-dialog {
+  width: min(32rem, calc(100% - 20px));
+  max-width: none;
+  max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+}
+.click-dialog[open] { display: flex; flex-direction: column; }
+.click-dialog::backdrop { background: rgb(0 0 0 / 62%); }
+.click-dialog p { font-size: 12px; line-height: 1.5; }
+.click-dialog fieldset p { color: #a3a3a3; }
+.click-dialog details { border: 1px solid #383838; border-radius: 8px; background: #171717; }
+.click-dialog summary {
+  display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none;
+  min-height: 44px; padding: 8px 12px; font-weight: 500; white-space: nowrap;
+}
+.click-dialog summary::-webkit-details-marker { display: none; }
+.click-dialog summary svg { flex-shrink: 0; color: #a3a3a3; }
+.click-dialog details[open] summary svg:last-child { transform: rotate(180deg); }
+.click-dialog :is(select,input[type=number]) {
+  background: #252525; color: #e4e4e4; font-size: 14px;
+  border: 1px solid #404040; border-radius: 4px; padding-inline: 6px;
+}
+.click-dialog input[type=text] { min-width: 30px; }
+.click-dialog input[type=text]:focus-visible { outline: 2px solid #77c4ff; }
+.click-dialog :is(button,input,select) { min-height: 32px; }
+.click-dialog button:disabled[aria-label="Accent beat 1"] { opacity: .9; }
+@media (pointer: coarse), (max-width: 560px) {
+  .click-dialog :is(button,input,select) { min-height: 44px; min-width: 44px; }
+  .click-dialog :is(select,input[type=number]) { font-size: 16px; }
+}

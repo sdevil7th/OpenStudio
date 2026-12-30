@@ -1,0 +1,27 @@
+# Time stretch and audio warp
+
+Select an unlocked clip. Go to **More edits → Clip properties → Audio edit → Time stretch and warp**. Enter the new length in seconds or exact sample frames at 48 kHz. For a simple stretch, change only the length. To shift a transient while leaving the outer edges in place, keep the length and edit an interior target.
+
+- **Add anchor** starts at the middle of the largest available interval. Enter the source and target times relative to the clip's left edge. Each row can be removed individually.
+- **Detect attacks** looks for transients across both channels. Under **Detection and quantize settings**, set a threshold and minimum gap, or select a grid, strength and swing. **Quantize anchors** moves interior targets on the project timeline, accounting for tempo changes and the clip's start. The endpoints stay fixed. Reduce strength or use a finer grid if the proposed move would cross another anchor or crowd an edge.
+- **Render warp** prepares the selected slice on this device. The diagram shows timing connections and a waveform summary for the original and the result. **Preview original** and **Preview warp** play the isolated source and result before gain, fades and mixing. A new edit discards the preview. **Cancel processing** stops a pending operation and leaves the project untouched.
+- **Apply warp** commits the result in one history step. The existing track, clip identity and group remain in place. A separate muted track retains the original source slice, including its dry rack links or instrument notes. Undo, Redo and editable ZIP work through the normal project path. To revisit the original later, use the retained take. The numeric warp draft is confined to the open panel. Closing the panel discards uncommitted anchors.
+
+**Recall saved warp** restores pitch shift, groove and markers from a muted source. After a trim inside that source, **Recall trimmed warp** keeps interior anchors and interpolates both new endpoints on the original map. A trim that leaves a segment too short, requires an unsupported stretch, or extends beyond the original will show the offset and length to restore. Reprinting that part creates a shorter recipe. Preserve the previous version before printing if you need both.
+
+## Implementation and limits
+
+[The frame map](../../frontend/web/warp/map.ts) reuses [desktop validation, mapping and groove quantization](../../frontend/src/utils/audioWarp.ts) and the [portable tempo clock](../../frontend/web/metronome/tempoMap.ts). The [worker renderer](../../frontend/web/warp/stretch.ts) uses waveform-similarity overlap-add. Both channels share a grain position. Matching sums per-channel products to handle polarity-inverted pairs. Grains read at the recorded rate and their spacing changes to fit the new duration. The first and last samples on either side of each anchor stay pinned. Equal-length intervals copy directly. The [worker host](../../frontend/web/warp/render.ts) transfers private slices, terminates the worker on cancellation and checks source identity before installing the resulting audio.
+
+The portable renderer supports mono or stereo, up to 64 interior anchors, 100 ms to 120 seconds total for both input and output and a 100 ms minimum between markers. Each segment can range from half to twice its source length. A two-minute stereo source or result needs about 44 MiB for the PCM alone. Preview and processing require additional memory. Shorter clips reduce the working set. Edits must leave room for a muted safety track and fit project storage, clip-count, session and same-track boundaries. Existing fade durations and curves stay on their respective edges. Reset partial fades before changing the length of a slice with anchored fades.
+
+Audio warp is an offline print. The desktop renderer uses native Signalsmith Stretch. The portable algorithm can repeat or soften unmarked attacks and may introduce audible changes on complex material. Place anchors on important attacks and audition the result. There is no device or service charge introduced by this local workflow.
+
+## Development log
+
+28 December 2026 · Added the [editor](../../frontend/web/warp/WarpEditor.tsx), cancelable worker, desktop grid and timing integration, isolated preview, original preservation, and regression coverage. Concurrent metronome and editor changes initially blocked integrated compilation. The subsequent web type check and isolated build passed with a Vite bundle-size warning. A 320 px visual inspection caught missing utility styles on the anchor grid. Adding the warp folder to the stylesheet scan restored paired inputs.
+
+- **pass** · 38 focused unit tests, including [signal, cancellation, ZIP and timing checks](../../frontend/web/warp/warp.test.ts). Identity, arbitrary frame pulses, linked polarity, fade guards, storage, locked and overlapping clips, stale source protection, dry rack restoration and marker validation are covered.
+- **pass** · Six [phone and tablet browser cases](../../frontend/web/e2e/warp.spec.ts) across Chromium, Firefox and WebKit. Cases exercise cancellation, detection, quantization, preview invalidation, exact WAV positions, one-step Undo and Redo, and persistence after reload.
+- **diagnostic_only** · Synthetic tone cycle count and visual waveform checks. **not_asserted** · Perceived pitch or timbre, physical device memory or latency, headphone output, and equivalence to native rendering.
+- Private QA evidence on the external SSD lives under `Developer/Builds/OpenStudio/platform-qa/editing-de9f3e7/warp`.

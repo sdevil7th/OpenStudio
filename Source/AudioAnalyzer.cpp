@@ -8,6 +8,7 @@
 */
 
 #include "AudioAnalyzer.h"
+#include "BuiltInPeakReconstruction.h"
 #include <cmath>
 #include <algorithm>
 
@@ -445,29 +446,20 @@ AudioAnalyzer::LUFSResult AudioAnalyzer::measureLUFS(const juce::String& filePat
         }
     }
 
-    // True peak detection (4x oversampled peak)
+    // Reconstruct inter-sample peaks before K weighting. Linear interpolation
+    // cannot exceed either endpoint. Drain the delayed filter on each pair.
     double maxTruePeak = 0.0;
-    for (int ch = 0; ch < numChannels; ++ch)
+    BuiltInPeakReconstruction reconstructed;
+    for (int ch = 0; ch < numChannels; ch += 2)
     {
-        const float* chData = buffer.getReadPointer(ch);
+        reconstructed.reset();
+        const auto* left = buffer.getReadPointer(ch);
+        const auto* right = ch + 1 < numChannels ? buffer.getReadPointer(ch + 1) : nullptr;
         for (int i = 0; i < samplesToRead; ++i)
-        {
-            double absSample = std::abs(chData[i]);
-            if (absSample > maxTruePeak)
-                maxTruePeak = absSample;
-
-            // Simple 4x oversampling using linear interpolation for true peak
-            if (i > 0)
-            {
-                for (int os = 1; os < 4; ++os)
-                {
-                    double interp = chData[i - 1] + (chData[i] - chData[i - 1]) * (os / 4.0);
-                    double absInterp = std::abs(interp);
-                    if (absInterp > maxTruePeak)
-                        maxTruePeak = absInterp;
-                }
-            }
-        }
+            maxTruePeak = std::max(maxTruePeak, static_cast<double>(
+                reconstructed.push(left[i], right ? right[i] : 0.0f)));
+        for (int i = 0; i < BuiltInPeakReconstruction::taps; ++i)
+            maxTruePeak = std::max(maxTruePeak, static_cast<double>(reconstructed.push(0.0f, 0.0f)));
     }
     result.truePeak = maxTruePeak > 0.0 ? 20.0 * std::log10(maxTruePeak) : -100.0;
 

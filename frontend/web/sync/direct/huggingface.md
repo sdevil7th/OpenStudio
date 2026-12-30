@@ -1,0 +1,35 @@
+# Direct Hugging Face project sync
+
+Development build · 27 December 2026. The controls need a configured [sign-in service](../../../../services/authorization/) and a supported private personal account. The restricted web pilot passed live tests with one approved personal Free account in Chrome. See [the pilot record](../../../../docs/platform/work-log.md). On 28 December the authorization service enabled Android sign-in for the same approved account, using an external browser. The Android account round trip still needs verification.
+
+## Working on a project
+
+1. In **Project library & backup → Google Drive & Hugging Face**, select **Hugging Face** and **Connect Hugging Face**. Confirm the request on `auth.openstudio.org.in` in the same browser. If a code is required, choose **Need a sign-in code?** in Studio and enter the eight digits from your own device. Never use a code sent to you. Choose no organization access on Hugging Face and return to Studio.
+2. Choose **Sync this project**. Keep the separate, permanent project recovery code in a safe place. Studio needs this key to decrypt your music on another device. Check that you may store the project, including original audio hidden by edits, and have free space. Choose **Start automatic sync**.
+3. On another device, sign in with the same account, choose your OpenStudio bucket and enter the recovery code. Open a version after checking it. Automatic updates on a clean restart are optional. Additional changes can be saved offline and sent after reconnection.
+4. Keep the original private bucket and files intact. If Studio pauses, check account permissions, free space and the connection. Export a private copy before switching. Disconnecting does not erase remote history. An incompatible edit on another device stays available as a separate version for review.
+
+Users need neither a personal API key nor a companion for this path. The optional [desktop companion](../../../../tools/platform/sync-guide.md) uses separate credentials and a different bucket layout. Keep their destinations distinct. For migration, restore a verified project in Studio and start a fresh direct connection.
+
+## Permissions and cost
+
+- The [OAuth grant](https://huggingface.co/docs/hub/oauth) requests `openid profile contribute-repos read-billing`. Access is scoped to resources created by the app. The billing permission checks payment eligibility. The adapter refuses ambiguous payment status, Pro accounts, payment-capable accounts and postpaid billing. A free account missing `canPay` can be refused. The app has no purchase or account-upgrade path.
+- Use one private bucket in the personal account for each project. Public buckets, organizations and CDN prewarming are excluded. Existing usage reduces the [shared private storage allowance](https://huggingface.co/docs/hub/storage-limits). The client caps a project at 512 versions, 8,192 objects, 16 MiB of version metadata or 1,152 MiB in total. Lower device and account limits still apply.
+- The Hub can observe account identity, random object identifiers, sizes, timestamps, lengths and request patterns. The sign-in service handles OAuth tokens and checks the account name during the private pilot. The read-billing permission also grants access to billing usage. Studio does not request a usage report. Exclude every organization when connecting. The project recovery key stays with the user and encrypted project data travels directly to Hugging Face.
+- Keep `HF_PRIVATE_PROJECTS` off for unqualified deployments. The live trial uses a public PKCE app with the single-account restriction described in the [operator guide](../../../../services/authorization/README.md). Before expansion, verify the intended content is permitted and qualify storage, token renewal, revocation and browser access in the target environments. Check the [content policy](https://huggingface.co/content-policy). Never compensate for a rejected grant by requesting broader repository access. No paid plan, organization-owned OAuth application, CDN prewarming or cloud processing is required by this implementation.
+
+## Storage protocol
+
+The client checks the original owner, account status, private visibility and bucket ID before an upload and again before publishing its object. Link identity combines the account ID, owner name, random bucket name and provider object ID. A replacement bucket with the same name fails verification.
+
+[Hub buckets](https://huggingface.co/docs/hub/storage-buckets) are mutable. The [Hub batch API](https://huggingface.co/.well-known/openapi.json) has no documented create-only precondition. Each stored path combines the random logical object name or project marker with the SHA-256 digest of the ciphertext. Independent writes with different bytes therefore use different paths. A listing with duplicate logical objects stops sync. An identical retry can repeat an identical write during a race. The client compares the provider Xet hash and size with its prior record and checks the ciphertext digest on readback. It never sends a delete operation.
+
+The bundled [JavaScript SDK](https://huggingface.co/docs/huggingface.js/main/hub/README#buckets) performs Xet encoding. The adapter supplies a restricted fetch function. Hub authorization goes only to the fixed Hub API. The Xet write credential goes to the US CAS endpoint for chunk lookup and upload. Downloads can follow Hub redirects to permitted [storage hosts](https://huggingface.co/docs/hub/models-downloading) under the editor's content security policy. Other regions are unqualified.
+
+## Verification and maintenance
+
+From the repository root, run `npm --prefix frontend run test:web -- web/sync/direct/huggingface.test.ts`. The browser fixture in `tools/platform/direct_hf_fixture.mjs` emulates authenticated private storage with synthetic encrypted objects, including Xet deduplication misses. These automated fixtures never use a real account.
+
+On 27 December 2026, nine adapter checks and the scoped TypeScript check passed. Chromium 151, Firefox 153 and WebKit 26.5 each transferred and compared one 4,194,340-byte encrypted object in an isolated bundled worker with intercepted requests. The first WebKit run mistakenly intercepted its internal Blob reads. Letting the engine handle Blob URLs restored normal reads. The storage fixture returns an expected 404 on a deduplication miss. Evidence on the external SSD is under `Developer/Builds/OpenStudio/platform-qa/direct-hf`.
+
+The pinned SDK is a web-only build dependency. npm 10.9.8 added eleven packages with scripts disabled. Existing lock entries were unchanged, and the desktop notice check passed. The web bundle includes separate notices in `huggingface-notices.txt`. For updates, recheck restricted endpoint paths, grant handling, bundled browser behavior, transitive licenses and worker CSP. The npm archive for `gearhash-jit@1.0.2` declares MIT and omits the file. Its included notice comes from the [upstream license at the npm git revision](https://github.com/huggingface/huggingface.js/blob/50b7fa1c13a5e02a67fafb1893271f96c4dbba2d/LICENSE).

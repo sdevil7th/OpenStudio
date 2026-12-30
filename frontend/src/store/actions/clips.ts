@@ -10,6 +10,8 @@ import { logBridgeError } from "../../utils/bridgeErrorHandler";
 import { syncAutomationLaneToBackend, syncTempoMarkersToBackend } from "./storeHelpers";
 import { serializeMIDIClipsForBackend } from "../../utils/midiClipSerialization";
 import { createDefaultTrack } from "../useDAWStore";
+import { hasTiming } from "../../utils/desktopTempoEligibility";
+import { tempoPolicy } from "../../utils/importTempo";
 import { getProjectActivation, getProjectEpoch } from "../../utils/projectLifetime";
 import { getClipPlaybackGainEnvelope, reconcileCrossfadeTracks } from "../../utils/clipCrossfades";
 import { prepareImportedProjectRateCopy } from "./audioConversion";
@@ -212,6 +214,13 @@ export const clipActions = (set: SetFn, get: GetFn) => ({
       let generation = 0;
       let inspectedMediaInfo = null;
       const importPolicy = get().projectAudioImportPolicy;
+      const eligible = (state) => {
+        const {transport, tracks} = state;
+        const pending = transport.importBatch ?? [];
+        return !hasTiming(state) && !transport.isRecording && tempoPolicy() !== "off" &&
+          tracks.every(track=>!track.midiClips?.length && !track.automationLanes?.some(lane=>lane.points.length) &&
+            track.clips.every(clip=>clip.importStatus==="failed" || pending.includes(clip.id)));
+      };
       const command = {
         type: "IMPORT_EXTERNAL_MEDIA",
         description: `Import "${clipName}"`,
@@ -232,6 +241,8 @@ export const clipActions = (set: SetFn, get: GetFn) => ({
             }
 
             return {
+              ...(run===1 && eligible(state) ? {transport:{...state.transport,
+                importBatch:[...(state.transport.importBatch??[]),clipId]}} : {}),
               tracks: tracks.map((track) =>
                 track.id === trackId && !track.clips.some((clip) => clip.id === clipId)
                   ? { ...track, clips: [...track.clips, replayClip] }
@@ -265,6 +276,7 @@ export const clipActions = (set: SetFn, get: GetFn) => ({
             nativeBridge.removeTrack(createdTrack.id).catch(() => false);
           }
           set((state) => ({
+            ...(state.transport.importBatch?.includes(clipId) ? {transport:{...state.transport,importBatch:undefined}} : {}),
             tracks: createdTrack
               ? state.tracks.filter((track) => track.id !== createdTrack.id)
               : state.tracks.map((track) =>

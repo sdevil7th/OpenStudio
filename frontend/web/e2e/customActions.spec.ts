@@ -1,0 +1,42 @@
+import {expect,test,type Page} from '@playwright/test'
+import {wav} from '../wav'
+import {RATE} from '../session'
+const button=(page:Page,name:string)=>page.getByRole('button',{name,exact:true})
+test('phone actions run from pinned toolbar as one transaction and refuse locked clips',async({page:p})=>{
+  await p.setViewportSize({width:320,height:680})
+  await p.goto('/')
+  await p.getByLabel('Import audio file').setInputFiles({name:'First.wav',mimeType:'audio/wav',
+    buffer:Buffer.from(wav([new Float32Array(RATE).fill(.06)]))})
+  await button(p,'Session options').click()
+  await button(p,'Custom Actions').click()
+  const dialog=p.getByRole('dialog')
+  await dialog.getByLabel('Action name').fill('Duplicate muted')
+  for (const step of ['edit.duplicateClips','edit.muteSelectedClips']) {
+    await dialog.getByLabel('Edit step').selectOption(step)
+    await button(p,'Add step').click()
+  }
+  await button(p,'Save custom action').click()
+  await button(p,'Session options').click()
+  await button(p,'Toolbar Editor').click()
+  await dialog.getByRole('combobox').selectOption({label:'Duplicate muted'})
+  await button(p,'Pin').click()
+  await button(p,'Save toolbar').click()
+  const run=p.getByRole('navigation',{name:'Custom toolbar'}).getByRole('button',{name:'Duplicate muted'})
+  await expect(run).toBeInViewport()
+  await run.click()
+  const clips=p.locator('.audio-clip')
+  await expect(clips).toHaveCount(2)
+  await expect(clips.last()).toHaveText(/Muted/)
+  await button(p,'Undo').click()
+  await expect(clips).toHaveCount(1)
+  await button(p,'Redo').click()
+  await expect(clips).toHaveCount(2)
+  await p.reload()
+  await expect(run).toBeDisabled()
+  await clips.first().click()
+  await expect(run).toBeEnabled()
+  await button(p,'More edits').click()
+  await button(p,'Lock selected clips').click()
+  await expect(run).toBeDisabled()
+  await expect(clips).toHaveCount(2)
+})
