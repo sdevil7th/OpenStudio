@@ -631,6 +631,13 @@ export class Backups {
       const failed = (message?: string, retry=60000) => {
         if (this.job !== job) return
         this.stop()
+        if (cloud) {
+          // A worker may fail before returning a provider response. Edits,
+          // visibility changes and a restart must all respect the same wait.
+          this.report(message ?? 'Saved here · sync queued')
+          void this.checkpoint({hold:cloudHold({delay:retry})},true).catch(()=>{})
+          return
+        }
         this.start(Math.max(3000,Math.min(86400000,retry)))
         if (message) this.report(message)
       }
@@ -647,12 +654,8 @@ export class Backups {
         // deadline. A new worker must resume from the last durable pins.
         const watch=()=>{
           window.clearTimeout(this.watchdog)
-          this.watchdog=window.setTimeout(()=>{
-            if (this.job!==job) return
-            this.stop()
-            this.report('Cloud check stalled · local copy kept. Retrying automatically.')
-            void this.checkpoint({hold:cloudHold({delay:60000})},true).catch(()=>{})
-          },600000)
+          this.watchdog=window.setTimeout(()=>
+            failed('Cloud check stalled · local copy kept. Retrying automatically.'),600000)
         }
         if (cloud) watch()
         job.onerror = job.onmessageerror = () => failed()

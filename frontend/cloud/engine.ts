@@ -25,7 +25,16 @@ function unambiguous(index:MirrorIndex,allowEmpty=false){
 }
 function location(binding:Binding,api:ProviderAPI) {
   const direct:Link={auth:{id:binding.account,provider:binding.provider},destination:binding.destination,pins:new Map(binding.pins)}
-  return {direct,directory:new CloudFiles(api.open(binding.destination),direct)}
+  // Only completed remote reads prove progress. The helper writes JSON
+  // whitespace so old readers can still parse the single response.
+  let next=performance.now()+30000
+  const progress=()=>{
+    const now=performance.now()
+    if(now<next)return
+    next=now+30000
+    process.stdout.write(' ')
+  }
+  return {direct,directory:new CloudFiles(api.open(binding.destination),direct,progress,'command')}
 }
 async function where(binding:Binding,api:ProviderAPI){
   return {...location(binding,api),key:await recoveryKey(binding.code,binding.provider,binding.destination)}

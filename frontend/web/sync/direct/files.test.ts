@@ -43,6 +43,22 @@ async function setup() {
   return {save,remote,link,key,snapshot,where,active:()=>mirror}
 }
 describe('direct personal workspace',()=>{
+  it('signals progress once per verified upload and never on a corrupt readback',async()=>{
+    const remote=new Storage()
+    let progress=0
+    const files=new CloudFiles(remote,connect(),()=>progress++,'command')
+    const bytes=new Blob([new Uint8Array(64).fill(3)])
+    for(let i=1;i<=3;i++) {
+      const name=crypto.randomUUID()+'.oschunk'
+      await files.create(name,bytes)
+      expect(progress).toBe(i)
+      expect(await files.read(name)).toBe(bytes)
+      expect(progress).toBe(i)
+    }
+    remote.bad=true
+    await expect(files.create(crypto.randomUUID()+'.oschunk',bytes)).rejects.toThrow(/readback/)
+    expect(progress).toBe(3)
+  })
   it('discovers an encrypted project in a new worker without a folder picker or provider keys in the file',async()=>{
     const {remote,key,save,snapshot,active}=await setup()
     await save(1)

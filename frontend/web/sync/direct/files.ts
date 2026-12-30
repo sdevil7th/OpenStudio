@@ -58,7 +58,13 @@ export class CloudFiles implements ProviderDirectory {
   private pending = new Map<string,Blob>()
   private readonly prefix:string
   readonly managed?: ManagedDirectory
-  constructor(private remote:Remote, readonly link:Link, private readProgress?:()=>void) {
+  // The desktop helper has no IndexedDB. Keep only this directory's sealed
+  // metadata for one command, bounded by the validated listing (16 MiB plus
+  // the marker). A fresh listing and a matching provider hash remain required.
+  private readonly transient?:Map<string,{version:string;bytes:ArrayBuffer}>
+  constructor(private remote:Remote, readonly link:Link, private readProgress?:()=>void,
+      cache:'device'|'command'='device') {
+    if (cache==='command') this.transient=new Map()
     this.prefix = prefix(link.auth,link.destination)
     if (link.auth.provider==='google' && remote.trash) this.managed={
       history: emptyHistory(),
@@ -81,7 +87,8 @@ export class CloudFiles implements ProviderDirectory {
         this.pending.delete(name)
         this.link.pins.delete(name)
         this.revalidated=true
-        if (name.endsWith('.osrevision')) await local('cache',this.prefix+'/'+name,null).catch(()=>{})
+        if (this.transient) this.transient.delete(name)
+        else if (name.endsWith('.osrevision')) await local('cache',this.prefix+'/'+name,null).catch(()=>{})
       },
     }
   }
@@ -89,6 +96,12 @@ export class CloudFiles implements ProviderDirectory {
     await this.remote.inspect()
     const rows=await this.remote.list()
     validate(rows)
+    if (this.transient) {
+      for (const [name,item] of this.transient) {
+        const next=rows.get(name)
+        if (next?.version!==item.version || next.size!==item.bytes.byteLength) this.transient.delete(name)
+      }
+    }
     if (!(this.link.pins instanceof Map)) throw new Pause('Missing cloud history. Reconnect before syncing.')
     const history=await readHistory(rows,name=>this.readListed(name,rows.get(name)!),key)
     if (history.receipts.length && !this.managed) throw new Pause('This provider does not support managed history.')
@@ -117,7 +130,7 @@ export class CloudFiles implements ProviderDirectory {
     this.catalog=rows
     // The manifest cache is expendable. Storage pressure, an old WebView or
     // failed cache maintenance must never pause delivery or invalidate a pin.
-    await sweepCachedVersions(this.link.auth.id).catch(()=>{})
+    if (!this.transient) await sweepCachedVersions(this.link.auth.id).catch(()=>{})
   }
   async *keys() { yield* this.catalog.keys() }
   size(name:string) { return this.catalog.get(name)?.size ?? 0 }
@@ -146,14 +159,18 @@ export class CloudFiles implements ProviderDirectory {
     if (isMeta) {
       // Invalid or unreadable cache bytes are recoverable. Only a provider
       // read may replace the entry. Never clear a verification pin to retry.
-      const cached=await local('cache',key)
-        .then(value=>cachedMetadata(this.link.auth.provider,row,value)).catch(()=>undefined)
+      const value=this.transient ? this.transient.get(name) : await local('cache',key).catch(()=>undefined)
+      const cached=await cachedMetadata(this.link.auth.provider,row,value).catch(()=>undefined)
       if (cached) return cached
     }
     const data=await this.remote.read(name,row)
     if (data.size!==row.size) throw new Retry('Interrupted cloud read. Checking again.')
     this.readProgress?.()
-    if (isMeta) await local('cache',key,{version:row.version,bytes:await data.arrayBuffer(),cached:Date.now()}).catch(()=>{})
+    if (isMeta) {
+      const value={version:row.version,bytes:await data.arrayBuffer()}
+      if (this.transient) this.transient.set(name,value)
+      else await local('cache',key,{...value,cached:Date.now()}).catch(()=>{})
+    }
     return data
   }
   async create(name:string,bytes:Blob) {
@@ -169,5 +186,6 @@ export class CloudFiles implements ProviderDirectory {
     this.catalog.set(name,row)
     this.link.pins.set(name,row)
     this.pending.set(name,data)
+    this.readProgress?.()
   }
 }

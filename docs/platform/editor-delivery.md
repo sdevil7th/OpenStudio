@@ -8,6 +8,8 @@ The [desktop action inventory](desktop-actions.md) compares command registration
 
 ## 99-workflow checklist
 
+The [follow-up field checklist](field-cfa09f1d.md) records the current test pass by priority, beginning with sync recovery and long private histories. A checked subtest does not close the entire workflow.
+
 The [PR 44 review of all 20 Testing rows](pr-44-qualification.md) separates each local result from its outstanding acceptance check and groups the future phone checks into one session.
 
 The [0.1.10 feature checklist](feature-checkpoints.md) tracks separate operations on the integrated branch. The older workflow totals below describe the original baselines. They do not certify every desktop control.

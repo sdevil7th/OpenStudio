@@ -33,6 +33,9 @@ assert(Number.isSafeInteger(offlineSeconds) && offlineSeconds>=0 && offlineSecon
   'Use an integer number of seconds up to 86400 with the week or month fixture')
 const slowOpen=process.env.OPENSTUDIO_CHECK_SLOW_OPEN==='1'
 const checkStall=process.env.OPENSTUDIO_CHECK_SYNC_STALL==='1'
+const checkLibrary=process.env.OPENSTUDIO_CHECK_LIBRARY_WAIT==='1'
+assert(!checkLibrary || !(week || slowOpen || checkStall),
+  'Library waits end before transfer. Run them separately from multi-day, slow-open and stalled saves.')
 // Drop the first foreground save before the worker receives it. Shorten
 // only its ten-minute inactivity alarm. Leave IndexedDB, real retry time,
 // provider traffic and the replacement worker unmodified.
@@ -376,7 +379,7 @@ for(const browserName of ['chromium','webkit','firefox']) for(const provider of 
     const expired=new Set()
     const challenged=new Set()
     let expireOnRestart=false
-    let trash=0
+    let revisionsRetired=0, chunksRetired=0
     const pages=[]
     let nextDelay=0,reconnectedAt,firstRetry
     let blockLibrary=false,libraryCalls=0,slowLimit
@@ -458,10 +461,18 @@ for(const browserName of ['chromium','webkit','firefox']) for(const provider of 
           }
           if(client===1 && reconnectedAt!==undefined) firstRetry??=performance.now()
           remoteCalls++
-          if(req.method()==='PATCH') trash++
           if(req.method()==='POST')writes++
           else reads++
           const result=await remote(req)
+          if(req.method()==='PATCH' && result.status>=200 && result.status<300) {
+            const item=JSON.parse(result.body)
+            assert.equal(item.trashed,true)
+            if(item.name.endsWith('.osrevision')) revisionsRetired++
+            else {
+              assert(item.name.endsWith('.oschunk'))
+              chunksRetired++
+            }
+          }
           return route.fulfill({...result,headers:{...cors,...result.headers}})
         } catch(error) {
           faults.push([url.host,req.method(),error.stack?.split('\n').filter(l=>l.includes('fixture.mjs:')).slice(0,2)])
@@ -532,7 +543,7 @@ for(const browserName of ['chromium','webkit','firefox']) for(const provider of 
         await bounce.close()
       }
       const b=await device(true)
-      if(process.env.OPENSTUDIO_CHECK_LIBRARY_WAIT==='1'){
+      if(checkLibrary){
         const project=button(b,provider==='google'?/^OpenStudio Project /:/openstudio-/)
         const refresh=button(b,'Refresh projects')
         const wait=b.getByRole('status').filter({hasText:/Library paused/})
@@ -675,7 +686,7 @@ for(const browserName of ['chromium','webkit','firefox']) for(const provider of 
             assert.equal(await a.evaluate(()=>navigator.onLine),false)
             assert.equal(await a.locator('.audio-clip').count(),expected)
             assert.equal(await b.locator('.audio-clip').count(),1)
-            assert.equal(trash,0)
+            assert.equal(revisionsRetired+chunksRetired,0)
             assert.deepEqual(faults,[])
             console.log(browserName,provider,'held pending edit offline for',Math.round(elapsed),'ms')
           }
@@ -704,9 +715,9 @@ for(const browserName of ['chromium','webkit','firefox']) for(const provider of 
           console.log(browserName,provider,'broker day',day,'renewed both devices, restored',expected,'clips')
         }
         if(month) {
-          if(provider==='google') assert(trash>0,'Managed Drive history should have retired older versions')
-          else assert.equal(trash,0)
-          console.log(browserName,provider,'history retirements',trash)
+          if(provider==='google') assert(revisionsRetired>0,'Managed Drive history should have retired older versions')
+          else assert.equal(revisionsRetired+chunksRetired,0)
+          console.log(browserName,provider,'history retirements',{revisionsRetired,chunksRetired})
         }
         if(checkPitch) await verifyPitch(b)
         await click(b,'Export')

@@ -1,5 +1,6 @@
 #if defined(__APPLE__)
 #include <Security/Security.h>
+#include <algorithm>
 #include <poll.h>
 #include <spawn.h>
 #include <sys/file.h>
@@ -69,6 +70,18 @@ juce::String keychainKey(bool mayCreate)
     CFRelease(query);
     return key.replaceCharacters("+/", "-_").removeCharacters("=");
 }
+
+// Compute deadlines on the monotonic host clock. The 31-minute local job
+// limit is independent of cloud progress and must not be renewable.
+constexpr double exchangeDeadline(bool local, double started, double progress)
+{
+    if (local) return started + 1860000.0;
+    return std::min(started + 3600000.0, progress + 600000.0);
+}
+static_assert(exchangeDeadline(false, 100, 100) == 600100);
+static_assert(exchangeDeadline(false, 100, 750100) == 1350100);
+static_assert(exchangeDeadline(false, 100, 3450100) == 3600100);
+static_assert(exchangeDeadline(true, 100, 750100) == 1860100);
 
 // Child receives a bounded request on stdin and an isolated environment.
 // No sensitive values in argv, inherited shell flags, scratch files or logs.
@@ -144,7 +157,12 @@ juce::var exchange(const juce::File& contents, const juce::String& input, int lo
         if (local) return failure("Local job stopped. Check the destination for a completed reply before retrying.");
         return failure("Cloud sync stopped. Your saved project is safe. Retry to verify the last transfer.");
     };
-    const auto deadline = juce::Time::getMillisecondCounterHiRes() + (local ? 1860000.0 : 600000.0);
+    // Cloud commands start with a ten-minute idle budget. A large encrypted
+    // history may take longer under provider throttling. Only leading JSON
+    // whitespace from completed reads extends the budget, never past one hour.
+    const auto started = juce::Time::getMillisecondCounterHiRes();
+    auto deadline = exchangeDeadline(local, started, started);
+    bool awaitingReply = true;
     const char* data = input.toRawUTF8();
     size_t length = input.getNumBytesAsUTF8();
     while (length > 0)
@@ -172,7 +190,17 @@ juce::var exchange(const juce::File& contents, const juce::String& input, int lo
         const auto n = ::read(channel.fd, part, sizeof(part));
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 || output.getDataSize() + static_cast<size_t>(n) > 1024 * 1024) return stop();
-        if (n > 0) { output.write(part, static_cast<size_t>(n)); continue; }
+        if (n > 0)
+        {
+            if (!local && awaitingReply)
+            {
+                if (part[0] == ' ')
+                    deadline = exchangeDeadline(false, started, juce::Time::getMillisecondCounterHiRes());
+                awaitingReply = std::all_of(part, part + n, [](char c) { return c == ' '; });
+            }
+            output.write(part, static_cast<size_t>(n));
+            continue;
+        }
         int status = 0;
         const auto done = ::waitpid(pid, &status, WNOHANG);
         if (done < 0 && errno != EINTR) return unavailable;

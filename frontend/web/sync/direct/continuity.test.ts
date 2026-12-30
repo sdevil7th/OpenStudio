@@ -14,6 +14,8 @@ class WorkerProbe {
   terminated=false
   request?:Extract<CloudTask,{mode:'save'}>
   commits=0
+  onerror!:()=>void
+  onmessageerror!:()=>void
   onmessage!:(event:{data:unknown})=>Promise<void>
   constructor() { jobs.push(this) }
   postMessage(message:WorkerProbe['request']|'committed') {
@@ -370,6 +372,57 @@ it('lets a scheduled pointer write finish before relinquishing the workspace on 
   expect((values.get('folder') as Grant).latest).toBe(2)
   expect(jobs[0].commits).toBe(0)
   expect(close).toHaveBeenCalledTimes(1)
+})
+
+it.each(['onerror','onmessageerror'] as const)('keeps a worker %s cooldown across edits, visibility and restart',async failure=>{
+  const {grant,snapshot,writes,persist,backups}=harness()
+  backups.resume(grant,snapshot,2)
+  await clock(500)
+  jobs[0][failure]()
+  await clock()
+  expect(jobs[0].terminated).toBe(true)
+  expect(writes[0]?.hold).toEqual({kind:'wait',until:Date.now()+60000})
+  backups.schedule(snapshot,3)
+  backups.retry()
+  window.dispatchEvent(new Event('online'))
+  doc.hidden=true
+  doc.dispatchEvent(new Event('visibilitychange'))
+  doc.hidden=false
+  doc.dispatchEvent(new Event('visibilitychange'))
+  await jobs[0].send({persist:{latest:999}})
+  await clock(59999)
+  expect(jobs).toHaveLength(1)
+  await clock(2)
+  expect(jobs[1].request).toMatchObject({revision:3,grant:{latest:1}})
+  jobs[1][failure]()
+  await clock()
+  expect(writes[1]?.hold).toEqual({kind:'wait',until:Date.now()+60000})
+  backups.pause(true)
+  const reopened=new Backups(persist)
+  reopened.resume(writes[1],snapshot,4)
+  reopened.retry()
+  await clock(59999)
+  expect(jobs).toHaveLength(2)
+  await clock(2)
+  expect(jobs[2].request).toMatchObject({revision:4,grant:{latest:1}})
+})
+
+it.each(['create','post'] as const)('persists the wait when a direct worker cannot %s',async failure=>{
+  const {grant,snapshot,writes,backups}=harness()
+  const reject=()=>{throw Error('private worker details')}
+  if (failure==='create') vi.stubGlobal('Worker',class { constructor(){reject()} })
+  else vi.stubGlobal('Worker',class extends WorkerProbe { postMessage=reject })
+  backups.resume(grant,snapshot,2)
+  await clock(500)
+  expect(writes[0]?.hold).toEqual({kind:'wait',until:Date.now()+60000})
+  expect(JSON.stringify(writes)).not.toContain('private worker details')
+  expect(backups.requestSync()).toBe('retry')
+  vi.stubGlobal('Worker',WorkerProbe)
+  backups.retry()
+  await clock(59999)
+  expect(jobs.some(j=>!j.terminated)).toBe(false)
+  await clock(2)
+  expect(jobs.at(-1)?.request?.revision).toBe(2)
 })
 
 it('retires a stalled save and retries the newest durable revision without accepting late replies',async()=>{

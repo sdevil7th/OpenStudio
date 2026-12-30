@@ -5,7 +5,7 @@ import {dirname,join} from 'node:path'
 import {afterEach,beforeEach,expect,it,vi} from 'vitest'
 import {waveHeader} from '../web/stream/containers'
 import {addTake} from '../web/session'
-import {newCode} from '../web/sync/private'
+import {newCode,seal,unseal} from '../web/sync/private'
 import {CloudFiles} from '../web/sync/direct/files'
 import {newLibraryCode,recoveryKey} from '../web/sync/direct/defaults'
 import {Reconnect,Retry,type Destination,type Entry,type ProviderAPI,type Remote} from '../web/sync/direct/transport'
@@ -123,6 +123,73 @@ async function setup(provider:Provider='google',manageHistory=false,extra:Record
   return {...owner,api,store,project,path,native,key,privateDir,login,destination,code,render,restart,phone,
     other:()=>device(join(root,'other-private'))}
 }
+
+// Build real, immutable encrypted manifests that share one print. A cold open
+// needs three fresh listings, but only one download per unchanged version.
+it.each([150,512])('opens %i Hugging Face revisions without downloading the history three times',async size=>{
+  const t=await setup('huggingface')
+  await (await t.render()).send()
+  const key=await recoveryKey(t.code,'huggingface',t.destination)
+  const files=t.store.files
+  const original=[...files.entries()].find(([name])=>name.endsWith('.osrevision'))![1]
+  const head=JSON.parse(await (await unseal(original.bytes,key)).text())
+  const append=async()=>{
+    head.parent=head.id
+    head.id=randomUUID()
+    head.saved++
+    const bytes=await seal(new Blob([JSON.stringify(head)]),key)
+    await t.store.create(head.id+'.osrevision',bytes)
+  }
+  for(let i=1;i<size;i++) await append()
+  for(const file of files.values()){
+    const digest=file.version.split(':').at(-1)!
+    file.version=digest+':'+'a'.repeat(64)
+  }
+  const listed=vi.spyOn(t.store,'list')
+  const downloads=vi.spyOn(t.store,'read')
+  const other=await t.other()
+  const args={id:t.destination.id,code:t.code,separate:true}
+  // Charge simulated time for each downloaded file. A hosted read does an
+  // inspection on each side of the payload request. Three calls at 2/s.
+  let elapsed=0
+  const time=vi.spyOn(performance,'now').mockImplementation(()=>elapsed)
+  const pulses:number[]=[]
+  const stdout=vi.spyOn(process.stdout,'write').mockImplementation(chunk=>{
+    expect(chunk).toBe(' ')
+    pulses.push(elapsed)
+    return true
+  })
+  try{
+    downloads.mockImplementation(async(name,entry)=>{
+      elapsed+=1500
+      return Store.prototype.read.call(t.store,name,entry)
+    })
+    await other.run('open',args)
+  }finally{
+    time.mockRestore()
+    stdout.mockRestore()
+  }
+  expect(pulses.length).toBe(Math.floor(elapsed/30000))
+  expect(pulses.every((at,i)=>at===(i+1)*30000)).toBe(true)
+  if(size===512)expect(pulses.at(-1)).toBeGreaterThan(600000)
+  expect(listed).toHaveBeenCalledTimes(3)
+  expect(downloads.mock.calls.filter(([name])=>name.endsWith('.osrevision'))).toHaveLength(size)
+  expect(downloads.mock.calls.filter(([name])=>name==='OpenStudio.osmirror')).toHaveLength(1)
+  // Another pass must start fresh. A new immutable child on the final
+  // listing must still block checkout even if all older files were cached.
+  if(size===150){
+    const before=await readdir(root)
+    let scans=0
+    listed.mockImplementation(async()=>{
+      if(++scans===3)await append()
+      return Store.prototype.list.call(t.store)
+    })
+    downloads.mockClear()
+    await expect(other.run('open',args)).rejects.toThrow(/Another device changed/)
+    expect(downloads.mock.calls.filter(([name])=>name.endsWith('.osrevision'))).toHaveLength(size+1)
+    expect(await readdir(root)).toEqual(before)
+  }
+})
 
 it('keeps the vault private and refuses a different secret without replacing the settings',async()=>{
   const {privateDir,login,path,code,key}=await setup()
