@@ -16,7 +16,7 @@ interface ReturnedLine {
   id:string;characterId:string;cue:Cue;takes:readonly Candidate[]
 }
 export interface DialogueBank {
-  id:string;lines:readonly ReturnedLine[]
+  id:string;lines:readonly ReturnedLine[];desktopOnly:readonly string[]
   source:(voiceId:string)=>Source
 }
 function requireBank(value:unknown,error='Use the original recorded dialogue export and its matching desktop project.'):asserts value {
@@ -102,12 +102,25 @@ export function dialogueBank(json:string,files:Media,updated?:string):DialogueBa
     requireBank(before&&before.rights===v.rights&&before.evidence===v.evidence&&localName(v.filePath)==='take-'+v.id+'.wav',
       'The source, permission or provenance changed. Review and import the new recording separately.')
   }
+  // Disclose which edits stay in the desktop document before take consent.
+  // Carry labels only. Never copy private directions, bindings or timings
+  // into the returned cue or its provenance notes.
+  const desktopOnly=new Set<string>()
+  const {reviews,characters,narration,speechPreparation}=replacement.production
+  if(reviews.length)desktopOnly.add('review comments')
+  if(narration?.length)desktopOnly.add('narration')
+  if(speechPreparation)desktopOnly.add('speech preparation')
+  if(characters?.some(c=>c.voiceBinding||c.voicesByLanguage))desktopOnly.add('voice assignments')
   const lines:ReturnedLine[]=[]
   for(const line of replacement.production.cues){
     const previous=originalLines.get(line.id)?.dialogue
     const d=line.dialogue
     const actor=replacement.production.characters?.find(c=>c.id===d?.characterId)
     requireBank(previous&&d&&actor&&id.test(actor.id)&&d.takes.length>0&&d.takes.length<=8)
+    if(line.translation)desktopOnly.add('translation links')
+    if(line.voiceOverride)desktopOnly.add('voice assignments')
+    if(d.direction||d.notes)desktopOnly.add('line direction and notes')
+    if(d.takes.some(t=>t.alignment||t.reviewedWordStarts||t.manualWordTiming))desktopOnly.add('word timing')
     const cue:Cue={id:line.id,text:line.text,from:Math.round(line.start*RATE),to:Math.round(line.end*RATE),
       line:{speaker:actor.name,language:d.language}}
     const takes=d.takes.map(t=>{
@@ -129,7 +142,7 @@ export function dialogueBank(json:string,files:Media,updated?:string):DialogueBa
   requireBank(lines.length>0)
   lines.sort((a,b)=>a.cue.from-b.cue.from)
   checkCues(lines.map(line=>line.cue))
-  return Object.freeze({id:original.id,lines:Object.freeze(lines),source:(voiceId:string)=>{
+  return Object.freeze({id:original.id,lines:Object.freeze(lines),desktopOnly:Object.freeze([...desktopOnly]),source:(voiceId:string)=>{
     const audio=sources.get(voiceId)
     requireBank(audio)
     return audio

@@ -21,6 +21,7 @@ async function bank(){
   const json=JSON.parse(buffer.toString('utf8',offset,offset+buffer.readUInt32LE(18)))
   const line=json.productionDocument.cues[0]
   line.text='Edited line'
+  line.dialogue.direction='Private instruction'
   line.dialogue.takes[1].offset=.25
   line.dialogue.takes[1].duration=.5
   for(const v of json.productionDocument.voices)v.filePath='/private/device/'+v.filePath
@@ -46,6 +47,7 @@ test('review original dialogue and desktop edits at 320px, reset consent and app
   const review=button('Review dialogue recordings')
   await review.click()
   await expect(page.getByText('Old line',{exact:true})).toBeVisible()
+  await expect(page.getByText(/Keep your desktop project for/)).toHaveCount(0)
   await page.getByRole('checkbox',{name:/Desktop choice/}).check()
   const consent=page.getByRole('checkbox',{name:/permission to copy these recordings/})
   const add=button('Add muted candidates')
@@ -56,6 +58,8 @@ test('review original dialogue and desktop edits at 320px, reset consent and app
   await expect(add).toHaveCount(0)
   await review.click()
   await expect(page.getByText('Edited line',{exact:true})).toBeVisible()
+  await expect(page.getByText(/Keep your desktop project for line direction and notes/)).toBeVisible()
+  await expect(page.getByText(/Private instruction/)).toHaveCount(0)
   await expect(page.getByRole('checkbox',{name:/Desktop choice/})).toHaveCount(0)
   const takes=page.getByRole('checkbox',{name:/Other take/})
   await takes.first().check()

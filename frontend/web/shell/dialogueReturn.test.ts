@@ -78,6 +78,31 @@ it('copies just the selected recordings, keeps leading silence and preserves the
   expect(target).toEqual(old)
 })
 
+it('discloses desktop-only dialogue edits before copying and keeps their private values out of the return',async()=>{
+  const {zip}=source()
+  const original=await zip()
+  const d=await data(original)
+  const line=d.productionDocument.cues[0]
+  const voiceHash='d'.repeat(64)
+  line.dialogue.direction='Private line instruction'
+  line.dialogue.takes[0].manualWordTiming={version:1,sourceSha256:voiceHash,sourceSampleRate:RATE,
+    sourceStartFrame:0,sourceFrameCount:RATE,text:line.text,characterId:line.dialogue.characterId,
+    language:line.dialogue.language,starts:[0,.3]}
+  const edited=native(d)
+  expect((await readDialogueReturn(original)).desktopOnly).toEqual([])
+  const bank=await readDialogueReturn(original,edited)
+  expect(bank.desktopOnly).toEqual(['line direction and notes','word timing'])
+  const doc=blank(),media:Media=new Map()
+  const plan=planDialogueReturn(doc,media,bank,[bank.lines[0].takes[0].id])
+  const result=createDialogueReturn(doc,media,plan,true)
+  expect(result.doc.cues![0].text).toBe(line.text)
+  for(const value of [JSON.stringify(bank),JSON.stringify(result.doc)]){
+    expect(value).not.toContain(line.dialogue.direction)
+    expect(value).not.toContain(voiceHash)
+  }
+  expect(await edited.text()).toBe(JSON.stringify(d))
+})
+
 it('retains the original native choice only as a hint and safely bounds trims and credits',async()=>{
   const {zip}=source()
   const file=await zip()

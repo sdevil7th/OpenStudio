@@ -23,14 +23,15 @@ test('phone preflights a large desktop collection, retains paged choices and kee
   const pendingFX={chain:'input',key:'private-slot',originalIndex:0,pluginPath:'/private/Recovered.clap',state:'hidden-data'}
   const collection=template([
     {...rows[0],recordSafe:true,linkedVideoOwner:true},
-    {...rows[1],soloed:true,originalFilePath:'media/retained.wav'},
+    {...rows[1],soloed:true,monitorEnabled:true,originalFilePath:'media/retained.wav'},
     ...rows.slice(2,-1),
     {...rows[4095],unavailableFX:[pendingFX],trackFXPaths:['AudioUnit:Effects/aufx,hpas,appl'],trackFXStates:['retained-preset'],automationSafeParams:['plugin_track_0_hidden-contract']},
   ],{isMasterMuted:true,unavailableFXStages:{master:[{pluginPath:'/private/master',state:'opaque'}]}})
   await choose.setInputFiles(collection)
   await expect(page.getByText(/Reserved for linked video/)).toBeVisible()
   await expect(page.getByText(/1 existing media path/)).toBeVisible()
-  await expect(page.getByText(/template uses Apple Audio Units/)).toBeVisible()
+  await expect(page.getByText(/template uses Apple Audio Units/)).toContainText('OpenStudio 0.1.10 cannot load AU or AUv3')
+  await expect(page.getByText(/input monitoring, even on unmapped tracks/)).toBeVisible()
   await expect(page.getByText(/protects plug-in controls with Automation Safe/)).toBeVisible()
   await expect(page.getByText(/hidden-contract/)).toHaveCount(0)
   await expect(page.getByText(/unavailable master or monitor/)).toBeVisible()

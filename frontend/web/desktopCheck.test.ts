@@ -103,6 +103,45 @@ describe('desktop return preflight',()=>{
     expect(await original.text()).toBe(text)
   })
 
+  it('retains desktop pitch, recording, approved dialogue and unavailable slots through both collected returns',async()=>{
+    const corrected={id:'corrected',filePath:'media/wet.wav',pitchCorrectionSourceFilePath:'media/dry.wav',
+      pitchCorrectionSourceOffset:.5,offset:0,duration:1,startTime:0,takeStartOffset:-.125,
+      pitchSession:{version:1,sourceRevision:JSON.stringify(['media/dry.wav',.5,1,false,1,0,0]),
+        duration:1,ranges:[[0,1]],status:'ready',scaleKey:2,scaleType:'major',snapMode:'scale',
+        notes:[{id:'n',startTime:.1,endTime:.9,detectedPitch:61,correctedPitch:63,
+          driftCorrectionAmount:0,vibratoDepth:1,vibratoRate:0,transitionIn:0,transitionOut:0,
+          formantShift:0,gain:0,voiced:true,pitchDrift:[0,.1]}]}}
+    const owner={id:'old',type:'audio',recordSafe:true,clips:[corrected],
+      takes:[[{id:'first',filePath:'media/original.wav',offset:0,duration:1,startTime:0,takeStartOffset:-.25}]],
+      unavailableFX:[{chain:'input',originalIndex:511,pluginPath:'Missing.clap',key:'hidden-key',state:'hidden-state'}]}
+    const productionDocument={version:2,video:null,reviews:[],
+      voices:[{id:'source',name:'Vocal',rights:'self',evidence:'hidden-evidence',filePath:'media/line.wav'}],
+      characters:[{id:'actor',name:'Reader',language:'en'}],
+      cues:[{id:'line',start:0,end:1,text:'Check',kind:'speech',voiceId:'source',
+        dialogue:{characterId:'actor',language:'en',status:'approved',notes:'',direction:'hidden-direction',
+          takes:[{id:'take',voiceId:'source',label:'Line',offset:0,duration:1}],
+          accepted:{takeId:'take',text:'Check',start:0,end:1,characterId:'actor',language:'en'}}}]}
+    const text=project([owner,audio],{productionDocument})
+    const original=file(text)
+    const info=await inspectTemplate(doc,original)
+    expect(info.dependencies.media).toBe(4)
+    expect(info.targets[0].warning).toContain('Input 512 · Missing.clap')
+    expect(JSON.stringify(info)).not.toMatch(/hidden-|media\//)
+    const overdub=await desktopOverdub(original,[new Float32Array(48000)])
+    const additions=addTake(overdub.doc,'take','New',0,64)
+    const mapped=await nativeReturn(doc,media,{original,hash:info.hash,routes:[{source:doc.tracks[0].id,destination:audio.id}]})
+    const appended=await desktopReturn(additions,new Map([...overdub.media,...media]),original)
+    for(const blob of [mapped,appended]){
+      const result=await extract(blob)
+      expect(result).toContain(JSON.stringify(owner))
+      expect(result).toContain(JSON.stringify(productionDocument))
+      const parsed=parseValidatedProject(result)
+      expect(parsed.tracks[0]).toMatchObject(owner)
+      expect(parsed.productionDocument).toMatchObject(productionDocument)
+    }
+    expect(await original.text()).toBe(text)
+  })
+
   it('rejects damaged desktop recovery slots without inventing keys or positions, even for a matching template hash',async()=>{
     const slot={key:'private-key',chain:'track',originalIndex:0,pluginPath:'/private/Missing.clap',state:'opaque'}
     for(const unavailableFX of [

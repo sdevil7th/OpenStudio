@@ -268,6 +268,44 @@ it('warns about AU dependencies without probing states or claiming host support'
   }
 })
 
+it('checks legacy recovery lanes for hidden AU effects without treating inert strings as dependencies',async()=>{
+  const {doc}=session()
+  const data=JSON.parse(json),row=data.tracks[0]
+  const lane={param:'plugin_input_0_private',pluginPath:'AudioUnit:Effects/aufx,hpas,appl'}
+  const read=(pending:object)=>{
+    row.automationLanes=[{unavailableParameter:{...lane,...pending}}]
+    return inspectTemplate(doc,file(JSON.stringify(data)))
+  }
+  for(const pending of [{parameterOnly:true},{fxKey:'existing'},{param:'volume'},{param:'plugin_instrument_0_private'}]){
+    const info=await read(pending)
+    expect(info.warnings.join(' ')).not.toContain('Audio Units')
+    expect(info.targets[0].warning).not.toMatch(/recover an effect/)
+  }
+  for(const chain of ['track','input']){
+    const info=await read({param:'plugin_'+chain+'_0_private'})
+    expect(info.warnings.join(' ')).toMatch(/OpenStudio 0\.1\.10.*AUv3/)
+    expect(info.targets[0].warning).toMatch(/recover an effect/)
+    expect(JSON.stringify(info)).not.toMatch(/private|aufx|hpas/)
+  }
+  const other=await read({pluginPath:'/private/old.clap'})
+  expect(other.warnings.join(' ')).not.toContain('Audio Units')
+  expect(other.targets[0].warning).toMatch(/recover an effect/)
+  expect(JSON.stringify(other)).not.toMatch(/private|old\.clap/)
+})
+
+it('discloses inputs that desktop may reactivate, even on unmapped rows',async()=>{
+  const {doc}=session()
+  const data=JSON.parse(json)
+  const read=async(fields:object)=>{
+    data.tracks[2]={...JSON.parse(json).tracks[2],...fields}
+    return (await inspectTemplate(doc,file(JSON.stringify(data)))).warnings.join(' ')
+  }
+  for(const row of [{armed:true},{monitorEnabled:true},{armed:true,recordSafe:true,monitorEnabled:true}])
+    expect(await read(row)).toContain('unmapped tracks')
+  expect(await read({armed:true,recordSafe:true})).not.toContain('unmapped tracks')
+  expect(await read({monitorAutoOff:true})).not.toContain('unmapped tracks')
+})
+
 it('flags protected plug-in parameters even without lanes or a mapped destination',async()=>{
   const {doc}=session()
   const data=JSON.parse(json)

@@ -88,6 +88,9 @@ export function ReturnDialogue({doc,media,submit,stop}:{
       {error&&<p role="alert" className="text-amber-200">{error}</p>}
       {bank&&active&&<>
         <p>{updated?'Edited desktop timing':'Original ZIP timing'} · {bank.lines.length} lines</p>
+        {!!bank.desktopOnly.length&&<p className="text-amber-200">
+          Line times and take trims carry over. Keep your desktop project for {bank.desktopOnly.join(', ')}.
+        </p>}
         <label>Returned line
           <select className="choice w-full min-w-0" value={line} onChange={e=>{index(+e.target.value);confirm(false)}}>
             {bank.lines.map(({id,cue,takes},i)=><option key={id} value={i}>

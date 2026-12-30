@@ -186,6 +186,23 @@ function protectedPendingSlot(value:unknown){
     (Array.isArray(safeParameters)&&safeParameters.some(entry=>matches(entry?.param)))
 }
 
+// Legacy projects can retain an entire missing effect on its automation
+// lane alone. Match prepareUnavailableFXForLoad without expanding the
+// recovery plan or returning private paths and parameter IDs to the UI.
+function laneRecovery(track:Header){
+  let found=false
+  if(Array.isArray(track.automationLanes))for(const lane of track.automationLanes){
+    const pending=lane?.unavailableParameter
+    if(!pending||pending.fxKey||pending.parameterOnly||typeof pending.pluginPath!=='string'||
+        !pending.pluginPath||typeof pending.param!=='string')continue
+    const chain=savedAutomationAddress(pending.param)?.chain
+    if(chain!=='input'&&chain!=='track')continue
+    if(audioUnit(pending.pluginPath))return 'au'
+    found=true
+  }
+  return found?'other':undefined
+}
+
 export function nativeInventory(project:PortableProject) {
   const fields=slots(project.json)
   if (fields.length!==project.data.tracks.length) throw Error('Invalid desktop track list.')
@@ -212,8 +229,10 @@ export function nativeInventory(project:PortableProject) {
       protectedControls=true
       alerts.push('Check Automation Safe controls on desktop.')
     }
+    const recovery=laneRecovery(track)
+    if(recovery)alerts.push('Desktop may recover an effect from saved automation. Check its settings before playback.')
     const unitInstrument=audioUnit(track.instrumentPlugin)
-    if(unitInstrument || [track.trackFXPaths,track.inputFXPaths].some(paths=>Array.isArray(paths)&&paths.some(audioUnit)) ||
+    if(unitInstrument || recovery==='au' || [track.trackFXPaths,track.inputFXPaths].some(paths=>Array.isArray(paths)&&paths.some(audioUnit)) ||
         (Array.isArray(track.unavailableFX)&&track.unavailableFX.some(fx=>audioUnit(fx?.pluginPath)))){
       foundUnit()
       alerts.push(unitInstrument
@@ -275,7 +294,11 @@ export function nativeInventory(project:PortableProject) {
     warnings.push('A desktop track is soloed. Other parts may be silent.')
   const master=stage(project.data,'master',foundUnit)
   const monitor=stage(project.data,'monitor',foundUnit)
-  if(hasUnits)warnings.push('This template uses Apple Audio Units. Desktop builds without AU support cannot run these plug-ins. Check the mix, master and monitor effects on the destination.')
+  if(hasUnits)warnings.push('This template uses Apple Audio Units. OpenStudio 0.1.10 cannot load AU or AUv3 plug-ins. Keep rendered audio and the original project. Check replacement plug-ins and automation on desktop.')
+  // project.ts restores saved live inputs after loading the whole graph.
+  // Record Safe prevents arming, but does not prevent monitoring.
+  if(project.data.tracks.some(t=>t.monitorEnabled===true || (t.armed===true&&!t.recordSafe)))
+    warnings.push('Opening this copy on desktop can restore recording arms or input monitoring, even on unmapped tracks. Disarm and turn off monitoring before collecting a new copy if needed.')
   return {targets,master,monitor,warnings}
 }
 
