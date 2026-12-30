@@ -39,6 +39,8 @@ The first long test understated polling gaps on recovery. A corrected five-minut
 
 ## One future phone session
 
+The reviewed private APK was built from `441440fb` with Node 26.15.1 and npm 11.21.3. Its SHA-256 is `89ead41edc83d9e5ec46724f1a45e2531c800574e653b38f21fe918093de528e`. The 20 host tests and package checks passed. Device testing is outstanding. If the app changes before the session, record the new build and checksum separately.
+
 1. Wait for the owner's permission. Record the private build identity. Preserve existing projects, system volume, account choices and accessibility settings. Use isolated test projects.
 2. Start offline. Check tap targets in portrait and landscape, timeline range, header FX, standalone metronome, keyboard focus, Android Back, long names, exports, picture relinking and owner recovery.
 3. With separate permission in a private setting check a short take, playback, lock, return, cancellation and permission withdrawal. Keep monitoring disabled without a confirmed safe route. Repeat with synthetic stems only on eligible hardware and stop on memory or thermal warnings.
