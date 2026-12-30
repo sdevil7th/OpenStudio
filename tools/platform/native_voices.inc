@@ -2,8 +2,9 @@
 void voiceRoundTrip(AudioEngine& engine, const File& root, const String& command)
 {
     const auto parts = StringArray::fromTokens(command, "-", "");
-    require(parts.size() == 3, "voice arguments");
-    const auto voice = parts[1], mode = parts[2];
+    const bool appleFX = parts.size() == 4 && parts[2] == "au";
+    require(parts.size() == 3 || appleFX, "voice arguments");
+    const auto voice = parts[1], mode = parts[parts.size() - 1];
     const bool prepare = mode == "prepare";
     require(prepare || mode == "recall" || mode == "reopen", "voice mode");
     const StringArray names { "synth", "piano", "drums", "dls", "sampler" };
@@ -41,8 +42,10 @@ void voiceRoundTrip(AudioEngine& engine, const File& root, const String& command
         }
         else require(engine.setInstrumentState(id, track["instrumentState"].toString()), "restore Apple instrument");
     }
-    // Exercise two ordered AU effects, with different settings from the defaults.
-    const StringArray effects { "AudioUnit:Effects/aufx,hpas,appl", "AudioUnit:Effects/aufx,lpas,appl" };
+    // Keep AU-specific checks opt-in. The regular Mac host can run both built-ins.
+    const auto effects = appleFX
+        ? StringArray { "AudioUnit:Effects/aufx,hpas,appl", "AudioUnit:Effects/aufx,lpas,appl" }
+        : StringArray { "OpenStudio Gain Phase", "OpenStudio Graphic EQ" };
     Array<var> controls;
     for (int slot = 0; slot < effects.size(); ++slot)
     {
@@ -53,8 +56,20 @@ void voiceRoundTrip(AudioEngine& engine, const File& root, const String& command
             track["trackFXStates"].getArray()->add("");
         }
         require(track["trackFXPaths"][slot].toString() == path && !(bool)track["trackFXBypassed"][slot]
-                && engine.addTrackFX(id, path, false), "load Apple effect");
-        if (prepare)
+                && (appleFX ? engine.addTrackFX(id, path, false) : engine.addTrackBuiltInFX(id, path, false)),
+                "load ordered effect");
+        if (!appleFX)
+        {
+            const String key = slot == 0 ? "gain" : "geq4";
+            const float value = slot == 0 ? -6.0f : 4.0f;
+            if (prepare)
+                require(engine.setBuiltInPluginParam(id, "track", slot, key, value), "change built-in effect");
+            else
+                require(engine.setPluginState(id, slot, false, track["trackFXStates"][slot].toString()), "recall effect");
+            const auto state = engine.getBuiltInPluginState(id, "track", slot);
+            require((float)state["values"][Identifier(key)] == value, "unexpected built-in control");
+        }
+        else if (prepare)
         {
             const auto before = engine.getPluginParameters(id, slot, false);
             require(before.size() > 0, "no Apple parameters");
@@ -93,7 +108,7 @@ void voiceRoundTrip(AudioEngine& engine, const File& root, const String& command
         for (int slot = 0; slot < effects.size(); ++slot)
         {
             auto state = engine.getPluginState(id, slot, false);
-            require(state.isNotEmpty(), "empty AU state");
+            require(state.isNotEmpty(), "empty effect state");
             track["trackFXStates"].getArray()->set(slot, state);
         }
         save(root.getChildFile(prepare ? "template.osproj" : "reopen.osproj"), data);

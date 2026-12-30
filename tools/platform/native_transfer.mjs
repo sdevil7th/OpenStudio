@@ -14,6 +14,10 @@ const voice = process.argv[3]
 if (voice) assert(['synth', 'piano', 'drums', 'dls', 'sampler'].includes(voice))
 const bundle = verifyTestBundle()
 const descriptor = await readFile(resolve(root, 'template.osproj'))
+const mappedEffects = !voice ? /^Outputs 1–2 · .*AmpliTube 5/
+  : JSON.parse(descriptor).tracks[0].trackFXPaths[0] === 'OpenStudio Gain Phase'
+    ? /^Outputs 1–2 · .*Gain Phase.*Graphic EQ/
+    : /^Outputs 1–2 · .*aufx,hpas,appl.*aufx,lpas,appl/
 const signal = Buffer.alloc(44 + 48000 * 4)
 signal.write('RIFF')
 signal.writeUInt32LE(signal.length - 8, 4)
@@ -72,7 +76,7 @@ try {
       // The template list also names the FX before a mapping exists. Check
       // both the mapped count and the chain shown for this destination.
       await page.getByRole('status').filter({hasText: /^Mapped 1 of 1\./}).waitFor()
-      await page.getByText(voice ? /^Outputs 1–2 · .*aufx,hpas,appl.*aufx,lpas,appl/ : /^Outputs 1–2 · .*AmpliTube 5/).waitFor()
+      await page.getByText(mappedEffects).waitFor()
       const download = page.waitForEvent('download')
       await click('Export mapped tracks · ZIP')
       await writeFile(resolve(root, engine.name() + '.zip'), await readFile(await (await download).path()), { flag: 'wx' })

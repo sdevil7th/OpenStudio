@@ -88,3 +88,9 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - Staff review found that a 95-character track title widened the Save As sheet. Reproduced before preparation on narrow and rotated screens. Bound the fieldset and grid and allow long words to wrap without truncating the filename.
 - All six new cases passed before and after preparing the download. The follow-up export and mixer run passed all 84 cases with long exports enabled. The keyboard and layout group passed 75. Screen readers, physical pickers and listening remain open.
+
+### Priority 3 · hardware, NAM and instruments (31, 34, 56, 57, 59)
+
+- Staff reviewed MIDI reset, transport and NAM validation. The first group passed 143 cases with one WebKit synthetic mic and Follow skip. Physical controllers and an approved instrument route remain untested.
+- All five original instrument probes required Apple Audio Units, including the three built-in voices. The current host cannot load that format. Separated the historical AU run behind an explicit option and documented both paths after review. Current tests exercise two ordered native effects and fail on missing controls or changed samples.
+- Passed 18 recall and reopen cases for synth, piano and drums with 75 controls each, matching active and bypass PCM per mode across three browsers. The installed AmpliTube 5 VST3 passed six control and signal checks. No sound device opened. Subjective quality and vendor-wide support remain unasserted.

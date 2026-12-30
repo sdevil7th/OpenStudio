@@ -1,9 +1,9 @@
 """Offline private macOS instrument and AU returns. Run from the repository root."""
+import argparse
 import os
 from pathlib import Path
 import json
 import re
-import sys
 import subprocess
 import zipfile
 
@@ -41,10 +41,10 @@ def settings(path):
     rows = json.loads(path.read_bytes())
     if len(rows) != 3 or not all(rows):
         raise ValueError("Expected two effects and an instrument")
-    return [[(p.get("hostParamId"), p["name"], p["value"]) for p in row] for row in rows]
+    return [[(p.get("hostParamId", p.get("paramId")), p["name"], p["value"]) for p in row] for row in rows]
 
 
-def check_voice(base, desktop, voice):
+def check_voice(base, desktop, voice, apple_fx):
     root = base / voice
     root.mkdir()
     (root / "home").mkdir()
@@ -54,7 +54,7 @@ def check_voice(base, desktop, voice):
 
     def execute(folder, mode):
         with (folder / (mode + ".log")).open("xb") as log:
-            subprocess.run([base / "probe", folder, f"voice-{voice}-{mode}"], env=env, cwd=root,
+            subprocess.run([base / "probe", folder, f"voice-{voice}-{'au-' if apple_fx else ''}{mode}"], env=env, cwd=root,
                            timeout=120, stdout=log, stderr=subprocess.STDOUT, check=True)
 
     execute(root, "prepare")
@@ -64,6 +64,7 @@ def check_voice(base, desktop, voice):
                    cwd=ROOT, check=True, timeout=240)
     if original != (root / "template.osproj").read_bytes():
         raise ValueError("Source template changed")
+    reference_pcm = None
     for browser in ("chromium", "webkit", "firefox"):
         folder = receive(root, voice, browser, original)
         for mode in ("recall", "reopen"):
@@ -73,21 +74,32 @@ def check_voice(base, desktop, voice):
             active = pcm(folder / (mode + "-active.wav"))
             bypass = pcm(folder / (mode + "-bypass.wav"))
             if active == bypass:
-                raise ValueError("Filters have no measurable effect")
+                raise ValueError("Effects have no measurable effect")
+            # Deterministic built-ins must survive both reopens and browser transfers.
+            if not apple_fx:
+                if reference_pcm is None:
+                    reference_pcm = (active, bypass)
+                elif reference_pcm != (active, bypass):
+                    raise ValueError(f"{voice} {browser} {mode} PCM changed")
             print("PASS", voice, browser, mode, sum(map(len, before)), "controls, distinct renders", flush=True)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2 or any(name not in VOICES for name in sys.argv[2:]):
-        raise SystemExit("Usage: python3 -B tools/platform/native_voices.py NEW_QA_DIR [synth piano drums dls sampler]")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("voices", nargs="*", help="Voices to test. Defaults to synth, piano and drums.")
+    parser.add_argument("--apple-fx", action="store_true", help="Use AU filters on an AU-enabled host")
+    args = parser.parse_args()
+    if any(name not in VOICES for name in args.voices):
+        parser.error("Available voices: " + ", ".join(VOICES))
     os.umask(0o077)
-    base = Path(sys.argv[1]).resolve()
+    base = args.directory.resolve()
     base.mkdir()
     desktop = compile_probe(base)
     failures = []
-    for voice in sys.argv[2:] or VOICES:
+    for voice in args.voices or (VOICES if args.apple_fx else VOICES[:3]):
         try:
-            check_voice(base, desktop, voice)
+            check_voice(base, desktop, voice, args.apple_fx or voice in ("dls", "sampler"))
         except (ValueError, subprocess.SubprocessError) as e:
             print("FAIL", voice, str(e)[:260], flush=True)
             failures.append(voice)

@@ -59,7 +59,11 @@ Use [Share instrument patterns](private-collaboration.md#share-instrument-patter
 Local evidence is in `platform-qa/interchange-19f6034` beside the package folders on the external SSD. Do not copy account tokens, recovery codes, trusted project files or personal recordings into these checks. The following commands run from a prepared external checkout with the Debug objects, test browsers and frontend distribution already available. Set `QA` to a new directory on the external drive and use fresh output paths for native runs. The browser scripts intercept provider calls or restrict traffic to local origins.
 
 ```sh
+# Current Mac build checks synth, piano and drums with Gain Phase and Graphic EQ.
 python3 -B tools/platform/native_voices.py "$QA/instrument-run"
+# Historical five-voice checks require an Audio Unit host with the Apple filters.
+# Run only on such a build, in a separate new folder.
+# python3 -B tools/platform/native_voices.py "$QA/au-instrument-run" --apple-fx
 python3 -B tools/platform/native_roundtrip.py "$QA/effect-run"
 OPENSTUDIO_CHECK_EDITABLE_PATTERNS=1 node frontend/web/collaboration/nearby.smoke.mjs --matrix
 OPENSTUDIO_CHECK_SYNC_MONTH=1 OPENSTUDIO_CHECK_PITCH_SYNC=1 node --test tools/platform/check_direct.test.mjs
