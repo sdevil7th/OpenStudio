@@ -8,7 +8,9 @@ The [desktop action inventory](desktop-actions.md) compares command registration
 
 ## 99-workflow checklist
 
-The [follow-up field checklist](field-cfa09f1d.md) records the current test pass by priority, beginning with sync recovery and long private histories. A checked subtest does not close the entire workflow.
+The [PR 44 and Android handoff](consolidated-06a954ea.md) identifies the verified private APK and separates a single future phone pass from the additional evidence needed for each of the 20 Testing entries. The owner deferred physical testing until last.
+
+The [follow-up field checklist](field-cfa09f1d.md) records the earlier test pass by priority, beginning with sync recovery and long private histories. A checked subtest does not close the entire workflow.
 
 The [PR 44 review of all 20 Testing rows](pr-44-qualification.md) separates each local result from its outstanding acceptance check and groups the future phone checks into one session.
 
