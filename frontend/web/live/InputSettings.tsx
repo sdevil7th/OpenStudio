@@ -1,5 +1,5 @@
 import {monitoringOutputWarning} from '../nativeInput/guard'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { CheckInputs } from './CheckInputs'
 import { checkPins, InputRouteChanged, type PinLevels } from './checkPins'
@@ -99,7 +99,7 @@ function TuningControls({tuning,configure,message,report}:{
 
 function MonitorFile({ title, label, accept, file, choose, remove }: {
   title: string; label: string; accept: string; file?: File
-  choose(file: File): void; remove?(): void
+  choose(file: File, picker:HTMLInputElement): void; remove?(): void
 }) {
   return <div className="flex items-end gap-2">
     <label className="block min-w-0 flex-1">{title}
@@ -109,7 +109,7 @@ function MonitorFile({ title, label, accept, file, choose, remove }: {
           accept={accept} aria-label={label} onChange={e => {
             const next = e.target.files?.[0]
             e.target.value = ''
-            if (next) choose(next)
+            if (next) choose(next,e.currentTarget)
           }}/>
       </span>
     </label>
@@ -392,12 +392,30 @@ export function InputSettings({ arm, applied, input, change, children, passage, 
       warn(error instanceof Error ? error.message : 'Input selection unavailable.')
     } finally { active(''); task.current = undefined }
   }
-  async function readPreset(file:File) {
+  const presetReview=useRef<HTMLElement>(null)
+  const presetInput=useRef<HTMLInputElement|null>(null)
+  function dismissPreset(){
+    stageTuning(undefined)
+    presetInput.current?.focus()
+    presetInput.current=null
+  }
+  useLayoutEffect(()=>{
+    const picker=presetInput.current
+    if(!picker || busy || !picker.isConnected)return
+    const active=picker.ownerDocument.activeElement
+    if(active===picker || active===picker.ownerDocument.body || active===picker.closest('dialog')){
+      const target=presetReview.current??picker
+      target.focus()
+    }
+    if(!preset)presetInput.current=null
+  },[busy,preset])
+  async function readPreset(file:File, picker:HTMLInputElement) {
     if(task.current)return
     const ctrl=task.current=new AbortController()
     stageTuning(undefined)
     confirm(false)
     warn('')
+    presetInput.current=picker
     active('Reading Pitch Correct preset…')
     try {
       const imported=await awaitRoute(readDesktopTuning(file,ctrl.signal),ctrl.signal)
@@ -611,8 +629,8 @@ export function InputSettings({ arm, applied, input, change, children, passage, 
           <button className="action secondary" disabled={timing===undefined || !!busy}
             onClick={()=>{rated(undefined);recheck(n=>n+1)}}>Recheck vocal tuning</button>
           <MonitorFile title="Desktop Pitch Correct · .ospreset" label="Review desktop tuning preset"
-            accept=".ospreset,.json,application/json" choose={file=>void readPreset(file)}/>
-          {preset?<section role="group" aria-label="Desktop tuning review" className="min-w-0 space-y-2 rounded bg-neutral-950 p-2 text-xs">
+            accept=".ospreset,.json,application/json" choose={(file,picker)=>void readPreset(file,picker)}/>
+          {preset?<section role="group" ref={presetReview} tabIndex={-1} aria-label="Desktop tuning review" className="min-w-0 space-y-2 rounded bg-neutral-950 p-2 text-xs">
             <p className="break-all font-medium"><bdi>{preset.name}</bdi></p>
             <p>{preset.custom?'Custom targets':'Target notes'} · {preset.targets}</p>
             <p>Correction {Math.round(preset.tuning.amount*100)}% · Mix {Math.round(preset.tuning.mix!*100)}% · Response {preset.tuning.responseMs} ms
@@ -621,13 +639,13 @@ export function InputSettings({ arm, applied, input, change, children, passage, 
             <div className="flex flex-wrap gap-2">
               <button className="action primary grow" onClick={()=>{
                 configure(preset.tuning)
-                stageTuning(undefined)
+                dismissPreset()
                 confirm(false)
                 rated(undefined)
                 recheck(n=>n+1)
                 setTuningMessage('Desktop targets loaded for this setup. Use Save tuning here to keep them.')
               }}>Use these settings</button>
-              <button className="action secondary grow" onClick={()=>stageTuning(undefined)}>Cancel preset</button>
+              <button className="action secondary grow" onClick={dismissPreset}>Cancel preset</button>
             </div>
           </section>:<TuningControls tuning={tuning} configure={configure} message={tuningMessage} report={setTuningMessage}/>}
         </div>:<>

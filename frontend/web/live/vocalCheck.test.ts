@@ -1,6 +1,6 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { assessVoice, checkVoice } from './vocalBench'
-import { tuningLatency } from './vocalCheck'
+import { probeVoice, tuningLatency } from './vocalCheck'
 import { calibrationRoute, DelayProfiles } from './delays'
 import { withShift } from './input'
 import { InputMonitor } from './monitor'
@@ -43,4 +43,35 @@ it('checks a complete synthetic monitor chain and rejects overload or insufficie
   expect(assessVoice(times).allowed).toBe(false)
   expect(assessVoice(times.fill(100)).allowed).toBe(false)
   expect(()=>assessVoice(times.fill(NaN))).toThrow()
+})
+
+it.each(['fresh','wall','monotonic','hidden'])('checks %s state when a tuning reply beats its timeout callback',mode=>{
+  const finish=vi.fn()
+  let reply:()=>void
+  const doc=Object.assign(new EventTarget(),{hidden:false})
+  const stop=vi.fn()
+  vi.stubGlobal('document',doc)
+  vi.stubGlobal('window',new EventTarget())
+  vi.stubGlobal('navigator',{mediaDevices:new EventTarget()})
+  vi.stubGlobal('Worker',class {
+    onmessage!:(event:{data:Float64Array})=>void
+    terminate=stop
+    postMessage(){reply=()=>this.onmessage({data:new Float64Array(32).fill(2)})}
+  })
+  const wall=vi.spyOn(Date,'now').mockReturnValue(100)
+  const monotonic=vi.spyOn(performance,'now').mockReturnValue(100)
+  try{
+    probeVoice(finish)
+    if(mode==='wall') wall.mockReturnValue(10100)
+    if(mode==='monotonic') monotonic.mockReturnValue(10101)
+    if(mode==='hidden') doc.hidden=true
+    reply!()
+    reply!()
+    expect(finish).toHaveBeenCalledExactlyOnceWith(mode==='fresh'?expect.objectContaining({allowed:true}):null)
+    expect(stop).toHaveBeenCalledTimes(1)
+  }finally{
+    wall.mockRestore()
+    monotonic.mockRestore()
+    vi.unstubAllGlobals()
+  }
 })

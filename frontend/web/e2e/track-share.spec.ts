@@ -1,5 +1,6 @@
 import {expect,test,type Page} from '@playwright/test'
 import {execFileSync} from 'node:child_process'
+import {copyFileSync} from 'node:fs'
 import {readFile} from 'node:fs/promises'
 import {wav} from '../wav'
 
@@ -27,6 +28,9 @@ function decodeExport(path:string,ext:string,expected=48001){
   expect(frames).toBeGreaterThanOrEqual(expected)
   expect(frames).toBeLessThanOrEqual(expected+(audio.codec_name==='aac'?1023:0))
   if(ext==='mp4')execFileSync('ffmpeg',['-nostdin','-xerror',...common,'-map','0:v','-frames:v','1','-f','null','-'])
+  // Opt in only for platform player checks on these synthetic exports.
+  if(process.env.OPENSTUDIO_KEEP_TEST_EXPORTS==='1')
+    copyFileSync(path,test.info().outputPath('fixture.'+ext))
   console.info('Independent decode',ext,frames)
   return pcm
 }
@@ -345,7 +349,8 @@ for(const failed of ['AAC timing','AVC cover'])test('Save As revises its choices
   await button('Cover image · PNG').click()
   await expect(button('Save file')).toBeEnabled()
   await page.evaluate(value=>{document.body.dataset.failCodec=value},failed)
-  await video.click()
+  await video.press('Enter')
+  await expect(button('Audio · WAV')).toBeFocused()
   await expect(page.getByRole('alert')).toContainText(failed==='AAC timing'?'AAC encoder':'AVC encoder')
   await expect(button('Save file')).toHaveCount(0)
   await expect(video).toBeDisabled()
@@ -381,4 +386,51 @@ for(const [width,height] of [[320,700],[667,320]])test('long unbroken track name
   await sheet.getByRole('button',{name:/WAV/}).first().click()
   await expect(sheet.getByRole('button',{name:'Save file',exact:true})).toBeVisible()
   await check()
+})
+
+test('keyboard export keeps a usable target after cancellation, preparation and dismissed sharing',async({page})=>{
+  await page.setViewportSize({width:667,height:320})
+  await page.addInitScript(()=>{
+    const post=Worker.prototype.postMessage
+    Worker.prototype.postMessage=function(message,options?:Transferable[]|StructuredSerializeOptions){
+      if(message?.mode==='export' && !document.body.dataset.stalled){
+        document.body.dataset.stalled='true'
+        return
+      }
+      return Reflect.apply(post,this,[message,options])
+    }
+    Object.defineProperties(navigator,{
+      canShare:{value:()=>true},
+      share:{value:async()=>{
+        await new Promise(resolve=>setTimeout(resolve,100))
+        throw new DOMException('Dismissed','AbortError')
+      }},
+    })
+  })
+  await page.goto('/')
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await page.getByLabel('Import audio file').setInputFiles({name:'Focus.wav',mimeType:'audio/wav',
+    buffer:Buffer.from(wav([new Float32Array(4800)]))})
+  await expect(page.locator('.audio-clip')).toHaveCount(1)
+  await button('Export').click()
+  await button('Save as & share').click()
+  const format=button('Audio · FLAC')
+  await format.press('Enter')
+  const cancel=button('Cancel preparation')
+  await expect(cancel).toBeFocused()
+  await expect(page.locator('body')).toHaveAttribute('data-stalled','true')
+  await cancel.press('Enter')
+  await expect(format).toBeFocused()
+  await format.press('Enter')
+  await expect(button('Save file')).toBeFocused()
+  const share=button('Share file')
+  await share.press('Enter')
+  await expect(page.getByText(/Sharing stopped/)).toBeVisible()
+  await expect(share).toBeFocused()
+  await share.press('Enter')
+  const close=page.getByRole('dialog').getByRole('button',{name:'Close',exact:true})
+  await close.focus()
+  await expect(share).toBeEnabled()
+  await expect(close).toBeFocused()
+  await expect(page.locator('.audio-clip')).toHaveCount(1)
 })

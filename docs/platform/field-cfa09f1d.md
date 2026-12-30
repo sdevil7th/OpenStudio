@@ -24,3 +24,14 @@ The mixed recording, transport, storage and layout suite passed 201 tests and sk
 - [ ] Repeat electrical latency measurements at each rate and buffer. There was no loopback cable.
 - [x] **05** Check simulated device discovery, removal, consent reset, host recovery and Android interruption guards.
 - [ ] Check physical USB and Bluetooth changes, calls, lock and permission loss on devices.
+
+## 3a and 3d · Keyboard, live tuning and delivery
+
+- [x] **27** Reproduce lost focus while preparing or canceling a file, when an encoder becomes unavailable and when reviewing a desktop tuning preset. Keep keyboard control on the progress action or next usable button, respect an intentional move to Close, and return to the file picker on preset dismissal. Retest workspace search, both FX entry points and short landscape sheets.
+- [ ] Check physical keyboards, screen readers, split view and native share dialogs on relevant devices. A mocked share cancellation covers only the browser return path.
+- [x] **53** Reproduce and reject three late benchmark conditions. Dropped results after a ten-second wall or monotonic deadline and while hidden cannot authorize live tuning. Test dry signal preservation and inserted delay separately. 154 live tests passed.
+- [ ] Real vocal take, monitored routing, load and audition remain not_asserted. No recording in this pass.
+- [x] **79** Decode actual short and 31-second synthetic track exports, including a partial last block. FFmpeg and macOS AVFoundation read all 22 files with 48,001 or 1,488,137 frames, stereo at 48 kHz. All engines produced WAV, AIFF and FLAC. Chromium also produced AAC/M4A and still-cover MP4. Both MP4 middle frames decoded at 720 × 720. No playback or sharing. The longer test uses independent channel sweeps to detect lost or repeated pages.
+- [ ] Test more destination players and system pickers, interrupted sharing, very large files and other operating systems.
+
+Staff reviewed the changes and the local results. The revised browser group passed 99 with six conditional skips. The original 105 keyboard and 84 vocal and delivery checks overlap this run. To retain only the generated synthetic files for a second decoder, use `OPENSTUDIO_KEEP_TEST_EXPORTS=1` alongside `OPENSTUDIO_VERIFY_EXPORTS=1` and `OPENSTUDIO_VERIFY_LONG_EXPORTS=1` for `track-share.spec.ts`. See `focus2`, `green-tuning`, `decoder.swift` and `av-final`.

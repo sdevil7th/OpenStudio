@@ -17,6 +17,8 @@ export function tuningLatency(route:InputRoute,output?:string) {
 }
 
 export function probeVoice(done:(value:VocalTiming|null)=>void){
+  const wall=Date.now(),start=performance.now()
+  const limit=10000
   let worker:Worker|undefined
   let timer:ReturnType<typeof setTimeout>|undefined
   let disposed=false
@@ -39,13 +41,15 @@ export function probeVoice(done:(value:VocalTiming|null)=>void){
     worker.onerror=worker.onmessageerror=()=>finish(null)
     worker.onmessage=({data}:MessageEvent<unknown>)=>{
       // A stale worker or incomplete reply cannot grant live monitoring.
+      // A suspended tab may deliver queued messages before the overdue timer.
+      if (document.hidden || Date.now()-wall>=limit || performance.now()-start>=limit) return retire()
       try { finish(data instanceof Float64Array?assessVoice(data):null) }
       catch {finish(null)}
     }
     window.addEventListener('pagehide',retire)
     document.addEventListener('visibilitychange',retire)
     navigator.mediaDevices?.addEventListener('devicechange',retire)
-    timer=setTimeout(()=>finish(null),10000)
+    timer=setTimeout(retire,limit)
     worker.postMessage('check')
   } catch {finish(null)}
   return dispose

@@ -170,3 +170,7 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 ### Field pass · 02–05
 
 - [Input evidence](field-cfa09f1d.md#2--inputs-and-monitoring). Staff accepted local results for 02–05. One guarded, input-only stereo check ended normally at the meter display floor. The 201 mixed browser and 20 Android host passes cannot establish electrical separation, monitor safety or measured round-trip latency.
+
+### Field pass · 27, 53 and 79
+
+- [Keyboard, tuning and delivery](field-cfa09f1d.md#3a-and-3d--keyboard-live-tuning-and-delivery). Staff identified lost keyboard focus and stale tuning readiness. Four focus and three readiness cases failed before the changes. The cancel fixture also needed to wait for the blocked export request. Reran three browser engines and decoded the generated files locally with FFmpeg and AVFoundation. No system audio changes or user files involved.

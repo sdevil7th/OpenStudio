@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react'
+import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {Share2,Download} from 'lucide-react'
 import {android,androidExport} from '../android'
 import type {Host} from '../host'
@@ -26,6 +26,22 @@ export function SaveAs({host,state,track,save,picture}:{host:Host;picture?:Pictu
   const [file,show]=useState<File>()
   const [notice,notify]=useState('')
   const [sending,send]=useState(false)
+  const controls=useRef<HTMLFieldSetElement>(null)
+  const keyboard=useRef<keyof typeof formats|'save'|'share'|null>(null)
+  useLayoutEffect(()=>{
+    const container=controls.current,source=keyboard.current
+    if(!container || !source || sending)return
+    const active=container.ownerDocument.activeElement
+    // A keyboard-activated format is replaced by Cancel while rendering.
+    // Leave explicit navigation to Close (or another dialog) alone.
+    if(!busy)keyboard.current=null
+    if(active && active!==container.ownerDocument.body && active!==container.closest('dialog') &&
+       !container.contains(active))return
+    const target=busy?'cancel':source==='share'?'share':file?'save':source
+    const find=(id:string)=>container.querySelector<HTMLButtonElement>('button[data-export="'+id+'"]:enabled')
+    const next=find(target)??find(file?'save':'wav')
+    next?.focus()
+  },[busy,file,sending,error])
   const title=track?.name??state.doc.name
   const [codecs,configure]=useState<Awaited<ReturnType<typeof availableCompression>>>()
   useEffect(()=>{
@@ -85,7 +101,7 @@ export function SaveAs({host,state,track,save,picture}:{host:Host;picture?:Pictu
     }
     finally{send(false)}
   }
-  return <fieldset className="grid min-w-0 grid-cols-1 gap-3 text-sm" disabled={sending} data-saving={sending}>
+  return <fieldset ref={controls} className="grid min-w-0 grid-cols-1 gap-3 text-sm" disabled={sending} data-saving={sending}>
     <p className="font-semibold [overflow-wrap:anywhere]">{title}</p>
     <p>{track?'Just this track with its FX, pan and routing. Includes silence from project start. Ignores track mute and solo.':'The current stereo mix with audible tracks and mixer settings.'} Video uses a still cover. Nothing leaves this device until you save or share.</p>
     <p className="text-xs text-neutral-300" role="status">{!codecs?'Checking local encoders…':!codecs.aac?
@@ -93,17 +109,27 @@ export function SaveAs({host,state,track,save,picture}:{host:Host;picture?:Pictu
       'M4A encoder detected. Cover MP4 unavailable. Save PNG and audio separately.':
       'M4A and cover MP4 encoders detected. Timing is checked before export.'}</p>
     {busy?<><progress className="w-full" aria-label="Preparing file" max={1} value={progress}/>
-      <button className="action secondary" onClick={()=>job.current?.abort()}>Cancel preparation</button></>:
+      <button className="action secondary" data-export="cancel" onClick={()=>job.current?.abort()}>Cancel preparation</button></>:
       <div className="grid gap-2">{(Object.keys(formats) as (keyof typeof formats)[]).filter(ext=>ext!=='zip'||(picture&&!track)).map(ext=>
-        <button className="action secondary" disabled={ext==='m4a'?!codecs?.aac:ext==='mp4'?!codecs?.mp4:false} key={ext} onClick={()=>void prepare(ext)}>{formats[ext]}</button>)}</div>}
+        <button className="action secondary" disabled={ext==='m4a'?!codecs?.aac:ext==='mp4'?!codecs?.mp4:false} key={ext}
+          data-export={ext} onClick={event=>{
+            keyboard.current=event.detail===0 ? ext : null
+            void prepare(ext)
+          }}>{formats[ext]}</button>)}</div>}
     <p className="text-xs text-neutral-300">MP3 / Ogg handoff contains a WAV and instructions for local conversion on desktop with FFmpeg.</p>
     {picture&&!track&&<p className="text-xs text-neutral-300">Picture handoff includes the full WAV mix, {picture.segments?picture.segments.length+' picture segments':'applied trim'}, timing and desktop instructions. Supply the original video separately. The cover MP4 contains no linked footage.</p>}
     {file&&<>
       <p role="status" className="break-all">{file.name} · {(file.size/1048576).toFixed(2)} MiB{notice&&<span className="block break-normal">{notice}</span>}</p>
-      <button className="action primary" onClick={()=>void deliver(false)}><Download size={18}/>Save file</button>
+      <button className="action primary" data-export="save" onClick={event=>{
+        keyboard.current=event.detail===0?'save':null
+        void deliver(false)
+      }}><Download size={18}/>Save file</button>
       {file.type!=='application/zip'&&<InspectFile key={file.name} file={file}/>}
       {android&&file.name.endsWith('.zip')&&<p>Save the ZIP, then share it from Files.</p>}
-      {shareable(file)&&<button className="action secondary" onClick={()=>void deliver(true)}>
+      {shareable(file)&&<button className="action secondary" data-export="share" onClick={event=>{
+        keyboard.current=event.detail===0?'share':null
+        void deliver(true)
+      }}>
         <Share2 size={18}/>Share file</button>}
     </>}
     <p className="text-xs text-neutral-400">WAV is 16-bit. FLAC and AIFF are 24-bit. M4A needs an AAC encoder. MP4 also needs AVC. Device sharing depends on your browser.</p>
