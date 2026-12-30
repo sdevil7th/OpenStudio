@@ -3,9 +3,14 @@
 #include "LatestAnalysisQueue.h"
 #include "ProjectFileStore.h"
 #include "RecoveryJournal.h"
+#include "FrontendStartupState.h"
+#include "SessionExchange.h"
 #include "OwnedBackgroundTasks.h"
+#include "UserLibraryCatalog.h"
 #include "MessageMutationQueue.h"
 #include "BuiltInAlignmentJob.h"
+#include "DurableRenderQueue.h"
+#include "AudioRenderCancellation.h"
 
 #include <JuceHeader.h>
 #include "AudioEngine.h"
@@ -16,6 +21,8 @@
 #include <set>
 #include <utility>
 #include <vector>
+
+class VoiceReferenceRecorder;
 
 //==============================================================================
 /*
@@ -41,15 +48,7 @@ public:
         pluginEditor
     };
 
-    enum class FrontendStartupState
-    {
-        idle,
-        navigationStarted,
-        bootStarted,
-        ready,
-        failed,
-        timedOut
-    };
+    using FrontendStartupState = FrontendStartup::State;
 
     enum class StartupRepairAction
     {
@@ -77,6 +76,9 @@ public:
         std::function<bool(const juce::String&, const juce::var&)> openPluginEditorWindow;
         std::function<juce::var(const juce::String&)> getPluginEditorWindowState;
         std::function<bool(const juce::String&, const juce::String&)> closePluginEditorWindow;
+        std::function<juce::var()> getProjectPluginWindows;
+        std::function<bool(const juce::String&, bool)> manageProjectPluginWindow;
+        std::function<bool()> retireProjectDocumentWindows;
     };
 
     //==============================================================================
@@ -127,12 +129,16 @@ private:
     void startDesktopWindowDrag();
     void emitFrontendEvent(const juce::String& eventId, const juce::var& payload = {});
     bool isMainWindow() const;
+    using AudioRenderWork = std::function<bool(const std::function<bool()>&, const std::function<bool()>&)>;
+    void queueAudioRender(const juce::var& requestedJobId, AudioRenderWork render,
+                          juce::WebBrowserComponent::NativeFunctionCompletion completion);
     bool loadPackagedFrontend();
     bool tryFallbackToPackagedFrontendAfterLocalTimeout();
     void beginFrontendStartupWatchdog(const juce::String& targetUrl);
     void showStartupOverlay(const juce::String& title, const juce::String& detail);
     void hideStartupOverlay();
     void markFrontendStartupReady(const juce::String& detail);
+    void markFrontendStartupStarted(const juce::String& detail);
     void markFrontendStartupFailed(const juce::String& detail);
     void showStartupFallback(const juce::String& title, const juce::String& detail, bool allowRepair = false);
     void hideStartupFallbackActions();
@@ -188,6 +194,7 @@ private:
     //==============================================================================
     // Your private member variables go here...
     AudioEngine& audioEngine;
+    std::unique_ptr<VoiceReferenceRecorder> voiceReferenceRecorder;
     // Main-thread request ordering prevents queued transport echoes from undoing
     // a frontend seek/start/stop before its native operation has completed.
     juce::String transportRequestToken;
@@ -240,13 +247,28 @@ private:
     juce::ThreadPool fullClipHQPool { 1 };
     juce::ThreadPool mediaPreviewPool { 2 };
     LatestAnalysisQueue tempoAnalysisQueue;
+    LatestAnalysisQueue drumPatternPreviewQueue { "Drum pattern audition" };
+    LatestAnalysisQueue clipLauncherQueue { "Clip launcher source preparation" };
+    juce::String clipLauncherRequest;
+    LatestAnalysisQueue audioWarpQueue { "Audio warp editor" };
+    LatestAnalysisQueue takeCompBounceQueue { "Take comp bounce" };
+    // This slot is owned by the message thread. Its token is shared with the worker.
+    juce::String audioRenderJobId;
+    std::shared_ptr<AudioRenderCancellation> audioRenderJob;
     OwnedBackgroundTasks mediaOperations;
+    OwnedBackgroundTasks thumbnailOperations;
+    std::map<juce::String, std::shared_ptr<std::atomic<bool>>> thumbnailBatchJobs;
+    OwnedBackgroundTasks recoveryOperations;
+    std::shared_ptr<UserLibraryCatalog> userLibraryCatalog { UserLibraryCatalog::shared() };
+    SessionExchange sessionExchange { &audioEngine };
     juce::CriticalSection projectRateCopyJobLock;
     std::map<juce::String, std::shared_ptr<std::atomic<bool>>> projectRateCopyJobs;
     OwnedBackgroundTasks aiPreflightOperations;
     // File jobs must finish before the WebView and completion owner disappear.
+    DurableRenderQueue durableRenderQueue { DurableRenderQueue::defaultRoot() };
     juce::ThreadPool projectFilePool { 1 };
     juce::String projectReadToken, projectReadJSON;
+    juce::String projectDocumentContext;
     ProjectFileStore::RecoverySession projectRecovery;
     RecoveryJournal workRecovery;
     juce::ThreadPool clipPeakAnalysisPool {

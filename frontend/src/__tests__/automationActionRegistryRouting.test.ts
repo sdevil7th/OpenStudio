@@ -389,6 +389,7 @@ describe("detached automation action routing", () => {
     expect(publish).toHaveBeenCalledTimes(1);
     expect(publish).toHaveBeenCalledWith({
       command: "action.execute",
+      projectToken: expect.any(String),
       actionId: "automation.selectedTracks.mode.write",
       selectedTrackIds: ["track-a", "track-b"],
       selectedClipIds: [],

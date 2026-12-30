@@ -4,6 +4,7 @@ import {
   expectedNAMEffectiveCabEnabled,
   inspectNAMCaptureActivation,
   inspectNAMCaptureSchemaActivation,
+  isNAMCabHandoffPending,
   namCaptureUsePhaseLabel,
   namCaptureStateFromSchema,
 } from "../utils/namCaptureActivation";
@@ -14,6 +15,21 @@ describe("NAM capture activation readback", () => {
     expect(expectedNAMEffectiveCabEnabled(false, false)).toBe(false);
     expect(expectedNAMEffectiveCabEnabled(true, true)).toBe(false);
     expect(expectedNAMEffectiveCabEnabled(false, true)).toBe(false);
+  });
+
+  it("distinguishes a stopped full-rig handoff from an unrelated Cab mismatch", () => {
+    const stopped = {
+      previousAmpIncludesCab: false,
+      previousCabValue: 1,
+      configuredAmpIncludesCab: true,
+      effectiveCabValue: 1,
+      requestedCabEnabled: true,
+    };
+    expect(isNAMCabHandoffPending(stopped)).toBe(true);
+    expect(isNAMCabHandoffPending({ ...stopped, effectiveCabValue: 0 })).toBe(false);
+    expect(isNAMCabHandoffPending({ ...stopped, requestedCabEnabled: false })).toBe(false);
+    expect(isNAMCabHandoffPending({ ...stopped, previousCabValue: 0 })).toBe(false);
+    expect(isNAMCabHandoffPending({ ...stopped, configuredAmpIncludesCab: false })).toBe(false);
   });
 
   it("exposes the complete professional Use lifecycle for browser QA", () => {

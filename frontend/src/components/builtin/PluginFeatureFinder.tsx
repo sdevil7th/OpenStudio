@@ -26,7 +26,10 @@ export function pluginSearchFeatures(schema: BuiltInPluginSchema): Feature[] {
   const controls = schema.parameters.filter(parameter => ["continuous", "enum", "toggle"].includes(parameter.type)
     && parameter.graphRole !== "stateBank" && !["signalPath", "bypass"].includes(parameter.id) && canonicalId(parameter.id) === parameter.id);
   return [...controls.map(parameter => ({ id: parameter.id, parameterId: parameter.id, label: parameter.label,
-    detail: [parameter.graphRole, parameter.enumOptions?.map(option => option.label).join(" · "), parameter.id].filter(Boolean).join(" · ") })),
+    detail: [
+      parameter.graphRole?.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, initial => initial.toUpperCase()),
+      parameter.enumOptions?.map(option => option.label).join(" · "),
+    ].filter(Boolean).join(" · ") || (parameter.type === "toggle" ? "On / Off" : "Parameter") })),
   ...(workflows[schema.pluginId ?? ""] ?? []).map(([id, label, detail]) => ({ id: `workflow:${id}`, workflowId: id, label, detail }))];
 }
 
@@ -37,7 +40,7 @@ export function PluginFeatureFinder({ schema }: { schema: BuiltInPluginSchema })
   useEffect(() => { if (open && notice) noticeElement.current?.focus(); }, [open, notice]);
   const features = useMemo(() => pluginSearchFeatures(schema), [schema]);
   const words = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
-  const matches = features.filter(feature => words.every(word => `${feature.label} ${feature.detail}`.toLocaleLowerCase().includes(word)));
+  const matches = features.filter(feature => words.every(word => `${feature.label} ${feature.detail} ${feature.id}`.toLocaleLowerCase().includes(word)));
   const reveal = (feature: Feature) => {
     const root = button.current?.closest<HTMLElement>(".approved-effect-editor, [data-suite-kind], .eq-editor");
     if (!root) return;
@@ -76,7 +79,7 @@ export function PluginFeatureFinder({ schema }: { schema: BuiltInPluginSchema })
         <p className="text-xs text-daw-text-muted">Find opens the relevant page. It preserves your sound and stored settings.</p>
         {notice && <p ref={noticeElement} role="status" tabIndex={-1} className="rounded border border-daw-border-light p-3 text-sm focus-visible:outline-2 focus-visible:outline-daw-accent">{notice}</p>}
         <div className="flex max-h-[48vh] flex-col gap-1 overflow-y-auto" aria-label="Search results">
-          {matches.slice(0, 80).map(feature => <button key={feature.id} type="button" className="flex shrink-0 flex-col gap-1 rounded border border-transparent p-3 text-left hover:bg-daw-lighter focus-visible:border-daw-accent focus-visible:outline-none" onClick={() => reveal(feature)}><span className="text-sm font-medium">{feature.label}</span><span className="text-xs text-daw-text-muted">{feature.detail}</span></button>)}
+          {matches.slice(0, 80).map(feature => <button key={feature.id} data-feature-id={feature.id} type="button" className="flex shrink-0 flex-col gap-1 rounded border border-transparent p-3 text-left hover:bg-daw-lighter focus-visible:border-daw-accent focus-visible:outline-none" onClick={() => reveal(feature)}><span className="text-sm font-medium">{feature.label}</span><span className="text-xs text-daw-text-muted">{feature.detail}</span></button>)}
           {!matches.length && <p role="status" className="p-3 text-sm text-daw-text-muted">No matching controls. Try a shorter name.</p>}
         </div>
         <p className="text-xs text-daw-text-muted">{matches.length} matches{matches.length > 80 ? " · First 80 shown; refine your search" : ""}</p>

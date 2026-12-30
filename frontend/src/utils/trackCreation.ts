@@ -1,39 +1,30 @@
-import { type TrackType, useDAWStore } from "../store/useDAWStore";
+import { type Track, type TrackType, useDAWStore } from "../store/useDAWStore";
 import { DEFAULT_AI_MUSIC_MODEL_ID, getDefaultWorkflowParams } from "../data/aiWorkflows";
 
 export type InsertableTrackType = Extract<TrackType, "audio" | "midi" | "instrument" | "ai">;
 
-const DEFAULT_PREFIX: Record<InsertableTrackType, string> = {
+export const DEFAULT_TRACK_PREFIX: Record<InsertableTrackType, string> = {
   audio: "Audio",
   midi: "MIDI",
   instrument: "Instrument",
   ai: "AI",
 };
 
-function getTrackName(type: InsertableTrackType, prefix?: string) {
-  const state = useDAWStore.getState();
-  const basePrefix = (prefix || DEFAULT_PREFIX[type]).trim() || DEFAULT_PREFIX[type];
-  const nextIndex =
-    state.tracks.filter((track) => track.type === type).length + 1;
-  return `${basePrefix} ${nextIndex}`;
+export const MAX_TRACKS_PER_INSERT = 128;
+
+function trackNames(type: InsertableTrackType, prefix?: string) {
+  const first = useDAWStore.getState().tracks.filter((track) => track.type === type).length + 1;
+  const base = prefix?.trim() || DEFAULT_TRACK_PREFIX[type];
+  return (offset: number) => `${base} ${first + offset}`;
 }
 
-export async function createTrackOfType(
-  type: InsertableTrackType,
-  options?: {
-    prefix?: string;
-    insertAfterTrackId?: string;
-    openInstrumentBrowser?: boolean;
-  },
-) {
-  const trackId = crypto.randomUUID();
-  const state = useDAWStore.getState();
+function trackData(type: InsertableTrackType, name: string): Partial<Track> & { id: string; name: string } {
   const isMidiType = type === "midi" || type === "instrument";
   const isAiType = type === "ai";
 
-  state.addTrack({
-    id: trackId,
-    name: getTrackName(type, options?.prefix),
+  return {
+    id: crypto.randomUUID(),
+    name,
     type,
     inputType: isMidiType ? "midi" : "stereo",
     inputChannelCount: isMidiType ? 1 : 2,
@@ -52,9 +43,6 @@ export async function createTrackOfType(
     aiGenerationBackend: isAiType ? "" : undefined,
     aiGenerationElapsedMs: isAiType ? 0 : undefined,
     aiGenerationHeartbeatTs: isAiType ? 0 : undefined,
-    aiGenerationPhaseProgress: isAiType ? undefined : undefined,
-    aiGenerationEtaMs: isAiType ? undefined : undefined,
-    aiGenerationRunMode: isAiType ? undefined : undefined,
     aiGenerationRuntimeProfile: isAiType ? "" : undefined,
     aiGenerationLmModel: isAiType ? "" : undefined,
     aiGenerationStatusNote: isAiType ? "" : undefined,
@@ -71,7 +59,21 @@ export async function createTrackOfType(
     aiGenerationPriorFailure: isAiType ? "" : undefined,
     aiGenerationLastProgressAgeMs: isAiType ? 0 : undefined,
     icon: isAiType ? "ai" : undefined,
-  });
+  };
+}
+
+export async function createTrackOfType(
+  type: InsertableTrackType,
+  options?: {
+    prefix?: string;
+    insertAfterTrackId?: string;
+    openInstrumentBrowser?: boolean;
+  },
+) {
+  const state = useDAWStore.getState();
+  const data = trackData(type, trackNames(type, options?.prefix)(0));
+  const trackId = data.id;
+  state.addTrack(data);
 
   // addTrack is the central structural-lock authority. Do not select a
   // phantom ID or open an instrument browser when Global Lock rejected it.
@@ -92,8 +94,13 @@ export async function createMultipleTracks(
   type: InsertableTrackType,
   prefix?: string,
 ) {
-  const safeCount = Math.max(1, Math.min(128, Math.floor(count)));
-  for (let index = 0; index < safeCount; index += 1) {
-    await createTrackOfType(type, { prefix });
-  }
+  if (!Number.isInteger(count) || count < 1 || count > MAX_TRACKS_PER_INSERT) return [];
+  const state = useDAWStore.getState();
+  if (state.globalLocked) return [];
+  const nameAt = trackNames(type, prefix);
+  const ids = await state.addTracksBatch(
+    Array.from({ length: count }, (_, index) => trackData(type, nameAt(index))),
+  );
+  if (ids.length) useDAWStore.getState().selectTrack(ids[ids.length - 1]);
+  return ids;
 }

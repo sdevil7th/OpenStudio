@@ -5,6 +5,8 @@ import {
 } from "../store/useDAWStore";
 import { parseMIDINotePairs } from "./midiNotes";
 import { windowRole, windowSessionId } from "./windowEnvironment";
+import { getProjectActivation } from "./projectLifetime";
+import { awaitingRecordedSelection, recordingInProgress } from "./recordingStop";
 
 /**
  * Automation commands whose target can be represented authoritatively by a
@@ -170,6 +172,13 @@ export type DetachedActionOwnership =
   | "main-authoritative"
   | "transport-forwarded";
 let availableMainActionIds = new Set<string>();
+// Only the main realm owns the activation counter. Detached editors echo the
+// token they actually observed, even if the next project reuses the same IDs.
+const mainInstance = crypto.randomUUID();
+let observedProjectToken: string | undefined;
+export const detachedProjectToken = () => windowRole === "main"
+  ? `${mainInstance}:${getProjectActivation()}`
+  : observedProjectToken;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -191,6 +200,7 @@ function parseStringArray(value: unknown, maxLength = 512): string[] | null {
 
 export interface DetachedMainActionRequest {
   command: "action.execute";
+  projectToken?: string;
   actionId: string;
   selectedTrackIds: string[];
   selectedClipIds: string[];
@@ -247,9 +257,10 @@ export function getDetachedActionOwnership(actionId: string): DetachedActionOwne
   return null;
 }
 
-export function setDetachedMainActionAvailability(value: unknown): void {
+export function setDetachedMainActionAvailability(value: unknown, projectToken?: unknown): void {
   const parsed = parseStringArray(value) ?? [];
   availableMainActionIds = new Set(parsed.filter(isDetachedMainActionId));
+  observedProjectToken = typeof projectToken === "string" && projectToken.length <= 128 ? projectToken : undefined;
 }
 
 export function getDetachedMainActionAvailability(): readonly string[] {
@@ -288,6 +299,7 @@ export function createDetachedMainActionRequest(
   if (!parsedSelection || !selectedClipIds) return null;
   return {
     command: "action.execute",
+    projectToken: detachedProjectToken(),
     actionId,
     selectedTrackIds: parsedSelection,
     selectedClipIds,
@@ -323,8 +335,10 @@ export function parseDetachedMainActionRequest(
   const sessionId = typeof value.sessionId === "string" && value.sessionId.length <= 512
     ? value.sessionId
     : undefined;
+  if (value.projectToken !== undefined && (typeof value.projectToken !== "string" || value.projectToken.length > 128)) return null;
   return {
     command: "action.execute",
+    projectToken: value.projectToken,
     actionId,
     selectedTrackIds,
     selectedClipIds,
@@ -346,6 +360,9 @@ export function executeDetachedMainActionRequest(
   if ((options.role ?? windowRole) !== "main") return false;
   const request = parseDetachedMainActionRequest(value);
   if (!request) return false;
+  const deleting = request.actionId === "edit.delete" || request.actionId === "track.deleteSelected";
+  if ((deleting || request.projectToken !== undefined) && request.projectToken !== detachedProjectToken()) return false;
+  if (deleting && request.sessionId && !isLiveDetachedMidiSessionId(request.sessionId)) return false;
   if (
     request.actionId === "edit.deleteRazorContent"
     || request.actionId === "edit.clearRazorEdits"
@@ -359,6 +376,17 @@ export function executeDetachedMainActionRequest(
   options.flushPendingEdits?.();
   const action = resolveAction(request.actionId);
   if (!action) return false;
+  if (deleting) {
+    const state = useDAWStore.getState();
+    // Never install a stale replica as a fresh user selection. A missing clip
+    // would otherwise fall through to the main timeline's razor, range or track.
+    if (recordingInProgress(state) || awaitingRecordedSelection() || state.projectTabBusy || state.isProjectLoading) {
+      state.showToast("Wait for recording or loading to finish, then reselect the target before deleting.", "info");
+      return false;
+    }
+    if (request.actionId === "edit.delete" && state.razorEdits.length) return false;
+    if (request.actionId === "track.deleteSelected" && !request.selectedTrackIds.length) return false;
+  }
 
   let previousSelection: {
     selectedTrackIds: string[];
@@ -380,6 +408,8 @@ export function executeDetachedMainActionRequest(
       ...track.midiClips.map((clip) => clip.id),
     ]));
     const selectedClipIds = request.selectedClipIds.filter((clipId) => validClipIds.has(clipId));
+    if (deleting && (selectedTrackIds.length !== request.selectedTrackIds.length
+      || selectedClipIds.length !== request.selectedClipIds.length)) return false;
     previousSelection = {
       selectedTrackIds: state.selectedTrackIds,
       selectedTrackId: state.selectedTrackId,

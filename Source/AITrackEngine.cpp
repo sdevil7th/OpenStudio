@@ -4,7 +4,10 @@
 #include "RuntimeLocation.h"
 #include "AIHardwareProbe.h"
 #include "AITrackEngine.h"
+#include "AceFlashPython.h"
+#include "AIWorkerProtocol.h"
 #include "AIManagedRuntime.h"
+#include "MacDiffusersRuntime.h"
 #include "RecoveryJournal.h"
 #include "JsonEnvelope.h"
 
@@ -14,20 +17,42 @@ constexpr auto kPinnedMusicGenerationModelId = "ace-step-v15-xl-turbo";
 constexpr auto kPinnedMusicGenerationModelRepoId = "ACE-Step/acestep-v15-xl-turbo-diffusers";
 constexpr auto kStableAudioModelId = "stable-audio-3-medium";
 constexpr auto kMiniMaxModelId = "minimax-music-3";
+constexpr auto kFlashModelId = "ace-music-v1-flash";
 bool isDiffusersAudioModel(const juce::String& id)
 {
     return id == kStableAudioModelId || id == kMiniMaxModelId;
 }
+juce::StringPairArray generationEnvironment(const juce::String& modelId, bool compiled)
+{
+    auto environment = OpenStudioAI::runtimeEnvironment();
+   #if JUCE_MAC || JUCE_WINDOWS
+    const bool isolated = compiled || isDiffusersAudioModel(modelId);
+   #else
+    juce::ignoreUnused(modelId);
+    const bool isolated = compiled;
+   #endif
+    if (isolated)
+    {
+        environment.set("PYTHONNOUSERSITE", "1");
+       #if JUCE_MAC
+        // A first import creating site-packages/__pycache__ would invalidate
+        // the verified runtime between preflight and the generation request.
+        environment.set("PYTHONDONTWRITEBYTECODE", "1");
+       #endif
+        environment.set("PYTHONPATH", "");
+        environment.set("PYTHONHOME", "");
+    }
+    return environment;
+}
 juce::String audioModelLabel(const juce::String& id)
 {
-    return id == kMiniMaxModelId ? "MiniMax Music 3"
+    return id == kFlashModelId ? "ACE Music V1 Flash" : id == kMiniMaxModelId ? "MiniMax Music 3"
         : id == kStableAudioModelId ? "Stable Audio 3" : "ACE-Step";
 }
 constexpr auto kReaderSleepMs = 50;
 constexpr auto kWorkerStartupTimeoutMs = 45000;
 constexpr auto kWorkerRequestTimeoutMs = 10000;
 constexpr auto kWorkerProtocolVersion = 2;
-constexpr auto kMaxFramedPayloadBytes = 8 * 1024 * 1024;
 constexpr size_t kMaxWorkerLineBytes = 64 * 1024;
 constexpr auto kColdDecodeStallTimeoutMs = 90000;
 
@@ -133,115 +158,24 @@ juce::String computeScriptVersion(const juce::File& script)
     return juce::MD5(scriptBytes.getData(), scriptBytes.getSize()).toHexString().substring(0, 16);
 }
 
-bool writeSocketFully(juce::StreamingSocket& socket, const char* data, int totalBytes, int timeoutMs, const std::atomic<bool>& cancelled)
+struct WorkerSocketTransport
 {
-    auto bytesWritten = 0;
-    const auto deadline = juce::Time::currentTimeMillis() + timeoutMs;
+    juce::StreamingSocket& socket;
 
-    while (!cancelled.load() && bytesWritten < totalBytes && juce::Time::currentTimeMillis() < deadline)
+    int writeSome(const char* data, int size)
     {
-        if (socket.waitUntilReady(false, 250) <= 0)
-            continue;
-
-        const auto chunkBytes = socket.write(data + bytesWritten, juce::jmin(4096, totalBytes - bytesWritten));
-        if (chunkBytes <= 0)
-            return false;
-
-        bytesWritten += chunkBytes;
+        if (socket.waitUntilReady(false, 250) <= 0) return 0;
+        const auto count = socket.write(data, size);
+        return count > 0 ? count : -1;
     }
 
-    return bytesWritten == totalBytes;
-}
-
-bool readSocketFully(juce::StreamingSocket& socket, void* destination, int totalBytes, int timeoutMs, const std::atomic<bool>& cancelled)
-{
-    auto* writePtr = static_cast<char*> (destination);
-    auto bytesRead = 0;
-    const auto deadline = juce::Time::currentTimeMillis() + timeoutMs;
-
-    while (!cancelled.load() && bytesRead < totalBytes && juce::Time::currentTimeMillis() < deadline)
+    int readSome(char* data, int size)
     {
-        if (socket.waitUntilReady(true, 250) <= 0)
-            continue;
-
-        const auto chunkBytes = socket.read(writePtr + bytesRead, totalBytes - bytesRead, false);
-        if (chunkBytes <= 0)
-            return false;
-
-        bytesRead += chunkBytes;
+        if (socket.waitUntilReady(true, 250) <= 0) return 0;
+        const auto count = socket.read(data, size, false);
+        return count > 0 ? count : -1;
     }
-
-    return bytesRead == totalBytes;
-}
-
-struct RequestSerializationAborted {};
-
-// JUCE's JSON formatter ignores a false write result. An explicit local abort
-// stops formatting as well as allocation when cancellation or the size bound
-// is reached. This runs only on the generation thread, never the audio thread.
-class RequestJSONStream final : public juce::OutputStream
-{
-public:
-    explicit RequestJSONStream(const std::atomic<bool>& stop) : cancelled(stop) {}
-    bool write(const void* data, size_t bytes) override
-    {
-        if (cancelled.load(std::memory_order_relaxed)
-            || bytes > static_cast<size_t>(kMaxFramedPayloadBytes) - memory.getDataSize())
-            throw RequestSerializationAborted {};
-        return memory.write(data, bytes);
-    }
-    void flush() override {}
-    juce::int64 getPosition() override { return memory.getPosition(); }
-    bool setPosition(juce::int64 position) override { return memory.setPosition(position); }
-    juce::MemoryOutputStream memory;
-private:
-    const std::atomic<bool>& cancelled;
 };
-
-bool writeFramedJson(juce::StreamingSocket& socket,
-                     const juce::var& payload,
-                     int timeoutMs,
-                     int& payloadBytesWritten, const std::atomic<bool>& cancelled)
-{
-    RequestJSONStream json(cancelled);
-    try { juce::JSON::writeToStream(json, payload, false); }
-    catch (const RequestSerializationAborted&) { return false; }
-    payloadBytesWritten = static_cast<int> (json.memory.getDataSize());
-    if (payloadBytesWritten <= 0 || payloadBytesWritten > kMaxFramedPayloadBytes)
-        return false;
-
-    char header[4] {};
-    header[0] = static_cast<char> ((payloadBytesWritten >> 24) & 0xFF);
-    header[1] = static_cast<char> ((payloadBytesWritten >> 16) & 0xFF);
-    header[2] = static_cast<char> ((payloadBytesWritten >> 8) & 0xFF);
-    header[3] = static_cast<char> (payloadBytesWritten & 0xFF);
-
-    return writeSocketFully(socket, header, 4, timeoutMs, cancelled)
-        && writeSocketFully(socket, static_cast<const char*>(json.memory.getData()), payloadBytesWritten, timeoutMs, cancelled);
-}
-
-juce::var readFramedJson(juce::StreamingSocket& socket, int timeoutMs, int& payloadBytesRead, const std::atomic<bool>& cancelled)
-{
-    char header[4] {};
-    payloadBytesRead = 0;
-    if (! readSocketFully(socket, header, 4, timeoutMs, cancelled))
-        return {};
-
-    payloadBytesRead = ((static_cast<unsigned char> (header[0]) << 24)
-                        | (static_cast<unsigned char> (header[1]) << 16)
-                        | (static_cast<unsigned char> (header[2]) << 8)
-                        | static_cast<unsigned char> (header[3]));
-
-    if (payloadBytesRead <= 0 || payloadBytesRead > kMaxFramedPayloadBytes)
-        return {};
-
-    juce::HeapBlock<char> buffer(static_cast<size_t> (payloadBytesRead + 1));
-    zeromem(buffer.get(), static_cast<size_t> (payloadBytesRead + 1));
-    if (! readSocketFully(socket, buffer.get(), payloadBytesRead, timeoutMs, cancelled))
-        return {};
-
-    return juce::JSON::parse(juce::String::fromUTF8(buffer.get(), payloadBytesRead));
-}
 
 juce::String buildCommandLineForLog(const juce::StringArray& command)
 {
@@ -257,9 +191,24 @@ juce::String buildCommandLineForLog(const juce::StringArray& command)
 }
 }
 
+AITrackEngine::AITrackEngine()
+    : flashManager([this] {
+        return AceMusicManager::Paths { getUserDataRoot(), findFlashPython(),
+            getApplicationRuntimeDirectory().getChildFile("scripts/ace_music_service.py") };
+    })
+{
+}
+
 AITrackEngine::~AITrackEngine()
 {
+    shuttingDown_.store(true, std::memory_order_release);
     stopWorker(true, false);
+    flashManager.shutdown();
+}
+
+juce::var AITrackEngine::manageAceMusic(const juce::String& action, bool accepted, const juce::File& directory, bool busy)
+{
+    return flashManager.request(action, accepted, directory, busy || isRunning());
 }
 
 juce::File AITrackEngine::getUserDataRoot() const
@@ -364,11 +313,29 @@ juce::File AITrackEngine::findStableAudioPython() const
 {
     const auto overridePath = qualificationPythonPaths["stable-audio-3-medium"].toString();
     if (overridePath.isNotEmpty()) return juce::File(overridePath);
-    auto runtimePython = findPythonInRuntimeRoot(getStableAudioRuntimeRoot());
+   #if JUCE_MAC
+    return MacDiffusersRuntime::status(getStableAudioRuntimeRoot()).python;
+   #else
+    auto runtimePython = findPythonInRuntimeRoot(AIManagedRuntime::activeAudioRoot(getStableAudioRuntimeRoot()));
     if (runtimePython.existsAsFile())
         return runtimePython;
 
     return {};
+   #endif
+}
+
+juce::File AITrackEngine::findFlashPython() const
+{
+    // The isolated client only needs the standard library. Never require
+    // an XL checkpoint or import another generation engine's packages.
+    const auto managed = findPythonInRuntimeRoot(getUserRuntimeRoot());
+    if (managed.existsAsFile()) return managed;
+    const auto alternate = findStableAudioPython();
+    if (alternate.existsAsFile()) return alternate;
+    // A clean Windows install may only have a Store execution alias on PATH.
+    // Use the private, verified connector rather than opening that alias.
+    if (AceFlashPython::supported()) return AceFlashPython::find(getUserDataRoot());
+    return findPython();
 }
 
 juce::File AITrackEngine::qualifiedMiniMaxPython(const juce::File& candidateRoot)
@@ -398,8 +365,12 @@ juce::File AITrackEngine::findMiniMaxPython() const
 {
     const auto overridePath = qualificationPythonPaths["minimax-music-3"].toString();
     if (overridePath.isNotEmpty()) return juce::File(overridePath);
+   #if JUCE_MAC
+    return findStableAudioPython();
+   #else
     const auto candidate = qualifiedMiniMaxPython(getUserDataRoot().getChildFile("ai-candidates"));
     return candidate.existsAsFile() ? candidate : findStableAudioPython();
+   #endif
 }
 
 juce::File AITrackEngine::findCompilerPython() const
@@ -460,43 +431,45 @@ juce::var AITrackEngine::getGenerationPreflight(const juce::String& modelId,
         result->setProperty("notes", juce::Array<juce::var> { reason });
         return result;
     };
-    if (modelId != "minimax-music-3" && modelId != "stable-audio-3-medium"
+    const bool flash = modelId == kFlashModelId;
+    if (!flash && modelId != "minimax-music-3" && modelId != "stable-audio-3-medium"
         && modelId != "ace-step-v15-xl-turbo")
         return unavailable("Hardware check does not support this model.");
-    const bool stable = modelId != "ace-step-v15-xl-turbo";
-    const bool int8 = juce::JSON::parse(paramsJson).getProperty("modelVariant", "").toString() == "int8";
+    const bool stable = isDiffusersAudioModel(modelId);
+    if (!hasBoundedJsonEnvelope(paramsJson, 256 * 1024))
+        return unavailable("Invalid generation parameters.");
+    const auto params = juce::JSON::parse(paramsJson);
+    const bool int8 = params.getProperty("modelVariant", "").toString() == "int8";
     const bool compilation = !int8 && modelId == "stable-audio-3-medium"
-        && juce::JSON::parse(paramsJson).getProperty("generationOptimization", "standard").toString() == "compile";
-    const auto python = compilation ? findCompilerPython() : int8 ? findStableAudioPython() : modelId == "minimax-music-3" ? findMiniMaxPython()
+        && params.getProperty("generationOptimization", "standard").toString() == "compile";
+    const auto python = flash ? findFlashPython() : compilation ? findCompilerPython() : int8 ? findStableAudioPython() : modelId == "minimax-music-3" ? findMiniMaxPython()
         : stable ? findStableAudioPython() : findPython();
     const auto worker = stable ? findStableAudioScript() : findScript();
-    const auto script = worker.getSiblingFile("ai_generation_preflight.py");
+    const auto script = worker.getSiblingFile(flash ? "ace_music_flash.py" : "ai_generation_preflight.py");
     const auto root = stable ? getStableAudioModelRoot(modelId) : getMusicGenerationCheckpointRoot();
     if (!python.existsAsFile() || !script.existsAsFile())
-        return unavailable(compilation ? "Prepare optional compilation in AI Tools Setup."
+        return unavailable(flash ? "The Flash connector needs the packaged script and Python 3.10 or newer. Check AI Tools Setup."
+            : compilation ? "Prepare optional compilation in AI Tools Setup."
             : "Install the model runtime to check hardware requirements.");
-    const auto params = juce::JSON::parse(paramsJson);
-    if (!params.isObject() || paramsJson.getNumBytesAsUTF8() > 256 * 1024)
+    if (!params.isObject())
         return unavailable("Invalid generation parameters.");
     juce::TemporaryFile request(".json");
     auto* input = new juce::DynamicObject();
     input->setProperty("workflow", workflowId);
     input->setProperty("params", params);
-    if (!request.getFile().replaceWithText(juce::JSON::toString(juce::var(input))))
+    const juce::var requestData(input);
+    if (!flash && !request.getFile().replaceWithText(juce::JSON::toString(requestData)))
         return unavailable("Could not prepare the hardware check.");
     OwnedChildProcess process;
-    auto environment = OpenStudioAI::runtimeEnvironment();
-    if (compilation)
-    {
-        environment.set("PYTHONNOUSERSITE", "1");
-        environment.set("PYTHONPATH", "");
-        environment.set("PYTHONHOME", "");
-    }
+    auto environment = generationEnvironment(modelId, compilation);
     environment.set("HF_HUB_OFFLINE", "1");
     environment.set("TRANSFORMERS_OFFLINE", "1");
-    if (cancelled() || !process.start({ python.getFullPathName(), script.getFullPathName(),
+    const auto arguments = flash
+        ? juce::StringArray{ python.getFullPathName(), "-I", "-S", "-X", "utf8", script.getFullPathName(), "--probe" }
+        : juce::StringArray{ python.getFullPathName(), script.getFullPathName(),
         "--model-id", modelId, "--model-root", root.getFullPathName(),
-        "--request", request.getFile().getFullPathName() }, 3, environment))
+        "--request", request.getFile().getFullPathName() };
+    if (cancelled() || !process.start(arguments, 3, environment))
         return unavailable("Could not start the hardware check.");
     std::string output;
     const auto deadline = juce::Time::getMillisecondCounterHiRes() + 30000.0;
@@ -519,7 +492,8 @@ juce::var AITrackEngine::getGenerationPreflight(const juce::String& modelId,
         const auto result = juce::JSON::parse(lines[index]);
         if (result.isObject() && result.hasProperty("status") && result.hasProperty("memory")) return result;
     }
-    return unavailable("Hardware check could not read this runtime. Generation will validate its own requirements.");
+    return unavailable(flash ? "Could not run the Flash connector. Check Python 3.10 or newer and retry."
+        : "Hardware check could not read this runtime. Generation will validate its own requirements.");
 }
 
 juce::String AITrackEngine::appendProcessDetailsLocked(const juce::String& message) const
@@ -764,13 +738,7 @@ bool AITrackEngine::ensureWorkerAvailable(const juce::File& python, const juce::
             currentProgress_.failureDetail.clear();
         }
 
-        auto environment = OpenStudioAI::runtimeEnvironment();
-        if (optimization == "compile")
-        {
-            environment.set("PYTHONNOUSERSITE", "1");
-            environment.set("PYTHONPATH", "");
-            environment.set("PYTHONHOME", "");
-        }
+        const auto environment = generationEnvironment(modelId, optimization == "compile");
         if (! nextWorker->start(command, 3, environment))
         {
             const juce::ScopedLock sl(lock_);
@@ -854,17 +822,20 @@ bool AITrackEngine::sendGenerateRequest(const juce::String& modelId,
    #endif
 
     auto request = std::make_unique<juce::DynamicObject>();
-    request->setProperty("command", "generate");
+    const bool preload = workflowId == "preload-int8" || workflowId == "preload-original";
+    request->setProperty("command", preload ? "preload" : "generate");
     request->setProperty("modelId", modelId);
     request->setProperty("workflow", workflowId);
     request->setProperty("params", paramsJson);
-    request->setProperty("output", outputFile.getFullPathName());
+    if (! preload)
+        request->setProperty("output", outputFile.getFullPathName());
     request->setProperty("requestId", requestId);
     request->setProperty("protocolVersion", kWorkerProtocolVersion);
     request->setProperty("scriptVersion", scriptVersion);
 
     int payloadBytesWritten = 0;
-    if (! writeFramedJson(socket, juce::var(request.release()), kWorkerRequestTimeoutMs, payloadBytesWritten, stopRequested_))
+    WorkerSocketTransport transport { socket };
+    if (! AIWorkerProtocol::writeFramedJson(transport, juce::var(request.release()), kWorkerRequestTimeoutMs, payloadBytesWritten, stopRequested_))
     {
         const juce::ScopedLock sl(lock_);
         if (cancelRequested_)
@@ -882,7 +853,7 @@ bool AITrackEngine::sendGenerateRequest(const juce::String& modelId,
                              + " payloadBytes=" + juce::String(payloadBytesWritten));
 
     int ackPayloadBytes = 0;
-    auto parsed = readFramedJson(socket, kWorkerRequestTimeoutMs, ackPayloadBytes, stopRequested_);
+    auto parsed = AIWorkerProtocol::readFramedJson(transport, kWorkerRequestTimeoutMs, ackPayloadBytes, stopRequested_);
     if (parsed.isVoid())
     {
         const juce::ScopedLock sl(lock_);
@@ -1005,6 +976,16 @@ void AITrackEngine::launchGenerationTask(const juce::File& python,
             currentProgress_.error.clear();
         }
     }
+    else if (workflowId == "preload-int8" || workflowId == "preload-original")
+    {
+        // The persistent worker serializes the first request behind its
+        // background load. There is no generated file or clip to publish.
+        const juce::ScopedLock sl(lock_);
+        generationActive_ = false;
+        currentRequestId_.clear();
+        currentProgress_ = {};
+        currentProgress_.state = "idle";
+    }
 }
 
 bool AITrackEngine::startGeneration(const juce::String& modelId,
@@ -1012,12 +993,12 @@ bool AITrackEngine::startGeneration(const juce::String& modelId,
                                     const juce::String& paramsJson,
                                     const juce::File& outputDir)
 {
-    if (!hasBoundedJsonEnvelope(paramsJson, 8 * 1024 * 1024)) return false;
+    const bool flash = modelId == kFlashModelId;
+    if (!hasBoundedJsonEnvelope(paramsJson, flash ? 256 * 1024 : 8 * 1024 * 1024)) return false;
     auto parameters = juce::JSON::parse(paramsJson);
     if (!parameters.isObject()) return false;
     const auto recoveryId = parameters.getProperty("_openStudioRecoveryId", "").toString();
     parameters.getDynamicObject()->removeProperty("_openStudioRecoveryId");
-    const auto workerParameters = juce::JSON::toString(parameters, true);
     {
         const juce::ScopedLock sl(lock_);
         if (generationActive_)
@@ -1025,18 +1006,39 @@ bool AITrackEngine::startGeneration(const juce::String& modelId,
     }
 
     joinGenerationThread();
-    if (modelId != kPinnedMusicGenerationModelId && ! isDiffusersAudioModel(modelId))
+    if (!flash && modelId != kPinnedMusicGenerationModelId && ! isDiffusersAudioModel(modelId))
         return false;
-    if (modelId == kMiniMaxModelId && workflowId != "lyrics-style" && workflowId != "structured-song")
+    if (flash && ((workflowId != "text-to-music" && workflowId != "lyrics-style")
+        || !parameters.getProperty("_flashLicenseAccepted", false).isBool()
+        || !static_cast<bool>(parameters.getProperty("_flashLicenseAccepted", false))
+        || parameters.hasProperty("source")
+        || parameters.getProperty("modelVariant", "original").toString() != "original"))
+    {
+        const juce::ScopedLock sl(lock_);
+        setProgressErrorLocked("flash_request", "Review the Flash license and song settings in AI Tools Setup.", "flash_request");
         return false;
+    }
+    if (workflowId == "preload-int8" || workflowId == "preload-original")
+    {
+        const bool savedInt8 = workflowId == "preload-int8";
+        if ((savedInt8 && modelId != kMiniMaxModelId) || recoveryId.isNotEmpty()
+            || parameters.getProperty("modelVariant", "").toString() != (savedInt8 ? "int8" : "original")
+            || parameters.getProperty("generationOptimization", "standard").toString() != "standard")
+            return false;
+    }
+    else if (modelId == kMiniMaxModelId && workflowId != "lyrics-style" && workflowId != "structured-song")
+        return false;
+    parameters.getDynamicObject()->removeProperty("_flashLicenseAccepted");
+    const auto workerParameters = juce::JSON::toString(parameters, true);
 
     const auto isStableAudio = isDiffusersAudioModel(modelId);
-    const bool int8 = juce::JSON::parse(paramsJson).getProperty("modelVariant", "").toString() == "int8";
+    const bool int8 = parameters.getProperty("modelVariant", "").toString() == "int8";
     const bool compilation = !int8 && modelId == "stable-audio-3-medium"
-        && juce::JSON::parse(paramsJson).getProperty("generationOptimization", "standard").toString() == "compile";
-    const auto python = compilation ? findCompilerPython() : int8 ? findStableAudioPython() : modelId == kMiniMaxModelId ? findMiniMaxPython()
+        && parameters.getProperty("generationOptimization", "standard").toString() == "compile";
+    const auto python = flash ? findFlashPython() : compilation ? findCompilerPython() : int8 ? findStableAudioPython() : modelId == kMiniMaxModelId ? findMiniMaxPython()
         : isStableAudio ? findStableAudioPython() : findPython();
-    const auto script = isStableAudio ? findStableAudioScript() : findScript();
+    const auto script = flash ? findScript().getSiblingFile("ace_music_flash.py")
+                              : isStableAudio ? findStableAudioScript() : findScript();
     const auto modelLabel = audioModelLabel(modelId);
 
     if (! python.existsAsFile() || ! script.existsAsFile())
@@ -1061,7 +1063,7 @@ bool AITrackEngine::startGeneration(const juce::String& modelId,
     {
         const juce::ScopedLock sl(lock_);
         currentOutputFile_ = outputDir.getChildFile(
-            (isStableAudio ? "generated_stable_audio_" : "generated_music_")
+            (flash ? "generated_flash_" : isStableAudio ? "generated_stable_audio_" : "generated_music_")
             + createSafeMusicGenerationTimestamp() + ".wav");
         outputFile = currentOutputFile_;
         generationActive_ = true;
@@ -1073,37 +1075,22 @@ bool AITrackEngine::startGeneration(const juce::String& modelId,
         generationStartedAtMs_ = juce::Time::currentTimeMillis();
         lastHeartbeatAtMs_ = generationStartedAtMs_;
 
+        currentProgress_ = {};
         currentProgress_.state = "loading";
         currentProgress_.progress = 0.01f;
         currentProgress_.phase = "starting";
         currentProgress_.message = "Starting the " + modelLabel + " runtime session...";
         currentProgress_.modelId = modelId;
         currentProgress_.workflowId = workflowId;
-        currentProgress_.sourceClipId.clear();
-        currentProgress_.outputFile.clear();
-        currentProgress_.error.clear();
-        currentProgress_.elapsedMs = 0.0;
         currentProgress_.heartbeatTs = static_cast<double> (lastHeartbeatAtMs_);
-        currentProgress_.phaseProgress = 0.0;
-        currentProgress_.etaMs = -1.0;
-        currentProgress_.failureKind.clear();
-        currentProgress_.sessionMode = "persistent";
-        currentProgress_.workerExitCode = 0;
-        currentProgress_.lastStdoutLine.clear();
-        currentProgress_.lastStderrLine.clear();
-        currentProgress_.statusNote.clear();
-        currentProgress_.generationDetails = juce::var();
-        currentProgress_.attemptMode = isStableAudio ? juce::String() : juce::String("lm_dit");
+        currentProgress_.phaseProgress = flash ? -1.0 : 0.0;
+        currentProgress_.sessionMode = flash ? "local-service" : "persistent";
+        currentProgress_.attemptMode = isStableAudio || flash ? juce::String() : juce::String("lm_dit");
         currentProgress_.attemptIndex = 1;
         currentProgress_.protocolVersion = kWorkerProtocolVersion;
         currentProgress_.scriptVersion = expectedScriptVersion_;
         currentProgress_.requestId = currentRequestId_;
-        currentProgress_.priorFailure.clear();
         currentProgress_.lastProgressAgeMs = 0.0;
-        currentProgress_.runtimeProfile.clear();
-        currentProgress_.lmModel.clear();
-        currentProgress_.lmBackend.clear();
-        currentProgress_.lmStage.clear();
     }
 
     generationThread_ = std::thread([this, python, script, modelId, workflowId, workerParameters, outputFile]()
@@ -1119,10 +1106,196 @@ bool AITrackEngine::startGeneration(const juce::String& modelId,
                 return;
             }
         }
-        launchGenerationTask(python, script, modelId, workflowId, workerParameters, outputFile);
+        if (modelId == kFlashModelId)
+        {
+            flashManager.setGenerating(true);
+            runFlashAdapter(python, script, workflowId, workerParameters, outputFile);
+            flashManager.setGenerating(false);
+        }
+        else if (!flashManager.waitForStop(stopRequested_))
+        {
+            const juce::ScopedLock sl(lock_);
+            if (cancelRequested_)
+                currentProgress_.state = "cancelled";
+            else
+                setProgressErrorLocked("flash_busy", "Finish the song in ACE Music before loading another model.", "resource_busy");
+            generationActive_ = false;
+        }
+        else
+            launchGenerationTask(python, script, modelId, workflowId, workerParameters, outputFile);
     });
 
     return true;
+}
+
+void AITrackEngine::runFlashAdapter(const juce::File& python, const juce::File& script,
+                                    const juce::String& workflow, const juce::String& params,
+                                    const juce::File& output)
+{
+    // Release any warm worker before starting or contacting Flash.
+    stopWorkerSession(false, false, true);
+    if (hasUnretiredWorker())
+    {
+        const juce::ScopedLock sl(lock_);
+        generationActive_ = false;
+        return;
+    }
+    const auto fail = [this](const juce::String& reason)
+    {
+        const juce::ScopedLock sl(lock_);
+        setProgressErrorLocked("flash_error", reason, "flash_service");
+        generationActive_ = false;
+    };
+    // History can generate without an open editor. Never launch over a busy
+    // service, a malformed identity, or a slow response. Only a refused
+    // loopback connection can trigger an automatic start.
+    const auto cancelled = [this] { return stopRequested_.load(std::memory_order_acquire); };
+    const auto cancelStartup = [this] {
+        const juce::ScopedLock sl(lock_);
+        currentProgress_.state = "cancelled";
+        currentProgress_.message = "Flash generation cancelled.";
+        generationActive_ = false;
+    };
+    bool managed = flashManager.ownsService();
+    if (!managed)
+    {
+        const auto probe = getGenerationPreflight(kFlashModelId, workflow, "{}", cancelled);
+        if (cancelled()) return cancelStartup();
+        if (static_cast<bool>(probe.getProperty("offline", false)))
+        {
+            auto status = flashManager.request("status", false, {}, false);
+            while (status["state"].toString() == "checking" && !cancelled())
+            {
+                juce::Thread::sleep(100);
+                status = flashManager.request("status", false, {}, false);
+            }
+            if (cancelled()) return cancelStartup();
+            if (!static_cast<bool>(status["installed"]))
+                return fail("Set up ACE Music V1 Flash in AI Tools Setup before generating.");
+            flashManager.request("start", true, {}, false);
+            managed = true;
+        }
+    }
+    // If launch fails ownership is cleared immediately. Read the terminal
+    // status too, so the user gets the startup error instead of a socket error.
+    while (managed)
+    {
+        const auto status = flashManager.request("status", false, {}, false);
+        const auto phase = status["state"].toString();
+        if (phase == "ready" && static_cast<bool>(status["owned"])) break;
+        if (phase != "starting")
+            return fail(status["message"].toString());
+        if (cancelled())
+        {
+            flashManager.setGenerating(false);
+            flashManager.requestStop();
+            return cancelStartup();
+        }
+        {
+            const juce::ScopedLock sl(lock_);
+            currentProgress_.message = status["message"].toString();
+            currentProgress_.phase = "starting";
+            lastHeartbeatAtMs_ = juce::Time::currentTimeMillis();
+        }
+        juce::Thread::sleep(150);
+    }
+    if (cancelled()) return cancelStartup();
+    // Keep lyrics and previews beside the user's generated audio, outside
+    // shared temp directories. Only paths are passed to the connector.
+    juce::TemporaryFile request(output.withFileExtension(".json"));
+    juce::TemporaryFile cancel(output.withFileExtension(".cancel"));
+    juce::TemporaryFile preview(output);
+    juce::DynamicObject::Ptr body(new juce::DynamicObject());
+    body->setProperty("workflow", workflow);
+    body->setProperty("params", juce::JSON::parse(params));
+    if (!request.getFile().replaceWithText(juce::JSON::toString(juce::var(body.get()), true)))
+        return fail("Could not write the temporary Flash request.");
+    OwnedChildProcess client;
+    if (!client.start({ python.getFullPathName(), "-I", "-S", "-u", "-X", "utf8", script.getFullPathName(),
+                        "--request", request.getFile().getFullPathName(), "--output", output.getFullPathName(),
+                        "--cancel", cancel.getFile().getFullPathName(), "--preview", preview.getFile().getFullPathName() }, 1))
+        return fail("Could not start the Flash connector. Check AI Tools Setup.");
+
+    std::string pending;
+    juce::var terminal;
+    auto deadline = juce::Time::getMillisecondCounterHiRes() + 60000.0;
+    bool stopping = false;
+    for (;;)
+    {
+        const auto now = juce::Time::getMillisecondCounterHiRes();
+        if (!stopping && stopRequested_.load(std::memory_order_acquire))
+        {
+            stopping = true;
+            // Staged loading can delay acknowledgement for tens of seconds.
+            // Leave room for the connector's 120 s stop loop and IO.
+            deadline = now + 130000.0;
+            if (cancel.getFile().create().failed())
+                return fail("Could not request cancellation. Check the song in ACE Music.");
+        }
+        // Closing the app must not join the full interactive wait. Give the
+        // client a chance to send Stop, then release only the owned client.
+        if (stopping && shuttingDown_.load(std::memory_order_acquire))
+            deadline = juce::jmin(deadline, now + 5000.0);
+        if (now > deadline)
+        {
+            client.terminateAndWait();
+            return fail("The Flash connector stopped responding. Check the current song in ACE Music.");
+        }
+        // Check for exit before reading, then drain the pipe including the final line.
+        const bool running = client.isRunning();
+        char buffer[4096];
+        const auto count = client.readProcessOutput(buffer, static_cast<int>(sizeof(buffer)));
+        if (count <= 0)
+        {
+            if (!running) break;
+            juce::Thread::sleep(20);
+            continue;
+        }
+        pending.append(buffer, static_cast<size_t>(count));
+        for (;;)
+        {
+            const auto end = pending.find('\n');
+            if ((end == std::string::npos ? pending.size() : end) > kMaxWorkerLineBytes)
+                return fail("The Flash connector exceeded the progress message limit.");
+            if (end == std::string::npos) break;
+            auto update = juce::JSON::parse(juce::String::fromUTF8(pending.data(), static_cast<int>(end)));
+            pending.erase(0, end + 1);
+            const auto state = update.getProperty("state", "").toString();
+            if (!update.isObject() || terminal.isObject() || update.hasProperty("event")
+                || (state != "generating" && state != "error" && state != "done" && state != "cancelled"))
+                return fail("Invalid response from the Flash connector.");
+            auto* object = update.getDynamicObject();
+            object->setProperty("requestId", currentRequestId_);
+            object->setProperty("sessionMode", "local-service");
+            object->removeProperty("outputFile");
+            if (state != "generating")
+            {
+                terminal = update;
+                continue;
+            }
+            if (stopping) continue;
+            deadline = now + 60000.0;
+            if (static_cast<bool>(update.getProperty("previewReady", false)) && preview.getFile().existsAsFile())
+            {
+                const juce::ScopedLock sl(lock_);
+                currentProgress_.previewFile = preview.getFile().getFullPathName();
+            }
+            parseOutputLine(juce::JSON::toString(update, true));
+        }
+    }
+    if (!terminal.isObject() || !pending.empty())
+        return fail("The Flash connector closed without a result. Check the local service and Python installation.");
+    auto* result = terminal.getDynamicObject();
+    if (result->getProperty("state").toString() == "done")
+    {
+        if (client.getExitCode() != 0 || output.getSize() <= 44)
+            return fail("The Flash connector did not finish writing the song.");
+        result->setProperty("outputFile", output.getFullPathName());
+        const auto execution = result->getProperty("generationDetails").getProperty("execution", {});
+        result->setProperty("backend", execution.getProperty("executionDevice", "local"));
+    }
+    // Reuse the same output-path check and durable recovery journal as XL.
+    parseOutputLine(juce::JSON::toString(terminal, true));
 }
 
 void AITrackEngine::parseOutputLine(const juce::String& line)
@@ -1266,6 +1439,12 @@ void AITrackEngine::parseOutputLine(const juce::String& line)
             fields->setProperty("outputFile", output);
             fields->setProperty("outputBytes", currentOutputFile_.getSize());
             fields->setProperty("requestId", currentRequestId_);
+            auto* provenance = new juce::DynamicObject();
+            provenance->setProperty("scriptVersion", currentProgress_.scriptVersion);
+            provenance->setProperty("protocolVersion", kWorkerProtocolVersion);
+            for (const char* field : { "backend", "runtimeProfile", "sessionMode", "runMode", "attemptMode", "attemptIndex", "elapsedMs", "generationDetails", "lmModel", "lmBackend" })
+                if (obj->hasProperty(field)) provenance->setProperty(field, obj->getProperty(field));
+            fields->setProperty("provenance", juce::var(provenance));
             if (!RecoveryJournal::updateOwnedAI(recoveryJournalId_, juce::var(fields.release())))
                 juce::Logger::writeToLog("AI generation completed, but its recovery journal update failed");
         }
@@ -1385,6 +1564,10 @@ void AITrackEngine::handleWorkerExit()
         expectedProcessExit_ = false;
         workerReady_ = false;
         workerPort_ = 0;
+        // This exit belongs to the previous persistent worker. Flash owns
+        // a separate process on the generation thread.
+        if (currentProgress_.modelId == kFlashModelId)
+            return;
 
         workerExitCode_ = 0;
         if (workerProcess_ != nullptr)
@@ -1395,7 +1578,7 @@ void AITrackEngine::handleWorkerExit()
         currentProgress_.lastStderrLine = lastStderrLine_;
 
         juce::Logger::writeToLog(
-            "AITrackEngine: ACE-Step child process exited with code "
+            "AITrackEngine: " + audioModelLabel(currentProgress_.modelId) + " child process exited with code "
             + juce::String(workerExitCode_)
             + " (sessionMode=" + currentProgress_.sessionMode + ")");
 
@@ -1417,7 +1600,7 @@ void AITrackEngine::handleWorkerExit()
         // protocol message proves completion; never infer it from existence.
 
         if (! sawStructuredOutput_)
-            finalError = appendProcessDetailsLocked("The ACE-Step process exited before reporting progress.");
+            finalError = appendProcessDetailsLocked("The " + audioModelLabel(currentProgress_.modelId) + " process exited before reporting progress.");
         else if (currentProgress_.error.isNotEmpty())
             finalError = appendProcessDetailsLocked(currentProgress_.error);
         else
@@ -1624,7 +1807,7 @@ AIGenerationProgress AITrackEngine::pollProgress()
                 shouldStopForDecodeStall = true;
             }
 
-            if (workerProcess_ != nullptr && ! workerProcess_->isRunning()
+            if (currentProgress_.modelId != kFlashModelId && workerProcess_ != nullptr && ! workerProcess_->isRunning()
                 && currentProgress_.state != "done"
                 && currentProgress_.state != "error"
                 && currentProgress_.state != "cancelled")
@@ -1641,7 +1824,7 @@ AIGenerationProgress AITrackEngine::pollProgress()
         currentProgress_.lastStderrLine = lastStderrLine_;
 
         // Successful sessions retain weights for bounded warm reuse. Python
-        // retires idle weights after two minutes or under host memory pressure.
+        // retires idle weights at the configured limit or under memory pressure.
         const auto inTerminalState = currentProgress_.state == "error"
             || currentProgress_.state == "cancelled";
         if (inTerminalState
@@ -1664,6 +1847,21 @@ AIGenerationProgress AITrackEngine::pollProgress()
 
 void AITrackEngine::cancel()
 {
+    {
+        const juce::ScopedLock sl(lock_);
+        if (currentProgress_.modelId == kFlashModelId)
+        {
+            // Stop may arrive after publication. Keep the terminal result
+            // available so the caller can recover a completed take.
+            if (!generationActive_)
+                return;
+            // The adapter asks the service to stop only this song. Keep the
+            // lease until its response, without waiting on the UI thread.
+            stopRequested_.store(true, std::memory_order_release);
+            cancelRequested_ = true;
+            return;
+        }
+    }
     stopWorker(true, true);
 }
 
@@ -1677,12 +1875,15 @@ bool AITrackEngine::releaseIdleWorker()
 {
     if (isRunning())
         return false;
+    if (!flashManager.requestStop())
+        return false; // A stop request alone never releases the GPU lease.
     stopWorker(false, false);
     return !hasUnretiredWorker();
 }
 
 bool AITrackEngine::hasIdleWorker() const
 {
+    if (flashManager.ownsService() && !isRunning()) return true;
     const juce::ScopedLock guard(lock_);
     return ! expectedProcessExit_ && ! generationActive_ && workerProcess_ && workerProcess_->isRunning();
 }

@@ -651,6 +651,10 @@ function isInstrumentAutomationParam(param: string) {
   return param.startsWith("plugin_instrument_") || param.startsWith("builtin_instrument_");
 }
 
+function isInstrumentAutomationLane(lane: AutomationLane) {
+  return isInstrumentAutomationParam(lane.unavailableParameter?.param ?? lane.param);
+}
+
 function applyInstrumentAutomationLanes(set: SetFn, get: GetFn, trackId: string, lanes: readonly AutomationLane[], safeParams: readonly string[] = []) {
   const track = get().tracks.find(candidate => candidate.id === trackId);
   if (!track) return;
@@ -664,7 +668,7 @@ function applyInstrumentAutomationLanes(set: SetFn, get: GetFn, trackId: string,
           ...(candidate.automationSafeParams ?? []).filter((param: string) => !isInstrumentAutomationParam(param)),
           ...safeParams,
         ], automationLanes: [
-          ...candidate.automationLanes.filter(lane => !isInstrumentAutomationParam(lane.param)),
+          ...candidate.automationLanes.filter(lane => !isInstrumentAutomationLane(lane)),
           ...lanes.map(cloneAutomationLane),
         ] }
       : candidate),
@@ -969,6 +973,31 @@ function applyRecordedAutomationWritePass(
     if (lane) syncAutomationLaneToBackend(change.trackId, lane);
   }
   state.updateAutomatedValues?.();
+}
+
+// Native audio can reach a scheduled join while RAF is suspended. Use the same
+// promotion at a regular write tick and at the native Stop boundary.
+function activatePreparedAutomationJoin(set: SetFn, get: GetFn, time: number, nowMs: number, allowStopped = false) {
+  const state=get(),join=state.automationJoinSession;
+  if(!join?.prepared || time < join.time || isAutomationEditLocked(state) || state.isProjectLoading)return;
+  set({automationJoinSession:null});
+  for(const entry of join.entries) {
+    const track=entry.trackId === "master" ? masterAutomationTrack(get()) : get().tracks.find(track => track.id === entry.trackId);
+    const lane=track?.automationLanes?.find(lane => lane.id === entry.laneId);
+    const safe=entry.trackId === "master" ? get().masterAutomationSafeParams : track?.automationSafeParams;
+    if(join.projectEpoch !== getProjectEpoch() || !lane || lane.param !== entry.param || !trackReadEnabled(track) || !lane.readEnabled
+      || lane.unavailableParameter || safe?.includes(entry.param) || JSON.stringify(lane.metadata ?? null) !== entry.metadataKey
+      || JSON.stringify(lane.points) !== entry.pointsKey || (!entry.punched && !parameterWriteEnabled(track,entry.param))) {
+      void nativeBridge.clearAutomationWriteHold(entry.trackId,entry.param);continue;
+    }
+    automationPunchedParameters.add(automationWriteKey(entry.trackId,entry.param));
+    // After joining, hold through subsequent loops. Stop only commits the pass.
+    if(!allowStopped)void nativeBridge.setAutomationWriteHold(entry.trackId,entry.param,automationToBackend(entry.param,entry.value),0,lane.metadata?.meaningSignature ?? "",lane.metadata?.referenceGeneration ?? -1);
+    get().beginAutomationParamTouch(entry.trackId,entry.param,{time:join.time,initialValue:entry.value,allowStopped});
+    get().setAutomationWriteValue(entry.trackId,entry.param,entry.value,{time:join.time,allowStopped});
+    get().recordAutomationWriteTick(nowMs,{trackId:entry.trackId,param:entry.param,time:join.time,allowStopped});
+    get().endAutomationParamTouch(entry.trackId,entry.param,{time:join.time,allowStopped});
+  }
 }
 
 export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSyncState(get), bindStageFXHistoryStore({ getState: get, setState: set }), {
@@ -1277,10 +1306,10 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
         description: `${nextBypassed ? "Bypass" : "Enable"} ${chainType} FX`,
         timestamp: Date.now(),
         execute: () => {
-          void applyBypass(nextBypassed).catch(logBridgeError("redo FX slot bypass"));
+          return applyBypass(nextBypassed);
         },
         undo: () => {
-          void applyBypass(oldBypassed).catch(logBridgeError("undo FX slot bypass"));
+          return applyBypass(oldBypassed);
         },
       });
       set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
@@ -1375,14 +1404,15 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
         description: "Remove master FX",
         timestamp: Date.now(),
         execute: () => {
-          void nativeBridge.removeMasterFX(fxIndex).then((success) => {
-            if (!success) return;
+          return nativeBridge.removeMasterFX(fxIndex).then((success) => {
+            if (!success) return false;
             set({ isModified: true });
             notifyFXChainChanged({ trackId: "master", chainType: "master" });
-          }).catch(logBridgeError("redo master FX removal"));
+            return true;
+          });
         },
         undo: () => {
-          void restorePlugin().catch(logBridgeError("undo master FX removal"));
+          return restorePlugin();
         },
       });
       set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
@@ -1498,7 +1528,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
     loadInstrumentWithUndo: async (trackId, pluginPath) => {
       const track = get().tracks.find(t => t.id === trackId);
       if (!track) return false;
-      const previousLanes = track.automationLanes.filter(lane => isInstrumentAutomationParam(lane.param)).map(cloneAutomationLane);
+      const previousLanes = track.automationLanes.filter(isInstrumentAutomationLane).map(cloneAutomationLane);
       const previousSafe = (track.automationSafeParams ?? []).filter(isInstrumentAutomationParam);
 
       const previousPlugin = track.instrumentPlugin || "";
@@ -1511,7 +1541,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
       if (!success) return false;
 
       applyInstrumentAutomationLanes(set, get, trackId, []);
-      get().updateTrack(trackId, { type: "instrument", instrumentPlugin: pluginPath, builtInInstrument: undefined });
+      get().updateTrack(trackId, { type: "instrument", instrumentPlugin: pluginPath, builtInInstrument: undefined, unavailableInstrument: undefined });
       await get().syncMIDITrackToBackend?.(trackId, { debounce: false });
       notifyInstrumentChanged({ trackId, instrumentPlugin: pluginPath });
 
@@ -1522,7 +1552,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
         execute: async () => {
           await nativeBridge.loadInstrument(trackId, pluginPath);
           applyInstrumentAutomationLanes(set, get, trackId, []);
-          get().updateTrack(trackId, { type: "instrument", instrumentPlugin: pluginPath, builtInInstrument: undefined });
+          get().updateTrack(trackId, { type: "instrument", instrumentPlugin: pluginPath, builtInInstrument: undefined, unavailableInstrument: undefined });
           await get().syncMIDITrackToBackend?.(trackId, { debounce: false });
           notifyInstrumentChanged({ trackId, instrumentPlugin: pluginPath });
         },
@@ -1535,7 +1565,8 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
             notifyInstrumentChanged({ trackId, instrumentPlugin: previousPlugin });
           } else {
             await nativeBridge.removeInstrument(trackId);
-            get().updateTrack(trackId, { type: previousType || "midi", instrumentPlugin: undefined, builtInInstrument: track.builtInInstrument });
+            get().updateTrack(trackId, { type: previousType || "midi", instrumentPlugin: undefined, builtInInstrument: track.builtInInstrument,
+              unavailableInstrument: track.unavailableInstrument });
             applyInstrumentAutomationLanes(set, get, trackId, previousLanes, previousSafe);
             notifyInstrumentChanged({ trackId, instrumentPlugin: undefined });
           }
@@ -1550,7 +1581,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
     setBuiltInInstrumentWithUndo: async (trackId, instrument) => {
       const track = get().tracks.find(t => t.id === trackId);
       if (!track) return false;
-      const previousLanes = track.automationLanes.filter(lane => isInstrumentAutomationParam(lane.param)).map(cloneAutomationLane);
+      const previousLanes = track.automationLanes.filter(isInstrumentAutomationLane).map(cloneAutomationLane);
       const previousSafe = (track.automationSafeParams ?? []).filter(isInstrumentAutomationParam);
 
       const modeMap: Record<string, number> = { synth: 0, piano: 1, drums: 2 };
@@ -1579,6 +1610,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
         type: "instrument",
         instrumentPlugin: undefined,
         builtInInstrument: instrument,
+        unavailableInstrument: undefined,
         samplerSamplePath: undefined,
         samplerSourceType: undefined,
       });
@@ -1599,6 +1631,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
             type: "instrument",
             instrumentPlugin: undefined,
             builtInInstrument: instrument,
+            unavailableInstrument: undefined,
             samplerSamplePath: undefined,
             samplerSourceType: undefined,
           });
@@ -1622,6 +1655,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
               type: "instrument",
               instrumentPlugin: undefined,
               builtInInstrument: undefined,
+              unavailableInstrument: track.unavailableInstrument,
               samplerSamplePath: previousSamplePath,
               samplerRootNote: previousRootNote,
               samplerSourceType: String(previousSamplePath).toLowerCase().endsWith(".sf2") ? "soundfont" : "audio",
@@ -1638,6 +1672,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
               type: previousType || "instrument",
               instrumentPlugin: undefined,
               builtInInstrument: previousBuiltIn,
+              unavailableInstrument: track.unavailableInstrument,
             });
             applyInstrumentAutomationLanes(set, get, trackId, previousLanes, previousSafe);
             notifyInstrumentChanged({ trackId, instrumentPlugin: undefined });
@@ -1693,7 +1728,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
       }
 
       const previousPlugin = track.instrumentPlugin;
-      const previousLanes = track.automationLanes.filter(lane => isInstrumentAutomationParam(lane.param)).map(cloneAutomationLane);
+      const previousLanes = track.automationLanes.filter(isInstrumentAutomationLane).map(cloneAutomationLane);
       const previousSafe = (track.automationSafeParams ?? []).filter(isInstrumentAutomationParam);
       const previousType = track.type;
       const previousState = await nativeBridge.getInstrumentState(trackId).catch(() => "");
@@ -1756,6 +1791,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
       get().updateTrack(trackId, {
         type: "instrument",
         samplerSamplePath: samplePath,
+        unavailableInstrument: undefined,
         samplerRootNote: nextRootNote,
         samplerSourceType: String(samplePath).toLowerCase().endsWith(".sf2") ? "soundfont" : "audio",
         builtInInstrument: undefined,
@@ -1771,6 +1807,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
           get().updateTrack(trackId, {
             type: "instrument",
             samplerSamplePath: samplePath,
+            unavailableInstrument: undefined,
             samplerRootNote: nextRootNote,
             samplerSourceType: String(samplePath).toLowerCase().endsWith(".sf2") ? "soundfont" : "audio",
             builtInInstrument: undefined,
@@ -1783,6 +1820,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
             get().updateTrack(trackId, {
               type: previousType === "audio" || previousType === "ai" || previousType === "bus" ? "instrument" : previousType,
               samplerSamplePath: previousSamplePath,
+              unavailableInstrument: track.unavailableInstrument,
               samplerRootNote: previousRootNote,
               samplerSourceType: String(previousSamplePath).toLowerCase().endsWith(".sf2") ? "soundfont" : "audio",
             });
@@ -1791,6 +1829,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
             get().updateTrack(trackId, {
               type: previousType,
               samplerSamplePath: undefined,
+              unavailableInstrument: track.unavailableInstrument,
               samplerRootNote: previousRootNote,
               samplerSourceType: undefined,
             });
@@ -1961,25 +2000,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
       if (isAutomationEditLocked(state) || (!automationTransportRolling(state) && !capture?.allowStopped)) return;
 
       const time = capture && Number.isFinite(capture.time) ? Math.max(0, capture.time) : state.transport.currentTime;
-      const join=state.automationJoinSession;
-      if(join?.prepared && !capture && time >= join.time) {
-        set({automationJoinSession:null});
-        for(const entry of join.entries) {
-          const track=entry.trackId === "master" ? masterAutomationTrack(get()) : get().tracks.find(track => track.id === entry.trackId);
-          const lane=track?.automationLanes?.find(lane => lane.id === entry.laneId);
-          const safe=entry.trackId === "master" ? get().masterAutomationSafeParams : track?.automationSafeParams;
-          if(join.projectEpoch !== getProjectEpoch() || !lane || lane.param !== entry.param || lane.unavailableParameter || safe?.includes(entry.param)
-            || JSON.stringify(lane.metadata ?? null) !== entry.metadataKey || JSON.stringify(lane.points) !== entry.pointsKey
-            || (!entry.punched && !parameterWriteEnabled(track,entry.param))) { void nativeBridge.clearAutomationWriteHold(entry.trackId,entry.param);continue; }
-          automationPunchedParameters.add(automationWriteKey(entry.trackId,entry.param));
-          // After joining, hold through subsequent loop iterations too.
-          void nativeBridge.setAutomationWriteHold(entry.trackId,entry.param,automationToBackend(entry.param,entry.value),0,lane.metadata?.meaningSignature ?? "",lane.metadata?.referenceGeneration ?? -1);
-          get().beginAutomationParamTouch(entry.trackId,entry.param,{time:join.time,initialValue:entry.value});
-          get().setAutomationWriteValue(entry.trackId,entry.param,entry.value);
-          get().recordAutomationWriteTick(nowMs,{trackId:entry.trackId,param:entry.param,time:join.time});
-          get().endAutomationParamTouch(entry.trackId,entry.param,{time:join.time});
-        }
-      }
+      if(!capture)activatePreparedAutomationJoin(set,get,time,nowMs);
       const radius = capture ? .0000001 : AUTOMATION_WRITE_REPLACE_RADIUS_SECONDS;
       const behavior = writeBehavior(get);
       const lanesToSync: Array<{
@@ -2207,6 +2228,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
     endAutomationWriteSession: (stopTime) => {
       ++_automationJoinPreparation;
       const finalTime=stopTime ?? get().transport.currentTime;
+      activatePreparedAutomationJoin(set,get,finalTime,Date.now(),true);
       // RAF may not run between the last held value and native Stop. Extend
       // every active writer to the actual stop sample before committing it.
       for(const key of new Set([..._automationTouchedParams,..._automationLatchedParams])) {

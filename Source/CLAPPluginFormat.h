@@ -8,6 +8,7 @@
 struct ProcessorSafety;
 void flushOpenStudioCLAPParameterEvents(juce::AudioProcessor* processor, ProcessorSafety* safety = nullptr);
 juce::var runOpenStudioCLAPAutomationRegression();
+juce::var runOpenStudioMIDICLAPReview();
 bool getOpenStudioCLAPParameterRange(juce::AudioProcessor* processor, int index, double& minimum, double& maximum);
 bool getOpenStudioCLAPParameterReferenceGeneration(juce::AudioProcessor* processor, int index, uint64_t& generation);
 juce::Array<juce::var> takeOpenStudioCLAPParameterClears(juce::AudioProcessor* processor);
@@ -26,6 +27,8 @@ public:
     bool canScanForPlugins() const override { return true; }
     bool isTrivialToScan() const override { return false; }
 
+    void findAllTypesWithDiagnostics(juce::OwnedArray<juce::PluginDescription>& results,
+                                     const juce::String& fileOrIdentifier, juce::String& error);
     void findAllTypesForFile(juce::OwnedArray<juce::PluginDescription>& results,
                              const juce::String& fileOrIdentifier) override;
 

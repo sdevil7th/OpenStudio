@@ -1,6 +1,7 @@
 #include "BuiltInIRPreparation.h"
 #pragma once
 #include "AIResourceCoordinator.h"
+#include "LocalAssistant.h"
 #include "RealtimeTrackExecutor.h"
 #include "RealtimeCallbackTrace.h"
 #include "RealtimeDiagnosticsConfig.h"
@@ -9,7 +10,9 @@
 #include "TrackProcessor.h"
 #include "BuiltInInstrumentPreview.h"
 #include "BuiltInIRPreview.h"
+#include "MediaPreviewPlayer.h"
 #include "MessageThreadLifetime.h"
+#include "RecordingOperationQueue.h"
 #include "AudioRecorder.h"
 #include "MIDIRecorder.h"
 #include "PlaybackEngine.h"
@@ -40,7 +43,8 @@
 class AudioEngine  : public juce::AudioIODeviceCallback,
                      public juce::AudioPlayHead,
                      public ControlSurfaceCallback,
-                     public juce::Timer
+                     public juce::Timer,
+                     private juce::ChangeListener
 {
     struct RealtimeTrackEntry;
     struct ActiveFXStage;
@@ -84,8 +88,20 @@ public:
     bool setProbeTrackRecoveryGraceMicroseconds(int microseconds);
     bool setProbeNAMRackOversamplingFactor(const juce::String& trackId, int factor);
     juce::var getRealtimeTrackExecutionDiagnostics() const;
+    // The live probe reads this after each device block without constructing
+    // the full control-thread diagnostics object.
+    uint64 getLastParallelFailureCallback() const noexcept
+    {
+        return parallelLastFailureCallback.load(std::memory_order_relaxed);
+    }
     bool setProbeRecordingDirectory(const juce::File& directory);
     static juce::var runParallelTrackRegression();
+    static juce::var runLowLatencyReview(bool traceDeadlineJobs = false, bool traceColdStart = false);
+    static juce::var runMIDIRoutingReview();
+   #if JUCE_DEBUG
+    static bool runMIDIReconnectProbe(const juce::String& inputName, const juce::File& directory);
+   #endif
+    static juce::var runAudioDeviceReview(const juce::File& outputDirectory);
 
     // Messaging
     juce::String addTrack(const juce::String& explicitId = juce::String(),
@@ -111,10 +127,14 @@ public:
         bool useDefaultDevices = false);
     int getNAMRackOversamplingFactor() const noexcept;
     bool setNAMRackOversamplingFactor(int factor);
+    juce::String getAudioMonitoringMode() const;
+    bool setAudioMonitoringMode(const juce::String& mode);
     
     // Track control (Phase 1) - ID-based
     void setTrackRecordArm(const juce::String& trackId, bool armed);
-    void setTrackInputMonitoringAsync(const juce::String& trackId, bool enabled, std::function<void(bool)> completion);
+    void setTrackRecordArmAsync(const juce::String& trackId, bool armed, std::function<void(bool)> completion);
+    void setTrackInputMonitoringAsync(const juce::String& trackId, bool enabled, std::function<void(bool)> completion,
+                                     std::optional<bool> autoOff = std::nullopt);
     void setTrackInputMonitoring(const juce::String& trackId, bool enabled);
     void setTrackInputChannels(const juce::String& trackId, int startChannel, int numChannels);
     bool setNAMTunerActive(const juce::String& trackId,
@@ -133,12 +153,16 @@ public:
     void setTransportRecordingAsync(bool recording, std::function<void(bool)> completion);
     void startPreparedRecordingAsync(std::function<void(bool)> completion,
                                      std::function<bool()> isCurrentRequest = {});
+    void setTransportPositionAsync(double seconds, std::function<void(bool)> completion,
+                                   std::function<bool()> isCurrentRequest = {});
+    void whenRecordingFinalized(std::function<void()> completion);
     void setTransportRecording(bool recording);
     bool recordingRequiresAudioInput() const;
     bool trackRequiresAudioInput(const juce::String& trackId) const;
     void requestAudioInputAccess(std::function<void(bool)> completion);
     bool isTransportPlaying() const { return isPlaying; }
     bool isTransportRecording() const { return isRecordMode; }
+    bool setProjectTransitionSuspended(bool suspended); // Control thread; drains callback/worker processing before graph replacement.
     bool finalizeInterruptedRecording(); // Message thread; never re-route an in-flight take.
 
     void setLoopMode(bool loop)
@@ -166,6 +190,7 @@ public:
 
     // Punch In/Out (Phase 3.1)
     void setPunchRange(double startTime, double endTime, bool enabled);
+    juce::String configureRecordingCycle(bool enabled, double start, double end);
     bool getPunchEnabled() const { return punchEnabled.load(); }
 
     // Loop Recording (Phase 3.2) — rollover is handled by message-thread transport seeks
@@ -215,13 +240,13 @@ public:
     PlaybackEngine& getPlaybackEngine() { return playbackEngine; }
 
     // Playback clip management - ID-based
-    void addPlaybackClip(const juce::String& trackId, const juce::String& filePath, double startTime, double duration,
+    bool addPlaybackClip(const juce::String& trackId, const juce::String& filePath, double startTime, double duration,
                          double offset = 0.0, double volumeDB = 0.0, double fadeIn = 0.0, double fadeOut = 0.0,
                          const juce::String& clipId = juce::String(),
                          const juce::String& pitchCorrectionSourceFilePath = juce::String(),
                          double pitchCorrectionSourceOffset = -1.0, int fadeInCurve = 0, int fadeOutCurve = 0);
     /** Batch-add multiple clips from a JSON array. Each element: {trackId, filePath, startTime, duration, offset, volumeDB, fadeIn, fadeOut, clipId, pitchCorrectionSourceFilePath?, pitchCorrectionSourceOffset?}. */
-    void addPlaybackClipsBatch(const juce::String& clipsJSON);
+    bool addPlaybackClipsBatch(const juce::String& clipsJSON);
     void removePlaybackClip(const juce::String& trackId, const juce::String& filePath);
     void removePlaybackClipById(const juce::String& trackId, const juce::String& clipId);
     void clearPlaybackClips();
@@ -260,7 +285,8 @@ public:
                              const juce::String& presetName,
                              const std::function<std::shared_ptr<void>()>& publicationLeaseFactory = {});
     juce::String getBuiltInFXPresetData(const juce::String& pluginName,
-                                        const juce::String& presetName);
+                                        const juce::String& presetName, bool factoryOnly = false);
+    juce::var runStockContentRegression();
     bool saveBuiltInFXPresetData(const juce::String& pluginName,
                                  const juce::String& presetName,
                                  const juce::String& base64Data);
@@ -289,6 +315,8 @@ public:
     {
         return pluginWindowManager.isEditorVisible(target);
     }
+    juce::var getOpenPluginEditors() const { return pluginWindowManager.getOpenEditors(); }
+    bool managePluginEditor(const juce::String& id, bool close) { return pluginWindowManager.manageEditor(id, close); }
     
     // MIDI Device Management (Phase 2)
     juce::var getMIDIInputDevices();
@@ -301,9 +329,12 @@ public:
     void setTrackType(const juce::String& trackId, const juce::String& type); // 'audio', 'midi', 'instrument'
     void setTrackMIDIInput(const juce::String& trackId, const juce::String& deviceName, int channel);
     void setTrackMIDIClips(const juce::String& trackId, const juce::String& clipsJSON);
+    std::shared_ptr<juce::AudioProcessor> snapshotDrumPatternInstrument(const juce::String&, int, const juce::String&);
+    juce::var fxRackOperation(const juce::var&, const juce::String&, const juce::var&);
     int resolveBuiltInPluginRoute(const juce::String&, const juce::String&, int, const juce::String&);
     BuiltInInstrumentPreview instrumentPreview;
     BuiltInIRPreview irPreview;
+    MediaPreviewPlayer mediaPreview;
     juce::var prepareIRAudition(const juce::var&, BuiltInIRPreview::Ticket, const std::function<bool()>&);
     bool sendBuiltInPreview(const juce::String&, const juce::String&, int, const juce::String&, int, bool);
     bool sendMidiNote(const juce::String& trackId, int note, int velocity, bool isNoteOn);
@@ -322,6 +353,7 @@ public:
     bool setMasterFXPrecisionOverride(int fxIndex, const juce::String& mode);
     bool setMonitoringFXPrecisionOverride(int fxIndex, const juce::String& mode);
     juce::var runReleaseGuardrails();
+    juce::var runCompositionMIDIRegression(const juce::File&);
     juce::var runAutomatedRegressionSuite();
     juce::var runRenderExportRegression(const juce::File& outputDirectory, bool requireOffline = false);
     juce::var runProjectQualification(const juce::File& projectFile, const juce::File& frontendPayload,
@@ -341,6 +373,7 @@ public:
     juce::var runFXStageAutomationRegression();
     juce::var runAutomationTrimRegression();
     juce::var runAutomationPreviewRegression();
+    static juce::var runAutomationReview(const juce::File& outputDirectory);
     juce::String getAutomationValueText(const juce::String& trackId, const juce::String& param, float value);
     bool setPluginParameter(const juce::String& trackId, int fxIndex, bool isInputFX, int paramIndex, float value);
     juce::var getBuiltInPluginSchema(const juce::String& trackId, const juce::String& chainType, int fxIndex);
@@ -472,7 +505,17 @@ public:
                        bool normalize, bool addTail, double tailLengthMs,
                        bool includeMetronome = false,
                        const juce::StringArray& includedClipIds = {},
-                       const std::function<bool()>& keepRunning = {});
+                       const std::function<bool()>& keepRunning = {},
+                       const juce::var& metadata = {}, juce::int64 maximumOutputBytes = 0,
+                       const std::function<bool()>& beginPublication = {});
+    bool renderProject(const juce::String& source, double startTime, double endTime,
+                       const juce::String& filePath, const juce::String& format, double renderSampleRate, int bitDepth, int numChannels,
+                       bool normalize, bool addTail, double tailLengthMs, bool includeMetronome, const juce::StringArray& includedClipIds,
+                       const std::function<bool()>& keepRunning, const juce::var& metadata, juce::int64 maximumOutputBytes,
+                       const std::function<bool()>& beginPublication, const juce::var& expectedItems);
+    bool encodeRenderQueueMaster(const juce::File& master, const juce::File& output,
+                                 const juce::String& format, int bits, int ditherMode,
+                                 const juce::var& metadata, const std::function<bool()>& keepRunning);
     juce::var capturePitchAuditionPlayback(const juce::String& trackId,
                                            const juce::String& clipId,
                                            double startTime,
@@ -497,7 +540,10 @@ public:
                                  bool normalize, bool addTail, double tailLengthMs,
                                  const juce::String& ditherType,
                                  bool includeMetronome = false,
-                                 const juce::StringArray& includedClipIds = {});
+                                 const juce::StringArray& includedClipIds = {},
+                                 const juce::var& metadata = {},
+                                 const std::function<bool()>& keepRunning = {},
+                                 const std::function<bool()>& beginPublication = {});
 
     // Plugin Delay Compensation (PDC)
     void recalculatePDC();
@@ -599,6 +645,8 @@ public:
     // Freeze Track (Phase 3.13)
     juce::var freezeTrack(const juce::String& trackId);
     bool unfreezeTrack(const juce::String& trackId);
+    bool setTrackFreezePlayback(const juce::String& trackId, bool postInsert);
+    juce::var runFullTrackFreezeRegression(const juce::File& directory);
 
     // Audio Analysis (Phase 9)
     AudioAnalyzer& getAudioAnalyzer() { return audioAnalyzer; }
@@ -616,6 +664,9 @@ public:
     DDPExporter& getDDPExporter() { return ddpExporter; }
 
     // Clip Launch / Trigger (Phase 4.1)
+    bool publishClipLauncher(std::shared_ptr<TriggerEngine::Grid>, const juce::String&, juce::String&);
+    juce::var runClipLauncherRegression();
+    juce::var advanceClipLauncherReview(const juce::File& output, int blocks);
     TriggerEngine& getTriggerEngine() { return triggerEngine; }
 
     // Session Interchange (Phase 3.14)
@@ -741,9 +792,14 @@ public:
     juce::var installAiTools(const juce::String& optionsJSON);
     juce::var resetAiTools();
     juce::var releaseIdleAIMemory();
+    juce::var manageAceMusic(const juce::String& action, bool accepted, const juce::File& directory = {});
+    // Called by the offline speech worker. Holds admission through child retirement.
+    juce::var runSpeechModelJob(const std::function<juce::var()>& job);
+    juce::var localAssistantOperation(const juce::String& action, const juce::String& payload);
     juce::var separateStemsAsync(const juce::String& trackId, const juce::String& clipId, const juce::String& optionsJSON);
     juce::var getStemSeparationProgress();
-    void cancelStemSeparation();
+    bool cancelStemSeparation(const juce::String& requestId = {});
+    void pollStemSeparationRecovery();
     void cancelAiToolsInstall();
     juce::var startAIGeneration(const juce::String& trackId,
                                 const juce::String& modelId,
@@ -953,7 +1009,8 @@ private:
     void drainRealtimeTrackExecution(); // Caller has stopped callback dispatch.
     void recordTrackHardwareInput(const RealtimeTrackEntry& entry,
                                      const float* const* inputs, int inputCount,
-                                     int samples, juce::int64 blockPosition);
+                                     int samples, juce::int64 blockPosition,
+                                     uint64 captureGeneration = std::numeric_limits<uint64>::max());
     struct PublishedBuiltInProcessorOwner
     {
         std::shared_ptr<juce::AudioProcessor> processor;
@@ -1025,11 +1082,37 @@ private:
     bool convertWithFFmpeg(const juce::File& inputFile, const juce::File& outputFile,
                            const juce::String& format, double targetSampleRate, int quality,
                            int bitDepth, int numChannels,
-                           const std::function<bool()>& keepRunning) const;
+                           const std::function<bool()>& keepRunning,
+                           const juce::var& metadata = {}) const;
     // Device settings persistence
     uint64 recordingRequestGeneration = 0;
+    RecordingOperationQueue recordingOperations;
+    int pendingRecordingFinalizations = 0; // Message thread only.
+    std::vector<std::function<void()>> recordingFinalizationWaiters;
+    // Empty in production. Deterministic stalls run only on the disk worker.
+    std::function<void()> recordingPreparationProbe, recordingFinalizationProbe;
+    void prepareRecordingAsync(bool startTransport, std::optional<double> rolloverPosition,
+                               uint64 generation, std::function<void(bool)> completion,
+                               std::function<bool()> isCurrentRequest);
+    void finalizeRecordingAsync(AudioRecorder::Pending audio, MIDIRecorder::Pending midi,
+                                const juce::File& folder, double recordedTempo);
+    struct RecordingCycle {
+        juce::int64 start = 0, end = 0, captureStart = 0, captureEnd = 0;
+        double rate = 0;
+        int latency = 0;
+    };
+    RecordingCycle requestedRecordingCycle;
+    // Bounds publish before end. The callback owns its pass count and reads only atomic bounds.
+    std::atomic<juce::int64> recordCycleStart { 0 }, recordCycleEnd { 0 }, recordCycleCaptureLength { 0 };
+    uint64 callbackCycleGeneration = 0;
+    juce::int64 callbackCyclePass = 0;
+    static void splitRecordedCycles(std::vector<AudioRecorder::CompletedRecording>&, RecordingCycle);
+    void processDeviceAudioBlock(const float* const*, int, float* const*, int, int, const juce::AudioIODeviceCallbackContext&);
+    void setTransportPositionInternal(double seconds, bool allowRollover);
     static juce::var runPreparedRecordingStartRegression(const juce::File& outputDirectory);
     std::map<juce::String, uint64> monitorRequestGenerations;
+    std::map<juce::String, uint64> armRequestGenerations;
+    uint64 nextInputRequest = 0;
     std::unique_ptr<juce::XmlElement> inputPermissionSavedSettings;
     void saveDeviceSettings();
     void loadDeviceSettings();
@@ -1043,6 +1126,7 @@ private:
         juce::AudioIODevice* device);
     void refreshAudioDeviceSetupSnapshot(
         juce::AudioIODevice* device);
+    void changeListenerCallback(juce::ChangeBroadcaster* source) override;
     bool isMicrophonePermissionGrantedForInput() const;
     void requestMicrophonePermissionIfNeeded(std::function<void(bool)> completion);
     bool applyAudioDeviceSetup(
@@ -1072,11 +1156,14 @@ private:
         const juce::String& trackId);
     void refreshNAMTunerRoute();
     // MIDI message routing (Phase 2)
-    void handleMIDIMessage(const juce::String& deviceName, int channel, const juce::MidiMessage& message);
+    void handleMIDIMessage(const juce::String& deviceName, int channel, const juce::MidiMessage& message,
+                           bool disconnectRelease = false);
     
     juce::AudioDeviceManager deviceManager;
     mutable juce::CriticalSection audioDeviceSetupSnapshotLock;
     juce::var audioDeviceSetupSnapshot;
+    std::atomic<uint64> audioDeviceSetupGeneration { 0 };
+    std::atomic<bool> audioDeviceFaulted { false };
     std::unique_ptr<juce::AudioProcessorGraph> mainProcessorGraph;
     
     juce::AudioProcessorGraph::Node::Ptr audioInputNode;
@@ -1111,6 +1198,9 @@ private:
     std::atomic<uint64> parallelQuarantinedBlocks { 0 };
     std::atomic<uint64> parallelLastFailureCallback { 0 };
     juce::File probeRecordingDirectory;
+    // Enabled solely by the explicit physical-device recording acceptance harness.
+    bool recordingContinuityReview = false;
+    uint64 recordingReviewNextDeviceFrame = 0, recordingReviewBlockDeviceFrame = 0;
     juce::CriticalSection realtimeSnapshotRetirementLock;
     std::vector<std::shared_ptr<const void>>
         retiredRealtimeSnapshotOwners;
@@ -1128,8 +1218,10 @@ private:
     std::atomic<bool> isPlaying { false };
     std::shared_ptr<PluginAutomationClock> pluginAutomationClock = std::make_shared<PluginAutomationClock>();
     std::atomic<bool> isRecordMode { false };
+    std::atomic<uint64> recordingCaptureGeneration { 0 }; // Odd during take/cursor publication.
     std::atomic<bool> recordingDeviceInterrupted { false };
     std::atomic<bool> isRendering { false };  // Blocks audio callback during offline render
+    std::atomic<bool> projectTransitionSuspended { false };
     std::atomic<int> lastOfflineRenderSourceReadMisses { 0 };
     std::atomic<bool> lastOfflineRenderSourceReadFailed { false };
     juce::CriticalSection offlineRenderTransactionLock;
@@ -1139,9 +1231,12 @@ private:
     // seek cannot tear a double or be overwritten by an in-flight callback.
     std::atomic<juce::int64> currentSamplePosition { 0 };
     double currentSampleRate = 44100.0;
+    int contiguousInputChannels = 0;
     std::atomic<double> transportSampleRate { 44100.0 };
     int currentBlockSize = 512;  // Device buffer size for re-preparing plugins after render
     std::atomic<int> namRackOversamplingFactor { 4 };
+    enum class AudioMonitoringMode { automatic, manual, direct };
+    std::atomic<AudioMonitoringMode> audioMonitoringMode { AudioMonitoringMode::automatic };
     int inputLatencySamples = 0;  // Device input latency for recording compensation
     std::atomic<double> lastAudioBlockWallTimeMs { 0.0 };
     std::atomic<double> lastAudioBlockDurationMs { 0.0 };
@@ -1392,6 +1487,7 @@ private:
     // Pre-allocated buffers — avoids heap allocs on the audio thread
     juce::AudioBuffer<float> reusableTrackBuffer;
     juce::AudioBuffer<float> reusableMasterBuffer;
+    juce::AudioBuffer<float> inputOnlyOutputSink;
     juce::AudioBuffer<double> reusableMasterBufferDouble;
     juce::AudioBuffer<float> reusableStageFXDryBuffer;
     juce::AudioBuffer<double> reusableStageFXDryBufferDouble;
@@ -1490,11 +1586,14 @@ private:
     StemSeparator stemSeparator;
     AITrackEngine aiTrackEngine;
     AIResourceCoordinator aiResources;
+    LocalAssistant localAssistant;
+    std::atomic<AIResourceCoordinator::Token> assistantResourceToken { 0 };
+    std::atomic<AIResourceCoordinator::Token> flashResourceToken { 0 };
     std::atomic<AIResourceCoordinator::Token> generationResourceToken { 0 }, separationResourceToken { 0 }, installResourceToken { 0 };
     void reconcileAIResources();
 
-    // Stem file cache: hash(filePath+offset+duration) -> stem files (name -> path)
-    std::map<juce::String, juce::StringPairArray> stemFileCache;
+    juce::String separationRequestId, separationRecoveryId, separationJournalState;
+    double lastSeparationProgressPollMs = 0.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AudioEngine)
     MessageThreadLifetime deferredCallbacks;

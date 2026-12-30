@@ -1,4 +1,5 @@
 import { appDialogs } from "../services/appDialogs";
+import { nativeBridge } from "../services/NativeBridge";
 import { useState, useMemo, useEffect, useCallback } from "react";
 import { Search, Printer, ChevronDown, Keyboard, Mouse } from "lucide-react";
 import { useShallow } from "zustand/shallow";
@@ -32,7 +33,7 @@ import {
   resolveCustomShortcutBindings,
   type CustomShortcutTarget,
 } from "../utils/customShortcutProfiles";
-import keyboardShortcutsPrintCssUrl from "./KeyboardShortcutsPrint.css?url";
+import keyboardShortcutsPrintCss from "./KeyboardShortcutsPrint.css?inline";
 import {
   activateShortcutContext,
   getActiveShortcutContext,
@@ -192,6 +193,7 @@ export function KeyboardShortcutsModal({
     customKeyboardProfiles,
     activeCustomKeyboardProfileId,
     keyboardShortcutProfileId,
+    customActions,
     addCustomShortcutBinding,
     removeCustomShortcutBinding,
     setCustomShortcutBindings,
@@ -204,6 +206,7 @@ export function KeyboardShortcutsModal({
         customKeyboardProfiles: s.customKeyboardProfiles,
         activeCustomKeyboardProfileId: s.activeCustomKeyboardProfileId,
         keyboardShortcutProfileId: s.keyboardShortcutProfileId,
+        customActions: s.customActions,
         addCustomShortcutBinding: s.addCustomShortcutBinding,
         removeCustomShortcutBinding: s.removeCustomShortcutBinding,
         setCustomShortcutBindings: s.setCustomShortcutBindings,
@@ -219,7 +222,7 @@ export function KeyboardShortcutsModal({
   )));
   void actionAvailabilityInputs;
 
-  const actions = useMemo(() => getRegisteredActions(), []);
+  const actions = useMemo(() => getRegisteredActions(), [customActions]);
   const implicitProfileCreationBlocked = activeCustomKeyboardProfileId === null
     && customKeyboardProfiles.length >= MAX_CUSTOM_KEYBOARD_PROFILES;
 
@@ -338,6 +341,7 @@ export function KeyboardShortcutsModal({
   };
 
   const hasAnyCustomShortcuts = Object.keys(customShortcuts).length > 0;
+  const exportPrintSheet = nativeBridge.hasNativeBackend();
 
   const handlePrintCheatSheet = useCallback(() => {
     // Build grouped data for the printable view using all actions (not filtered by search)
@@ -383,10 +387,11 @@ export function KeyboardShortcutsModal({
       .join("");
 
     const html = `<!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
+  <meta charset="utf-8">
   <title>OpenStudio - Keyboard Shortcuts</title>
-  <link rel="stylesheet" href="${escapePrintHtml(keyboardShortcutsPrintCssUrl)}">
+  <link rel="stylesheet" href="data:text/css;charset=utf-8,${encodeURIComponent(keyboardShortcutsPrintCss)}">
 </head>
 <body>
   <h1>OpenStudio Keyboard Shortcuts</h1>
@@ -403,15 +408,25 @@ export function KeyboardShortcutsModal({
 </body>
 </html>`;
 
-    const printWindow = window.open("", "_blank");
+    const printWindow = exportPrintSheet ? null : window.open("", "_blank");
     if (printWindow) {
       printWindow.opener = null;
       printWindow.document.write(html);
       printWindow.document.close();
+      return;
     }
+    const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "OpenStudio Keyboard Shortcuts.html";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
   }, [
     activeCustomKeyboardProfileId,
     customKeyboardProfiles,
+    exportPrintSheet,
     getEffectiveShortcuts,
     keyboardShortcutProfileId,
   ]);
@@ -422,9 +437,8 @@ export function KeyboardShortcutsModal({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-        title="Keyboard, Mouse & Trackpad"
+      title="Keyboard, Mouse & Trackpad"
       size="xl"
-      className="max-w-full"
       footer={<div className="flex flex-col gap-2 w-full sm:flex-row sm:items-center sm:justify-between">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs text-neutral-500">
@@ -450,7 +464,7 @@ export function KeyboardShortcutsModal({
           <div className="flex flex-wrap items-center justify-end gap-2">
             <Button variant="default" size="sm" onClick={handlePrintCheatSheet}>
               <Printer size={12} className="mr-1.5" aria-hidden="true" />
-              Print Cheat Sheet
+              {exportPrintSheet ? "Export Cheat Sheet" : "Print Cheat Sheet"}
             </Button>
             <Button variant="default" size="sm" onClick={onClose}>
               Close

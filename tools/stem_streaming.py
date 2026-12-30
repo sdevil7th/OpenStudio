@@ -15,6 +15,8 @@ import subprocess
 import tempfile
 import uuid
 
+from stem_chunking import merged_wave_format
+
 
 def normalization_gain(peak, maximum, minimum):
     import numpy as np
@@ -153,22 +155,26 @@ def separate_streaming(separator, input_path, output_dir, requested_stems, telem
                 positions = window_positions(frames, window_size, step)
                 total = math.ceil(max(frames, window_size) / step)
                 autocast = torch.autocast(engine.torch_device.type) if separator.use_autocast else nullcontext()
+                prediction = None
                 with torch.no_grad(), autocast:
                     for index, start in enumerate(positions):
                         if start > base:
                             flush(start - base)
                             base = start
-                        source.seek(start)
-                        part = source.read(window_size, dtype="float32", always_2d=True)
-                        if part.shape[1] == 1:
-                            part = np.repeat(part, 2, axis=1)
-                        part = part * gain
-                        if len(part) < window_size:
-                            part = np.pad(part, [(0, window_size-len(part)), (0, 0)])
-                        if peak == 0:
+                            prediction = None
+                        # Keep each repeated overlap-add, but don't infer the
+                        # exact same clamped tail more than once in eval mode.
+                        if peak == 0 and prediction is None:
                             prediction = np.zeros_like(result)
-                        else:
-                            tensor = torch.tensor(np.ascontiguousarray(part.T), dtype=torch.float32).to(engine.torch_device)
+                        elif peak != 0 and (prediction is None or getattr(engine.model_run, "training", True)):
+                            source.seek(start)
+                            part = source.read(window_size, dtype="float32", always_2d=True)
+                            if part.shape[1] == 1:
+                                part = np.repeat(part, 2, axis=1)
+                            part = part * gain
+                            if len(part) < window_size:
+                                part = np.pad(part, [(0, window_size-len(part)), (0, 0)])
+                            tensor = torch.from_numpy(np.ascontiguousarray(part.T)).to(engine.torch_device)
                             with measure("modelForward"):
                                 prediction = engine.model_run(tensor.unsqueeze(0))[0].detach().float().cpu().numpy()
                         length = min(window_size, prediction.shape[-1])
@@ -188,9 +194,10 @@ def separate_streaming(separator, input_path, output_dir, requested_stems, telem
                 after = np.float32(peaks[index] * output_gain)
                 second_gain = normalization_gain(after, engine.normalization_threshold, engine.amplification_threshold)
                 near_silent = after < 1e-6
+                output_type = "PCM_16" if near_silent else subtype
                 with measure("writeOutput"), sf.SoundFile(str(raw_paths[index])) as raw, sf.SoundFile(str(target), "w",
-                        samplerate=engine.sample_rate, channels=2, subtype="PCM_16" if near_silent else subtype,
-                        format="WAV" if frames * 2 * 4 < 2**32 - 4096 else "RF64") as output:
+                        samplerate=engine.sample_rate, channels=2, subtype=output_type,
+                        format=merged_wave_format(frames, 2, output_type)) as output:
                     for block in raw.blocks(blocksize=65536, dtype="float32", always_2d=True):
                         block *= output_gain
                         if not near_silent:

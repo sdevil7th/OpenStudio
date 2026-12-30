@@ -89,6 +89,24 @@ export function expectedNAMEffectiveCabEnabled(
   return requestedCabEnabled && !ampIncludesCab;
 }
 
+export function isNAMCabHandoffPending({
+  previousAmpIncludesCab, previousCabValue, configuredAmpIncludesCab, effectiveCabValue, requestedCabEnabled,
+}: {
+  previousAmpIncludesCab?: boolean;
+  previousCabValue: number;
+  configuredAmpIncludesCab: unknown;
+  effectiveCabValue: number;
+  requestedCabEnabled: boolean;
+}) {
+  if (typeof previousAmpIncludesCab !== "boolean" || typeof configuredAmpIncludesCab !== "boolean"
+    || !Number.isFinite(previousCabValue) || !Number.isFinite(effectiveCabValue)) return false;
+  const previousCabEnabled = previousCabValue >= 0.5;
+  const effectiveCabEnabled = effectiveCabValue >= 0.5;
+  return previousCabEnabled === expectedNAMEffectiveCabEnabled(requestedCabEnabled, previousAmpIncludesCab)
+    && effectiveCabEnabled === previousCabEnabled
+    && effectiveCabEnabled !== expectedNAMEffectiveCabEnabled(requestedCabEnabled, configuredAmpIncludesCab);
+}
+
 export function inspectNAMCaptureActivation(
   state: unknown,
   slot: NAMCaptureActivationSlot,

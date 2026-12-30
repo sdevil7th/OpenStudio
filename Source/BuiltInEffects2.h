@@ -1889,15 +1889,11 @@ private:
         bool hasTransitionOrPending() const noexcept;
 
     private:
-        struct StereoBank
-        {
-            juce::dsp::IIR::Filter<float> left;
-            juce::dsp::IIR::Filter<float> right;
-        };
+        struct History { float z1 = 0.0f, z2 = 0.0f; };
+        struct StereoBank { History left, right; };
 
-        static void install(StereoBank& bank,
-                            const std::array<float, 5>& coefficients);
-        static float processSafely(juce::dsp::IIR::Filter<float>& filter,
+        static float processSafely(History& state,
+                                   const std::array<float, 5>& coefficients,
                                    float input,
                                    bool& recovered) noexcept;
 
@@ -1919,6 +1915,7 @@ private:
         int transitionBank = 1;
         bool targetPending = false;
         bool transitionActive = false;
+        bool stateNeedsReset = false;
     };
 
     // The requested profile is published lock-free by the UI. Audio processing
@@ -2177,17 +2174,32 @@ private:
 
     struct LoadedCabIR
     {
-        bool hasStereoResponse = true;
         // Keep the direct 256-sample head zero-latency, but partition the long
         // tail much more coarsely. Uniform partitioning at a 16-sample ASIO
         // block otherwise walks roughly one IR partition per 48 samples on
         // every callback (hundreds for an ordinary cabinet IR).
-        juce::dsp::Convolution stereoConvolution {
-            juce::dsp::Convolution::NonUniform { 256 }
-        };
+        // Mono files use the dual-mono engine in both modes. Construct the
+        // second engine (including its background queue) only for stereo IRs.
+        std::unique_ptr<juce::dsp::Convolution> stereoConvolution;
         juce::dsp::Convolution dualMonoConvolution {
             juce::dsp::Convolution::NonUniform { 256 }
         };
+        void resetEngines()
+        {
+            dualMonoConvolution.reset();
+            if (stereoConvolution) stereoConvolution->reset();
+        }
+
+        void prepareEngines(const juce::dsp::ProcessSpec& spec)
+        {
+            dualMonoConvolution.prepare(spec);
+            if (stereoConvolution) stereoConvolution->prepare(spec);
+            resetEngines();
+            preparedIRSize = dualMonoConvolution.getCurrentIRSize();
+            if (stereoConvolution)
+                preparedIRSize = juce::jmax(preparedIRSize, stereoConvolution->getCurrentIRSize());
+        }
+
         juce::String path;
         double durationSeconds = 0.0;
         double preparedHostSampleRate = 0.0;
@@ -2293,6 +2305,10 @@ private:
     StableStereoBiquad midPeakFilter;
     StableStereoBiquad highShelfFilter;
     StableStereoBiquad presenceShelfFilter;
+    // Callback-owned summaries: a settled bank needs no per-band state reads
+    // while bypassed. Parameter publication or any processing dirties it again.
+    bool preEqBankNeedsSettle = false;
+    bool graphicEqBankNeedsSettle = false;
     std::array<StableStereoBiquad, 8> preEqFilters;
     juce::dsp::StateVariableTPTFilter<float> preEqHPF;
     juce::dsp::StateVariableTPTFilter<float> preEqLPF;
@@ -2359,7 +2375,8 @@ private:
     // Callback-owned target caches. Only coefficient design is skipped: the
     // sample-time smoothers and both historical voice states still advance
     // exactly as before. Effective sample rate includes the shared island's
-    // oversampling factor, and prepare/reset invalidate every cache.
+    // oversampling factor. Prepare/reset prime Precision after resetting its targets
+    // and cache pure Distortion bypass targets; other caches are invalidated.
     struct PrecisionDriveCoefficientCache
     {
         bool valid = false;
@@ -2382,6 +2399,43 @@ private:
         float diodeDriveDb = 0.0f;
         float clippingSymmetry = 0.0f;
     } chaosCoefficientCache;
+    // Pure bypass targets can be designed during preparation. Publishing them
+    // to smoothers and clearing the embedded Saturator remains at the original
+    // inaudible callback boundary, including edits before the first callback.
+    struct ChaosBypassCoefficientCache
+    {
+        bool valid = false;
+        float sampleRate = 0.0f;
+        float mode = 0.0f, drive = 0.0f, tone = 0.0f, weight = 0.0f;
+        int profile = guitarInstrumentProfile;
+        float preGain = 0.0f;
+        float density = 0.0f;
+        float clippingSymmetry = 0.0f;
+        float preLowCoefficient = 0.0f;
+        float firmBlend = 0.0f;
+        float compressionBlend = 0.0f;
+        float diodeBlend = 0.0f;
+        float makeupGain = 0.0f;
+        float weightCoefficient = 0.0f;
+        float interstageLowCoefficient = 0.0f;
+        float presenceCoefficient = 0.0f;
+        float presenceAmount = 0.0f;
+        float bodyLowCoefficient = 0.0f;
+        float bodyHighCoefficient = 0.0f;
+        float bodyAmount = 0.0f;
+        float attackLowCoefficient = 0.0f;
+        float attackHighCoefficient = 0.0f;
+        float attackAmount = 0.0f;
+        float harshLowCoefficient = 0.0f;
+        float harshHighCoefficient = 0.0f;
+        float harshAmount = 0.0f;
+        float postLowCoefficient = 0.0f;
+        float lowPreservation = 0.0f;
+        float diodeDriveDb = 0.0f;
+    } chaosBypassCoefficientCache;
+    const ChaosBypassCoefficientCache& resolveChaosBypassCoefficients(
+        float mode, float drive, float tone, float weight, int profile) noexcept;
+    std::atomic<std::uint64_t> diagnosticChaosBypassDesignCount { 0 };
     struct DriveGainCache
     {
         bool valid = false;
@@ -2390,6 +2444,8 @@ private:
         float gain = 1.0f;
     } precisionDriveVolumeCache, chaosLevelCache, embeddedDriveOperatingGainCache;
     void invalidateEmbeddedDriveCoefficientCaches() noexcept;
+    void updatePrecisionDriveCoefficients(float embeddedSampleRate, float drive,
+                                         float attack, float bright, bool bassProfile) noexcept;
     std::atomic<std::uint64_t> diagnosticPrecisionDriveCoefficientDesignCount { 0 };
     std::atomic<std::uint64_t> diagnosticChaosCoefficientDesignCount { 0 };
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>

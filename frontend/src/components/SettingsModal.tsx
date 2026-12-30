@@ -8,7 +8,7 @@ import {
 import { useDAWStore } from "../store/useDAWStore";
 import { useShallow } from "zustand/shallow";
 import { Button, NativeSelect, Modal, type NativeSelectOption } from "./ui";
-import { AudioSettingsSession, audioDeviceAcceptanceNotice, audioDeviceDraft, isWasapiType, wasapiModes } from "../utils/audioSettingsSession";
+import { AudioSettingsSession, audioDeviceAcceptanceNotice, audioDeviceDraft, audioDeviceLatencySummary, isWasapiType, wasapiModes } from "../utils/audioSettingsSession";
 import { AUDIO_TRACK_EXECUTION_WARNING, resolveAudioPerformanceAdvisory } from "../utils/audioPerformanceAdvisory";
 
 interface SettingsModalProps {
@@ -36,9 +36,10 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const [oversamplingFactor, setOversamplingFactor] = useState<2 | 4 | 8>(4);
   const appliedOversampling = useRef<2 | 4 | 8>(4);
   const openGeneration = useRef(0);
-  const { refreshAudioDeviceSetup, stop } = useDAWStore(useShallow((s) => ({
+  const { refreshAudioDeviceSetup, stop, isRecording } = useDAWStore(useShallow((s) => ({
     refreshAudioDeviceSetup: s.refreshAudioDeviceSetup,
     stop: s.stop,
+    isRecording: s.transport.isRecording,
   })));
   const isLoading = loading || switching || applying || openingDriverPanel;
   const controlsLocked = loading || applying || openingDriverPanel;
@@ -47,8 +48,9 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const sampleRateOptions = deviceNumberOptions(config?.sampleRates, config?.current.sampleRate ?? 0, "Hz", !!error);
   const performanceAdvisory = resolveAudioPerformanceAdvisory(audioDiagnostics);
   const { deadlineStatus, trackExecutionStatus } = performanceAdvisory;
+  const latency = applied ? audioDeviceLatencySummary(applied.current) : null;
   const devicePending = config && applied && JSON.stringify(audioDeviceDraft(config.current)) !== JSON.stringify(audioDeviceDraft(applied.current));
-  const canApply = !!config && config.current.sampleRate > 0 && config.current.bufferSize > 0 && !isLoading && !error;
+  const canApply = !!config && config.current.sampleRate > 0 && config.current.bufferSize > 0 && !isLoading && !error && !isRecording;
   const availableModes = wasapiModes.filter((mode) => config?.availableTypes?.includes(mode.value));
   const systemOptions = [...new Set((config?.availableTypes ?? []).map((type) => isWasapiType(type) ? "WASAPI" : type))];
 
@@ -87,6 +89,24 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
       session.invalidate();
     };
   }, [isOpen, session]);
+
+  useEffect(() => {
+    if (!isOpen || applying || openingDriverPanel) return;
+    let disposed = false;
+    let pending = false;
+    const refresh = async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const setup = await nativeBridge.getAudioDeviceSetup();
+        if (!disposed) session.observeApplied(setup);
+      } catch { /* Explicit Retry retains the draft when the bridge is unavailable. */ }
+      finally { pending = false; }
+    };
+    const timer = window.setInterval(() => void refresh(), 1000);
+    window.addEventListener("focus", refresh);
+    return () => { disposed = true; window.clearInterval(timer); window.removeEventListener("focus", refresh); };
+  }, [isOpen, applying, openingDriverPanel, session]);
 
   const handleApply = async (closeAfter = false) => {
     if (!canApply || !config) return;
@@ -180,12 +200,12 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
       isOpen={isOpen}
       onClose={close}
       title="Audio Settings"
-      size="md"
+      size="xl"
       fullHeight
       closeOnEscape={!applying && !openingDriverPanel}
       closeOnOverlayClick={!applying && !openingDriverPanel}
     >
-        <div className="flex-1 overflow-y-auto p-5 flex flex-col gap-5">
+        <div className="flex min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-5 sm:px-6">
           {isLoading && (
             <div className="flex items-center gap-2 p-3 bg-blue-500/15 border border-blue-500 rounded text-blue-400 text-sm animate-pulse">
               <div className="w-4 h-4 border-2 border-blue-500 border-t-transparent rounded-full animate-spin"></div>
@@ -198,7 +218,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
           )}
 
           {error && (
-            <div className="p-3 bg-red-500/15 border border-red-500 rounded text-red-400 text-sm">
+            <div className="break-words rounded border border-red-500 bg-red-500/15 p-3 text-sm text-red-400">
               <strong>Error:</strong> {error}
               <Button
                 variant="danger"
@@ -228,23 +248,28 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
           {config?.capabilityMessage && <p role="status" className="text-xs text-neutral-400">{config.capabilityMessage}</p>}
           {!!config?.adjustments?.length && <p role="status" className="text-xs text-amber-200">{config.adjustments.join(" ")}</p>}
           {acceptanceNotice && <p role="status" className="text-xs text-amber-200">{acceptanceNotice} The controls show the active settings. Review them before closing.</p>}
-          {applied && (applied.current.sampleRate <= 0 || applied.current.bufferSize <= 0) && (
-            <p role="status" className="text-xs text-amber-200">No audio device is currently open. Select a device and choose Apply to restore audio.</p>
+          {applied && (applied.current.audioDeviceRunning === false || applied.current.sampleRate <= 0 || applied.current.bufferSize <= 0) && (
+            <p role="status" className="text-xs text-amber-200">Audio is unavailable. Check the device connection, then select a device and choose Apply to restore audio.</p>
           )}
-          {applied && applied.current.sampleRate > 0 && applied.current.bufferSize > 0 && (
+          {applied && applied.current.audioDeviceRunning !== false && applied.current.sampleRate > 0 && applied.current.bufferSize > 0 && (
             <p className="text-xs text-neutral-400">
               Active audio: {applied.current.sampleRate.toLocaleString()} Hz · {applied.current.bufferSize} samples.
             </p>
           )}
+          {latency && <div className="text-xs leading-relaxed text-neutral-400">
+            <p>Driver latency: input {latency.inputMs === null ? "not reported" : `${latency.inputMs.toFixed(2)} ms`}
+              {" · "}output {latency.outputMs === null ? "not reported" : `${latency.outputMs.toFixed(2)} ms`}.</p>
+            {latency.bufferMs !== null && <p>One processing buffer: {latency.bufferMs.toFixed(2)} ms. Driver reports are not a measured round-trip latency and do not include all plugin delays.</p>}
+          </div>}
           {devicePending && config && (
             <p role="status" className="text-xs text-neutral-400">
               Pending: {config.current.sampleRate > 0 ? `${config.current.sampleRate.toLocaleString()} Hz` : "Automatic sample rate"}
               {" · "}{config.current.bufferSize > 0 ? `${config.current.bufferSize} samples` : "Automatic buffer size"}.
-              {" "}Changes are pending. Audio continues using the applied settings until you choose Apply or OK.
+              {" "}Changes take effect when you choose Apply or OK.
             </p>
           )}
           {config && config.current && (
-            <>
+            <div className="grid min-w-0 gap-4 md:grid-cols-2">
               {/* Audio System (Driver Type) */}
               <NativeSelect
                 label="Audio System"
@@ -262,7 +287,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
 
               {/* ASIO Driver Selection (only show when ASIO is selected) */}
               {config.current.audioDeviceType === "ASIO" && (
-                <div>
+                <div className="min-w-0 md:col-span-2">
                   <NativeSelect
                     label="ASIO Driver"
                     placeholder="Select a driver"
@@ -276,9 +301,9 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                     loading={controlsLocked}
                     fullWidth
                   />
-                  <div className="mt-2 flex items-center justify-between gap-3">
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
                     <span className="text-xs leading-snug text-neutral-500">
-                      {devicePending ? "Apply the pending device settings before opening the driver panel." : "Opens the active driver's native hardware settings."}
+                      {isRecording ? "Stop recording before opening the driver panel." : devicePending ? "Apply the pending device settings before opening the driver panel." : "Opens the active driver's native hardware settings."}
                     </span>
                     <Button
                       variant="default"
@@ -286,7 +311,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                       icon={<ExternalLink size={14} />}
                       onClick={handleOpenAudioDeviceControlPanel}
                       loading={openingDriverPanel}
-                      disabled={isLoading || !!devicePending}
+                      disabled={isLoading || !!devicePending || isRecording}
                       className="shrink-0"
                     >
                       Open ASIO Control Panel
@@ -306,7 +331,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 </div>
               )}
 
-              {config.current.microphonePermissionRequired && <div role="status" className="rounded border border-amber-500/40 p-3 text-xs text-amber-200">
+              {config.current.microphonePermissionRequired === true && <div role="status" className="rounded border border-amber-500/40 p-3 text-xs text-amber-200 md:col-span-2">
                 {config.current.microphonePermissionStatus === "notDetermined"
                   ? "Audio input is off until you enable monitoring, record audio, or apply an input device. macOS asks when input is first needed."
                   : "Audio input is unavailable. Enable OpenStudio in System Settings > Privacy & Security > Microphone. Playback, editing, and MIDI remain available."}
@@ -316,8 +341,8 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
               {config.current.audioDeviceType !== "ASIO" && (
                 <NativeSelect
                   label="Input Device"
-                  placeholder="Disabled"
-                  options={config.inputs || []}
+                  showPlaceholder={false}
+                  options={[{ value: "", label: "Disabled" }, ...(config.inputs || []).map(value => ({ value, label: value }))]}
                   value={config.current.inputDevice}
                   onChange={(val) => updateConfig("inputDevice", String(val))}
                   loading={controlsLocked}
@@ -329,8 +354,8 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
               {config.current.audioDeviceType !== "ASIO" && (
                 <NativeSelect
                   label="Output Device"
-                  placeholder="Disabled"
-                  options={config.outputs || []}
+                  showPlaceholder={false}
+                  options={[{ value: "", label: "Disabled" }, ...(config.outputs || []).map(value => ({ value, label: value }))]}
                   value={config.current.outputDevice}
                   onChange={(val) => updateConfig("outputDevice", String(val))}
                   loading={controlsLocked}
@@ -351,36 +376,9 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 fullWidth
               />
 
-              <div>
-                <NativeSelect
-                  label="Oversampling"
-                  options={[2, 4, 8]}
-                  value={oversamplingFactor}
-                  onChange={(val) => {
-                    const factor = Number(val);
-                    if (factor === 2 || factor === 4 || factor === 8) {
-                      setOversamplingFactor(factor);
-                    }
-                  }}
-                  formatLabel={(val) => `${val}x`}
-                  loading={controlsLocked}
-                  fullWidth
-                />
-                <div className="mt-2 text-xs leading-relaxed text-neutral-500">
-                  Controls internal oversampling for NAM Rack Precision Drive and
-                  Distortion. Higher values reduce aliasing and increase CPU use.
-                </div>
-                {(deadlineStatus.shouldWarn || trackExecutionStatus.shouldWarn) && oversamplingFactor > 2 && (
-                  <div className="mt-2 text-xs leading-relaxed text-amber-300">
-                    Audio processing has recently missed deadlines or skipped work.
-                    Lower Oversampling if this continues; OpenStudio will not
-                    reduce it automatically.
-                  </div>
-                )}
-              </div>
 
               {/* Buffer Size */}
-              <div>
+              <div className="min-w-0">
                 <NativeSelect
                   label="Buffer Size"
                   options={bufferSizeOptions}
@@ -439,11 +437,38 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                   </div>
                 )}
               </div>
-            </>
+              <div className="min-w-0 md:col-span-2">
+                <NativeSelect
+                  label="Oversampling"
+                  options={[2, 4, 8]}
+                  value={oversamplingFactor}
+                  onChange={(val) => {
+                    const factor = Number(val);
+                    if (factor === 2 || factor === 4 || factor === 8) {
+                      setOversamplingFactor(factor);
+                    }
+                  }}
+                  formatLabel={(val) => `${val}x`}
+                  loading={controlsLocked}
+                  fullWidth
+                />
+                <div className="mt-2 text-xs leading-relaxed text-neutral-500">
+                  Controls internal oversampling for NAM Rack Precision Drive and
+                  Distortion. Higher values reduce aliasing and increase CPU use.
+                </div>
+                {(deadlineStatus.shouldWarn || trackExecutionStatus.shouldWarn) && oversamplingFactor > 2 && (
+                  <div className="mt-2 text-xs leading-relaxed text-amber-300">
+                    Audio processing has recently missed deadlines or skipped work.
+                    Lower Oversampling if this continues; OpenStudio will not
+                    reduce it automatically.
+                  </div>
+                )}
+              </div>
+            </div>
           )}
         </div>
 
-        <div className="p-4 border-t border-neutral-700 flex justify-end bg-neutral-800 rounded-b-lg gap-2">
+        <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-daw-border bg-daw-panel px-4 py-3 sm:px-6">
           <Button
             variant="default"
             size="md"

@@ -36,6 +36,12 @@ public:
     void stop() override
     { if (callback != nullptr) callback->audioDeviceStopped(); callback = nullptr; }
     bool isPlaying() override { return callback != nullptr; }
+    void processBlock(const juce::AudioBuffer<float>& source, juce::AudioBuffer<float>& destination, int frames)
+    {
+        jassert(callback != nullptr && frames <= source.getNumSamples() && frames <= destination.getNumSamples());
+        callback->audioDeviceIOCallbackWithContext(source.getArrayOfReadPointers(), source.getNumChannels(),
+                                                   destination.getArrayOfWritePointers(), destination.getNumChannels(), frames, {});
+    }
     juce::String getLastError() override { return {}; }
     int getCurrentBufferSizeSamples() override { return block; }
     double getCurrentSampleRate() override { return rate; }

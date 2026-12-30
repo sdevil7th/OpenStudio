@@ -3,6 +3,7 @@ export interface TimelineClipboardTrack {
   type: string;
   isFolder?: boolean;
   frozen?: boolean;
+  linkedVideoOwner?: boolean;
 }
 
 export interface TimelineClipboardEntry<TClip = unknown> {
@@ -23,7 +24,7 @@ export function canTrackAcceptTimelineClip(
   track: TimelineClipboardTrack | undefined,
   isMidi: boolean,
 ): boolean {
-  if (!track || track.isFolder || track.frozen) return false;
+  if (!track || track.isFolder || track.frozen || track.linkedVideoOwner) return false;
   return isMidi
     ? track.type === "midi" || track.type === "instrument"
     : track.type !== "midi" && track.type !== "instrument";
@@ -42,6 +43,7 @@ export function resolveTimelinePasteTargets<TClip>(
   );
 
   return entries.flatMap((entry) => {
+    if ((entry.clip as { linkedVideo?: unknown } | null)?.linkedVideo) return [];
     const isMidi = isMIDIClipboardClip(entry.clip);
     const preferredIds = [selectedBySource.get(entry.trackId), entry.trackId]
       .filter((id): id is string => typeof id === "string" && id.length > 0);

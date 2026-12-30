@@ -109,7 +109,7 @@ export function interpolateClipGain(points: readonly ClipGainPoint[] | undefined
   return left.gain + (right.gain - left.gain) * phase;
 }
 
-function sampleGain(gainAt: (time: number) => number, knots: readonly number[]): ClipGainPoint[] {
+export function sampleGain(gainAt: (time: number) => number, knots: readonly number[]): ClipGainPoint[] {
   const times = [...new Set(knots)].sort((a, b) => a - b);
   if (!times.length) return [];
   const points: ClipGainPoint[] = [{ time: times[0], gain: gainAt(times[0]) }];

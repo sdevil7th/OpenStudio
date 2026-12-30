@@ -21,7 +21,7 @@ def discover():
         source = file.relative_to(ROOT).as_posix()
         entries.append({'id': source, 'kind': 'window-shell', 'source': source})
     section = ''
-    for line in (ROOT / 'docs/implemented_features.md').read_text().splitlines():
+    for line in (ROOT / 'docs/implemented_features.md').read_text(encoding="utf-8").splitlines():
         if line.startswith('## '):
             section = line[3:]
         if not line.startswith('| ') or line.startswith('| Feature'):
@@ -37,7 +37,7 @@ def main():
     parser.add_argument('--update', action='store_true', help='Reconcile membership; new items remain untested')
     args = parser.parse_args()
     found = discover()
-    previous = json.loads(DEST.read_text()) if DEST.exists() else {'entries': []}
+    previous = json.loads(DEST.read_text(encoding="utf-8")) if DEST.exists() else {'entries': []}
     old = {e['id']: e for e in previous['entries']}
     entries = [{**e, 'coverage': old.get(e['id'], {}).get('coverage', [])} for e in found]
     if args.update:
@@ -47,7 +47,7 @@ def main():
             'coverageEntryFields': ['scenario', 'environment', 'status', 'evidence', 'sourceRevision'],
             'requiredDimensions': ['empty/populated/error/busy', 'pointer/keyboard/focus', 'layout/scaling', 'undo/save/reopen', 'native integration'],
             'entries': entries,
-        }, indent=2) + '\n')
+        }, indent=2) + '\n', encoding="utf-8")
     else:
         expected = {e['id']: {k: v for k, v in e.items() if k != 'coverage'} for e in entries}
         actual = {e['id']: {k: v for k, v in e.items() if k != 'coverage'} for e in previous['entries']}

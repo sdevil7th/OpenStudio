@@ -52,8 +52,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"
 
 [Files]
-; Keep debugging evidence in the matching symbol archive, outside the installer.
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,*.ilk,*.log,*.dmp"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Exclude local debug evidence, cached worker bytecode and the obsolete online
+; bootstrapper. The installer uses the pinned standalone WebView2 prerequisite.
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,*.ilk,*.log,*.dmp,__pycache__,\prereqs\windows\MicrosoftEdgeWebView2Setup.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Registry]
 Root: HKCR; Subkey: ".osproj"; ValueType: string; ValueName: ""; ValueData: "OpenStudio.Project"; Flags: uninsdeletevalue

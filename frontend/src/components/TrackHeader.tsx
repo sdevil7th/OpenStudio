@@ -1,3 +1,5 @@
+import { takeLaneHeight } from "../utils/takeComp";
+import { createStateKeySelector } from "../utils/stateKeySelector";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import classNames from "classnames";
@@ -13,10 +15,12 @@ import { useShallow } from "zustand/react/shallow";
 import { nativeBridge } from "../services/NativeBridge";
 import { FXChainPanel } from "./FXChainPanel";
 import { MIDIDeviceSelector } from "./MIDIDeviceSelector";
-import { ColorPicker } from "./ColorPicker";
+import { TrackColorBar, trackHeaderControlLayout, trackHeaderSurface } from "./TrackHeaderControls";
 import { PluginBrowser } from "./PluginBrowser";
 import { PianoIcon, TRACK_ICONS, TRACK_ICON_LABELS } from "./icons";
-import { ChevronDown, FileAudio, Power, StickyNote, X } from "lucide-react";
+import { ChevronDown, FileAudio, Headphones, Power, StickyNote, X } from "lucide-react";
+import { monitorsAudioInput, useAudioMonitoring } from "../store/audioMonitoring";
+import { appDialogs } from "../services/appDialogs";
 import { Button, Input, Select, Knob, Textarea, Slider } from "./ui";
 import {
   getAutomationParamDef,
@@ -28,14 +32,70 @@ import {
 import { subscribeToInstrumentChanged } from "../utils/fxChain";
 import { guardModalContextMenu, modalPointerBoundaryProps } from "../utils/modalEventGuards";
 import { registerScopedActionExecutor } from "../store/actionRegistry";
-import { resolveTrackMeterPresentation } from "../utils/trackMeterPresentation";
+import { TrackActivityMeter } from "./TrackMeters";
 import { activateShortcutContext } from "../utils/shortcutContext";
 import { TrackNameEditor } from "./TrackNameEditor";
 import { getEffectiveShortcutLabel } from "../utils/inputProfileHelp";
 
+function InputMonitorButton({ track }: { track: Track }) {
+  const { mode, status } = useAudioMonitoring();
+  const audio = track.type === "audio";
+  const direct = audio && mode === "direct";
+  const automatic = audio && mode === "automatic" && track.armed;
+  const active = audio ? monitorsAudioInput(mode, track.armed, track.monitorEnabled, track.monitorAutoOff) : track.monitorEnabled;
+  const title = direct ? "Direct monitoring is controlled by your audio interface"
+    : automatic ? (active
+      ? "Turn off input monitoring for this arm"
+      : "Resume input monitoring while armed")
+    : active ? "Turn off input monitoring" : "Monitor this input";
+  return <Button
+    variant={active ? (automatic && !track.monitorEnabled ? "primary" : "emerald") : "default"}
+    size="icon-sm" className="relative shrink-0"
+    active={active} aria-pressed={active} title={title}
+    aria-label={`Monitor input for ${track.name}`}
+    disabled={direct || (audio && status !== "ready")}
+    onClick={() => void useDAWStore.getState().toggleTrackMonitor(track.id)
+      .catch(() => appDialogs.alert("The track monitor could not be changed."))}
+  >
+    <Headphones size={13} aria-hidden="true" />
+    {automatic && active && !track.monitorEnabled &&
+      <span aria-hidden="true" className="absolute bottom-0 right-0 rounded-sm bg-blue-950 px-px text-[8px] leading-none">A</span>}
+  </Button>;
+}
+
+const selectTrackHeaderState = createStateKeySelector<ReturnType<typeof useDAWStore.getState>>()([
+  "toggleTrackMute",
+  "toggleTrackSolo",
+  "toggleTrackSoloSafe",
+  "toggleTrackArmed",
+  "toggleTrackFXBypass",
+  "toggleTrackAutomationRead",
+  "toggleTrackAutomationWrite",
+  "setTrackInput",
+  "updateTrack",
+  "setTrackVolume",
+  "setTrackPan",
+  "beginTrackVolumeEdit",
+  "commitTrackVolumeEdit",
+  "beginTrackPanEdit",
+  "commitTrackPanEdit",
+  "audioDeviceSetup",
+  "refreshAudioDeviceSetup",
+  "trackHeight",
+  "trackGroups",
+  "selectedTrackId",
+  "setTrackNotes",
+  "removeInstrumentWithUndo",
+  "setTrackSamplerSampleWithUndo",
+  "clearTrackSamplerSampleWithUndo",
+  "keyboardShortcutProfileId",
+  "customShortcuts",
+]);
+
 interface TrackHeaderProps {
   track: Track;
   isSelected?: boolean;
+  linkedAudioRow?: boolean;
 }
 
 interface SamplerDialogState {
@@ -47,13 +107,10 @@ interface SamplerDialogState {
 export const TrackHeader = React.memo(function TrackHeader({
   track,
   isSelected,
+  linkedAudioRow,
 }: TrackHeaderProps) {
-  // Isolated meter subscription — this component re-renders at 10Hz for the
-  // mini activity bar, but that's cheap and doesn't affect Timeline/App.
-  const meterLevel = useDAWStore((s) => s.meterLevels[track.id] ?? 0);
-  const midiInputLevel = useDAWStore((s) => s.midiInputLevels[track.id] ?? 0);
   // Automation display values — updated at ~30fps during playback
-  const autoValues = useDAWStore((s) => s.automatedParamValues[track.id]);
+  const autoValues = useDAWStore(useShallow((s) => s.automatedParamValues[track.id]));
 
   const {
     toggleTrackMute,
@@ -83,34 +140,7 @@ export const TrackHeader = React.memo(function TrackHeader({
     keyboardShortcutProfileId,
     customShortcuts,
   } = useDAWStore(
-    useShallow((s) => ({
-      toggleTrackMute: s.toggleTrackMute,
-      toggleTrackSolo: s.toggleTrackSolo,
-      toggleTrackSoloSafe: s.toggleTrackSoloSafe,
-      toggleTrackArmed: s.toggleTrackArmed,
-      toggleTrackFXBypass: s.toggleTrackFXBypass,
-      toggleTrackAutomationRead: s.toggleTrackAutomationRead,
-      toggleTrackAutomationWrite: s.toggleTrackAutomationWrite,
-      setTrackInput: s.setTrackInput,
-      updateTrack: s.updateTrack,
-      setTrackVolume: s.setTrackVolume,
-      setTrackPan: s.setTrackPan,
-      beginTrackVolumeEdit: s.beginTrackVolumeEdit,
-      commitTrackVolumeEdit: s.commitTrackVolumeEdit,
-      beginTrackPanEdit: s.beginTrackPanEdit,
-      commitTrackPanEdit: s.commitTrackPanEdit,
-      audioDeviceSetup: s.audioDeviceSetup,
-      refreshAudioDeviceSetup: s.refreshAudioDeviceSetup,
-      trackHeight: s.trackHeight,
-      trackGroups: s.trackGroups,
-      selectedTrackId: s.selectedTrackId,
-      setTrackNotes: s.setTrackNotes,
-      removeInstrumentWithUndo: s.removeInstrumentWithUndo,
-      setTrackSamplerSampleWithUndo: s.setTrackSamplerSampleWithUndo,
-      clearTrackSamplerSampleWithUndo: s.clearTrackSamplerSampleWithUndo,
-      keyboardShortcutProfileId: s.keyboardShortcutProfileId,
-      customShortcuts: s.customShortcuts,
-    })),
+    useShallow(selectTrackHeaderState),
   );
 
   const armShortcut = useMemo(
@@ -123,11 +153,9 @@ export const TrackHeader = React.memo(function TrackHeader({
     ? TRACK_GROUP_COLORS[groupInfo.colorIndex]
     : null;
 
-  const colorBarRef = useRef<HTMLDivElement>(null);
   const iconBtnRef = useRef<HTMLButtonElement>(null);
   const notesBtnRef = useRef<HTMLButtonElement>(null);
   const [showFXChain, setShowFXChain] = useState(false);
-  const [showColorPicker, setShowColorPicker] = useState(false);
   const [showInstrumentBrowser, setShowInstrumentBrowser] = useState(false);
   const [showIconPicker, setShowIconPicker] = useState(false);
   const [showNotes, setShowNotes] = useState(false);
@@ -321,34 +349,16 @@ export const TrackHeader = React.memo(function TrackHeader({
 
   const currentInputValue = `${track.inputStartChannel}-${track.inputChannelCount}`;
 
-  const meterPresentation = resolveTrackMeterPresentation(
-    meterLevel,
-    midiInputLevel,
-    track.armed,
-    track.type,
-  );
-
-  // Meter gradient based on dB-normalized level (matches PeakMeter breakpoints)
-  const getMeterColor = () => {
-    const dbNorm =
-      meterPresentation.normalizedLevel > 0.001
-        ? Math.max(0, (20 * Math.log10(meterPresentation.normalizedLevel) + 60) / 72)
-        : 0;
-    if (dbNorm > 0.92) return "#ef4444"; // Red — clipping
-    if (dbNorm > 0.85) return "#facc15"; // Yellow — hot
-    return "#16a34a"; // Green — normal
-  };
-
   return (
     <>
       <div
-        className={`flex flex-col border-b border-neutral-900 relative overflow-hidden box-border ${isSelected ? "bg-neutral-700" : "bg-neutral-800"}`}
+        className={trackHeaderSurface(isSelected)}
         onPointerDownCapture={() => activateShortcutContext({ kind: "track_control_panel" })}
         onContextMenuCapture={() => activateShortcutContext({ kind: "track_control_panel" })}
         onFocusCapture={() => activateShortcutContext({ kind: "track_control_panel" })}
         data-shortcut-context="track_control_panel"
         style={{
-          height: getEffectiveTrackHeight(track, trackHeight),
+          height: getEffectiveTrackHeight(track, trackHeight) - (linkedAudioRow ? trackHeight : 0),
           ...(groupColor
             ? { backgroundColor: isSelected ? undefined : `${groupColor}10` }
             : {}),
@@ -367,43 +377,17 @@ export const TrackHeader = React.memo(function TrackHeader({
               title="Linked group"
             />
           )}
-          {/* Track Color Bar - Clickable to change color */}
-          <div
-            ref={colorBarRef}
-            onClick={() => setShowColorPicker(true)}
-            className="w-2 shrink-0 cursor-pointer hover:brightness-125 transition-all relative group/color"
-            style={{ background: track.color || "#666" }}
-            title="Click to change track color"
-            data-color-bar
-            data-no-select
-            data-no-drag
-          >
-            {/* Hover indicator */}
-            <div className="absolute inset-0 bg-white/20 opacity-0 group-hover/color:opacity-100 transition-opacity" />
-          </div>
-          {/* Color Picker Popup - rendered via portal to avoid overflow clipping */}
-          {showColorPicker &&
-            createPortal(
-              <ColorPicker
-                currentColor={track.color}
-                anchorRef={colorBarRef}
-                onColorChange={(color) => {
-                  updateTrack(track.id, { color });
-                  setShowColorPicker(false);
-                }}
-                onClose={() => setShowColorPicker(false)}
-              />,
-              document.body,
-            )}
+          <TrackColorBar track={track} />
 
           {/* Main Content — single flex-wrap row, wraps when TCP is narrow */}
-          <div className="min-w-0 flex-1 flex flex-wrap items-center py-1 px-2 gap-x-2 gap-y-1 content-start">
+          <div className={trackHeaderControlLayout}>
             {/* Record Arm Button */}
             <Button
               variant="danger"
               size="icon-sm"
               shape="circle"
               active={track.armed}
+              disabled={!!track.linkedVideoOwner}
               activeStyle="glow"
               onClick={handleRecordArm}
               title={`Record Arm (${armShortcut})`}
@@ -417,6 +401,8 @@ export const TrackHeader = React.memo(function TrackHeader({
               R
             </Button>
 
+            {!track.linkedVideoOwner && (track.type === "audio" || track.type === "midi") &&
+              <InputMonitorButton track={track} />}
             {/* Track Icon */}
             <button
               ref={iconBtnRef}
@@ -488,6 +474,7 @@ export const TrackHeader = React.memo(function TrackHeader({
               )}
 
             {/* Track Name */}
+            {linkedAudioRow && <span className="text-[10px] text-neutral-400">Linked audio</span>}
             <TrackNameEditor
               trackId={track.id}
               name={track.name}
@@ -898,10 +885,13 @@ export const TrackHeader = React.memo(function TrackHeader({
 
             {/* Track Type Selector */}
             <Select
+              disabled={!!track.linkedVideoOwner}
               variant="compact"
               size="xs"
+              aria-label={`Track type for ${track.name}`}
               value={track.type}
               onChange={async (val) => {
+                if (track.linkedVideoOwner) return;
                 const newType = val as "audio" | "midi" | "instrument";
                 updateTrack(track.id, { type: newType });
                 const { nativeBridge } =
@@ -924,11 +914,12 @@ export const TrackHeader = React.memo(function TrackHeader({
             />
 
             {/* Audio Input Controls */}
-            {track.type === "audio" && (
+            {track.type === "audio" && !track.linkedVideoOwner && (
               <>
                 <Select
                   variant="compact"
                   size="xs"
+                  aria-label={`Input mode for ${track.name}`}
                   value={inputType}
                   onChange={(val) => {
                     const type = val as "stereo" | "mono";
@@ -954,6 +945,7 @@ export const TrackHeader = React.memo(function TrackHeader({
                 <Select
                   variant="accent"
                   size="xs"
+                  aria-label={`Audio input for ${track.name}`}
                   value={currentInputValue}
                   onChange={(val) => {
                     const value = val.toString();
@@ -1047,27 +1039,14 @@ export const TrackHeader = React.memo(function TrackHeader({
 
           {/* Right Side: Vertical Meter */}
           {/* Ensure enough space for scrollbar explicitly */}
-          <div
-            className={classNames(
-              "w-2 pt-1 bg-neutral-900 flex flex-col-reverse border-l border-neutral-800 shrink-0 mr-1 transition-all duration-300",
-            )}
-            data-meter-source={meterPresentation.source}
-          >
-            <div
-              className={classNames(
-                "w-full transition-all duration-75",
-                track.armed && meterPresentation.normalizedLevel > 0.01 && "animate-pulse", // Pulse when recording with signal
-              )}
-              style={{
-                height: `${Math.min(100, meterPresentation.source === "midi_input" ? meterPresentation.normalizedLevel * 100 : meterPresentation.normalizedLevel > 0.001 ? Math.max(0, (20 * Math.log10(meterPresentation.normalizedLevel) + 60) / 72) * 100 : 0)}%`,
-                background: meterPresentation.source === "midi_input"
-                  ? "linear-gradient(to top, #22d3ee, #a5f3fc)"
-                  : `linear-gradient(to top, ${getMeterColor()}, ${getMeterColor()})`,
-              }}
-            />
-          </div>
+          <TrackActivityMeter track={track} />
         </div>
         {/* end main controls area */}
+
+        {takeLaneHeight(track) > 0 && <div className="shrink-0 border-t border-daw-border px-2 py-1 text-xs text-daw-text-muted"
+          style={{ height: takeLaneHeight(track) }}>
+          <button className="rounded border border-daw-border px-2 py-1" onClick={() => useDAWStore.getState().toggleTakeCompLanes(track.id)}>Collapse take lanes</button>
+        </div>}
 
         {/* Automation Lane Sub-Headers — one per visible lane */}
         {track.showAutomation &&

@@ -1,21 +1,16 @@
 import { appDialogs } from "../services/appDialogs";
 import { useState, useRef, useEffect, useCallback } from "react";
-import { X, Play, Trash2, Plus, Save, FolderOpen, RefreshCw } from "lucide-react";
+import { Play, Trash2, Save, FolderOpen, RefreshCw } from "lucide-react";
 import { useDAWStore } from "../store/useDAWStore";
 import { useShallow } from "zustand/shallow";
-import { Button } from "./ui";
+import { Button, Modal } from "./ui";
 import { nativeBridge } from "../services/NativeBridge";
-import { guardModalContextMenu, modalPointerBoundaryProps } from "../utils/modalEventGuards";
 import {
   registerScopedActionExecutor,
   type ScopedActionExecutor,
 } from "../store/actionRegistry";
 import { matchesActionShortcut } from "../utils/globalShortcutDispatcher";
-import { useModalShortcutScope } from "../utils/modalShortcutScope";
-import {
-  activateShortcutContext,
-  shouldPreserveEditableShortcut,
-} from "../utils/shortcutContext";
+import { shouldPreserveEditableShortcut } from "../utils/shortcutContext";
 
 interface NativeScript {
   name: string;
@@ -51,10 +46,7 @@ export function ScriptEditor() {
   const consoleEndRef = useRef<HTMLDivElement>(null);
   const actionExecutorRef = useRef<ScopedActionExecutor>(() => "unmatched");
 
-  useModalShortcutScope(
-    showScriptEditor,
-    () => useDAWStore.getState().toggleScriptEditor(),
-  );
+  const [showLibrary, setShowLibrary] = useState(false);
 
   useEffect(() => {
     consoleEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -78,8 +70,11 @@ export function ScriptEditor() {
   const handleRun = async () => {
     setIsRunning(true);
     useDAWStore.getState().appendScriptConsole("--- Running script ---");
-    await useDAWStore.getState().executeScript(code);
-    setIsRunning(false);
+    try {
+      await useDAWStore.getState().executeScript(code);
+    } finally {
+      setIsRunning(false);
+    }
   };
 
   const handleRunFile = async (filePath: string) => {
@@ -96,10 +91,16 @@ export function ScriptEditor() {
   };
 
   const handleSave = async () => {
-    const name = (await appDialogs.prompt("Script name:", "My Script"));
+    const name = (await appDialogs.prompt("Script name:", "My Script"))?.trim();
     if (name) {
       useDAWStore.getState().addUserScript(name, code);
     }
+  };
+
+  const handleDeleteScript = async (id: string, name: string) => {
+    if (!await appDialogs.confirm(`Delete the saved script “${name}”?`)) return;
+    useDAWStore.getState().removeUserScript(id);
+    if (selectedScriptId === id) setSelectedScriptId(null);
   };
 
   const handleLoadScript = (scriptId: string) => {
@@ -107,7 +108,7 @@ export function ScriptEditor() {
     if (script) {
       setCode(script.code);
       setSelectedScriptId(scriptId);
-      setActiveTab("editor");
+      setShowLibrary(false);
     }
   };
 
@@ -146,10 +147,12 @@ export function ScriptEditor() {
     }
     if (actionId === "script.showEditorTab") {
       setActiveTab("editor");
+      setShowLibrary(true);
       return "handled";
     }
     if (actionId === "script.showFilesTab") {
       setActiveTab("files");
+      setShowLibrary(true);
       return "handled";
     }
     return "unmatched";
@@ -167,58 +170,51 @@ export function ScriptEditor() {
   if (!showScriptEditor) return null;
 
   return (
-    <div
-      className="fixed inset-8 z-[10000] bg-neutral-900 border border-neutral-700 rounded-lg shadow-2xl flex flex-col overflow-hidden"
-      data-modal-root="true"
-      {...modalPointerBoundaryProps}
-      onContextMenu={guardModalContextMenu}
-      onPointerDownCapture={() => activateShortcutContext({ kind: "modal" })}
-      onFocusCapture={() => activateShortcutContext({ kind: "modal" })}
+    <Modal
+      title="Script Editor (Lua)"
+      isOpen={showScriptEditor}
+      size="workspace"
+      fullHeight
+      className="h-[90dvh]"
+      onClose={() => useDAWStore.getState().toggleScriptEditor()}
+      closeOnOverlayClick={false}
     >
-      {/* Header */}
-      <div className="h-7 bg-neutral-800 border-b border-neutral-700 flex items-center justify-between px-3 shrink-0">
-        <span className="text-[10px] font-semibold text-neutral-300 uppercase tracking-wider">
-          Script Editor (Lua)
-        </span>
-        <div className="flex items-center gap-1">
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={handleRun}
-            disabled={isRunning}
-            className="text-[10px] px-2 py-0.5"
-          >
-            <Play size={10} className="mr-1" />
-            {isRunning ? "Running..." : "Run"}
-          </Button>
-          <Button variant="default" size="sm" onClick={handleSave} className="text-[10px] px-2 py-0.5">
-            <Save size={10} className="mr-1" />
-            Save
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => useDAWStore.getState().toggleScriptEditor()}
-            title="Close"
-          >
-            <X size={14} />
-          </Button>
-        </div>
+      <div className="flex flex-wrap items-center gap-1 border-b border-daw-border-light bg-daw-lighter px-2 py-1">
+        <Button
+          variant="secondary"
+          className="mr-auto text-xs! md:hidden!"
+          size="sm"
+          aria-expanded={showLibrary}
+          aria-controls="script-library"
+          onClick={() => setShowLibrary((open) => !open)}
+        >
+          Scripts
+        </Button>
+        <Button variant="primary" size="sm" className="gap-1 text-xs!" onClick={handleRun} disabled={isRunning}>
+          <Play size={14} /> {isRunning ? "Running..." : "Run"}
+        </Button>
+        <Button variant="secondary" size="sm" className="gap-1 text-xs!" onClick={handleSave}>
+          <Save size={14} /> Save
+        </Button>
       </div>
 
-      <div className="flex flex-1 min-h-0">
-        {/* Script list sidebar */}
-        <div className="w-52 bg-neutral-850 border-r border-neutral-700 flex flex-col shrink-0">
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+        <div
+          id="script-library"
+          className={`${showLibrary ? "flex" : "hidden"} h-2/5 shrink-0 overflow-y-auto flex-col border-b border-daw-border-light bg-daw-panel md:flex md:h-auto md:w-[min(32%,18rem)] md:border-r md:border-b-0`}
+        >
           {/* Sidebar tabs */}
-          <div className="flex border-b border-neutral-700">
+          <div className="flex border-b border-daw-border-light">
             <button
-              className={`flex-1 text-[9px] py-1 uppercase ${activeTab === "editor" ? "text-neutral-200 bg-neutral-800" : "text-neutral-500 hover:text-neutral-300"}`}
+              className={`flex-1 border-b-2 text-xs py-1 ${activeTab === "editor" ? "text-daw-text bg-daw-lighter border-daw-accent" : "border-transparent text-daw-text-muted hover:text-daw-text"}`}
+              aria-pressed={activeTab === "editor"}
               onClick={() => setActiveTab("editor")}
             >
               My Scripts
             </button>
             <button
-              className={`flex-1 text-[9px] py-1 uppercase ${activeTab === "files" ? "text-neutral-200 bg-neutral-800" : "text-neutral-500 hover:text-neutral-300"}`}
+              className={`flex-1 border-b-2 text-xs py-1 ${activeTab === "files" ? "text-daw-text bg-daw-lighter border-daw-accent" : "border-transparent text-daw-text-muted hover:text-daw-text"}`}
+              aria-pressed={activeTab === "files"}
               onClick={() => setActiveTab("files")}
             >
               Lua Files
@@ -227,34 +223,32 @@ export function ScriptEditor() {
 
           {activeTab === "editor" ? (
             <>
-              <div className="flex items-center justify-between px-2 py-1 border-b border-neutral-700">
-                <span className="text-[9px] text-neutral-500 uppercase">Saved</span>
-                <Button variant="ghost" size="icon-sm" onClick={handleSave} title="New Script">
-                  <Plus size={10} />
-                </Button>
-              </div>
-              <div className="flex-1 overflow-y-auto">
+              <div className="min-h-12 flex-1 overflow-y-auto">
                 {userScripts.length === 0 ? (
-                  <div className="text-[9px] text-neutral-600 text-center py-4">No saved scripts</div>
+                  <div className="text-xs text-daw-text-muted text-center wrap-anywhere p-2">No saved scripts</div>
                 ) : (
                   userScripts.map((script) => (
                     <div
                       key={script.id}
-                      className={`group flex items-center justify-between px-2 py-1 cursor-pointer hover:bg-neutral-800 text-[10px] ${
-                        selectedScriptId === script.id ? "bg-neutral-800 text-white" : "text-neutral-400"
-                      }`}
-                      onClick={() => handleLoadScript(script.id)}
+                      className="flex items-center gap-1 px-2 py-1 text-xs text-daw-text hover:bg-daw-lighter"
                     >
-                      <span className="truncate">{script.name}</span>
                       <button
-                        className="opacity-0 group-hover:opacity-100 p-0.5 hover:text-red-400"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          useDAWStore.getState().removeUserScript(script.id);
-                        }}
+                        title={script.name}
+                        aria-pressed={selectedScriptId === script.id}
+                        className="min-w-0 flex-1 truncate rounded px-1 py-1 text-left aria-pressed:bg-daw-selection"
+                        onClick={() => handleLoadScript(script.id)}
                       >
-                        <Trash2 size={9} />
+                        {script.name}
                       </button>
+                      <Button
+                        variant="ghost" className="text-daw-text-muted! hover:text-daw-text!"
+                        size="icon-sm"
+                        aria-label={`Delete ${script.name}`}
+                        title={`Delete ${script.name}`}
+                        onClick={() => void handleDeleteScript(script.id, script.name)}
+                      >
+                        <Trash2 size={14} />
+                      </Button>
                     </div>
                   ))
                 )}
@@ -262,45 +256,47 @@ export function ScriptEditor() {
             </>
           ) : (
             <>
-              <div className="flex items-center justify-between px-2 py-1 border-b border-neutral-700">
-                <span className="text-[9px] text-neutral-500 uppercase">Available</span>
+              <div className="flex items-center justify-between px-2 py-1 border-b border-daw-border-light">
+                <span className="text-xs text-daw-text-muted uppercase">Available</span>
                 <div className="flex gap-0.5">
-                  <Button variant="ghost" size="icon-sm" onClick={loadNativeScripts} title="Refresh">
-                    <RefreshCw size={9} />
+                  <Button variant="ghost" className="text-daw-text-muted! hover:text-daw-text!" size="icon-sm" onClick={loadNativeScripts} aria-label="Refresh" title="Refresh">
+                    <RefreshCw size={14} />
                   </Button>
-                  <Button variant="ghost" size="icon-sm" onClick={handleOpenScriptsFolder} title="Open Scripts Folder">
-                    <FolderOpen size={9} />
+                  <Button variant="ghost" className="text-daw-text-muted! hover:text-daw-text!" size="icon-sm" onClick={handleOpenScriptsFolder} aria-label="Open Scripts Folder" title="Open Scripts Folder">
+                    <FolderOpen size={14} />
                   </Button>
                 </div>
               </div>
-              <div className="flex-1 overflow-y-auto">
+              <div className="min-h-12 flex-1 overflow-y-auto">
                 {nativeScripts.length === 0 ? (
-                  <div className="text-[9px] text-neutral-600 text-center py-4">
+                  <div className="text-xs text-daw-text-muted text-center wrap-anywhere p-2">
                     No .lua scripts found.
                     <br />
                     Place scripts in Documents/OpenStudio/Scripts/
                   </div>
                 ) : (
                   nativeScripts.map((script) => (
-                    <div
+                    <button
                       key={script.filePath}
-                      className="group flex items-center justify-between px-2 py-1 cursor-pointer hover:bg-neutral-800 text-[10px] text-neutral-400"
+                      disabled={isRunning}
+                      aria-label={`Run ${script.name}`}
+                      className="flex w-full items-center justify-between gap-2 px-2 py-1 text-left text-xs text-daw-text hover:bg-daw-lighter"
                       onClick={() => handleRunFile(script.filePath)}
                       title={script.description || script.filePath}
                     >
-                      <div className="flex flex-col min-w-0">
+                      <span className="flex flex-col min-w-0">
                         <span className="truncate">
                           {script.isStock && (
-                            <span className="text-[8px] text-lime-500 mr-1">STOCK</span>
+                            <span className="text-xs text-daw-text mr-1">STOCK</span>
                           )}
                           {script.name}
                         </span>
                         {script.description && (
-                          <span className="text-[8px] text-neutral-600 truncate">{script.description}</span>
+                          <span className="text-xs text-daw-text-muted truncate">{script.description}</span>
                         )}
-                      </div>
-                      <Play size={9} className="shrink-0 opacity-0 group-hover:opacity-100 text-lime-400" />
-                    </div>
+                      </span>
+                      <Play size={14} className="shrink-0" />
+                    </button>
                   ))
                 )}
               </div>
@@ -309,11 +305,13 @@ export function ScriptEditor() {
         </div>
 
         {/* Editor + Console */}
-        <div className="flex-1 flex flex-col min-w-0">
+        <div className="flex-1 flex flex-col min-w-0 min-h-0">
           {/* Code editor */}
           <div className="flex-1 min-h-0">
             <textarea
-              className="w-full h-full bg-neutral-950 text-neutral-200 font-mono text-xs p-3 resize-none outline-none border-none"
+              aria-label="Lua code"
+              wrap="off"
+              className="block h-full w-full resize-none border-none bg-daw-dark p-2 font-mono text-xs text-daw-text focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-daw-accent"
               value={code}
               onChange={(e) => setCode(e.target.value)}
               spellCheck={false}
@@ -335,7 +333,7 @@ export function ScriptEditor() {
                   return;
                 }
                 // Tab inserts 2 spaces
-                if (e.key === "Tab") {
+                if (e.key === "Tab" && !e.shiftKey) {
                   e.preventDefault();
                   const target = e.target as HTMLTextAreaElement;
                   const start = target.selectionStart;
@@ -350,24 +348,25 @@ export function ScriptEditor() {
           </div>
 
           {/* Console output */}
-          <div className="h-40 bg-black border-t border-neutral-700 flex flex-col shrink-0">
-            <div className="flex items-center justify-between px-2 py-0.5 bg-neutral-900 border-b border-neutral-800">
-              <span className="text-[9px] text-neutral-500 uppercase">Console Output</span>
+          <div className="h-[30%] min-h-12 bg-daw-dark border-t border-daw-border-light flex flex-col shrink-0">
+            <div className="flex items-center justify-between px-2 py-0.5 bg-daw-lighter border-b border-daw-border-light">
+              <span className="text-xs text-daw-text-muted uppercase">Console Output</span>
               <Button
-                variant="ghost"
+                variant="ghost" className="text-daw-text-muted! hover:text-daw-text!"
                 size="icon-sm"
                 onClick={() => useDAWStore.getState().clearScriptConsole()}
+                aria-label="Clear Console"
                 title="Clear Console"
               >
-                <Trash2 size={9} />
+                <Trash2 size={14} />
               </Button>
             </div>
-            <div className="flex-1 overflow-y-auto p-2 font-mono text-[10px]">
+            <div className="flex-1 overflow-y-auto p-2 font-mono text-xs wrap-anywhere">
               {scriptConsoleOutput.map((line, i) => (
                 <div
                   key={i}
                   className={`${
-                    line.startsWith("Error") ? "text-red-400" : line.startsWith(">") ? "text-lime-400" : line.startsWith("---") ? "text-blue-400" : "text-neutral-400"
+                    line.startsWith("Error") ? "border-l-2 border-daw-record pl-2 font-semibold text-daw-text" : line.startsWith("---") ? "text-daw-text-muted" : "text-daw-text"
                   }`}
                 >
                   {line}
@@ -378,6 +377,6 @@ export function ScriptEditor() {
           </div>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

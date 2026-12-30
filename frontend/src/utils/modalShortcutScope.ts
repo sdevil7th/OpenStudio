@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import {
-  executeActiveScopedAction,
+  executeScopedAction,
   registerScopedActionExecutor,
 } from "../store/actionRegistry";
 import {
@@ -9,6 +9,7 @@ import {
   isEditableShortcutTarget,
   registerShortcutSurface,
   shouldPreserveEditableShortcut,
+  type EditShortcutContext,
   type ShortcutEventLike,
   type ShortcutHandlerResult,
 } from "./shortcutContext";
@@ -53,6 +54,7 @@ export function routeModalShortcutEvent(
   event: ModalShortcutEventLike,
   platform?: ShortcutPlatform,
   closeActionId = MODAL_CLOSE_ACTION_ID,
+  closeContext: EditShortcutContext = { kind: "modal" },
 ): ModalShortcutRouteResult {
   const matched = matchesActionShortcut(event, closeActionId, platform);
   const preservedEditableCommand = matched
@@ -69,7 +71,9 @@ export function routeModalShortcutEvent(
     return {
       matched: true,
       preservedEditableCommand: false,
-      result: executeActiveScopedAction(closeActionId),
+      // Editors inside a dialog (for example Envelope Manager) retain their
+      // own command context. Close still belongs to the top modal owner.
+      result: executeScopedAction(closeContext, closeActionId),
       suppressedHeadlessEscape: event.key === "Escape",
     };
   }

@@ -68,6 +68,58 @@ describe("unified timeline split transaction", () => {
     useDAWStore.setState(initialState);
   });
 
+  it("splits detected source transients as one undoable edit and republishes playback", () => {
+    const { audioTrack } = setupTracks();
+    const original = audioClip({
+      offset: 3,
+      fadeIn: 0.4,
+      fadeOut: 0.6,
+      gainEnvelope: [{ time: 0, gain: 0.5 }, { time: 6, gain: 1.1 }],
+    });
+    const neighbor = audioClip({ id: "neighbor", startTime: 10 });
+    audioTrack.clips = [original, neighbor];
+    const syncClipsWithBackend = vi.fn().mockResolvedValue(undefined);
+    useDAWStore.setState({
+      tracks: [audioTrack],
+      selectedClipId: original.id,
+      selectedClipIds: [original.id],
+      syncClipsWithBackend,
+      canUndo: false,
+      canRedo: false,
+      isModified: false,
+    });
+
+    useDAWStore.getState().openDynamicSplit(original.id);
+    useDAWStore.getState().executeDynamicSplit(original.id, [7, 2, 4, 9, 4, 7.0005, NaN]);
+    const split = useDAWStore.getState();
+    const clips = split.tracks[0].clips;
+    expect(clips.map(({ startTime, offset, duration }) => [startTime, offset, duration]).slice(0, 3))
+      .toEqual([[2, 3, 1], [3, 4, 3], [6, 7, 2]]);
+    expect(clips[0].fadeIn).toBe(0.4);
+    expect(clips[2].fadeOut).toBe(0.6);
+    expect(clips[1].gainEnvelope?.[0].gain).toBeCloseTo(0.6);
+    expect(clips[3]).toBe(neighbor);
+    expect(split.showDynamicSplit).toBe(false);
+    expect(split.isModified).toBe(true);
+    expect(commandManager.getUndoStack()).toHaveLength(1);
+    expect(syncClipsWithBackend).toHaveBeenCalledTimes(1);
+
+    useDAWStore.getState().undo();
+    expect(useDAWStore.getState().tracks[0].clips).toEqual([original, neighbor]);
+    expect(useDAWStore.getState().selectedClipIds).toEqual([original.id]);
+    useDAWStore.getState().redo();
+    expect(useDAWStore.getState().tracks[0].clips).toEqual(clips);
+    expect(syncClipsWithBackend).toHaveBeenCalledTimes(3);
+
+    useDAWStore.getState().undo();
+    useDAWStore.setState({ globalLocked: true });
+    useDAWStore.getState().openDynamicSplit(original.id);
+    useDAWStore.getState().executeDynamicSplit(original.id, [4]);
+    expect(useDAWStore.getState().showDynamicSplit).toBe(false);
+    expect(useDAWStore.getState().tracks[0].clips).toEqual([original, neighbor]);
+    expect(syncClipsWithBackend).toHaveBeenCalledTimes(4);
+  });
+
   it("splits selected audio and MIDI clips in place as one undoable transaction", () => {
     const { audioTrack, midiTrack } = setupTracks();
     audioTrack.clips = [
@@ -541,6 +593,24 @@ describe("unified timeline split transaction", () => {
 });
 
 describe("playback clip sync identity", () => {
+  it("retains only known missing media as offline and republishes the original when it returns",async()=>{
+    const { audioTrack }=setupTracks();
+    const absent="C:/audio/absent.wav";
+    audioTrack.clips=[audioClip({id:"available"}),audioClip({id:"offline",filePath:absent})];
+    const exists=vi.spyOn(nativeBridge,"fileExists").mockResolvedValue(false);
+    const add=vi.spyOn(nativeBridge,"addPlaybackClipsBatch").mockResolvedValue(true);
+    vi.spyOn(nativeBridge,"clearPlaybackClips").mockResolvedValue(true);
+    vi.spyOn(nativeBridge,"removePlaybackClipById").mockResolvedValue(true);
+    useDAWStore.setState({tracks:[audioTrack],missingMediaFiles:[{path:absent,kind:"media"}],showMissingMedia:true});
+    useDAWStore.getState().closeMissingMedia();
+    await useDAWStore.getState().syncClipsWithBackend();
+    expect(add.mock.calls[0][0].map(c=>[c.clipId,c.missingProjectMedia])).toEqual([["available",undefined],["offline",true]]);
+    exists.mockResolvedValue(true);
+    await useDAWStore.getState().syncClipsWithBackend();
+    expect(add.mock.calls[1][0].map(c=>[c.clipId,c.missingProjectMedia])).toEqual([["offline",undefined]]);
+    await useDAWStore.getState().syncClipsWithBackend();
+    expect(add).toHaveBeenCalledTimes(2);
+  });
   beforeEach(async () => {
     commandManager.clear();
     const { resetSyncCache } = await import("../store/actions/clips");

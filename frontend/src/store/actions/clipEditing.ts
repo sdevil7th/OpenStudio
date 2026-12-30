@@ -9,7 +9,7 @@
 import { nativeBridge } from "../../services/NativeBridge";
 import { commandManager } from "../commands";
 import { calculateGridInterval, type GridSize } from "../../utils/snapToGrid";
-import { logBridgeError } from "../../utils/bridgeErrorHandler";
+import { logBridgeError, toastBridgeError } from "../../utils/bridgeErrorHandler";
 import { createStretchedMIDIClip } from "../../utils/timelineClipStretch";
 import {
   canTrackAcceptTimelineClip,
@@ -18,8 +18,10 @@ import {
 } from "../../utils/timelineClipboard";
 import { _editSnapshots, syncAutomationLaneToBackend } from "./storeHelpers";
 import { createAutomationPointId } from "./automation";
+import { planClipDeletion } from "../../utils/rippleDeletion";
 import { isClipEditLocked } from "../../utils/clipEditLock";
 import { createTimelineClipCopyAction } from "./timelineClipCopy";
+import { visibleTake } from "../../utils/takeComp";
 import { cloneCrossfadeLayers, forkCopiedCrossfades, reconcileCrossfadeMembers, reconcileCrossfadeTracks, scaleCrossfadeLayers, windowCrossfadeLayers } from "../../utils/clipCrossfades";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -237,6 +239,7 @@ function applyTimelineClipName(
 function cloneAudioClipDeep(clip: any, regenerateNestedTakeIds = false): any {
   return {
     ...clip,
+    warp: clip.warp ? JSON.parse(JSON.stringify(clip.warp)) : undefined,
     gainEnvelope: clip.gainEnvelope?.map((point: any) => ({ ...point })),
     crossfadeLayers: cloneCrossfadeLayers(clip.crossfadeLayers),
     takes: clip.takes?.map((take: any) => ({
@@ -950,7 +953,7 @@ function splitGainEnvelope(envelope: any, splitOffset: number) {
 function cloneMIDIClipContent(clip: any) {
   return {
     events: clip.events.map((event: any) => ({ ...event })),
-    ccEvents: clip.ccEvents?.map((event: any) => ({ ...event })) || [],
+    ccEvents: clip.ccEvents?.map((event: any) => ({ ...event })),
     quantizeBackup: clip.quantizeBackup
       ? {
           events: clip.quantizeBackup.events.map((event: any) => ({ ...event })),
@@ -969,26 +972,27 @@ function splitAudioTakes(
 ) {
   if (!Array.isArray(takes)) return takes;
   const parentDuration = splitOffset + rightDuration;
-  return takes.map((take: any) => {
-    if (!take || typeof take !== "object") return take;
+  return takes.map((original: any) => {
+    if (!original || typeof original !== "object") return original;
+    const take = visibleTake(original, originalStartTime);
     const takeOffset = Number.isFinite(Number(take.offset)) ? Number(take.offset) : 0;
+    const timedPass = Number.isFinite(take.takeStartOffset);
+    const delay = timedPass ? take.takeStartOffset : 0;
     const declaredDuration = Number.isFinite(Number(take.duration))
       ? Math.max(0, Number(take.duration))
-      : parentDuration;
+      : parentDuration - delay;
     const sourceLength = Number(take.sourceLength);
     const sourceAvailableDuration = Number.isFinite(sourceLength) && sourceLength > 0
       ? Math.max(0, sourceLength - takeOffset)
-      : parentDuration;
-    // Imploded/imported takes are not guaranteed to span the parent item. Keep
-    // each take slot, but intersect its content with the two child windows so a
-    // right-hand take never advances beyond its own source.
-    const availableDuration = Math.min(parentDuration, declaredDuration, sourceAvailableDuration);
-    const takeSplitOffset = Math.min(splitOffset, availableDuration);
+      : declaredDuration;
+    // A final pass can stop before another pass even begins. Split recorded
+    // lanes at the cut, retaining the whole tail on the right-hand child.
+    // Aligned imported takes still follow the parent item's trim bounds.
+    const availableDuration = Math.max(0, Math.min(timedPass ? declaredDuration : parentDuration, declaredDuration, sourceAvailableDuration));
+    const takeSplitOffset = Math.max(0, Math.min(splitOffset - delay, availableDuration));
     const leftDuration = takeSplitOffset;
-    const boundedRightDuration = Math.min(
-      rightDuration,
-      Math.max(0, availableDuration - splitOffset),
-    );
+    const rightDelay = Math.max(0, delay - splitOffset);
+    const boundedRightDuration = availableDuration - takeSplitOffset;
     const fadeIn = Math.max(0, Number(take.fadeIn) || 0);
     const fadeOut = Math.max(0, Number(take.fadeOut) || 0);
     const envelopes = splitGainEnvelope(take.gainEnvelope, takeSplitOffset);
@@ -997,7 +1001,7 @@ function splitAudioTakes(
       left: {
         ...take,
         id: crypto.randomUUID(),
-        startTime: originalStartTime,
+        startTime: originalStartTime + delay,
         duration: leftDuration,
         offset: takeOffset,
         fadeIn: Math.min(fadeIn, leftDuration),
@@ -1008,13 +1012,14 @@ function splitAudioTakes(
       right: {
         ...take,
         id: crypto.randomUUID(),
-        startTime: splitTime,
+        startTime: splitTime + rightDelay,
+        takeStartOffset: timedPass ? rightDelay : undefined,
         duration: boundedRightDuration,
         offset: takeOffset + takeSplitOffset,
         pitchCorrectionSourceOffset: Number.isFinite(take.pitchCorrectionSourceOffset)
           ? take.pitchCorrectionSourceOffset + takeSplitOffset
           : take.pitchCorrectionSourceOffset,
-        fadeIn: 0,
+        fadeIn: takeSplitOffset === 0 ? Math.min(fadeIn, boundedRightDuration) : 0,
         fadeOut: Math.min(fadeOut, boundedRightDuration),
         gainEnvelope: envelopes.right,
         crossfadeLayers: windowCrossfadeLayers(take.crossfadeLayers, takeSplitOffset, boundedRightDuration),
@@ -1072,6 +1077,7 @@ function createTimelineSplit(entry: any, splitTime: number) {
     leftClip: {
       ...clip,
       id: leftId,
+      dialoguePlacement: undefined,
       duration: splitOffset,
       fadeIn: Math.min(fadeIn, splitOffset),
       fadeOut: 0,
@@ -1082,6 +1088,7 @@ function createTimelineSplit(entry: any, splitTime: number) {
     rightClip: {
       ...clip,
       id: rightId,
+      dialoguePlacement: undefined,
       startTime: splitTime,
       duration: rightDuration,
       offset: (clip.offset || 0) + splitOffset,
@@ -1115,6 +1122,33 @@ function createTimelineSplitAtTimes(entry: any, splitTimes: readonly number[]) {
     kind: entry.kind,
     replacementClips,
   };
+}
+
+/** Use the ordinary split geometry for the audible pass, including source
+ * offsets, take windows, fades and gain envelopes. Protected clips stay whole. */
+export function trimForReplaceRecording(state: import("../useDAWStore").DAWState,
+  track: import("../useDAWStore").Track, take: import("../useDAWStore").AudioClip) {
+  const start = take.startTime;
+  const end = start + take.duration;
+  let changed = false;
+  let protectedOverlap = false;
+  const clips = track.clips.flatMap(clip => {
+    if (clip.startTime >= end || clip.startTime + clip.duration <= start) return [clip];
+    // A comp session or a dialogue placement owns its item identity. Splitting
+    // it behind that editor's back would orphan the parent document.
+    if (track.frozen || track.linkedVideoOwner || isClipEditLocked(state, clip)
+        || clip.compSessionId || clip.dialoguePlacement || clip.warp || clip.launcherStretch
+        || (state.showPitchEditor && state.pitchEditorClipId === clip.id)) {
+      protectedOverlap = true;
+      return [clip];
+    }
+    changed = true;
+    const { replacementClips } = createTimelineSplitAtTimes(
+      { kind: "audio", trackId: track.id, clip }, [start, end]);
+    return replacementClips.filter(part => part.startTime + part.duration <= start + SPLIT_TIME_EPSILON
+      || part.startTime >= end - SPLIT_TIME_EPSILON);
+  });
+  return { clips: changed ? reconcileCrossfadeMembers(clips) : track.clips, changed, protectedOverlap };
 }
 
 function buildSplitTrackSnapshots(tracks: any[], splitData: any[]) {
@@ -1278,6 +1312,12 @@ function syncTimelineSplit(get: GetFn, splitData: any[]) {
 
 function splitTimelineAtPosition(set: SetFn, get: GetFn, splitTime: number, anchorClipId?: string) {
   const state = get();
+  const linked = state.tracks.flatMap(t => t.clips.filter(c => c.linkedVideo && (anchorClipId ? c.id===anchorClipId : state.selectedClipIds.includes(c.id))).map(c=>({track:t,clip:c})));
+  if(linked.length) {
+    if(linked.length===1 && (anchorClipId || state.selectedClipIds.length===1)) void import("../../services/linkedVideo").then(m=>{if(get().tracks.find(t=>t.id===linked[0].track.id)?.clips.find(c=>c.id===linked[0].clip.id)!==linked[0].clip)return;return m.editLinkedVideo(linked[0].track.id,linked[0].clip.id,{kind:"split",time:splitTime});}).catch(toastBridgeError("Split linked video"));
+    else toastBridgeError("Select one linked segment to split")(new Error("Mixed linked split is not supported"));
+    return;
+  }
   const targets = resolveTimelineSplitTargets(state, splitTime, anchorClipId);
   if (targets.length === 0) return;
 
@@ -1374,7 +1414,7 @@ export const clipEditingActions = (set: SetFn, get: GetFn) => ({
 
       const sourceTrackId = found.trackId;
       const targetTrack = state.tracks.find((t) => t.id === newTrackId);
-      if (!targetTrack) return;
+      if (!targetTrack || targetTrack.linkedVideoOwner) return;
 
       const isMidi = found.kind === "midi";
       if (isMidi && targetTrack.type !== "midi" && targetTrack.type !== "instrument") return;
@@ -1512,10 +1552,17 @@ export const clipEditingActions = (set: SetFn, get: GetFn) => ({
       if (!found || isClipEditLocked(state, found.clip)) return;
 
       const isMidi = found.kind === "midi";
+      const startDelta = Math.max(0, newStartTime) - found.clip.startTime;
+      // A left trim changes the active pass's origin, not the beats on
+      // which the other passes were recorded. Keep their full source ranges
+      // so extending the edge again restores the original alignment.
+      const rebaseTakes = !isMidi && startDelta !== 0
+        && found.clip.takes?.some(take => take.takeStartOffset !== undefined);
       const oldValues = {
         startTime: found.clip.startTime,
         duration: found.clip.duration,
         offset: found.clip.offset || 0,
+        ...(rebaseTakes ? { takes: found.clip.takes } : {}),
         ...(!isMidi ? { crossfadeLayers: cloneCrossfadeLayers(found.clip.crossfadeLayers) } : {}),
         ...(isMidi ? { loopLength: found.clip.loopLength, sourceLength: found.clip.sourceLength } : {}),
       };
@@ -1526,8 +1573,10 @@ export const clipEditingActions = (set: SetFn, get: GetFn) => ({
         startTime: Math.max(0, newStartTime),
         duration: Math.max(0.01, newDuration),
         offset: Math.max(0, newOffset || 0),
+        ...(rebaseTakes ? { takes: found.clip.takes.map(take => take.takeStartOffset === undefined
+          ? take : { ...take, takeStartOffset: take.takeStartOffset - startDelta }) } : {}),
         ...(!isMidi ? { crossfadeLayers: windowCrossfadeLayers(found.clip.crossfadeLayers,
-          Math.max(0, newStartTime) - found.clip.startTime, Math.max(0.01, newDuration)) } : {}),
+          startDelta, Math.max(0.01, newDuration)) } : {}),
         ...(isMidi ? { loopLength: midiLoopLength, sourceLength: midiLoopLength } : {}),
       };
 
@@ -2006,10 +2055,10 @@ export const clipEditingActions = (set: SetFn, get: GetFn) => ({
       const newTracks = cloneTracksForTimelineUndo(state.tracks.map((track: any) => ({
         ...track,
         clips: track.clips.map((clip: any) => selectedIds.has(clip.id)
-          ? { ...clip, locked: !clip.locked }
+          ? { ...clip, locked: clip.linkedVideo ? true : !clip.locked }
           : clip),
         midiClips: track.midiClips.map((clip: any) => selectedIds.has(clip.id)
-          ? { ...clip, locked: !clip.locked }
+          ? { ...clip, locked: clip.linkedVideo ? true : !clip.locked }
           : clip),
       })));
       const applySnapshot = (tracks: any[]) => {
@@ -2425,23 +2474,12 @@ export const clipEditingActions = (set: SetFn, get: GetFn) => ({
           ? state.selectedClipIds
           : state.selectedClipId ? [state.selectedClipId] : [],
       );
-      const clipEntries: Array<{ clip: AudioClip | MIDIClip; trackId: string }> = [];
-      for (const track of state.tracks) {
-        for (const clip of track.clips) {
-          if (selectedIds.has(clip.id) && !clip.locked) {
-            clipEntries.push({ clip, trackId: track.id });
-          }
-        }
-        for (const clip of track.midiClips) {
-          if (selectedIds.has(clip.id) && !clip.locked) {
-            clipEntries.push({ clip, trackId: track.id });
-          }
-        }
-      }
-      if (clipEntries.length === 0) return;
-
-      const cutIds = new Set(clipEntries.map((entry) => entry.clip.id));
       const oldTracks = cloneTracksForTimelineUndo(state.tracks);
+      const plan = planClipDeletion(oldTracks, selectedIds, state.rippleMode);
+      const cutIds = plan.deletedIds;
+      if (cutIds.size === 0) return;
+      const clipEntries = oldTracks.flatMap(track => [...track.clips, ...track.midiClips]
+        .filter(clip => cutIds.has(clip.id)).map(clip => ({ clip, trackId: track.id })));
       const oldClipboard = cloneTimelineClipboard(state.clipboard);
       const selectionBefore = cloneSelectionSnapshot(state);
       const previousMIDIEditor = cloneMIDIEditorSnapshot(state);
@@ -2465,11 +2503,7 @@ export const clipEditingActions = (set: SetFn, get: GetFn) => ({
           new Set(clipboardEntries.map((entry) => entry.trackId)),
         ),
       };
-      let newTracks = oldTracks.map((track) => ({
-        ...track,
-        clips: track.clips.filter((clip) => !cutIds.has(clip.id)),
-        midiClips: track.midiClips.filter((clip) => !cutIds.has(clip.id)),
-      }));
+      let newTracks = plan.tracks;
       if (state.moveEnvelopesWithItems && !state.lockSettings?.envelopes) {
         newTracks = removeAutomationPointsWithClips(
           newTracks,
@@ -2479,6 +2513,9 @@ export const clipEditingActions = (set: SetFn, get: GetFn) => ({
             duration: entry.clip.duration,
           })),
         );
+      }
+      if (state.moveEnvelopesWithItems && !state.lockSettings?.envelopes && plan.moves.length) {
+        newTracks = moveAutomationPointsWithClips(newTracks, plan.moves, newTracks);
       }
       newTracks = cloneTracksForTimelineUndo(newTracks);
       const remainingSelection = selectionBefore.selectedClipIds.filter((id) => !cutIds.has(id));
@@ -2495,8 +2532,8 @@ export const clipEditingActions = (set: SetFn, get: GetFn) => ({
       const undoMIDIEditor = deletedMIDIIds.size > 0
         ? buildSafeUndoMIDIEditorState(previousMIDIEditor, deletedMIDIIds)
         : previousMIDIEditor;
-      const touchesAudio = deletedAudioIds.size > 0;
-      const touchesMIDI = deletedMIDIIds.size > 0;
+      const touchesAudio = plan.touchedAudio;
+      const touchesMIDI = plan.touchedMIDI;
       const syncCut = (beforeTracks: any[], afterTracks: any[]) => {
         if (touchesAudio) {
           const result = get().syncClipsWithBackend?.();
@@ -2561,7 +2598,7 @@ export const clipEditingActions = (set: SetFn, get: GetFn) => ({
       const pasteTargets = explicitTargetTrackId
         ? clipboard.clips.flatMap((entry: any) => {
             const isMidi = isMidiClipLike(entry.clip);
-            return canTrackAcceptTimelineClip(explicitTrack, isMidi)
+            return !entry.clip.linkedVideo && canTrackAcceptTimelineClip(explicitTrack, isMidi)
               ? [{ ...entry, targetTrackId: explicitTargetTrackId, isMidi }]
               : [];
           })
@@ -2978,45 +3015,14 @@ export const clipEditingActions = (set: SetFn, get: GetFn) => ({
       const found = findTimelineClip(state, clipId);
       if (!found || isClipEditLocked(state, found.clip)) return;
       const foundClip = found.clip;
-      const foundTrackId = found.trackId;
       const isMidi = found.kind === "midi";
-      const deletedDuration = foundClip.duration;
-      const deletedEnd = foundClip.startTime + deletedDuration;
-      const deletedClipIds = new Set([clipId]);
       const oldTracks = cloneTracksForTimelineUndo(state.tracks);
-      let newTracks = oldTracks.map((track: any) => {
-        let clips = track.clips.filter((clip: any) => clip.id !== clipId);
-        let midiClips = track.midiClips.filter((clip: any) => clip.id !== clipId);
-        const shouldRipple = state.rippleMode === "all_tracks"
-          || (state.rippleMode === "per_track" && track.id === foundTrackId);
-        if (shouldRipple) {
-          clips = clips.map((clip: any) => !clip.locked && clip.startTime >= deletedEnd
-            ? { ...clip, startTime: Math.max(0, clip.startTime - deletedDuration) }
-            : clip);
-          midiClips = midiClips.map((clip: any) => !clip.locked && clip.startTime >= deletedEnd
-            ? { ...clip, startTime: Math.max(0, clip.startTime - deletedDuration) }
-            : clip);
-        }
-        return { ...track, clips, midiClips };
-      });
-      if (state.moveEnvelopesWithItems && !state.lockSettings?.envelopes) {
-        const rippleMoves: AutomationClipMove[] = [];
-        for (const oldTrack of oldTracks) {
-          for (const oldClip of [...oldTrack.clips, ...oldTrack.midiClips]) {
-            if (oldClip.id === clipId) continue;
-            const moved = findTimelineClip({ tracks: newTracks }, oldClip.id);
-            if (!moved || moved.clip.startTime === oldClip.startTime) continue;
-            rippleMoves.push({
-              clipId: oldClip.id,
-              sourceTrackId: oldTrack.id,
-              targetTrackId: moved.trackId,
-              originalStartTime: oldClip.startTime,
-              newStartTime: moved.clip.startTime,
-              duration: oldClip.duration,
-            });
-          }
-        }
-        newTracks = moveAutomationPointsWithClips(newTracks, rippleMoves, oldTracks);
+      const plan = planClipDeletion(oldTracks, new Set([clipId]), state.rippleMode);
+      const deletedClipIds = plan.deletedIds;
+      if (!deletedClipIds.size) return false;
+      let newTracks = plan.tracks;
+      if (state.moveEnvelopesWithItems && !state.lockSettings?.envelopes && plan.moves.length) {
+        newTracks = moveAutomationPointsWithClips(newTracks, plan.moves, oldTracks);
       }
       newTracks = cloneTracksForTimelineUndo(newTracks);
       const selectionBefore = cloneSelectionSnapshot(state);
@@ -3058,8 +3064,8 @@ export const clipEditingActions = (set: SetFn, get: GetFn) => ({
           ...(midiEditorState || {}),
           isModified: true,
         });
-        if (isMidi) syncMIDITracksForTimelineClips(get, nextTracks);
-        else syncClipPropertyEdit(get, phase === "delete" ? "delete audio clip" : "restore audio clip");
+        if (plan.touchedMIDI) syncMIDITracksForTimelineClips(get, nextTracks);
+        if (plan.touchedAudio) syncClipPropertyEdit(get, phase === "delete" ? "delete audio clip" : "restore audio clip");
         syncAutomationTrackSnapshots(previousTracks, nextTracks);
       };
 
@@ -3079,68 +3085,25 @@ export const clipEditingActions = (set: SetFn, get: GetFn) => ({
 
     deleteSelectedClips: () => {
       const state = get();
+      const linked=state.tracks.flatMap(t=>t.clips.filter(c=>c.linkedVideo&&state.selectedClipIds.includes(c.id)).map(c=>({track:t,clip:c})));
+      if(linked.length) {
+        if(linked.length===1&&state.selectedClipIds.length===1) void import("../../services/linkedVideo").then(m=>{if(get().tracks.find(t=>t.id===linked[0].track.id)?.clips.find(c=>c.id===linked[0].clip.id)!==linked[0].clip)return;return m.editLinkedVideo(linked[0].track.id,linked[0].clip.id,state.selectedLinkedVideoPart==="audio"?{kind:"audio",removed:true}:{kind:"delete"});}).catch(toastBridgeError("Delete linked selection"));
+        else toastBridgeError("Select one linked segment to delete")(new Error("Mixed linked deletion is not supported"));
+        return true;
+      }
       if (isClipEditLocked(state)) return false;
       const requestedIds = [...new Set<string>(state.selectedClipIds)];
       if (requestedIds.length === 0) return false;
 
       const oldTracks = cloneTracksForTimelineUndo(state.tracks);
-      let newTracks = cloneTracksForTimelineUndo(state.tracks);
-      const deletedIds = new Set<string>();
-      let touchedAudio = false;
-      let touchedMIDI = false;
-
-      // Apply the existing single-item ripple contract to one isolated working
-      // snapshot. History and backend synchronization happen only once for the
-      // complete key gesture.
-      for (const clipId of requestedIds) {
-        const found = findTimelineClip({ tracks: newTracks }, clipId);
-        if (!found || found.clip.locked) continue;
-        const deletedDuration = found.clip.duration;
-        const deletedEnd = found.clip.startTime + deletedDuration;
-        deletedIds.add(clipId);
-        if (found.kind === "midi") touchedMIDI = true;
-        else touchedAudio = true;
-
-        newTracks = newTracks.map((track: any) => {
-          let clips = track.clips.filter((clip: any) => clip.id !== clipId);
-          let midiClips = track.midiClips.filter((clip: any) => clip.id !== clipId);
-          const shouldRipple = state.rippleMode === "all_tracks"
-            || (state.rippleMode === "per_track" && track.id === found.trackId);
-          if (shouldRipple) {
-            clips = clips.map((clip: any) => !clip.locked && clip.startTime >= deletedEnd
-              ? { ...clip, startTime: Math.max(0, clip.startTime - deletedDuration) }
-              : clip);
-            midiClips = midiClips.map((clip: any) => !clip.locked && clip.startTime >= deletedEnd
-              ? { ...clip, startTime: Math.max(0, clip.startTime - deletedDuration) }
-              : clip);
-          }
-          return { ...track, clips, midiClips };
-        });
-      }
+      const plan = planClipDeletion(oldTracks, new Set(requestedIds), state.rippleMode);
+      const { deletedIds, touchedAudio, touchedMIDI } = plan;
       if (deletedIds.size === 0) return false;
-
-      if (state.moveEnvelopesWithItems && !state.lockSettings?.envelopes) {
-        // "Move envelopes with items" follows move/copy operations. Deleting
-        // an item does not itself delete timeline automation inside its former
-        // bounds; only surviving items displaced by ripple carry their points.
-        const rippleMoves: AutomationClipMove[] = [];
-        for (const oldTrack of oldTracks) {
-          for (const oldClip of [...oldTrack.clips, ...oldTrack.midiClips]) {
-            if (deletedIds.has(oldClip.id)) continue;
-            const moved = findTimelineClip({ tracks: newTracks }, oldClip.id);
-            if (!moved || moved.clip.startTime === oldClip.startTime) continue;
-            rippleMoves.push({
-              clipId: oldClip.id,
-              sourceTrackId: oldTrack.id,
-              targetTrackId: moved.trackId,
-              originalStartTime: oldClip.startTime,
-              newStartTime: moved.clip.startTime,
-              duration: oldClip.duration,
-            });
-          }
-        }
-        newTracks = moveAutomationPointsWithClips(newTracks, rippleMoves, oldTracks);
-      }
+      // Deleted-item automation stays on the timeline. Only surviving items
+      // actually displaced by the merged intervals carry points with them.
+      const newTracks = state.moveEnvelopesWithItems && !state.lockSettings?.envelopes && plan.moves.length
+        ? moveAutomationPointsWithClips(plan.tracks, plan.moves, oldTracks)
+        : plan.tracks;
 
       const selectionBefore = cloneSelectionSnapshot(state);
       const remainingSelectedIds = selectionBefore.selectedClipIds.filter(
@@ -3418,6 +3381,28 @@ export const clipEditingActions = (set: SetFn, get: GetFn) => ({
     },
 
     // ========== Advanced Clip Editing ==========
+    executeDynamicSplit: (clipId: string, transientTimes: number[]) => {
+      const state = get();
+      const entry = findTimelineClip(state, clipId);
+      if (entry?.kind !== "audio" || entry.track.frozen || isClipEditLocked(state, entry.clip)) return;
+
+      const { startTime, duration, offset } = entry.clip;
+      const minimumSegment = 0.001;
+      const sourceTimes = transientTimes.filter(Number.isFinite).sort((a, b) => a - b);
+      const splitTimes: number[] = [];
+      let previous = startTime;
+      for (const sourceTime of sourceTimes) {
+        const splitTime = startTime + sourceTime - offset;
+        if (splitTime - previous <= minimumSegment || startTime + duration - splitTime <= minimumSegment) continue;
+        splitTimes.push(splitTime);
+        previous = splitTime;
+      }
+
+      if (splitTimes.length === 0) return;
+      const split = createTimelineSplitAtTimes(entry, splitTimes);
+      if (commitTimelineSplit(set, get, [split], "Dynamic split at transients")) get().closeDynamicSplit();
+    },
+
     splitAtTimeSelection: () => {
       const state = get();
       const { timeSelection } = state;

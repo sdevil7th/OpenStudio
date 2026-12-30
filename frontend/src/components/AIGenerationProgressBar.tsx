@@ -2,8 +2,9 @@ import type { CSSProperties } from "react";
 import "./AIGenerationProgressBar.css";
 
 export function formatGenerationStageProgress(value?: number) {
-  return value != null && Number.isFinite(value) && value >= 0
-    ? `${Math.round(Math.min(1, value) * 100)}% of stage` : "In progress";
+  if (value == null || !Number.isFinite(value) || value < 0) return "In progress";
+  // A long stage can spend several seconds at e.g. 767/768.
+  return `${value >= 1 ? 100 : Math.min(99, Math.round(value * 100))}% of stage`;
 }
 
 export function AIGenerationProgressBar({ value, compact = false }: { value?: number; compact?: boolean }) {

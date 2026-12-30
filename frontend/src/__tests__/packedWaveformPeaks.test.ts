@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decodeLegacyWaveformPeaks, decodePackedWaveformPeaks } from "../utils/packedWaveformPeaks";
+import { decodeCompactWaveformPeaks, decodeLegacyWaveformPeaks, decodePackedWaveformPeaks } from "../utils/packedWaveformPeaks";
 import { nativeBridge } from "../services/NativeBridge";
 
 function packed(samples: number[], channels = 1) {
@@ -21,6 +21,10 @@ describe("lossless packed waveform transport", () => {
     const actual = decoded.flatMap((peak) => peak.channels.flatMap((channel) => [channel.min, channel.max]));
     expect(actual.length).toBe(values.length);
     actual.forEach((value, index) => expect(Object.is(value, values[index])).toBe(true));
+    const compact = decodeCompactWaveformPeaks(packed(values, 2));
+    expect(compact.length).toBe(2);
+    expect(compact.channels).toBe(2);
+    Array.from(compact.samples).forEach((value, index) => expect(Object.is(value, values[index])).toBe(true));
   });
 
   it("accepts explicit empty data while rejecting unknown versions, byte order, dimensions and truncated data", () => {
@@ -44,6 +48,10 @@ describe("lossless packed waveform transport", () => {
       .toEqual([{ channels: [{ min: -0.125, max: 0.75 }] }]);
     expect(modern).toHaveBeenCalledWith("trimmed.wav", 1024, 4096, 4096, 4133, 9011);
     expect(legacy).not.toHaveBeenCalled();
+    const compact = await nativeBridge.getWaveformPeaks("trimmed.wav", 1024, 4096, 4096, 4133, 9011, true);
+    expect(compact).toEqual({ kind: "packed", length: 1, channels: 1, samples: new Float32Array([-0.125, 0.75]) });
+    expect(modern).toHaveBeenLastCalledWith("trimmed.wav", 1024, 4096, 4096, 4133, 9011);
+    expect(legacy).not.toHaveBeenCalled();
   });
 
   it("falls back to exact legacy data after malformed packed data, and fails when no fallback exists", async () => {
@@ -55,6 +63,8 @@ describe("lossless packed waveform transport", () => {
     expect(await nativeBridge.getWaveformPeaks("legacy.wav", 256, 0, 4096))
       .toEqual([{ channels: [{ min: -0.5, max: 0.25 }] }]);
     expect(legacy).toHaveBeenCalledOnce();
+    expect(await nativeBridge.getWaveformPeaks("legacy.wav", 256, 0, 4096, 0, -1, true))
+      .toEqual([{ channels: [{ min: -0.5, max: 0.25 }] }]);
     legacy.mockResolvedValue([1, NaN, 1]);
     await expect(nativeBridge.getWaveformPeaks("legacy.wav", 256, 0, 4096)).rejects.toThrow(/Invalid legacy/);
     delete window.__JUCE__!.backend.getWaveformPeaks;

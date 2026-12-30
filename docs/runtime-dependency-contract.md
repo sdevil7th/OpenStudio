@@ -169,12 +169,31 @@ quantization, caching, loading, and hardware guidance was reviewed on
 2026-09-11. Recommendations below are OpenStudio engineering decisions, not
 claims that every documented Diffusers technique works on these audio models.
 
-The source baseline is commit `732a314`. Stable Audio/MiniMax use Diffusers
+The December 18 Windows development installer uses Diffusers 0.43.0 from
+a SHA-256 pinned wheel, Transformers 5.27.1 and Hugging Face Hub 2.8.0 for
+Stable Audio and MiniMax. Setup selects 64-bit Python 3.11 or 3.12. Torch
+and torchaudio stay paired at 2.10.0 for CPU or CUDA 12.8. Accelerate stays
+at 1.14.0 and safetensors at 0.8.0. The access probe and the full install
+use the same Hub pin. The converter retains its independent script checksum.
+Windows setup verifies the pip wheel receipt, dependency consistency, backend
+and pipeline imports before selecting the new virtual environment. These
+checks do not establish the integrity of every installed file.
+
+At the earlier source baseline `732a314`, Stable Audio/MiniMax used Diffusers
 `7643c4826609c47755e3da0e5b768e8070468f49`, Torch 2.10.0, Transformers 5.16.1,
 Accelerate 1.14.0 and safetensors 0.8.0. ACE-Step has a separate managed runtime;
 its package matrix must be qualified separately. Main-branch documentation can
 describe APIs unavailable in these pins. Do not upgrade either runtime merely
 to make an example import successfully.
+
+Review the generation pins quarterly and when a relevant upstream fix lands.
+The [December 2026 Windows comparison](diffusers-runtime-review-2026-12-17.md)
+records the package combinations and repeatable checks. Test one change at a
+time in a disposable environment outside the checkout. Compare the same local
+weights, requests and memory limits with the installed worker. Record failures
+alongside timings and peak memory, and check setup, repair and optional
+acceleration paths before changing their pins. Preserve the last working
+runtime while evaluating a candidate.
 
 Local Windows evidence: RTX 4080, 16 GiB VRAM, approximately 32 GiB RAM. A live
 generation investigation observed CUDA activity up to 86% and about 7.5 GiB
@@ -1627,7 +1646,12 @@ computation; boundaries, conditioning and normalization retain normal precision.
 Both Torch 2.10 and 2.11 qualification runtimes passed real forwards; the Torch
 2.10 persistent worker passed 30/60/300-second requests and variation, inpainting
 and continuation, including restoration of storage precision after each forward.
-The exact preview was accepted; quality of other outputs is not asserted.
+The exact preview was accepted. This applies only to the earlier recipe.
+Windows v2 uses the same FP8 storage boundaries, restricted to the RTX 4080
+and Torch 2.10.0+cu128 with the reviewed release wheel and companion versions.
+The worker checks the full parameter byte counts by dtype after each forward.
+Audition of the v2 recipe is **not_asserted**. The separate compiler runtime
+keeps its original Git revision and dependency checks.
 The separate Linux gfx1151 ACE-Step MIOpen fast-selection recipe passed three
 fresh-worker source-workflow sequences and the paired preview audition. It is
 an explicit local option, scoped to the reviewed Torch/HIP/MIOpen/Diffusers

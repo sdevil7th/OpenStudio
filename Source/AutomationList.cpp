@@ -4,6 +4,18 @@
 
 namespace
 {
+// Equivalent sample times reached through blockStart + offset/rate can differ
+// by a few double ULPs. Share the boundary rule across scalar, block and SDK
+// evaluation, including long sessions; this is far below one audio sample.
+bool automationTimeReached(double time, double boundary) noexcept
+{
+    if (!std::isfinite(boundary))
+        return time >= boundary;
+    const double tolerance = juce::jmax(1.0e-12,
+        4.0 * std::numeric_limits<double>::epsilon() * std::abs(boundary));
+    return time >= boundary || boundary - time <= tolerance;
+}
+
 class ScopedAutomationPointReader final
 {
 public:
@@ -244,7 +256,7 @@ int AutomationList::findPointBefore(const PointList& points, double timeSeconds)
     while (lo <= hi)
     {
         const int mid = lo + (hi - lo) / 2;
-        if (points[static_cast<size_t>(mid)].timeSeconds <= timeSeconds)
+        if (automationTimeReached(timeSeconds, points[static_cast<size_t>(mid)].timeSeconds))
         {
             result = mid;
             lo = mid + 1;
@@ -261,7 +273,7 @@ int AutomationList::findPointBefore(const PointList& points, double timeSeconds)
 float AutomationList::eval(double timeSeconds) const
 {
     if (const auto value = previewValue.load(std::memory_order_acquire); std::isfinite(value)) return value;
-    if (const auto value = writtenValue.load(std::memory_order_acquire); std::isfinite(value) && timeSeconds >= writtenStart.load(std::memory_order_relaxed)) return value;
+    if (const auto value = writtenValue.load(std::memory_order_acquire); std::isfinite(value) && automationTimeReached(timeSeconds, writtenStart.load(std::memory_order_relaxed))) return value;
     const ScopedAutomationPointReader readerGuard(
         pointSnapshotAudioReaders);
     const auto* const snapshot =
@@ -290,7 +302,7 @@ float AutomationList::eval(double timeSeconds) const
     if (dt <= 0.0)
         return p0.value;
 
-    double fraction = (timeSeconds - p0.timeSeconds) / dt;
+    double fraction = juce::jlimit(0.0, 1.0, (timeSeconds - p0.timeSeconds) / dt);
     if (interp == AutomationInterpolation::Exponential)
         fraction *= fraction;
 
@@ -308,7 +320,7 @@ void AutomationList::evalBlock(double startTimeSeconds, double sampleRate, int n
         return;
     }
     if (const auto value = writtenValue.load(std::memory_order_acquire); std::isfinite(value)) {
-        if(startTimeSeconds >= writtenStart.load(std::memory_order_relaxed))juce::FloatVectorOperations::fill(outputBuffer, value, numSamples);
+        if(automationTimeReached(startTimeSeconds, writtenStart.load(std::memory_order_relaxed)))juce::FloatVectorOperations::fill(outputBuffer, value, numSamples);
         else if(sampleRate > 0.0)for(int sample=0;sample<numSamples;++sample)outputBuffer[sample]=eval(startTimeSeconds+sample/sampleRate);
         else juce::FloatVectorOperations::fill(outputBuffer,eval(startTimeSeconds),numSamples);
         return;
@@ -337,7 +349,7 @@ void AutomationList::evalBlock(double startTimeSeconds, double sampleRate, int n
     for (int i = 0; i < numSamples; ++i)
     {
         const double timeSeconds = startTimeSeconds + static_cast<double>(i) / sampleRate;
-        while (idx < size - 1 && points[static_cast<size_t>(idx + 1)].timeSeconds <= timeSeconds)
+        while (idx < size - 1 && automationTimeReached(timeSeconds, points[static_cast<size_t>(idx + 1)].timeSeconds))
             ++idx;
 
         if (idx < 0)
@@ -369,7 +381,7 @@ void AutomationList::evalBlock(double startTimeSeconds, double sampleRate, int n
                 continue;
             }
 
-            double fraction = (timeSeconds - p0.timeSeconds) / dt;
+            double fraction = juce::jlimit(0.0, 1.0, (timeSeconds - p0.timeSeconds) / dt);
             if (interp == AutomationInterpolation::Exponential)
                 fraction *= fraction;
             outputBuffer[i] = static_cast<float>(p0.value + (p1.value - p0.value) * fraction);
@@ -390,7 +402,7 @@ int AutomationList::deliverSampleAccuratePoints(double start, double rate, int s
     const auto heldValue=writtenValue.load(std::memory_order_acquire);
     const bool scheduled=std::isfinite(heldValue);
     const auto heldStart=writtenStart.load(std::memory_order_relaxed);
-    if (scheduled && start >= heldStart) {
+    if (scheduled && automationTimeReached(start, heldStart)) {
         int rejected = sink(context, 0, heldValue) ? 0 : 1;
         if (samples > 1 && !sink(context, samples - 1, heldValue)) ++rejected;
         return rejected;
@@ -407,20 +419,20 @@ int AutomationList::deliverSampleAccuratePoints(double start, double rate, int s
     for (int sample = 0; sample < samples; ++sample)
     {
         const double time = start + static_cast<double>(sample) / rate;
-        while (index < size - 1 && (*points)[static_cast<size_t>(index + 1)].timeSeconds <= time + 1.0e-12) ++index;
+        while (index < size - 1 && automationTimeReached(time, (*points)[static_cast<size_t>(index + 1)].timeSeconds)) ++index;
         float value = !hasPoints ? defaultValue.load(std::memory_order_relaxed) : index < 0 ? points->front().value : (*points)[static_cast<size_t>(index)].value;
         if (index >= 0 && index < size - 1 && interpolationMode != AutomationInterpolation::Discrete)
         {
             const auto& a = (*points)[static_cast<size_t>(index)];
             const auto& b = (*points)[static_cast<size_t>(index + 1)];
-            double fraction = (time - a.timeSeconds) / juce::jmax(1.0e-20, b.timeSeconds - a.timeSeconds);
+            double fraction = juce::jlimit(0.0, 1.0, (time - a.timeSeconds) / juce::jmax(1.0e-20, b.timeSeconds - a.timeSeconds));
             if (interpolationMode == AutomationInterpolation::Exponential) fraction *= fraction;
             value = static_cast<float>(a.value + (b.value - a.value) * fraction);
         }
-        const bool holding=scheduled && time + 1.0e-12 >= heldStart;
+        const bool holding=scheduled && automationTimeReached(time, heldStart);
         if(holding)value=heldValue;
-        const bool beforeJoin=scheduled && !holding && time + 1.0/rate + 1.0e-12 >= heldStart;
-        const bool beforeKnot = !holding && index < size - 1 && (*points)[static_cast<size_t>(index + 1)].timeSeconds <= time + 1.0 / rate + 1.0e-12;
+        const bool beforeJoin=scheduled && !holding && automationTimeReached(time + 1.0/rate, heldStart);
+        const bool beforeKnot = !holding && index < size - 1 && automationTimeReached(time + 1.0/rate, (*points)[static_cast<size_t>(index + 1)].timeSeconds);
         const bool emit = sample == 0 || sample == samples - 1 || (linearQueue && (holding != previousHeld || beforeJoin || (!holding && index != previousIndex) || beforeKnot))
             || ((!linearQueue || interpolationMode == AutomationInterpolation::Exponential) && value != previousValue);
         if (emit && std::isfinite(value) && !sink(context, sample, value)) ++rejected;

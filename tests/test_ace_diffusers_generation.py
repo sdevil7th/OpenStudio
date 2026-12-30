@@ -21,6 +21,25 @@ import ai_runtime_probe  # noqa: E402
 
 
 class AceDiffusersGenerationTests(unittest.TestCase):
+    def test_metal_source_hops_and_noise_lengths_remain_aligned(self):
+        import math
+        self.assertEqual(music.ace_metal_extent(481200), 251 * 1920)
+        self.assertEqual(music.ace_metal_extent(789120), 411 * 1920)
+        self.assertEqual(music.ace_metal_noise_duration(10.025, 25), 10.025)
+        for hops in range(1, 15001):
+            seconds = music.ace_metal_noise_duration(hops / 25, 25)
+            self.assertEqual(math.ceil(seconds * 25), hops)
+
+    def test_metal_source_rng_restores_state_on_failure(self):
+        torch = mock.Mock()
+        generator = mock.Mock()
+        generator.initial_seed.return_value = 123
+        with self.assertRaisesRegex(ValueError, "test"):
+            with music.ace_metal_source_rng(torch, generator):
+                raise ValueError("test")
+        torch.mps.manual_seed.assert_called_once_with(123)
+        torch.mps.set_rng_state.assert_called_once_with(torch.mps.get_rng_state.return_value)
+
     def test_unicode_status_round_trips_through_ascii_console(self):
         buffer = io.BytesIO()
         stream = io.TextIOWrapper(buffer, encoding="ascii")

@@ -13,6 +13,26 @@ from ai_memory_manager import GIB
 
 
 class AutomaticGenerationMemoryTests(unittest.TestCase):
+    def test_music_qualification_compares_decoded_samples_and_rejects_bad_renders(self):
+        import hashlib
+        import numpy as np
+        import soundfile as sf
+        from qualify_generation_worker import inspect_render
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "test.wav"
+            x = np.full((70000, 2), 0.25, dtype="<f4")
+            for subtype in ("FLOAT", "PCM_16"):
+                sf.write(path, x, 44100, subtype=subtype)
+                report = inspect_render(path, len(x) / 44100)
+                self.assertEqual(report["float32SHA256"], hashlib.sha256(x.tobytes()).hexdigest())
+                self.assertEqual(report["peak"], .25)
+                with self.assertRaisesRegex(RuntimeError, "duration"):
+                    inspect_render(path, 6)
+            for invalid in (np.zeros_like(x), np.full_like(x, np.nan), x[:, 0]):
+                sf.write(path, invalid, 44100, subtype="FLOAT")
+                with self.assertRaises(RuntimeError):
+                    inspect_render(path, len(x) / 44100)
+
     def checkpoint(self, root):
         def write(component,tensors):
             folder=root/component;folder.mkdir()
@@ -120,6 +140,62 @@ class AutomaticGenerationMemoryTests(unittest.TestCase):
         with patch.object(worker_module,'MODEL_ID','minimax-music-3'),patch.object(worker,'_load_local_model') as load:
             self.assertIs(worker._load_model('lyrics-style','fixture'),worker._model)
             load.assert_not_called()
+
+    def test_int8_preload_reuses_weights_after_budgeting_the_actual_song(self):
+        import stable_audio3_generate as worker_module
+        from diffusers_audio_pipeline import DiffusersAudioSession
+        from ai_execution_policy import minimax_kv_bytes
+        config = NS(num_hidden_layers=36, num_key_value_heads=8, head_dim=128)
+        def cache(duration, tokens):
+            return minimax_kv_bytes(config, duration=duration, prompt_tokens=tokens, element_size=2)
+        model = DiffusersAudioSession.__new__(DiffusersAudioSession)
+        model.pipe = NS(language_model=NS(config=config))
+        model.execution_details = {"inactiveWeights": "checkpoint-mapped", "requestKvBytes": cache(5, 0)}
+        model._int8_minimum = 1234 + cache(5, 0)
+        model.needs_reload = Mock(return_value=False)
+        worker = worker_module.StableAudioWorker(Path("fixture"))
+        worker._model = model
+        worker._variant = "int8"
+        with patch.object(worker_module, "MODEL_ID", "minimax-music-3"), patch.object(worker, "_load_local_model") as load:
+            for seconds, tokens in [(30, 1000), (5, 39)]:
+                worker._request_duration = seconds
+                worker._request_prompt_tokens = tokens
+                self.assertIs(worker._load_model("lyrics-style", "fixture"), model)
+                self.assertEqual(model._int8_minimum, 1234 + cache(seconds, tokens))
+                self.assertEqual(model.execution_details["promptTokens"], tokens)
+            load.assert_not_called()
+        self.assertEqual(model.needs_reload.call_count, 2)
+
+    def test_preloaded_original_rebudgets_before_residency_check(self):
+        import stable_audio3_generate as worker_module
+        from diffusers_audio_pipeline import DiffusersAudioSession
+        from ai_execution_policy import ResidencyPlan, minimax_kv_bytes
+        config = NS(num_hidden_layers=36, num_key_value_heads=8, head_dim=128)
+        model = DiffusersAudioSession.__new__(DiffusersAudioSession)
+        model.pipe = NS(language_model=NS(config=config))
+        model._partial = NS(plan=ResidencyPlan(23, 10, 20, 30, 0, True, "fits"))
+        model.execution_details = {"inactiveWeights": "checkpoint-mapped"}
+        worker = worker_module.StableAudioWorker(Path("fixture"))
+        worker._model, worker._variant = model, "original"
+        with patch.object(worker_module, "MODEL_ID", "minimax-music-3"):
+            for seconds, tokens in [(60, 800), (5, 39)]:
+                expected = minimax_kv_bytes(config, duration=seconds, prompt_tokens=tokens, element_size=2)
+                worker._request_duration, worker._request_prompt_tokens = seconds, tokens
+                model.needs_reload = lambda: model._partial.plan.kv_bytes != expected
+                self.assertIs(worker._load_model("lyrics-style", "fixture"), model)
+                self.assertEqual(model.execution_details["residency"]["kv_bytes"], expected)
+
+    def test_preload_declines_low_memory_without_starting_a_model(self):
+        import stable_audio3_generate as worker_module
+        worker = worker_module.StableAudioWorker(Path("fixture"))
+        with patch.object(worker_module, "MODEL_ID", "minimax-music-3"), \
+                patch("ai_model_variants.validate_variant"), patch("ai_model_variants.can_map_minimax_int8", return_value=True), \
+                patch("ai_execution_policy.host_available", return_value=1024**3), \
+                patch.object(worker_module, "emit_payload") as emit, patch.object(worker, "_load_local_model") as load:
+            worker.preload("test", '{"modelVariant":"int8"}')
+            load.assert_not_called()
+            self.assertIsNone(worker._model)
+            self.assertEqual(emit.call_args.args[0]["event"], "preload_skipped")
 
 
 if __name__=='__main__':unittest.main()

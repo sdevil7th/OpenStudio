@@ -51,7 +51,7 @@ describe("timeline compound edits", () => {
     expect(after).toEqual(before);
     expect(commandManager.serialize().undoStack).toHaveLength(1);
     useDAWStore.getState().undo();
-    expect(useDAWStore.getState().tracks[0].midiClips).toMatchObject([first, second]);
+    expect(JSON.parse(JSON.stringify(useDAWStore.getState().tracks[0].midiClips))).toEqual([first, second]);
     useDAWStore.getState().redo();
     expect(useDAWStore.getState().tracks[0].midiClips).toHaveLength(1);
   });
@@ -290,7 +290,7 @@ describe("tempo analysis and portable maps", () => {
     expect(analyzeMIDIClipTempo(stretched)).toMatchObject({ source: "midi-metadata", bpm: 60, confidence: 1 });
     expect(clip.sourceTempoInfo?.tempo).toBe(120);
   });
-  it("rebases exported tempo changes and changes base BPM with one undo without moving clips", () => {
+  it("rebases exported tempo changes and changes base BPM with one undo without moving clips", async () => {
     const clip = audio("a", 6, 3);
     useDAWStore.setState({ tracks: [{ ...createDefaultTrack("a", "A"), clips: [clip] }],
       tempoMarkers: [{ id: "a", time: 2, tempo: 90 }, { id: "b", time: 8, tempo: 100 }, { id: "c", time: 20, tempo: 110 }] });
@@ -300,7 +300,9 @@ describe("tempo analysis and portable maps", () => {
     expect(useDAWStore.getState().transport.tempo).toBe(128);
     expect(useDAWStore.getState().tracks[0].clips[0]).toEqual(clip);
     expect(useDAWStore.getState().isModified).toBe(true);
+    await commandManager.whenIdle();
     useDAWStore.getState().undo();
+    await commandManager.whenIdle();
     expect(useDAWStore.getState().transport.tempo).toBe(initial.transport.tempo);
     expect(commandManager.canUndo()).toBe(false);
   });

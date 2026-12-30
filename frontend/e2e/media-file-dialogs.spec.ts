@@ -28,9 +28,11 @@ for (const surface of ['action', 'menu', 'batch', 'video', 'ddp']) {
     } else {
       await page.evaluate(async surface => {
         const { useDAWStore } = await import('/src/store/useDAWStore.ts');
-        useDAWStore.setState({ [surface === 'batch' ? 'showBatchConverter' : surface === 'video' ? 'showVideoWindow' : 'showDDPExport']: true });
+        useDAWStore.setState(surface === 'video' ? { productionPanel: 'delivery' }
+          : { [surface === 'batch' ? 'showBatchConverter' : 'showDDPExport']: true });
       }, surface);
-      await page.getByRole('button', { name: surface === 'batch' ? 'Browse File' : surface === 'video' ? 'Open Video' : 'Browse...', exact: true }).click();
+      if (surface === 'video') await page.getByText('Independent reference & audio report', { exact: true }).click();
+      await page.getByRole('button', { name: surface === 'batch' ? 'Browse File' : surface === 'video' ? 'Link video reference' : 'Browse...', exact: true }).click();
     }
     await expect.poll(() => page.evaluate(() => (window as any).__pickerCalls.length)).toBe(1);
     const [, filter] = await page.evaluate(() => (window as any).__pickerCalls[0]);

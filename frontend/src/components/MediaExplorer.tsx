@@ -12,6 +12,9 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { nativeBridge } from "../services/NativeBridge";
+import { emptyMediaPreview, MediaPreviewController } from "../services/mediaPreview";
+import { getProjectEpoch } from "../utils/projectLifetime";
+import { MediaPreviewControls } from "./MediaPreviewControls";
 import { useDAWStore } from "../store/useDAWStore";
 import { useShallow } from "zustand/shallow";
 import { Button, Input } from "./ui";
@@ -71,7 +74,11 @@ export function MediaExplorer({ isVisible, onClose }: MediaExplorerProps) {
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState("");
-  const [previewingPath, setPreviewingPath] = useState<string | null>(null);
+  const [preview, setPreview] = useState({ ...emptyMediaPreview });
+  const previewController = useRef<MediaPreviewController | null>(null);
+  const directoryRequest = useRef(0);
+  const loadedPath = useRef<string | null>(null);
+  const [browseError, setBrowseError] = useState("");
   const [showRecent, setShowRecent] = useState(false);
   const [, setDraggedFile] = useState<FileEntry | null>(null);
   const filterInputRef = useRef<HTMLInputElement>(null);
@@ -79,35 +86,69 @@ export function MediaExplorer({ isVisible, onClose }: MediaExplorerProps) {
     () => "unmatched",
   );
 
+  useEffect(() => {
+    if (!isVisible) return;
+    const controller = new MediaPreviewController(nativeBridge, setPreview);
+    previewController.current = controller;
+    setPreview({ ...emptyMediaPreview });
+    let projectEpoch = getProjectEpoch();
+    const timer = window.setInterval(() => {
+      if (projectEpoch !== getProjectEpoch()) {
+        projectEpoch = getProjectEpoch();
+        void controller.stop();
+      } else void controller.poll();
+    }, 200);
+    const stopOnLeave = () => { void controller.stop(); };
+    window.addEventListener("pagehide", stopOnLeave);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("pagehide", stopOnLeave);
+      controller.dispose();
+      previewController.current = null;
+      ++directoryRequest.current;
+      loadedPath.current = null;
+    };
+  }, [isVisible]);
+
   const loadDirectory = useCallback(
     async (path: string) => {
       if (!path) return;
+      const request = ++directoryRequest.current;
+      loadedPath.current = path;
+      void previewController.current?.stop();
       setLoading(true);
+      setBrowseError("");
       try {
         const entries = await nativeBridge.browseDirectory(path);
-        setFiles(entries);
+        if (request !== directoryRequest.current) return;
+        setFiles(entries.filter((entry) => entry.isDirectory || !entry.name.toLowerCase().endsWith(".ospeaks")));
         setMediaExplorerPath(path);
         addMediaExplorerRecentPath(path);
       } catch (err) {
+        if (request !== directoryRequest.current) return;
         console.error("[MediaExplorer] Failed to browse:", err);
         setFiles([]);
+        setBrowseError("Could not open this folder. Choose another location or try again.");
       } finally {
-        setLoading(false);
+        if (request === directoryRequest.current) setLoading(false);
       }
     },
     [setMediaExplorerPath, addMediaExplorerRecentPath],
   );
 
-  // Load home directory on first open
+  // Empty folders are valid results, not a reason to fetch forever. Discard
+  // results from a superseded navigation or a panel that has already closed.
   useEffect(() => {
+    let cancelled = false;
     if (isVisible && !mediaExplorerPath) {
       nativeBridge.getHomeDirectory().then((home) => {
-        loadDirectory(home);
-      });
-    } else if (isVisible && mediaExplorerPath && files.length === 0) {
-      loadDirectory(mediaExplorerPath);
+        if (!cancelled) void loadDirectory(home);
+      }).catch(() => { if (!cancelled) setBrowseError("Could not open your home folder."); });
+    } else if (isVisible && mediaExplorerPath && loadedPath.current !== mediaExplorerPath) {
+      void loadDirectory(mediaExplorerPath);
     }
-  }, [isVisible, mediaExplorerPath, files.length, loadDirectory]);
+    return () => { cancelled = true; };
+  }, [isVisible, mediaExplorerPath, loadDirectory]);
 
   const handleNavigateUp = () => {
     if (!mediaExplorerPath) return;
@@ -170,23 +211,24 @@ export function MediaExplorer({ isVisible, onClose }: MediaExplorerProps) {
     if (!entry.isDirectory && AUDIO_EXTENSIONS.has(entry.format)) {
       // Import to selected track at playhead
       const state = useDAWStore.getState();
-      const trackId =
-        state.selectedTrackIds[0] ||
-        state.tracks.find((t) => t.type === "audio")?.id;
-      if (trackId) {
-        state.importMedia(entry.path, trackId, state.transport.currentTime);
+      const trackId = state.selectedTrackIds[0] ?? state.selectedTrackId
+        ?? state.tracks.find(t => t.type === "audio" && !t.frozen && !t.linkedVideoOwner)?.id;
+      if (!trackId) {
+        state.showToast("Choose an editable audio track for this file.", "info");
+        return;
       }
+      void previewController.current?.stop();
+      void state.importMedia(entry.path, trackId, state.transport.currentTime)
+        .catch(error => state.showToast(error instanceof Error ? error.message : "Audio import failed.", "error"));
     }
   };
 
   const handlePreview = (entry: FileEntry, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (previewingPath === entry.path) {
-      nativeBridge.stopPreview();
-      setPreviewingPath(null);
+    if (preview.path === entry.path && (preview.state === "playing" || preview.state === "loading")) {
+      void previewController.current?.stop();
     } else {
-      nativeBridge.previewAudioFile(entry.path);
-      setPreviewingPath(entry.path);
+      void previewController.current?.start(entry.path);
     }
   };
 
@@ -218,7 +260,7 @@ export function MediaExplorer({ isVisible, onClose }: MediaExplorerProps) {
 
   return (
     <div
-      className="w-[260px] bg-neutral-900 border-r border-neutral-700 flex flex-col shrink-0 h-full overflow-hidden"
+      className="w-[260px] bg-neutral-900 border-r border-neutral-700 flex flex-col shrink-0 h-full overflow-x-hidden overflow-y-auto"
       onPointerDownCapture={() => activateShortcutContext({ kind: "browser" })}
       onContextMenuCapture={() => activateShortcutContext({ kind: "browser" })}
       onFocusCapture={() => activateShortcutContext({ kind: "browser" })}
@@ -229,12 +271,13 @@ export function MediaExplorer({ isVisible, onClose }: MediaExplorerProps) {
         <span className="text-[9px] font-semibold text-neutral-400 uppercase tracking-wider">
           Media Explorer
         </span>
-        <Button variant="ghost" size="icon-sm" onClick={onClose} title="Close">
+        <Button variant="ghost" size="icon-sm" onClick={onClose} title="Close" aria-label="Close Media Explorer">
           <X size={12} />
         </Button>
       </div>
 
       {/* Path bar */}
+      <Button variant="ghost" onClick={() => { void previewController.current?.stop(); useDAWStore.getState().toggleStarterLibrary(); }}>Starter Library…</Button>
       <div className="flex items-center gap-1 px-1 py-1 bg-neutral-850 border-b border-neutral-700 shrink-0">
         <Button
           variant="ghost"
@@ -244,14 +287,14 @@ export function MediaExplorer({ isVisible, onClose }: MediaExplorerProps) {
         >
           <ArrowUp size={12} />
         </Button>
-        <div
+        <button type="button" aria-label="Recent media folders" aria-expanded={showRecent}
           className="flex-1 text-[9px] text-neutral-300 truncate cursor-pointer hover:text-white px-1 py-0.5 rounded bg-neutral-800"
           title={mediaExplorerPath}
           onClick={() => setShowRecent(!showRecent)}
         >
           {currentDir}
           <ChevronRight size={8} className="inline ml-1 opacity-50" />
-        </div>
+        </button>
       </div>
 
       {/* Recent paths dropdown */}
@@ -288,14 +331,15 @@ export function MediaExplorer({ isVisible, onClose }: MediaExplorerProps) {
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
             placeholder="Filter files..."
+            aria-label="Filter media files"
             className="pl-5 h-5 text-[9px]"
           />
         </div>
       </div>
 
       {/* File list */}
-      <div className="flex-1 overflow-y-auto overflow-x-hidden min-h-0">
-        {loading ? (
+      <div className="flex-1 overflow-y-auto overflow-x-hidden min-h-24">
+        {browseError ? <p role="alert" className="p-2 text-xs text-orange-300">{browseError}</p> : loading ? (
           <div className="text-[9px] text-neutral-500 text-center py-4">
             Loading...
           </div>
@@ -306,7 +350,7 @@ export function MediaExplorer({ isVisible, onClose }: MediaExplorerProps) {
         ) : (
           sortedFiles.map((entry) => {
             const isAudio = !entry.isDirectory && AUDIO_EXTENSIONS.has(entry.format);
-            const isPreviewing = previewingPath === entry.path;
+            const isPreviewing = preview.path === entry.path && (preview.state === "playing" || preview.state === "loading");
 
             return (
               <div
@@ -338,14 +382,17 @@ export function MediaExplorer({ isVisible, onClose }: MediaExplorerProps) {
                 {/* Preview button for audio files */}
                 {isAudio && (
                   <button
-                    className="shrink-0 opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-neutral-700 transition-opacity"
+                    type="button"
+                    className="flex size-8 shrink-0 items-center justify-center rounded hover:bg-neutral-700 focus-visible:outline-2 focus-visible:outline-blue-400"
                     onClick={(e) => handlePreview(entry, e)}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    aria-label={`${isPreviewing ? "Stop preview of" : "Preview"} ${entry.name}`}
                     title={isPreviewing ? "Stop preview" : "Preview"}
                   >
                     {isPreviewing ? (
-                      <Square size={8} className="text-orange-400" />
+                      <Square size={12} className="text-orange-400" />
                     ) : (
-                      <Play size={8} className="text-green-400" />
+                      <Play size={12} className="text-green-400" />
                     )}
                   </button>
                 )}
@@ -361,6 +408,12 @@ export function MediaExplorer({ isVisible, onClose }: MediaExplorerProps) {
           })
         )}
       </div>
+
+      <MediaPreviewControls key={preview.path} preview={preview}
+        onPlay={() => { void previewController.current?.start(preview.path); }}
+        onStop={() => { void previewController.current?.stop(); }}
+        onSeek={(seconds) => { void previewController.current?.seek(seconds); }}
+        onVolume={(decibels) => { void previewController.current?.volume(decibels); }} />
 
       {/* Status bar */}
       <div className="h-4 bg-neutral-800 border-t border-neutral-700 flex items-center px-2 shrink-0">

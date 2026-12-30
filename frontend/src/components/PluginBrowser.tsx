@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { Dialog, DialogPanel, DialogTitle } from "@headlessui/react";
 import { matchesActionShortcut } from "../utils/globalShortcutDispatcher";
 import { routeModalShortcutEvent } from "../utils/modalShortcutScope";
+import { handleDialogTab } from "../utils/dialogTabNavigation";
 import { useShallow } from "zustand/shallow";
 import {
   X,
@@ -414,6 +415,11 @@ export function PluginBrowser({
       setScanConfigurationLoading(false);
     }
   }, []);
+
+  const scanFoldersPanel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (showScanFolders) scanFoldersPanel.current?.scrollIntoView({ block: "nearest" });
+  }, [showScanFolders]);
 
   const handleToggleScanFolders = () => {
     const nextVisible = !showScanFolders;
@@ -833,8 +839,8 @@ export function PluginBrowser({
       : `${scanReport.error || "The scan did not complete."} ${scanReport.pluginCount} known plug-in ${scanReport.pluginCount === 1 ? "class remains" : "classes remain"} available.`
     : "";
 
-  const content = (
-    <>
+  const controls = (
+    <div className="min-h-0 max-h-[58%] shrink-0 overflow-y-auto overscroll-contain" role="region" aria-label="Plugin filters and scanning">
       <div
         className={
           embedded
@@ -842,7 +848,7 @@ export function PluginBrowser({
             : "flex flex-wrap items-center gap-2 p-3 border-b border-neutral-700 bg-neutral-800 rounded-t-lg"
         }
       >
-        <div className="relative flex-[2_1_360px] min-w-[280px]">
+        <div className="relative flex-[2_1_360px] min-w-[min(100%,280px)]">
           <Search
             size={15}
             className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 pointer-events-none"
@@ -916,7 +922,8 @@ export function PluginBrowser({
       </div>
 
       {showScanFolders && (
-        <div className="px-3 py-3 bg-neutral-900 border-b border-neutral-700">
+        <div className="px-3 py-3 bg-neutral-900 border-b border-neutral-700"
+          ref={scanFoldersPanel}>
           <div className="flex items-start justify-between gap-3 mb-2">
             <div className="min-w-0">
               <div className="text-sm font-semibold text-neutral-100">
@@ -1198,10 +1205,16 @@ export function PluginBrowser({
         </div>
       )}
 
+    </div>
+  );
+
+  const content = (
+    <>
+      {controls}
       <div
         className={
           embedded
-            ? "flex-1 overflow-y-auto p-2"
+            ? "min-h-0 flex-1 overflow-y-auto p-2"
             : "flex-1 overflow-y-auto p-4 bg-neutral-900 rounded-b-lg"
         }
       >
@@ -1253,6 +1266,8 @@ export function PluginBrowser({
                 <button
                   className="shrink-0 p-0.5 hover:scale-110 transition-transform"
                   onClick={() => toggleFavorite(plugin)}
+                  aria-pressed={isFav}
+                  aria-label={`Favorite ${plugin.name}`}
                   title={isFav ? "Remove from favorites" : "Add to favorites"}
                 >
                   <Star size={14} fill={isFav ? "#eab308" : "none"} stroke={isFav ? "#eab308" : "#666"} />
@@ -1273,7 +1288,7 @@ export function PluginBrowser({
                   </div>
                 )}
                 <div className="flex-1 min-w-0">
-                  <div className="font-semibold text-white mb-0.5 truncate">
+                  <div className="font-semibold text-white mb-0.5 truncate" title={plugin.name}>
                     {plugin.name}
                     {isScript && (
                       <span className="ml-2 text-[10px] font-normal text-lime-400 bg-lime-900/30 px-1.5 py-0.5 rounded">
@@ -1346,18 +1361,20 @@ export function PluginBrowser({
       data-shortcut-context="browser"
       onKeyDown={(event) => {
         const routed = routeModalShortcutEvent(event.nativeEvent, undefined,
-          matchesActionShortcut(event.nativeEvent, "browser.close") ? "browser.close" : "modal.close");
+          matchesActionShortcut(event.nativeEvent, "browser.close") ? "browser.close" : "modal.close",
+          { kind: "browser" });
         if (routed.result !== "unmatched") event.preventDefault();
         if (routed.result !== "unmatched" || routed.suppressedHeadlessEscape) event.stopPropagation();
+        else handleDialogTab(event);
       }}
       onContextMenu={guardModalContextMenu}
     >
       <DialogPanel
-        className="bg-neutral-900 border border-neutral-700 rounded-lg w-[90%] max-w-[800px] max-h-[80vh] flex flex-col shadow-xl"
+        className="bg-neutral-900 border border-neutral-700 rounded-lg w-[90%] max-w-[800px] h-[min(85dvh,48rem)] min-h-0 flex flex-col overflow-hidden shadow-xl"
         onClick={(e) => e.stopPropagation()}
         onContextMenu={guardModalContextMenu}
       >
-        <div className="flex justify-between items-center p-4 border-b border-neutral-700">
+        <div className="flex shrink-0 justify-between items-center px-4 py-2 border-b border-neutral-700">
           <DialogTitle className="m-0 text-lg text-white font-semibold">
             {targetChain === "instrument" ? "Instrument Browser" : `Plugin Browser - ${targetChain.toUpperCase()} FX`}
           </DialogTitle>

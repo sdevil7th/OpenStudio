@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import timelineSource from "../components/Timeline.tsx?raw";
+import waveformSource from "../components/TimelineWaveform.tsx?raw";
 import pianoRollSource from "../components/PianoRoll.tsx?raw";
 import sortableTrackHeaderSource from "../components/SortableTrackHeader.tsx?raw";
 import preferencesSource from "../components/PreferencesModal.tsx?raw";
@@ -242,7 +243,7 @@ describe("intentional undo-safety guards", () => {
 
 describe("context-specific profile wheel integration", () => {
   it("hit-tests FL Studio and Cubase timeline targets before resolving the profile", () => {
-    expect(timelineSource).toContain("findTimelineClipHit(timelineClipHitMapRef.current, stageX, mouseY)");
+    expect(timelineSource).toContain("timelineClipHitIndex.find(stageX, mouseY)");
     expect(timelineSource).toContain('contextualSubtarget = "fade_handle"');
     expect(timelineSource).toContain('contextualSubtarget = "event_volume"');
     expect(timelineSource).toContain('gesture.target === "track-order"');
@@ -283,11 +284,11 @@ describe("context-specific profile wheel integration", () => {
     expect(timelineSource).toContain("TIMELINE_VERTICAL_SCALE_WIDTH");
     expect(timelineSource).toContain("getTimelineVerticalScaleSubtarget({");
     expect(timelineSource).toContain('gesture.target === "spectrogram-db-floor"');
-    expect(timelineSource).toContain("waveformScaleView.spectrogramDbFloor");
-    expect(timelineSource).toContain("verticalOffset: waveformScaleView.verticalOffset");
+    expect(timelineSource).toContain("waveformScaleView={waveformScaleView}");
+    expect(waveformSource).toContain("waveformScaleView.spectrogramDbFloor");
+    expect(waveformSource).toContain("verticalOffset: waveformScaleView.verticalOffset");
     expect(timelineSource).toContain("spectrogramScale");
-    expect(timelineSource).toContain("computeSpectrogramBandGeometry({");
-    expect(timelineSource).toContain("height={geometry.height}");
+    expect(waveformSource).toContain("computeSpectrogramBandGeometry({");
   });
 
   it("uses the shared audio/MIDI/recording extent for horizontal Timeline scrolling", () => {

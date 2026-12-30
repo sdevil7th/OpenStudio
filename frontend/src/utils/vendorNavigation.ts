@@ -96,18 +96,18 @@ export function resolveAdjacentTimelineBoundary(
 ): number | null {
   if (!Number.isFinite(currentTime)) return null;
   const clampedTime = Math.max(0, currentTime);
-  const validTimes = boundaryTimes
-    .map(asTimelineTime)
-    .filter((time): time is number => time !== null)
-    .sort((left, right) => left - right);
-
-  if (direction === "next") {
-    return validTimes.find((time) => time > clampedTime + TIME_EPSILON) ?? null;
+  let nearest: number | null = null;
+  // Availability is queried on unrelated UI updates too. Scan the retained
+  // boundary list without making and sorting another pair of arrays. Keep the
+  // public helper's unsorted, negative and non-finite input behavior intact.
+  for (const value of boundaryTimes) {
+    const time = asTimelineTime(value);
+    if (time === null) continue;
+    if (direction === "next") {
+      if (time > clampedTime + TIME_EPSILON && (nearest === null || time < nearest)) nearest = time;
+    } else if (time < clampedTime - TIME_EPSILON && (nearest === null || time > nearest)) nearest = time;
   }
-  for (let index = validTimes.length - 1; index >= 0; index -= 1) {
-    if (validTimes[index] < clampedTime - TIME_EPSILON) return validTimes[index];
-  }
-  return null;
+  return nearest;
 }
 
 export function collectClipIdsInsideTimeSelection(

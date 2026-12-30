@@ -3,6 +3,7 @@
 #include "WindowsPackage.h"
 #include "UpdateManifest.h"
 #include "UpdateInstaller.h"
+#include "ProjectFileStore.h"
 #include <thread>
 
 namespace
@@ -662,7 +663,9 @@ bool AppUpdater::savePersistedState() const
     const auto stateFile = stateDirectory.getChildFile("updater-state.json");
     if (!stateDirectory.exists() && !UpdateInstaller::ensurePrivateDirectory(stateDirectory))
         return false;
-    return stateFile.replaceWithText(juce::JSON::toString(persistedState));
+    // Checked write/flush and atomic publication preserve the prior staged
+    // download record on storage failure, including POSIX rename failures.
+    return ProjectFileStore::saveJsonDocument(stateFile, juce::JSON::toString(persistedState)).wasOk();
 }
 
 int AppUpdater::compareVersions(const juce::String& lhs, const juce::String& rhs)

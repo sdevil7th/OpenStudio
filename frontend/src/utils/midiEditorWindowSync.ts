@@ -69,6 +69,10 @@ let currentRevision = 0;
 const lastPublishedSignatures = new Map<string, string>();
 const REMOTE_MIDI_EDIT_IDLE_MS = 180;
 
+// Track the last visible source in this detached realm, including state
+// received from main. Selection or viewport changes never author MIDI events.
+let detachedContent: { sessionId: string; clip: MIDIClip | null } | undefined;
+
 interface PendingRemoteMidiEdit {
   boundaryToken: string;
   sessionId: string;
@@ -246,7 +250,7 @@ export function parseMidiEditorUISnapshot(value: unknown): MidiEditorUISnapshot 
 
 function normaliseEnvelope(
   value: any,
-): MixerUISnapshotEnvelope<MidiEditorUISnapshot> | null {
+): (MixerUISnapshotEnvelope<MidiEditorUISnapshot> & { editsContent?: boolean }) | null {
   if (!value || typeof value !== "object") {
     return null;
   }
@@ -260,6 +264,7 @@ function normaliseEnvelope(
     originWindowId: isBoundedString(envelope.originWindowId) ? envelope.originWindowId : "",
     revision: isFiniteNumber(envelope.revision) ? envelope.revision : 0,
     payload,
+    editsContent: typeof value.editsContent === "boolean" ? value.editsContent : undefined,
   };
 }
 
@@ -330,6 +335,20 @@ function syncTrackById(trackId: string): void {
 
 function snapshotValue(value: unknown): string {
   return JSON.stringify(value ?? null);
+}
+
+function observeDetachedContent(snapshot: MidiEditorUISnapshot): boolean {
+  const state = useDAWStore.getState();
+  const clip = state.tracks.find((track) => track.id === snapshot.trackId)
+    ?.midiClips.find((candidate) => candidate.id === snapshot.clipId) ?? null;
+  const previous = detachedContent?.sessionId === snapshot.sessionId ? detachedContent.clip : null;
+  detachedContent = { sessionId: snapshot.sessionId, clip };
+  return !!previous && !!clip && previous.id === clip.id && (
+    (previous.events !== clip.events && snapshotValue(previous.events) !== snapshotValue(clip.events))
+    || (previous.ccEvents !== clip.ccEvents && snapshotValue(previous.ccEvents) !== snapshotValue(clip.ccEvents))
+    || (previous.quantizeBackup !== clip.quantizeBackup
+      && snapshotValue(previous.quantizeBackup) !== snapshotValue(clip.quantizeBackup))
+  );
 }
 
 /**
@@ -637,7 +656,7 @@ export function extractAllMidiEditorUISnapshots(
     .filter((snapshot): snapshot is MidiEditorUISnapshot => Boolean(snapshot));
 }
 
-export function applyMidiEditorUISnapshot(snapshot: MidiEditorUISnapshot): boolean {
+export function applyMidiEditorUISnapshot(snapshot: MidiEditorUISnapshot, editsContent = true): boolean {
   const parsedSnapshot = parseMidiEditorUISnapshot(snapshot);
   if (!parsedSnapshot) return false;
   snapshot = parsedSnapshot;
@@ -696,7 +715,7 @@ export function applyMidiEditorUISnapshot(snapshot: MidiEditorUISnapshot): boole
       return false;
     }
 
-    const nextClip = mergeEditableMidiClipContent(liveClip, incomingClip);
+    const nextClip = editsContent ? mergeEditableMidiClipContent(liveClip, incomingClip) : liveClip;
     const validNoteIds = new Set(
       parseMIDINotePairs(nextClip.events, nextClip.id).map((pair) => pair.id),
     );
@@ -716,12 +735,12 @@ export function applyMidiEditorUISnapshot(snapshot: MidiEditorUISnapshot): boole
     };
 
     useDAWStore.setState((state) => ({
-      tracks: replaceMidiClipInTracks(
+      tracks: editsContent ? replaceMidiClipInTracks(
         state.tracks,
         liveSession.trackId,
         liveSession.clipId,
         nextClip,
-      ),
+      ) : state.tracks,
       midiEditorSessions: state.midiEditorSessions.map((session) => (
         session.sessionId === snapshot.sessionId ? nextSession : session
       )),
@@ -751,14 +770,20 @@ export function applyMidiEditorUISnapshot(snapshot: MidiEditorUISnapshot): boole
     if (snapshotValue(liveClip) !== snapshotValue(nextClip)) {
       syncTrackById(liveSession.trackId);
     }
-    queueRemoteMidiUndo(
-      snapshot.sessionId,
-      liveSession.trackId,
-      liveSession.clipId,
-      liveClip,
-      nextClip,
-      snapshot.editBoundaryToken,
-    );
+    // A view-only packet may still close an already observed edit boundary.
+    // Keep the packet's (possibly stale) clip out of the history transaction.
+    const key = pendingMidiEditKey(snapshot.sessionId, liveSession.trackId, liveSession.clipId);
+    const pending = pendingRemoteMidiEdits.get(key);
+    if (editsContent || (pending && pending.boundaryToken !== snapshot.editBoundaryToken)) {
+      queueRemoteMidiUndo(
+        snapshot.sessionId,
+        liveSession.trackId,
+        liveSession.clipId,
+        liveClip,
+        nextClip,
+        snapshot.editBoundaryToken,
+      );
+    }
     return true;
   }
 
@@ -831,7 +856,7 @@ export function applyMidiEditorUISnapshot(snapshot: MidiEditorUISnapshot): boole
 
 // Structural transitions belong to main; edit snapshots remain windowed and
 // continue through the existing authority/lock validation before docking.
-export async function applyMidiEditorDockRequest(snapshot: MidiEditorUISnapshot): Promise<boolean> {
+export async function applyMidiEditorDockRequest(snapshot: MidiEditorUISnapshot, editsContent = true): Promise<boolean> {
   if (currentWindowRole !== "main") return false;
   const parsed = parseMidiEditorUISnapshot(snapshot);
   if (!parsed || parsed.mode !== "windowed") return false;
@@ -846,8 +871,8 @@ export async function applyMidiEditorDockRequest(snapshot: MidiEditorUISnapshot)
     // Locking content must not prevent a window-only dock operation. A child
     // carrying changes to locked content stays open instead of losing its edits.
     if (track.frozen || isClipEditLocked(state, clip)) {
-      if (snapshotValue(mergeEditableMidiClipContent(clip, incoming)) !== snapshotValue(clip)) return false;
-    } else if (!applyMidiEditorUISnapshot(parsed)) return false;
+      if (editsContent && snapshotValue(mergeEditableMidiClipContent(clip, incoming)) !== snapshotValue(clip)) return false;
+    } else if (!applyMidiEditorUISnapshot(parsed, editsContent)) return false;
     flushPendingMidiRemoteEdits();
     useDAWStore.getState().dockMidiEditorSession(parsed.sessionId);
   }
@@ -859,6 +884,7 @@ export async function applyMidiEditorDockRequest(snapshot: MidiEditorUISnapshot)
 export async function requestMidiEditorDock(sessionId: string): Promise<void> {
   const payload = extractMidiEditorUISnapshot(useDAWStore.getState(), sessionId);
   if (!payload || payload.mode !== "windowed") throw new Error("The MIDI session is no longer detached.");
+  const editsContent = observeDetachedContent(payload);
   await new Promise<void>((resolve, reject) => {
     const timeout = setTimeout(() => {
       unsubscribe();
@@ -873,7 +899,7 @@ export async function requestMidiEditorDock(sessionId: string): Promise<void> {
       }
     });
     void nativeBridge.publishMidiEditorUISnapshot(sessionId, {
-      originWindowId: windowId, revision: ++currentRevision, intent: "dock", payload,
+      originWindowId: windowId, revision: ++currentRevision, intent: "dock", payload, editsContent,
     }).then(sent => { if (!sent) throw new Error("Unable to contact the main window."); }).catch(error => {
       clearTimeout(timeout); unsubscribe(); reject(error);
     });
@@ -911,7 +937,8 @@ export async function hydrateMidiEditorUISnapshotFromNative(sessionId?: string |
   lastPublishedSignatures.set(envelope.payload.sessionId, getSnapshotSignature(envelope.payload));
   remoteApplyDepth += 1;
   try {
-    applyMidiEditorUISnapshot(envelope.payload);
+    applyMidiEditorUISnapshot(envelope.payload, envelope.editsContent);
+    if (currentWindowRole !== "main") observeDetachedContent(envelope.payload);
   } finally {
     remoteApplyDepth -= 1;
   }
@@ -925,6 +952,7 @@ export function startMidiEditorUISync(sessionId?: string | null): () => void {
     }
 
     snapshots.forEach((snapshot) => {
+      const editsContent = currentWindowRole === "main" ? undefined : observeDetachedContent(snapshot);
       const signature = getSnapshotSignature(snapshot);
       if (signature === lastPublishedSignatures.get(snapshot.sessionId)) {
         return;
@@ -936,6 +964,7 @@ export function startMidiEditorUISync(sessionId?: string | null): () => void {
         originWindowId: windowId,
         revision: currentRevision,
         payload: snapshot,
+        editsContent,
       });
     });
   };
@@ -957,14 +986,15 @@ export function startMidiEditorUISync(sessionId?: string | null): () => void {
     }
 
     if (currentWindowRole === "main" && value?.intent === "dock") {
-      void applyMidiEditorDockRequest(envelope.payload);
+      void applyMidiEditorDockRequest(envelope.payload, envelope.editsContent);
       return;
     }
     currentRevision = Math.max(currentRevision, envelope.revision ?? 0);
     lastPublishedSignatures.set(envelope.payload.sessionId, getSnapshotSignature(envelope.payload));
     remoteApplyDepth += 1;
     try {
-      applyMidiEditorUISnapshot(envelope.payload);
+      applyMidiEditorUISnapshot(envelope.payload, envelope.editsContent);
+      if (currentWindowRole !== "main") observeDetachedContent(envelope.payload);
     } finally {
       queueMicrotask(() => {
         remoteApplyDepth = Math.max(0, remoteApplyDepth - 1);
@@ -976,6 +1006,9 @@ export function startMidiEditorUISync(sessionId?: string | null): () => void {
     unsubscribeStore();
     unsubscribeRemote();
     if (currentWindowRole === "main") flushPendingMidiRemoteEdits();
-    else cancelPendingMidiRemoteEdits();
+    else {
+      detachedContent = undefined;
+      cancelPendingMidiRemoteEdits();
+    }
   };
 }

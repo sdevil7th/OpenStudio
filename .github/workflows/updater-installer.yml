@@ -26,16 +26,19 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # Allow for the hosted Apple silicon queue while bounding actual execution.
+    timeout-minutes: ${{ matrix.os == 'macos-15' && 60 || 15 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Build the actual helper with warnings as errors
+        timeout-minutes: 15
         run: |
           cmake -S tests/updater-installer -B build-installer -DCMAKE_BUILD_TYPE=Release
           cmake --build build-installer --parallel 3
       - name: Exercise native replacement and recovery primitives
+        timeout-minutes: 15
         run: ./build-installer/OpenStudioUpdateInstaller --self-test "$HOME/updater-installer-qualification"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: installer-${{ matrix.os }}

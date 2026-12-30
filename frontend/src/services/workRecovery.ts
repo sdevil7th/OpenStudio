@@ -2,7 +2,10 @@ import { nativeBridge, type WorkRecoveryEntry } from "./NativeBridge";
 import { createDefaultTrack, useDAWStore, type AudioClip } from "../store/useDAWStore";
 import { getProjectEpoch } from "../utils/projectLifetime";
 import { sourceClipIdentity } from "../utils/sourceClipIdentity";
-import { projectNativeQueue } from "../utils/projectNativeQueue";
+import { commitGeneratedClip } from "../store/actions/aiHistory";
+import { historyFromJournal } from "../utils/aiHistory";
+import { arrangementGenerationProblem, readGenerationArrangement } from "../utils/arrangementGeneration";
+import { insertArrangementGeneration } from "./arrangementGeneration";
 import { startGenerationJob } from "./aiGenerationJobs";
 import { AI_MUSIC_MODELS, isModelSupportedForWorkflow, normalizeWorkflowId } from "../data/aiWorkflows";
 import { clipJobOwner, useAIClipJob } from "./aiClipJobs";
@@ -29,30 +32,11 @@ export async function importRecoveredAudio(entry: WorkRecoveryEntry, file: strin
       startTime: Number.isFinite(entry.startTime) && entry.startTime! >= 0 ? entry.startTime! : 0,
       duration: info.duration, offset: 0, color: track.color, volumeDB: 0, fadeIn: 0, fadeOut: 0,
       sampleRate: info.sampleRate, sourceLength: info.duration, recoveryJobId: entry.id };
-    const sync = projectNativeQueue(epoch, error =>
-      useDAWStore.getState().showToast(`Recovered audio could not be synced: ${String(error)}`, "error"));
-    let firstSync: Promise<void> | undefined;
-    state.executeCommand({ type: "RECOVER_AUDIO", description: "Import recovered audio", timestamp: Date.now(),
-      execute: () => {
-        useDAWStore.setState(current => ({ tracks: existing
-          ? current.tracks.map(item => item.id === track.id ? { ...item, clips: [...item.clips, clip] } : item)
-          : [...current.tracks, { ...track, clips: [clip] }], isModified: true }));
-        const operation = sync(async () => {
-          if (!existing) await nativeBridge.addTrack(track.id, "audio");
-          if (epoch !== getProjectEpoch()) return;
-          if (!await nativeBridge.addPlaybackClip(track.id, clip.filePath, clip.startTime, clip.duration, 0, 0, 0, 0, clip.id))
-            throw new Error("The native engine rejected the recovered clip");
-        });
-        firstSync ??= operation;
-      },
-      undo: () => {
-        useDAWStore.setState(current => ({ tracks: existing
-          ? current.tracks.map(item => item.id === track.id ? { ...item, clips: item.clips.filter(itemClip => itemClip.id !== clip.id) } : item)
-          : current.tracks.filter(item => item.id !== track.id), isModified: true }));
-        sync(() => existing ? nativeBridge.removePlaybackClipById(track.id, clip.id) : nativeBridge.removeTrack(track.id));
-      },
-    });
-    await firstSync;
+    if (entry.kind === "ai" && !state.aiGenerationHistory.some(record => record.id === entry.id)) {
+      const record = historyFromJournal(entry); if (record) state.recordAIHistory(record);
+    }
+    await commitGeneratedClip(useDAWStore.setState, useDAWStore.getState, { clip, trackId: track.id,
+      newTrack: existing ? undefined : track, description: "Import recovered audio" });
     if (epoch !== getProjectEpoch()) throw new Error("The project changed during recovery");
     // The clip is still only in memory. Its identity prevents duplicate imports;
     // ProjectFileStore retires the journal after an explicit save contains it.
@@ -75,6 +59,10 @@ export function aiRecoveryProblem(entry: WorkRecoveryEntry): string | null {
     || !normalizeWorkflowId(entry.workflowId) || !isModelSupportedForWorkflow(entry.modelId, entry.workflowId)
     || !entry.params || typeof entry.params !== "object" || Array.isArray(entry.params))
     return "The saved generation request is invalid.";
+  try {
+    const context = readGenerationArrangement(entry.params);
+    if (context) return arrangementGenerationProblem(state, context);
+  } catch (error) { return error instanceof Error ? error.message : String(error); }
   return null;
 }
 
@@ -96,7 +84,9 @@ export async function restartRecoveredAI(entry: WorkRecoveryEntry): Promise<bool
     },
     complete: async (file, valid, recoveryJobId) => {
       if (!valid()) return;
-      if (entry.sourceClipId) await useDAWStore.getState().addGeneratedSourceAudioClip({
+      const context = readGenerationArrangement(entry.params!);
+      if (context) await insertArrangementGeneration({ trackId: entry.trackId!, file, context, stillValid: valid, recoveryJobId });
+      else if (entry.sourceClipId) await useDAWStore.getState().addGeneratedSourceAudioClip({
         sourceTrackId: entry.trackId!, sourceClipId: entry.sourceClipId, workflowId: normalizeWorkflowId(entry.workflowId)!,
         extensionDuration: entry.extensionDuration ?? 0, filePath: file, stillValid: valid, recoveryJobId,
       });
@@ -110,15 +100,20 @@ export async function restartRecoveredAI(entry: WorkRecoveryEntry): Promise<bool
 export async function resumeRecoveredAIImport(entry: WorkRecoveryEntry) {
   const problem = aiRecoveryProblem(entry);
   if (problem || !entry.outputFile) throw new Error(problem || "No completed audio artifact");
-  if (!entry.sourceClipId) return importRecoveredAudio(entry, entry.outputFile, entry.trackId);
+  if (!useDAWStore.getState().aiGenerationHistory.some(record => record.id === entry.id)) {
+    const record = historyFromJournal(entry); if (record) useDAWStore.getState().recordAIHistory(record);
+  }
+  const context = readGenerationArrangement(entry.params!);
+  if (!entry.sourceClipId && !context) return importRecoveredAudio(entry, entry.outputFile, entry.trackId);
   if (importing.has(entry.id) || recoveryAlreadyImported(entry.id)) throw new Error("This recovery item is already imported or importing");
   importing.add(entry.id);
   const epoch = getProjectEpoch();
   const valid = () => epoch === getProjectEpoch() && !aiRecoveryProblem(entry);
   try {
-    await useDAWStore.getState().addGeneratedSourceAudioClip({
-      sourceTrackId: entry.trackId!, sourceClipId: entry.sourceClipId, workflowId: normalizeWorkflowId(entry.workflowId)!,
-      filePath: entry.outputFile, extensionDuration: entry.extensionDuration ?? 0, stillValid: valid, recoveryJobId: entry.id,
+    if (context) await insertArrangementGeneration({ trackId: entry.trackId!, file: entry.outputFile, context, stillValid: valid, recoveryJobId: entry.id });
+    else await useDAWStore.getState().addGeneratedSourceAudioClip({
+      sourceTrackId: entry.trackId!, sourceClipId: entry.sourceClipId!, workflowId: normalizeWorkflowId(entry.workflowId)!,
+      filePath: entry.outputFile!, extensionDuration: entry.extensionDuration ?? 0, stillValid: valid, recoveryJobId: entry.id,
     });
     if (!valid() || !recoveryAlreadyImported(entry.id)) throw new Error("The source changed while recovery was being prepared");
     // Keep the completed result discoverable until an explicit project save.

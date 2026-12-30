@@ -151,3 +151,11 @@
 .nam-rack-design-port .footer > .premium-calibration-launch > strong {
   display: none;
 }
+
+/* Keep the sticky controls legible over the rack's photographic backdrop. */
+@media (forced-colors: active) {
+  .nam-rack-design-port .premium-nam-shell > .footer {
+    background: Canvas;
+    border-top: 1px solid CanvasText;
+  }
+}

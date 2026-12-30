@@ -39,7 +39,7 @@ jobs:
     environment: snap-store
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: snap-candidate
           path: candidate
@@ -55,7 +55,7 @@ jobs:
           SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_LISTING_CREDENTIALS }}
           APP_VERSION: ${{ needs.validate-release-notes.outputs.app_version }}
         run: /snap/snapcraft/current/bin/python3 tools/sync_snap_listing.py --directory candidate --version "$APP_VERSION" --tag "$GITHUB_REF_NAME" --report output/snap-listing-preflight.json
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: snap-store-readiness-${{ github.run_attempt }}
@@ -79,7 +79,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: snap-candidate
           path: candidate
@@ -90,7 +90,7 @@ jobs:
           APP_VERSION: ${{ needs.validate-release-notes.outputs.app_version }}
           APPROVAL_URL: ${{ vars.OPENSTUDIO_SNAP_CLASSIC_APPROVAL_URL }}
         run: /snap/snapcraft/current/bin/python3 tools/submit_snap_release.py --directory candidate --version "$APP_VERSION" --tag "$GITHUB_REF_NAME" --approval-url "$APPROVAL_URL" --report output/snap-submission.json --submit
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: snap-store-submission-${{ github.run_attempt }}
@@ -111,7 +111,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: snap-candidate
           path: candidate
@@ -122,7 +122,7 @@ jobs:
           APP_VERSION: ${{ needs.validate-release-notes.outputs.app_version }}
           CRAFT_STORE_RETRIES: '0'
         run: /snap/snapcraft/current/bin/python3 tools/sync_snap_listing.py --directory candidate --version "$APP_VERSION" --tag "$GITHUB_REF_NAME" --report output/snap-listing.json --apply
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: snap-store-listing-${{ github.run_attempt }}
@@ -133,7 +133,9 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       notes_file: ${{ steps.notes.outputs.notes_file }}
-      app_version: ${{ steps.normalized.outputs.version }}
+      app_version: ${{ steps.source.outputs.version }}
+      tag: ${{ steps.source.outputs.tag }}
+      source_sha: ${{ steps.source.outputs.source_sha }}
     env:
       VERSION: ${{ github.event.inputs.version || github.ref_name }}
       NOTES_FILE: ${{ github.event.inputs.release_notes_file }}
@@ -147,12 +149,29 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - name: Normalize support package version
-        id: normalized
-        run: echo "version=${VERSION#v}" >> "$GITHUB_OUTPUT"
       - name: Validate exact-version release notes before building
         id: notes
         run: python3 tools/validate-release-notes.py --version "$VERSION" --notes-file "$NOTES_FILE" --github-output "$GITHUB_OUTPUT"
+
+      - name: Check update and website configuration before building
+        shell: bash
+        env:
+          HAS_UPDATER_KEY: ${{ secrets.OPENSTUDIO_UPDATE_SIGNING_SEED != '' }}
+          HAS_SITE_TOKEN: ${{ secrets.OPENSTUDIO_WEBSITE_DISPATCH_TOKEN != '' }}
+        run: |
+          if [[ "$HAS_UPDATER_KEY" != true || "$HAS_SITE_TOKEN" != true ]]; then
+            echo "Configure the updater signing seed and website dispatch token before releasing." >&2
+            exit 1
+          fi
+
+      - name: Validate application tag and source before building
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 tools/release_publication.py --version "$VERSION"
+          --git-ref "$GITHUB_REF" --repository "$GITHUB_REPOSITORY"
+          --source-sha "$(git rev-parse HEAD)" --github-output "$GITHUB_OUTPUT"
 
   support-packages:
     needs: validate-release-notes
@@ -168,13 +187,13 @@ jobs:
       actions: read
     env:
       WINDOWS_SIGNING_PROVIDER: ${{ vars.OPENSTUDIO_WINDOWS_SIGNING_PROVIDER || 'certificate' }}
-      VERSION: ${{ github.event.inputs.version || github.ref_name }}
+      VERSION: ${{ needs.validate-release-notes.outputs.app_version }}
       RELEASE_NOTES_FILE: ${{ needs.validate-release-notes.outputs.notes_file }}
       BUILD_DIR: build-release-windows
       ASIO_SDK_DIR: thirdparty/asio
       ONNXRUNTIME_VERSION: 1.24.4
       ONNXRUNTIME_WIN_X64_SHA256: d2319fddfb6ea4db99ccc4b60c85c517bcd855721f5daa6a06d40d7cb2ee2357
-      AI_RUNTIME_VERSION: ${{ vars.OPENSTUDIO_AI_RUNTIME_VERSION != '' && vars.OPENSTUDIO_AI_RUNTIME_VERSION || github.event.inputs.version || github.ref_name }}
+      AI_RUNTIME_VERSION: ${{ vars.OPENSTUDIO_AI_RUNTIME_VERSION != '' && vars.OPENSTUDIO_AI_RUNTIME_VERSION || needs.validate-release-notes.outputs.app_version }}
       AI_RUNTIME_STANDALONE_RELEASE_TAG: ${{ vars.OPENSTUDIO_AI_RUNTIME_STANDALONE_RELEASE_TAG != '' && vars.OPENSTUDIO_AI_RUNTIME_STANDALONE_RELEASE_TAG || '20260325' }}
       AI_RUNTIME_STANDALONE_PYTHON_VERSION: ${{ vars.OPENSTUDIO_AI_RUNTIME_STANDALONE_PYTHON_VERSION != '' && vars.OPENSTUDIO_AI_RUNTIME_STANDALONE_PYTHON_VERSION || '3.10.20' }}
       AI_RUNTIME_STANDALONE_FLAVOR: ${{ vars.OPENSTUDIO_AI_RUNTIME_STANDALONE_FLAVOR != '' && vars.OPENSTUDIO_AI_RUNTIME_STANDALONE_FLAVOR || 'install_only' }}
@@ -201,15 +220,13 @@ jobs:
             }
           }
 
-      - name: Normalize version
+      - name: Normalize AI runtime version
         shell: pwsh
         run: |
-          $version = "${env:VERSION}" -replace '^v', ''
-          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           $aiRuntimeVersion = "${env:AI_RUNTIME_VERSION}" -replace '^v', ''
           "AI_RUNTIME_VERSION=$aiRuntimeVersion" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: frontend/.nvmrc
           cache: npm
@@ -258,7 +275,7 @@ jobs:
 
       - name: Install Doppler CLI
         if: env.DOPPLER_CONFIGURED == 'true'
-        uses: dopplerhq/cli-action@014df23b1329b615816a38eb5f473bb9000700b1 # v3
+        uses: dopplerhq/cli-action@4819d808ab99e5cde19a0637a16536a4038fad73 # v4
 
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
@@ -318,9 +335,12 @@ jobs:
         shell: pwsh
         run: cmake --build $env:BUILD_DIR --config Release --target OpenStudio
 
+      - name: Verify TONE3000 in the release binary
+        run: python tools/verify_tone3000.py --app "$env:BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio.exe" --build-dir $env:BUILD_DIR
+
       - name: Archive matching native and frontend symbols (windows)
         run: python tools/build-symbols.py archive --app "$env:BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio.exe" --build-dir $env:BUILD_DIR --output output/symbols
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-debug-symbols
           path: output/symbols/
@@ -382,7 +402,7 @@ jobs:
       - name: Upload unsigned Windows payload
         if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
         id: signpath-payload
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signpath-payload-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/signpath-payload-unsigned/*
@@ -500,7 +520,7 @@ jobs:
       - name: Upload unsigned Windows installer
         if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
         id: signpath-installer
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signpath-installer-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/signpath-installer-unsigned/*
@@ -578,7 +598,7 @@ jobs:
 
       - name: Retain installed Windows qualification evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-installed-qualification
           path: ${{ runner.temp }}/OpenStudio-installed-qualification-evidence/
@@ -605,7 +625,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Store submission preflight failed.' }
 
       - name: Retain Microsoft Store submission artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: microsoft-store-package
           path: |
@@ -616,7 +636,7 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-release
           path: |
@@ -628,10 +648,10 @@ jobs:
     needs: [validate-release-notes, support-packages]
     runs-on: macos-15
     env:
-      VERSION: ${{ github.event.inputs.version || github.ref_name }}
+      VERSION: ${{ needs.validate-release-notes.outputs.app_version }}
       RELEASE_NOTES_FILE: ${{ needs.validate-release-notes.outputs.notes_file }}
       BUILD_DIR: build-release-macos
-      AI_RUNTIME_VERSION: ${{ vars.OPENSTUDIO_AI_RUNTIME_VERSION != '' && vars.OPENSTUDIO_AI_RUNTIME_VERSION || github.event.inputs.version || github.ref_name }}
+      AI_RUNTIME_VERSION: ${{ vars.OPENSTUDIO_AI_RUNTIME_VERSION != '' && vars.OPENSTUDIO_AI_RUNTIME_VERSION || needs.validate-release-notes.outputs.app_version }}
       AI_RUNTIME_STANDALONE_RELEASE_TAG: ${{ vars.OPENSTUDIO_AI_RUNTIME_STANDALONE_RELEASE_TAG != '' && vars.OPENSTUDIO_AI_RUNTIME_STANDALONE_RELEASE_TAG || '20260325' }}
       AI_RUNTIME_STANDALONE_PYTHON_VERSION: ${{ vars.OPENSTUDIO_AI_RUNTIME_STANDALONE_PYTHON_VERSION != '' && vars.OPENSTUDIO_AI_RUNTIME_STANDALONE_PYTHON_VERSION || '3.10.20' }}
       AI_RUNTIME_STANDALONE_FLAVOR: ${{ vars.OPENSTUDIO_AI_RUNTIME_STANDALONE_FLAVOR != '' && vars.OPENSTUDIO_AI_RUNTIME_STANDALONE_FLAVOR || 'install_only' }}
@@ -639,13 +659,12 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - name: Normalize version
+      - name: Normalize AI runtime version
         shell: bash
         run: |
-          echo "VERSION=${VERSION#v}" >> "$GITHUB_ENV"
           echo "AI_RUNTIME_VERSION=${AI_RUNTIME_VERSION#v}" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: frontend/.nvmrc
           cache: npm
@@ -671,7 +690,7 @@ jobs:
 
       - name: Install Doppler CLI
         if: env.DOPPLER_CONFIGURED == 'true'
-        uses: dopplerhq/cli-action@014df23b1329b615816a38eb5f473bb9000700b1 # v3
+        uses: dopplerhq/cli-action@4819d808ab99e5cde19a0637a16536a4038fad73 # v4
 
       - name: Prepare macOS signing certificate
         shell: bash
@@ -694,6 +713,10 @@ jobs:
           KEYCHAIN_PASSWORD="$(resolve_release_value MACOS_KEYCHAIN_PASSWORD "${MACOS_KEYCHAIN_PASSWORD:-}")"
           unset DOPPLER_TOKEN MACOS_CERTIFICATE_BASE64 MACOS_CERTIFICATE_PASSWORD MACOS_KEYCHAIN_PASSWORD
           if [[ -z "$CERTIFICATE_BASE64" ]]; then
+            if [[ -n "$CERTIFICATE_PASSWORD" || -n "$KEYCHAIN_PASSWORD" ]]; then
+              echo "Incomplete macOS certificate configuration." >&2
+              exit 1
+            fi
             echo "No macOS code-signing certificate was provided."
             exit 0
           fi
@@ -705,6 +728,7 @@ jobs:
           echo "::add-mask::$CERTIFICATE_PASSWORD"
           echo "::add-mask::$KEYCHAIN_PASSWORD"
 
+          echo "MACOS_CODESIGN_KIND=developer-id" >> "$GITHUB_ENV"
           CERT_PATH="$RUNNER_TEMP/openstudio-macos-signing.p12"
           KEYCHAIN_PATH="$RUNNER_TEMP/openstudio-signing.keychain-db"
           EXISTING_KEYCHAINS="$(security list-keychains -d user | sed 's/^[[:space:]]*//; s/^\"//; s/\"$//')"
@@ -767,16 +791,19 @@ jobs:
         shell: bash
         run: cmake --build "$BUILD_DIR" --config Release --target OpenStudio
 
+      - name: Verify TONE3000 in the release binary
+        run: python tools/verify_tone3000.py --app "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio.app" --build-dir "$BUILD_DIR"
+
       - name: Archive matching native and frontend symbols (macos)
         run: python tools/build-symbols.py archive --app "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio.app" --build-dir "$BUILD_DIR" --output output/symbols
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-debug-symbols
           path: output/symbols/
           retention-days: 90
           if-no-files-found: error
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: support-macos-universal
           path: output/support-universal
@@ -846,9 +873,6 @@ jobs:
             exit 1
           fi
           ./tools/package-macos-release.sh "$APP_PATH" "$VERSION" dist/macos "$RELEASE_NOTES_FILE"
-          if [[ -n "$MACOS_CODESIGN_IDENTITY" ]]; then
-            echo "OPENSTUDIO_MACOS_PACKAGE_SIGNED=true" >> "$GITHUB_ENV"
-          fi
           if [[ -n "$APPLE_ID" && -n "$APPLE_TEAM_ID" && -n "$APPLE_APP_PASSWORD" ]]; then
             echo "OPENSTUDIO_MACOS_PACKAGE_NOTARIZED=true" >> "$GITHUB_ENV"
           fi
@@ -856,38 +880,24 @@ jobs:
       - name: Run packaged macOS native-window lifecycle release gate
         shell: bash
         run: |
-          MOUNT_DIR="$(mktemp -d)"
-          REPORT_PATH="$RUNNER_TEMP/OpenStudio_PackagedWindowLifecycleHarness.json"
-          cleanup() {
-            hdiutil detach "$MOUNT_DIR" -quiet || true
-            rmdir "$MOUNT_DIR" 2>/dev/null || true
-          }
-          trap cleanup EXIT
-
-          hdiutil attach "dist/macos/OpenStudio-macOS.dmg" -nobrowse -readonly -mountpoint "$MOUNT_DIR"
-          APP_PATH="$MOUNT_DIR/OpenStudio.app"
-          test -x "$APP_PATH/Contents/MacOS/OpenStudio"
-
-          if [[ "${OPENSTUDIO_MACOS_PACKAGE_SIGNED:-false}" == "true" ]]; then
-            codesign --verify --deep --strict --verbose=2 "$APP_PATH"
-          fi
-
+          set -- --dmg dist/macos/OpenStudio-macOS.dmg --version "$VERSION" \
+            --output "$RUNNER_TEMP/macos-packaged-qualification"
           if [[ "${OPENSTUDIO_MACOS_PACKAGE_NOTARIZED:-false}" == "true" ]]; then
-            spctl --assess --type execute --verbose=2 "$APP_PATH"
+            set -- "$@" --require-notarization
+          else
+            echo "::warning::The Mac DMG is not notarized. Gatekeeper may block first launch."
           fi
-
-          pwsh -NoProfile -File ./tools/run-window-lifecycle-smoke.ps1 \
-            -AppPath "$APP_PATH/Contents/MacOS/OpenStudio" \
-            -ReportPath "$REPORT_PATH" \
-            -TimeoutSeconds 180
+          python3 tools/test-macos-candidate.py "$@"
 
       - name: Retain packaged macOS qualification evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-packaged-qualification
-          path: ${{ runner.temp }}/OpenStudio_PackagedWindowLifecycleHarness*
-          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/macos-packaged-qualification/
+            dist/macos/OpenStudio-macOS.signing.txt
+          if-no-files-found: error
           retention-days: 30
 
       - name: Verify macOS release outputs
@@ -900,7 +910,7 @@ jobs:
         shell: bash
         run: security delete-keychain "$KEYCHAIN_PATH" || true
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-release
           path: dist/macos/OpenStudio-macOS.dmg
@@ -914,7 +924,7 @@ jobs:
       id-token: write
       attestations: write
     env:
-      VERSION: ${{ github.event.inputs.version || github.ref_name }}
+      VERSION: ${{ needs.validate-release-notes.outputs.app_version }}
       RELEASE_NOTES_FILE: ${{ needs.validate-release-notes.outputs.notes_file }}
       BUILD_DIR: build-release-linux
       ONNXRUNTIME_VERSION: 1.24.4
@@ -923,17 +933,13 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - name: Normalize version
-        shell: bash
-        run: echo "VERSION=${VERSION#v}" >> "$GITHUB_ENV"
-
       - name: Install system dependencies
         run: |
           bash tools/setup-linux-prereqs.sh
           sudo apt-get install -y xvfb xauth openbox
 
 
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: frontend/.nvmrc
           cache: npm
@@ -963,7 +969,7 @@ jobs:
 
       - name: Install Doppler CLI
         if: env.DOPPLER_CONFIGURED == 'true'
-        uses: dopplerhq/cli-action@014df23b1329b615816a38eb5f473bb9000700b1 # v3
+        uses: dopplerhq/cli-action@4819d808ab99e5cde19a0637a16536a4038fad73 # v4
 
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
@@ -1012,16 +1018,19 @@ jobs:
       - name: Build OpenStudio
         run: cmake --build "$BUILD_DIR" --config Release --target OpenStudio
 
+      - name: Verify TONE3000 in the release binary
+        run: python tools/verify_tone3000.py --app "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio" --build-dir "$BUILD_DIR"
+
       - name: Archive matching native and frontend symbols (Linux)
         run: python tools/build-symbols.py archive --app "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio" --build-dir "$BUILD_DIR" --output output/symbols
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-debug-symbols
           path: output/symbols/
           retention-days: 90
           if-no-files-found: error
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: support-linux-x64
           path: output/support-native
@@ -1096,7 +1105,7 @@ jobs:
 
       - name: Retain Linux qualification evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-qualification
           path: |
@@ -1104,7 +1113,7 @@ jobs:
             dist/linux/*-abi.json
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-release
           path: |
@@ -1122,7 +1131,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: microsoft-store-package
           path: dist/store
@@ -1134,7 +1143,7 @@ jobs:
           $expected = (Get-Content dist/store/package-report.json -Raw | ConvertFrom-Json).sha256
           if ((Get-FileHash $packages[0].FullName -Algorithm SHA256).Hash -ine $expected) { throw 'Release MSIX hash mismatch.' }
           ./tools/run-windows-certification.ps1 -PackagePath $packages[0].FullName -OutputDirectory "$env:RUNNER_TEMP/tag-wack"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: tag-windows-certification-${{ github.run_attempt }}
@@ -1152,11 +1161,11 @@ jobs:
       contents: read
       actions: read
     env:
-      VERSION: ${{ github.event.inputs.version || github.ref_name }}
+      VERSION: ${{ needs.validate-release-notes.outputs.app_version }}
       RELEASE_NOTES_FILE: ${{ needs.validate-release-notes.outputs.notes_file }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: microsoft-store-package
           path: dist/store
@@ -1175,7 +1184,7 @@ jobs:
           --report output/store-prepublish.json --preflight
       - name: Retain sanitized readiness evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: microsoft-store-readiness-${{ github.run_attempt }}
           path: output/store-prepublish.json
@@ -1183,6 +1192,11 @@ jobs:
           retention-days: 30
 
   publish:
+    concurrency:
+      group: app-publish-${{ needs.validate-release-notes.outputs.tag }}
+      cancel-in-progress: false
+    outputs:
+      tag: ${{ needs.validate-release-notes.outputs.tag }}
     # A skipped Store gate is permitted only for releases where Store submission
     # is not enabled. Failed/cancelled builds or preflight must never publish.
     if: >-
@@ -1207,18 +1221,17 @@ jobs:
     permissions:
       contents: write
     env:
-      VERSION: ${{ github.event.inputs.version || github.ref_name }}
+      VERSION: ${{ needs.validate-release-notes.outputs.app_version }}
       RELEASE_NOTES_FILE: ${{ needs.validate-release-notes.outputs.notes_file }}
-      AI_RUNTIME_VERSION: ${{ vars.OPENSTUDIO_AI_RUNTIME_VERSION != '' && vars.OPENSTUDIO_AI_RUNTIME_VERSION || github.event.inputs.version || github.ref_name }}
+      AI_RUNTIME_VERSION: ${{ vars.OPENSTUDIO_AI_RUNTIME_VERSION != '' && vars.OPENSTUDIO_AI_RUNTIME_VERSION || needs.validate-release-notes.outputs.app_version }}
       AI_RUNTIME_RELEASE_TAG: ${{ vars.OPENSTUDIO_AI_RUNTIME_RELEASE_TAG }}
       AI_RUNTIME_LINUX_RELEASE_TAG: ${{ vars.OPENSTUDIO_AI_RUNTIME_LINUX_RELEASE_TAG }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - name: Normalize version
+      - name: Normalize AI runtime version
         shell: bash
         run: |
-          echo "VERSION=${VERSION#v}" >> "$GITHUB_ENV"
           echo "AI_RUNTIME_VERSION=${AI_RUNTIME_VERSION#v}" >> "$GITHUB_ENV"
 
       - name: Select and verify published AI runtime releases
@@ -1240,17 +1253,17 @@ jobs:
           python3 tools/release_ai_runtime.py verify \
             --plan dist/ai-runtime/selection.json --releases-dir dist/ai-runtime/releases
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-release
           path: dist/windows
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-release
           path: dist/macos
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-release
           path: dist/linux
@@ -1295,9 +1308,10 @@ jobs:
 
       - name: Generate checksums and updater metadata
         shell: pwsh
+        env:
+          APP_TAG: ${{ needs.validate-release-notes.outputs.tag }}
         run: |
-          $tag = "${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}"
-          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "v$env:VERSION" }
+          $tag = $env:APP_TAG
           $releaseUrl = "https://github.com/${{ github.repository }}/releases/tag/$tag"
           $windowsUrl = "https://github.com/${{ github.repository }}/releases/download/$tag/OpenStudio-Setup-x64.exe"
           $macosUrl = "https://github.com/${{ github.repository }}/releases/download/$tag/OpenStudio-macOS.dmg"
@@ -1386,10 +1400,20 @@ jobs:
             "$hash  $($asset.Name)" | Add-Content -LiteralPath $checksumsPath -Encoding utf8
           }
 
+      - name: Recheck the application tag and source before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.validate-release-notes.outputs.source_sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          python3 tools/release_publication.py --version "$VERSION" \
+            --git-ref "$GITHUB_REF" --repository "$GITHUB_REPOSITORY" --source-sha "$SOURCE_SHA"
+
       - name: Publish GitHub release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', github.event.inputs.version) }}
+          tag_name: ${{ needs.validate-release-notes.outputs.tag }}
+          target_commitish: ${{ needs.validate-release-notes.outputs.source_sha }}
           name: OpenStudio ${{ env.VERSION }}
           body_path: ${{ env.RELEASE_NOTES_FILE }}
           fail_on_unmatched_files: true
@@ -1433,13 +1457,13 @@ jobs:
           fi
 
       - name: Trigger website release publish
-        uses: peter-evans/repository-dispatch@ff45666b9427631e3450c54a1bcbee4d9ff4d7c0 # v3
+        uses: peter-evans/repository-dispatch@3f40440ec41d4ddbb8d5547227de8c83cd0ca85d # v4.0.2
         with:
           token: ${{ secrets.OPENSTUDIO_WEBSITE_DISPATCH_TOKEN }}
           repository: ${{ env.WEBSITE_REPO }}
           event-type: ${{ env.WEBSITE_DISPATCH_EVENT_TYPE }}
           client-payload: >-
-            {"tag":"${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', github.event.inputs.version) }}","channel":"stable","desktopRepo":"${{ github.repository }}"}
+            {"tag":"${{ needs.publish.outputs.tag }}","channel":"stable","desktopRepo":"${{ github.repository }}"}
 
   submit-store:
     name: Submit Microsoft Store release
@@ -1458,12 +1482,12 @@ jobs:
       contents: read
       actions: read
     env:
-      VERSION: ${{ github.event.inputs.version || github.ref_name }}
+      VERSION: ${{ needs.validate-release-notes.outputs.app_version }}
       RELEASE_NOTES_FILE: ${{ needs.validate-release-notes.outputs.notes_file }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: microsoft-store-package
           path: dist/store
@@ -1502,7 +1526,7 @@ jobs:
 
       - name: Retain sanitized submission status
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: microsoft-store-submission-${{ github.run_attempt }}
           path: |

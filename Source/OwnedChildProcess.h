@@ -10,9 +10,12 @@ class OwnedChildProcess
 public:
     OwnedChildProcess();
     ~OwnedChildProcess();
+    enum class Priority { inherit, belowNormal };
     // Overrides apply only to this child; secrets need not enter argv or the parent environment.
+    // Optional Windows pipe capacity (0 = system default, at most 4 MiB).
     bool start(const juce::StringArray& arguments, int streamFlags = 3,
-               const juce::StringPairArray& environmentOverrides = {}, std::intptr_t inputHandle = -1);
+               const juce::StringPairArray& environmentOverrides = {}, std::intptr_t inputHandle = -1,
+               int outputBufferBytes = 0, Priority priority = Priority::inherit);
     bool isRunning() const;
     int readProcessOutput(void* destination, int capacity);
     bool kill();

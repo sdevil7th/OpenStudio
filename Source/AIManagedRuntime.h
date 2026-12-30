@@ -4,6 +4,36 @@
 
 namespace AIManagedRuntime
 {
+#if JUCE_WINDOWS
+// Keep the original interpreter usable while pip builds the new environment.
+// The venv depends on its base Python, so never rename or remove the base.
+inline juce::File audioReleaseRoot(const juce::File& root)
+{
+    return root.getChildFile("win-v2");
+}
+
+inline juce::File audioReleaseMarker(const juce::File& root)
+{
+    return audioReleaseRoot(root).getChildFile(".openstudio-diffusers-audio-ready-v2");
+}
+
+inline bool audioReleaseReady(const juce::File& root)
+{
+    const auto marker = audioReleaseMarker(root);
+    return marker.existsAsFile() && marker.getSize() == 6 && marker.loadFileAsString() == "ready\n"
+        && audioReleaseRoot(root).getChildFile("Scripts/python.exe").existsAsFile()
+        && audioReleaseRoot(root).getChildFile("pyvenv.cfg").existsAsFile();
+}
+#endif
+
+inline juce::File activeAudioRoot(const juce::File& root)
+{
+   #if JUCE_WINDOWS
+    if (audioReleaseReady(root)) return audioReleaseRoot(root);
+   #endif
+    return root;
+}
+
 inline juce::File fileForIO(const juce::File& file)
 {
    #if JUCE_WINDOWS

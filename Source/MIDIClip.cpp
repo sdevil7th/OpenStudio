@@ -16,13 +16,12 @@ MIDIClip::~MIDIClip()
 
 void MIDIClip::addEvent(const MIDIEvent& event)
 {
-    events.push_back(event);
-    
-    // Keep events sorted by timestamp
-    std::stable_sort(events.begin(), events.end(),
-        [](const MIDIEvent& a, const MIDIEvent& b) {
-            return a.timestamp < b.timestamp;
-        });
+    // Recorded takes are already sorted. Preserve insertion order for ties.
+    if (events.empty() || events.back().timestamp <= event.timestamp)
+        events.push_back(event);
+    else
+        events.insert(std::upper_bound(events.begin(), events.end(), event.timestamp,
+            [](double time, const MIDIEvent& existing) { return time < existing.timestamp; }), event);
 }
 
 void MIDIClip::removeEvent(int index)
@@ -118,17 +117,25 @@ bool MIDIClip::importFromMidiFile(const juce::File& file)
 bool MIDIClip::exportToMidiFile(const juce::File& file, double tempo) const
 {
     juce::MidiFile midiFile;
-    midiFile.setTicksPerQuarterNote(480);
+    constexpr int ppq = 480;
+    if (!std::isfinite(tempo) || tempo <= 0.0) return false;
+    const double microsecondsPerQuarter = std::round(60000000.0 / tempo);
+    if (microsecondsPerQuarter < 1.0 || microsecondsPerQuarter > 0xffffff) return false;
+    midiFile.setTicksPerQuarterNote(ppq);
     
     juce::MidiMessageSequence sequence;
     
     // Add tempo event
-    sequence.addEvent(juce::MidiMessage::tempoMetaEvent(static_cast<int>(60000000.0 / tempo)), 0.0);
+    sequence.addEvent(juce::MidiMessage::tempoMetaEvent(static_cast<int>(microsecondsPerQuarter)));
     
     // Add all MIDI events
     for (const auto& event : events)
     {
-        sequence.addEvent(event.message, event.timestamp);
+        // JUCE's second addEvent argument is an offset in ticks. Replace the
+        // driver's clock with the clip-relative transport time instead.
+        const double ticks = std::round(event.timestamp * 1.0e6 * ppq / microsecondsPerQuarter);
+        if (!std::isfinite(ticks) || ticks < 0.0 || ticks > std::numeric_limits<int>::max()) return false;
+        sequence.addEvent(event.message.withTimeStamp(ticks));
     }
     
     midiFile.addTrack(sequence);
@@ -141,7 +148,9 @@ bool MIDIClip::exportToMidiFile(const juce::File& file, double tempo) const
         return false;
     }
     
-    midiFile.writeTo(outputStream);
+    if (!midiFile.writeTo(outputStream)) return false;
+    outputStream.flush();
+    if (outputStream.getStatus().failed()) return false;
     
     juce::Logger::writeToLog("MIDIClip: Exported " + juce::String(events.size()) + " events to " + file.getFileName());
     return true;

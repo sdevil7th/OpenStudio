@@ -81,6 +81,20 @@ afterEach(() => {
 });
 
 describe("hotkey focus and window regression contract", () => {
+  it.each(["stopped", "playing", "recording"] as const)(
+    "gives track-name text priority over its sortable control while %s",
+    (transportState) => {
+      setTransportState(transportState);
+
+      const { handled, preventDefault } = dispatchSpace({ editable: true, nonTextControl: true });
+
+      expect(handled).toBe(false);
+      expect(preventDefault).not.toHaveBeenCalled();
+      expect(useDAWStore.getState().play).not.toHaveBeenCalled();
+      expect(useDAWStore.getState().stop).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     ["stopped", "play"],
     ["playing", "stop"],

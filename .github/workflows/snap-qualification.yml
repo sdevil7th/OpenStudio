@@ -21,12 +21,12 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.source-run == ''
         with:
           name: ${{ inputs.artifact }}
           path: output/snap-input
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.source-run != ''
         with:
           name: ${{ inputs.artifact }}
@@ -43,11 +43,24 @@ jobs:
           mapfile -t packages < <(find output/snap-input -name '*.deb' -type f)
           test "${#packages[@]}" -eq 1
           python3 tools/prepare-snap-project.py --deb "${packages[0]}" --version "$APP_VERSION" --output output/snap-project --diagnostic-source-run "$DIAGNOSTIC_SOURCE_RUN"
-      - uses: canonical/action-build@3bdaa03e1ba6bf59a65f84a751d943d549a54e79 # v1.3.0
-        id: build
+      # Canonical v1.3.0 still declares Node 20. Use its exact bundled entry
+      # point with the project Node version until a Node 24 action is available.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          path: output/snap-project
-          snapcraft-channel: 8.x/stable
+          node-version-file: frontend/.nvmrc
+          package-manager-cache: false
+      - name: Fetch the pinned Snapcraft builder
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: canonical/action-build
+          ref: 3bdaa03e1ba6bf59a65f84a751d943d549a54e79 # v1.3.0
+          path: output/snap-builder
+          persist-credentials: false
+      - name: Build with Snapcraft
+        id: build
+        run: |
+          env INPUT_PATH=output/snap-project INPUT_BUILD-INFO=true INPUT_SNAPCRAFT-CHANNEL=8.x/stable \
+            node output/snap-builder/dist/index.js
       - name: Install unpublished Snap for qualification
         id: install
         env:
@@ -91,7 +104,7 @@ jobs:
         env:
           APP_VERSION: ${{ inputs.version }}
         run: python3 tools/qualify-snap-result.py --version "$APP_VERSION" --root /snap/openstudio/current --snap output/snap-candidate/openstudio.snap --project output/snap-project --desktop output/snap-desktop --safe output/snap-safe --render output/snap-render --support output/snap-support.json --updater output/snap-updater --output output/snap-candidate/qualification.json
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: snap-qualification-${{ github.run_attempt }}
@@ -105,7 +118,7 @@ jobs:
             output/snap-updater/result.json
             output/snap-project/input-receipt.json
           if-no-files-found: warn
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() && steps.install.outcome == 'success' }}
         with:
           name: snap-diagnostic-candidate-unqualified
@@ -113,7 +126,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: snap-candidate
           path: output/snap-candidate/

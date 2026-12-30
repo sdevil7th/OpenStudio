@@ -12,17 +12,17 @@ export function resolveRenderWildcards(
   context: RenderWildcardContext,
   now = new Date(),
 ): string {
-  let result = template;
-  result = result.replace(/\$project/g, context.projectName || "untitled");
-  result = result.replace(/\$track/g, context.trackName || "");
-  result = result.replace(/\$region/g, context.regionName || "");
-  result = result.replace(/\$date/g, now.toISOString().slice(0, 10));
-  result = result.replace(/\$time/g, now.toTimeString().slice(0, 8).replace(/:/g, "-"));
-  result = result.replace(
-    /\$index/g,
-    context.index !== undefined ? String(context.index).padStart(2, "0") : "",
-  );
-  return result.replace(/_+/g, "_").replace(/^_|_$/g, "");
+  const replacements: Record<string, string> = {
+    project: context.projectName || "untitled", track: context.trackName || "", region: context.regionName || "",
+    date: now.toISOString().slice(0, 10), time: now.toTimeString().slice(0, 8).replace(/:/g, "-"),
+    index: context.index !== undefined ? String(context.index).padStart(2, "0") : "",
+  };
+  // User-supplied names are literal text, including dollars and token names.
+  let result = template.replace(/\$(project|track|region|date|time|index)/g, (_match, key: string) => replacements[key]);
+  result = result.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
+    .replace(/_+/g, "_").replace(/^_|_$/g, "").trim().replace(/[. ]+$/g, "");
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(result)) result = `_${result}`;
+  return result || "untitled";
 }
 
 export interface RenderOutputCountInput {

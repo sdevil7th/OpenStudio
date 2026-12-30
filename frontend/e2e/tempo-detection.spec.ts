@@ -114,7 +114,7 @@ for (const kind of ["audio", "midi"] as const) {
     await page.mouse.click(point.x, point.y);
     await page.getByRole("menuitem", { name: "Help menu", exact: true }).click();
     await page.getByText("Command Palette", { exact: true }).click();
-    await page.getByPlaceholder("Type a command...").fill("tempo");
+    await page.getByRole("combobox", { name: "Search commands", exact: true }).fill("tempo");
     await page.getByText("Detect Selected Clip Tempo...", { exact: true }).click();
     await expect(dialog).toBeVisible();
     expect(await page.evaluate(() => window.__tempoUiQA.store.getState().tempoDetectionTarget))

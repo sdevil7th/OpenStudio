@@ -206,7 +206,7 @@ describe("interaction safety guards", () => {
     expect(contextMenuSource).toContain("submenuCloseTimerRef");
     expect(contextMenuSource).toContain("scheduleSubmenuClose");
     expect(contextMenuSource).toContain("onMouseEnter={clearSubmenuCloseTimer}");
-    expect(contextMenuSource).toContain("left-full top-0 -ml-px");
+    expect(contextMenuSource).toContain("flipAt: row.left + 1");
   });
 
   it("keeps piano roll resize and modal context-menu paths guarded", () => {

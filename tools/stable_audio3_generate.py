@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any
 
 os.environ.setdefault("TORCHDYNAMO_DISABLE", "1")
+# Use the local Torch implementations, including when reloading saved INT8.
+os.environ["USE_HUB_KERNELS"] = "0"
 
 import numpy as np
 import soundfile as sf
@@ -29,6 +31,7 @@ WORKER_PROTOCOL_VERSION = 2
 MAX_FRAMED_PAYLOAD_BYTES = 8 * 1024 * 1024
 SCRIPT_PATH = Path(__file__).resolve()
 from ai_execution_policy import worker_version
+from ai_memory_manager import STABLE_SOURCE_DEFAULT_EXTENSION_SECONDS, request_duration
 SCRIPT_VERSION = worker_version(SCRIPT_PATH)
 MODEL_ID = "stable-audio-3-medium"
 MODEL_LABEL = "Stable Audio 3 Medium"
@@ -40,7 +43,6 @@ STABLE_AUDIO_MIN_CFG_SCALE = 1.0
 STABLE_AUDIO_MAX_CFG_SCALE = 1.0
 SOURCE_WORKFLOWS = {"variation", "inpaint-selection", "continue-clip"}
 STABLE_SOURCE_DEFAULT_NOISE_AMOUNT = 0.5
-STABLE_SOURCE_DEFAULT_EXTENSION_SECONDS = 8.0
 STABLE_CONTINUATION_OVERLAP_SECONDS = 0.5
 MIN_SOURCE_PEAK = 1.0e-5
 MIN_SOURCE_RMS = 1.0e-6
@@ -636,7 +638,51 @@ class StableAudioWorker:
         self._request_started = time.monotonic()
         self._request_duration = None
         self._request_prompt_tokens = 5000
+        self.retention_seconds = 120
         self._selection_note = ""
+
+    def preload(self, request_id, params_json):
+        """Speculative load only. Never synthesize, publish audio or change a live model."""
+        try:
+            from ai_model_variants import variant_root, can_map_minimax_int8, validate_variant
+            from ai_execution_policy import host_available
+            params = json.loads(params_json)
+            variant = params.get("modelVariant")
+            mini = MODEL_ID == "minimax-music-3"
+            if self.optimization != "standard" or (host_available() or 0) < 8 * 1024**3:
+                raise ValueError("Preload requires standard placement and sufficient RAM.")
+            if mini and variant == "int8":
+                root = variant_root(MODEL_ID)
+                validate_variant(root, MODEL_ID)
+                supported = can_map_minimax_int8(root)
+            elif variant == "original":
+                from ai_model_variants import prepared_minimax_transformer, direct_audio_available
+                supported = (prepared_minimax_transformer(self.model_root) is not None if mini
+                             else direct_audio_available(self.model_root, MODEL_ID))
+            else:
+                supported = False
+            if not supported:
+                raise ValueError("Preload skipped due to memory or checkpoint requirements.")
+            if self._model is None:
+                import torch
+                if (not torch.cuda.is_available() or not torch.cuda.is_bf16_supported()
+                        or getattr(torch.version, "hip", None)):
+                    raise ValueError("Preload requires NVIDIA BF16.")
+                self._variant = variant
+                self._conservative = False
+                self._progress_context = None
+                # No prompt is sent during preload. The first real request
+                # replaces this small KV estimate and checks live device memory.
+                self._request_duration, self._request_prompt_tokens = 5, 0
+                self._model = self._load_local_model("lyrics-style" if mini else "text-to-audio", request_id, preload=True)
+            if self._variant != variant:
+                raise ValueError("Another model is already loaded.")
+            self.retention_seconds = params.get("minimaxRetentionSeconds" if variant == "int8" else "modelRetentionSeconds", 120)
+            emit_payload({"event": "preloaded", "requestId": request_id})
+        except Exception as exc:
+            if self._model is None:
+                self.unload()
+            emit_payload({"event": "preload_skipped", "requestId": request_id, "reason": type(exc).__name__})
 
     def unload(self) -> None:
         import gc
@@ -702,7 +748,7 @@ class StableAudioWorker:
                 "scriptVersion": SCRIPT_VERSION,
             })
 
-    def _load_local_model(self, workflow: str, request_id: str) -> Any:
+    def _load_local_model(self, workflow: str, request_id: str, *, preload=False) -> Any:
         from diffusers_audio_pipeline import DiffusersAudioSession
         options, qualification_note = {}, ""
         if self.optimization == "compile":
@@ -733,7 +779,8 @@ class StableAudioWorker:
         from ai_model_variants import variant_root
         selected_root = variant_root(MODEL_ID) if self._variant == "int8" else self.model_root
         model = DiffusersAudioSession(selected_root, MODEL_ID, conservative=self._conservative,
-            request_duration=self._request_duration, request_prompt_tokens=self._request_prompt_tokens, **options)
+            request_duration=self._request_duration, request_prompt_tokens=self._request_prompt_tokens,
+            require_direct=preload, **options)
         if qualification_note:
             model.execution_details["localQualification"] = qualification_note
         if options:
@@ -748,7 +795,10 @@ class StableAudioWorker:
 
     def _load_model(self, workflow: str, request_id: str) -> Any:
         with self._lock:
-            if (MODEL_ID == "minimax-music-3" and self._model is not None
+            rebudget = getattr(self._model, "rebudget_mapped_" + self._variant, None)
+            adjusted = (MODEL_ID == "minimax-music-3" and rebudget is not None
+                        and rebudget(self._request_duration, self._request_prompt_tokens))
+            if (not adjusted and MODEL_ID == "minimax-music-3" and self._model is not None
                     and (self._request_duration > self._model.request_duration
                          or self._request_prompt_tokens > self._model.request_prompt_tokens)):
                 self.unload()
@@ -772,8 +822,8 @@ class StableAudioWorker:
                 raise
             except Exception as exc:
                 raise RuntimeError(
-                    "Could not load the imported Stable Audio 3 Medium snapshot from "
-                    f"{self.model_root}: {exc}. OpenStudio will not download models during generation."
+                    f"Could not load {MODEL_LABEL}. {str(exc).rstrip('.')}. "
+                    "OpenStudio will not download models during generation."
                 ) from exc
             finally:
                 stop_event.set()
@@ -786,6 +836,8 @@ class StableAudioWorker:
             params = json.loads(params_json)
             from ai_model_variants import requested_variant, variant_root, validate_variant
             variant = requested_variant(params) if "modelVariant" in params else "legacy"
+            self.retention_seconds = (params.pop("minimaxRetentionSeconds", 120)
+                if MODEL_ID == "minimax-music-3" and variant == "int8" else params.pop("modelRetentionSeconds", 120))
             from ai_compilation import validate_optimization
             validate_optimization(self.optimization, MODEL_ID, variant)
             if params.get("generationOptimization", self.optimization) != self.optimization:
@@ -804,7 +856,7 @@ class StableAudioWorker:
             # the actual LM input. Budget that normalized text before loading
             # or deciding whether a warm placement can be reused.
             budget_params = build_generation_request(workflow, params)[0] if MODEL_ID == "minimax-music-3" else params
-            self._request_duration = clamp_float(normalize_float(budget_params.get("duration"), 60), 5, 300)
+            self._request_duration = request_duration(MODEL_ID, workflow, budget_params)
             if MODEL_ID == "minimax-music-3":
                 from ai_execution_policy import minimax_prompt_tokens
                 self._request_prompt_tokens = minimax_prompt_tokens(variant_root(MODEL_ID) if variant == "int8" else self.model_root,
@@ -1034,6 +1086,7 @@ def write_framed_json(connection: socket.socket, payload: dict[str, Any]) -> Non
 
 def run_worker(model_root: Path, optimization: str = "standard") -> None:
     worker = StableAudioWorker(model_root, optimization)
+    preload = None
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server.bind(("127.0.0.1", 0))
@@ -1058,8 +1111,14 @@ def run_worker(model_root: Path, optimization: str = "standard") -> None:
             connection, _ = server.accept()
         except socket.timeout:
             from ai_execution_policy import release_idle_weights, host_available
+            if preload is not None:
+                if preload.is_alive():
+                    continue
+                preload.join()
+                preload = None
+                last_request_finished = time.monotonic()
             if worker._model is not None and release_idle_weights(
-                    time.monotonic() - last_request_finished, host_available()):
+                    time.monotonic() - last_request_finished, host_available(), worker.retention_seconds):
                 worker.unload()
                 worker._conservative = False
             continue
@@ -1068,6 +1127,8 @@ def run_worker(model_root: Path, optimization: str = "standard") -> None:
             request_id = normalize_text(request.get("requestId")) or str(uuid.uuid4())
             if request.get("command") == "shutdown":
                 write_framed_json(connection, {"accepted":True,"requestId":request_id})
+                if preload is not None:
+                    preload.join()
                 worker.unload()
                 server.close()
                 return
@@ -1082,6 +1143,21 @@ def run_worker(model_root: Path, optimization: str = "standard") -> None:
                 "scriptVersion": SCRIPT_VERSION,
                 "pid": os.getpid(),
             })
+            if request.get("command") == "preload":
+                if preload is None or not preload.is_alive():
+                    preload = threading.Thread(target=worker.preload,
+                        args=(request_id, normalize_text(request.get("params"), "{}")), daemon=True)
+                    preload.start()
+                else:
+                    emit_payload({"event": "preload_skipped", "requestId": request_id, "reason": "busy"})
+                continue
+            if preload is not None:
+                # Acknowledge generation immediately even if preload is in flight.
+                while preload.is_alive():
+                    emit_payload({"state": "loading", "phase": "loading_model", "requestId": request_id,
+                                  "message": "Finishing model preload...", "modelId": MODEL_ID})
+                    preload.join(timeout=2)
+                preload = None
             worker.generate(
                 workflow=normalize_text(request.get("workflow")),
                 params_json=normalize_text(request.get("params"), "{}"),

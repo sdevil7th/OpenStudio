@@ -2,6 +2,14 @@
 
 OpenStudio uses the following open-source libraries and dependencies.
 
+## pyaaf2 1.7.1
+
+- **Source:** https://github.com/markreidvfx/pyaaf2/tree/08dcc3dfe823ea5781db1cb657d9c2606557fcdc
+- **License:** MIT; shipped as `licenses/pyaaf2-LICENSE.txt`.
+- **Usage:** bounded offline audio AAF read/write adapter, requiring Python 3.10+.
+- Unmodified source, license and checksums: `tools/interchange_vendor/`.
+- It is not used on audio callbacks and does not install AI models or pip packages.
+
 ## Monocypher 4.0.3
 
 - **Website:** https://monocypher.org/
@@ -88,7 +96,7 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
 ## FFmpeg
 
 - **Website:** https://ffmpeg.org/
-- **Bundled Windows runtime:** OpenStudio FFmpeg 8.0.1-openstudio.1
+- **Bundled Windows runtime:** OpenStudio FFmpeg 8.0.1-openstudio.2
 - **FFmpeg license for this build:** LGPL-2.1-or-later
 - **Enabled external libraries:** LAME 3.100 (LGPL-2.0-or-later), libogg
   1.3.5 (BSD-3-Clause), and libvorbis 1.3.7 (BSD-3-Clause)
@@ -109,7 +117,7 @@ digests are recorded in the packaged `licenses/FFmpeg-PROVENANCE.json`,
 `licenses/FFmpeg-RUNTIME-MANIFEST.json`. The applicable FFmpeg, LAME, libogg,
 and libvorbis license texts are shipped beside those manifests. The matching
 complete corresponding-source archive is published as an immutable companion
-asset in the `ffmpeg-runtime-v8.0.1-openstudio.1` GitHub release and is also
+asset in the `ffmpeg-runtime-v8.0.1-openstudio.2` GitHub release and is also
 attached to every OpenStudio Windows release that distributes this runtime.
 
 OpenStudio does not redistribute an FFmpeg binary in its macOS or Linux
@@ -321,3 +329,28 @@ The exact upstream dual-license text used by the YSFX dependency is shipped as
 
 The exact upstream dual-license text used by the YSFX dependency is shipped as
 `licenses/stb-LICENSE.txt`.
+
+
+## Optional Whisper reference transcription
+
+- Model: https://huggingface.co/openai/whisper-tiny.en
+- Revision: `87c7102498dcde7456f24cfd30239ca606ed9063`
+- License: MIT, copyright (c) 2022 OpenAI. Exact terms ship in
+  `scripts/reference-asr-MIT.txt` and are copied with explicit model setup.
+- Usage: optional local English drafts for permitted 3-15 second references.
+  No weights ship in the base installer. Download checksums and sizes live in
+  `tools/reference-asr-model.json`. Existing pinned Transformers/Torch/speech
+  dependency notices continue to apply; no new Python packages are installed.
+
+### Optional multilingual Whisper speech alignment
+
+The separate Spanish/German alignment download uses the OpenAI Whisper Tiny
+multilingual weights and Transformers tokenizer files at revision
+`169d4a4341b33bc18d8881c4b69c2e104e1cc0af`. The model card identifies
+Apache-2.0. Explicit setup verifies each file listed in
+`tools/alignment-multilingual-model.json`, and installs the licence text beside
+the weights. [Publisher model card](https://huggingface.co/openai/whisper-tiny/blob/169d4a4341b33bc18d8881c4b69c2e104e1cc0af/README.md).
+
+The Spanish and German human recordings used for development acceptance come
+from Google FLEURS (CC BY 4.0) and stay outside distributed builds.
+[Dataset card](https://huggingface.co/datasets/google/fleurs/blob/70bb2e84b976b7e960aa89f1c648e09c59f894dd/README.md).

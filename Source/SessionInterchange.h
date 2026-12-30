@@ -4,12 +4,13 @@
 #include <vector>
 
 /**
- * SessionInterchange — Import/export DAW sessions in multiple formats.
+ * Preliminary internal RPP/EDL conversion helpers. These are not exposed as
+ * supported app workflows and have not been qualified against recipient DAWs.
+ * No complete RPP parsing or CMX/Pro Tools compatibility is asserted.
  *
- * Supported formats:
- *   - RPP (REAPER Project) — full import and export of tracks, clips, volume, pan, mute, solo
- *   - AAF (Advanced Authoring Format) — stub import (returns error; full AAF requires libaaf)
- *   - EDL (CMX 3600 Edit Decision List) — export only, simple text format for Pro Tools interop
+ * The legacy importAAF below only checks a header and returns an error.
+ * The reviewed audio AAF app workflow uses SessionExchange instead; see
+ * docs/session-interchange.md for its supported subset and limitations.
  *
  * Usage:
  *   SessionInterchange interchange;
@@ -67,7 +68,7 @@ public:
 
     /**
      * Import an AAF file.
-     * This is a stub — full AAF parsing requires libaaf which is not integrated.
+     * Legacy stub; the supported audio subset uses SessionExchange instead.
      * Always returns SessionData with a descriptive error string.
      */
     SessionData importAAF(const juce::File& aafFile);
@@ -76,14 +77,14 @@ public:
 
     /**
      * Export session as a REAPER project (.rpp) file.
-     * Writes a valid RPP with tracks, audio items, volume, pan, mute, solo.
+     * Writes preliminary RPP text; recipient compatibility is unqualified.
      * Returns true on success.
      */
     bool exportRPP(const juce::File& outputFile, const SessionData& session);
 
     /**
      * Export session as a CMX 3600 Edit Decision List (.edl).
-     * Simple text format compatible with Pro Tools and other DAWs.
+     * Preliminary text helper; recipient compatibility is unqualified.
      * Returns true on success.
      */
     bool exportEDL(const juce::File& outputFile, const SessionData& session);

@@ -32,7 +32,7 @@ OpenStudio/
 │   ├── MainComponent.h/cpp      # Hosts WebBrowserComponent + AudioEngine, exposes native functions to JS
 │   ├── AudioEngine.h/cpp        # Core audio callback, device management, track graph, render, pitch correction entry point
 │   ├── PlaybackEngine.h/cpp     # Clip playback scheduling, sample-rate-aware mixing, replaceClipAudioFile
-│   ├── AudioRecorder.h/cpp      # Thread-safe recording via juce::AudioFormatWriter::ThreadedWriter
+│   ├── AudioRecorder.h/cpp      # Prepared RecordingDiskWriter FIFO capture, background drain and recovery
 │   ├── TrackProcessor.h/cpp     # Per-track juce::AudioProcessor: metering, FX chain, input monitoring
 │   ├── PluginManager.h/cpp      # VST3/CLAP/LV2 plugin scanning and loading
 │   ├── PluginWindowManager.h/cpp# Native plugin editor window management
@@ -50,14 +50,9 @@ OpenStudio/
 │   ├── PitchAnalyzer.h/cpp      # YIN monophonic pitch detection, note segmentation, pitchDrift
 │   ├── PitchDetector.h/cpp      # Low-level YIN pitch detection algorithm
 │   ├── PitchMapper.h/cpp        # Maps detected pitch to corrected pitch (scale/key snapping)
-│   ├── PitchShifter.h/cpp       # Phase vocoder pitch shifter (FFT 2048, hop 512, FIFO-based)
 │   ├── PitchResynthesizer.h/cpp # Offline graphical pitch correction via native VSF pitch-only renderer
-│   ├── FormantPreserver.h/cpp   # WORLD vocoder (DIO+StoneMask+CheapTrick+D4C) for formant-preserving pitch shift (fallback)
 │   ├── PolyPitchDetector.h/cpp  # Polyphonic pitch detection via Basic-Pitch ONNX model
-│   ├── PolyResynthesizer.h/cpp  # Polyphonic pipeline: STFT→Wiener masks→per-note shift→accumulate→ISTFT
-│   ├── HarmonicMaskGenerator.h/cpp # Wiener-filter soft masks at harmonic positions for poly separation
-│   ├── SpectralPitchShifter.h/cpp  # Phase vocoder on masked spectrograms with cepstral formant preservation
-│   ├── SpectralProcessor.h/cpp  # STFT/ISTFT utilities for spectral processing
+│   ├── PolyResynthesizer.h      # Header-only failure stubs; polyphonic detection is separate
 │   ├── OpenStudioPitchCorrector.h/cpp  # Real-time inline pitch corrector (auto-tune style)
 │   │
 │   │   # Plugin System
@@ -68,7 +63,7 @@ OpenStudio/
 │   ├── ScriptEngine.h/cpp       # Lua scripting engine (sol2)
 │   │
 │   │   # Other Features
-│   ├── StemSeparator.h/cpp      # AI stem separation (vocals/drums/bass/other)
+│   ├── StemSeparator.h/cpp      # Six-stem separation (vocals/drums/bass/guitar/piano/other); workflow in docs/stem-workflow.md
 │   └── ARAHostController.h/cpp  # ARA plugin hosting controller
 │
 ├── frontend/
@@ -252,19 +247,51 @@ For **continuous edits** (faders, knobs), use the begin/commit pattern: `beginXE
 
 **Do not skip undo tracking** — users expect Ctrl+Z to undo any data-modifying action.
 
+Comp playlists share each `TakeComp.sources` bank by stable source index; never
+reorder/remove bank entries without rebasing every saved playlist. Timeline take
+lane height must remain separate from clip-body geometry and precede automation.
+Comp bounce uses the isolated offline PlaybackEngine before track FX and retains
+sources/files for Undo/Redo. Named playback clip publication is idempotent per
+track/clip ID; project recall plus frontend sync must not add a second voice.
+See [the comping contract](docs/take-comping.md).
+
 ### Timeline Rendering
 - **Konva** (react-konva) for canvas-based rendering
-- Waveform peaks fetched from C++ via `getWaveformPeaks(filePath, samplesPerPixel, numPixels)` — backed by PeakCache (`.ospeaks` files), never reads audio files directly
+- Waveform peaks are requested through `getWaveformPeaks(filePath, samplesPerPixel, startSample, numPixels, sourceRangeStartSample, sourceRangeEndSample)`, backed by native PeakCache. The frontend does not read audio files directly. Preserve explicit source offsets and trim bounds.
 - `samplesPerPixel` uses the clip's `sampleRate` (not hardcoded) with power-of-2 quantization for cache stability
 - Zoom: exponential scaling via `Math.exp(-deltaY * sensitivity)`, anchored to cursor position
 - Zoom debounce: suppresses waveform re-fetches during active zoom (`isZoomingRef`, 200ms timeout)
 - Scroll debounce: suppresses waveform re-fetches during active scrolling (`isScrollingRef`, 200ms timeout)
 - In-flight request dedup: `inFlightRef` prevents duplicate concurrent bridge calls for the same waveform cache key
 - Zoom range: 1–1000 pixels/second (clamped in both Timeline.tsx and store's `setZoom`)
-- Waveform peak data is parsed from flat C++ arrays into `WaveformPeak[]` objects via `parseFlatPeaks()` in NativeBridge.ts — format: `[numChannels, min_ch0_px0, max_ch0_px0, min_ch1_px0, max_ch1_px0, ...]`
+- `NativeBridge.getWaveformPeaks` prefers packed float32 peaks via `decodePackedWaveformPeaks`; legacy responses use `decodeLegacyWaveformPeaks`. Other preview APIs still use `parseFlatPeaks`. Do not assume every peak response has the legacy flat-array envelope.
+- Source tiles contain up to 4,096 peaks; the timeline queue allows four active and 128 queued requests, with a 32 MiB peak-payload accounting budget and at most 64 joined windows. Timeline packed peaks remain Float32 buffers; count the complete backing buffer plus metadata. Legacy object arrays retain a conservative object/array estimate. Joined compact windows reference tiles without copying their payload; actual tile reads refresh eviction recency. This is not a total heap cap. Historical completed MIDI previews are limited to 128 entries / 65,536 projected events; mounted visible previews own their working index separately. Retire recording thumbnail indices with their recording generation. Reuse joined windows while tile identities match; prune on eviction/invalidation and reject retired project replies at publication.
+- Keep waveform payload/index maps under one clearable owner. Old React/Konva event handlers can outlive a render and must not own immutable whole-cache snapshots. Publish through a revision notification and clear both maps on document retirement/unmount. Command-availability memos use weak, single-entry ownership so retained action lists cannot pin a closed tracks array or accumulate derived data across Undo history.
+- `queryTimelineClips` indexes immutable clip arrays of at least 64 entries. Preserve immutable edits/Undo, original paint order and inclusive hit boundaries. Meter display lives in isolated visible children; off-screen canvas drawing pauses without affecting audio. See [docs/large-session-performance.md](docs/large-session-performance.md).
+
+- Ordinary waveform polygons retain only double-precision Y coordinates; X is
+  implicit in each forward/reverse pixel span (`waveformGeometry.ts`). Preserve
+  source alignment, per-channel extrema, fades/gain and fractional grid behavior.
+- `TimelineClipHitIndex` owns the latest committed viewport and queries clips on
+  pointer demand; do not rebuild per-clip hit rectangles on every scroll. Preserve
+  pixel-space inclusive edges and audio/MIDI/track paint precedence. Clear its
+  owner on unmount; source interval indexes have weak document ownership.
+- `perfectDrawEnabled={false}` is safe for simple shapes with only fill or stroke
+  and no shadow. Do not blanket-disable it on combined transparent fill/stroke
+  or shadow artwork; verify geometry and browser pixels when changing drawing.
+
+- Mounted `createStateFieldSelector` owners retain only their selected values,
+  not a complete input store snapshot. Keep `useShallow` at the subscription
+  boundary, and do not put document-retaining projections in module globals.
+- Launcher polling preserves equal slot/runtime identity and skips unchanged
+  publications. Keep all live position/capture/readiness/error fields observable;
+  extend reconciliation coverage when the native status protocol changes.
+- `TimelineClipDecoration` batches only noninteractive backgrounds and MIDI
+  frames/end caps. Preserve layer order, parent opacity and real hit/edit nodes;
+  compare browser pixels with the preceding Rect paths when changing it.
 
 ### Audio Engine
-- Sample rate conversion in PlaybackEngine: linear interpolation when file rate != device rate
+- Sample rate conversion in PlaybackEngine: cubic fractional interpolation, with an integer-cursor same-rate fast path. Large source windows split to prepared scratch capacity; no callback scratch growth.
 - Render uses same PlaybackEngine.fillTrackBuffer() — automatically handles rate conversion
 - FX plugins: per-track input FX chain + track FX chain + master FX chain
 - Render re-prepares plugins for offline block size, restores state after
@@ -281,8 +308,9 @@ Monophonic graphical pitch pipeline:
 Graphical offline apply:
   Native VSF pitch-only rendering is the production path; historical renderer research lives in docs only.
 
-Polyphonic pipeline:
-  PolyPitchDetector (Basic-Pitch ONNX) -> PolyNotes -> HarmonicMaskGenerator (Wiener) -> SpectralPitchShifter -> PolyResynthesizer
+Polyphonic detection:
+  PolyPitchDetector (Basic-Pitch ONNX) -> PolyNotes -> Audio to MIDI
+  PolyResynthesizer process/soloNote are stubs returning empty audio; historical spectral helpers do not establish usable polyphonic correction.
 
 Real-time corrector:
   OpenStudioPitchCorrector (per-block, key/scale aware) -> inserted as FX plugin on track
@@ -296,13 +324,18 @@ Real-time corrector:
 5. C++ `AudioEngine::applyPitchCorrection()`:
    - Loads original clip audio → extracts window around edited notes
    - Runs the selected renderer branch and composites the corrected region back into the clip
-   - Deletes old output file, writes new rotating output file → `PlaybackEngine::replaceClipAudioFile()` swaps it in (resets `clip.offset = 0`)
+   - Writes a uniquely named correction output → `PlaybackEngine::replaceClipAudioFile()` swaps it in (resets `clip.offset = 0`). Prior outputs are retained for undoable restoration; they are not rotating slots.
+
+Accepted graphical notes/coverage and committed scale/snap settings are stored in optional `AudioClip.pitchSession`. Reopening restores notes without implicitly rendering; source-contour refresh preserves recalled edits. Native-confirmed restore and A/B use `replacePlaybackClipSource` with explicit expected/replacement offsets and publication identity. See [docs/pitch-editing.md](docs/pitch-editing.md) for bounds and unsupported research scope.
 
 **PitchResynthesizer engine**: graphical offline pitch apply uses the native VSF pitch-only path. Preview/scrub audio and the realtime pitch-corrector FX use Signalsmith Stretch directly.
 
-**PitchShifter FIFO latency**: The phase vocoder has 2048-sample FIFO latency. The first fftSize output samples are zeros. `PitchResynthesizer` compensates by flushing the FIFO with silence and trimming the latency from the output.
-
-**WORLD vocoder** (`FormantPreserver`): Kept as fallback engine. Decomposes audio into F0 + spectral envelope + aperiodicity. Mono-only — when used via `processMultiChannel`, creates mono mix and duplicates to all channels.
+**Historical DSP names:** old notes name standalone PitchShifter, WORLD/FormantPreserver
+and spectral-mask helper files which are absent from the current Source tree.
+Do not use those diagrams as evidence of a current fallback or fixed latency.
+Inspect the selected renderer and its actual adapter. The bounded offline polyphonic
+probe lives under tools only; it is not linked into the app and does not replace
+PolyResynthesizer's failure stubs. See [research scope](docs/polyphonic-pitch-research.md).
 
 **Polyphonic detection**: Uses Spotify's Basic-Pitch ONNX model (22050 Hz, 256 hop). Thresholds are tunable: `noteThreshold=0.15`, `onsetThreshold=0.3`. Onset bypass accepts sustained notes ≥200ms even without detected onset.
 
@@ -310,6 +343,7 @@ Real-time corrector:
 
 ### Audio QA Rules
 
+- For NAM Rack crackling or performance work, start with [the experiment history](docs/nam-optimization-history.md) and [run index](docs/nam-monitoring-runs.csv). Check earlier controls before repeating a test. Record what changed, failures as well as passes, the evidence location and what would justify another trial. Use `tools/index_nam_live_runs.py` for native probe reports. Keep raw recordings, presets and traces local.
 - Do not claim pitch/formant/stutter/artifact audio quality is fixed from harness metrics alone. User audition is the final veto for subjective audio quality.
 - The lightweight pitch harness may assert only deterministic invariants: exact relative semitone request, renderer branch recorded, `formantCurveUsed=false` for pitch-only, route/source state, output file sanity, and explicit no-op render parity when that test is requested.
 - Mel, formant, spectrogram, double-voice, naturalness, target-sample closeness, and "entry clean" reports are diagnostic only unless calibrated against user-approved examples. Mark these as `diagnostic_only` or `not_asserted`, never as proof of "done".
@@ -321,9 +355,22 @@ Real-time corrector:
 
 ### Audio Thread Safety (REAPER-inspired)
 
-- **PlaybackEngine::fillTrackBuffer()** uses `ScopedTryLock` (not `ScopedLock`) — returns silence if the message thread holds the lock (adding/removing clips). This is rare and inaudible. Never use blocking locks on the audio thread.
+- MIDI scheduling and chase use the same absolute sample-clock quantization.
+  Do not floor relative double deltas or mix raw-time chase boundaries with
+  quantized event boundaries. Export/freeze must exclude live MIDI queues.
+- CLAP uses advertised audio/note ports and prepared disjoint audio storage.
+  Cached raw pointers require `setNotClear()` after clearing the output buffer.
+  Output-capable MIDI plugins replace their input stream, including an empty
+  result; honor event/byte limits and preserve cleanup after overflow.
+- Keep the item 4 headless protocol/routing checks and existing CLAP automation
+  case passing together. See [MIDI/CLAP review](docs/midi-clap-review.md) for
+  supported dialects, state limits and unqualified hardware/vendor scope.
+
+- **PlaybackEngine::fillTrackBuffer()** uses `ScopedTryLock` (not `ScopedLock`). Publication-lock and streaming misses use bounded continuity concealment; discontinuous seeks reset old history. Concealment is missing source work, not proof of inaudibility or deadline success. Never use blocking locks on the audio thread.
 - **Pre-allocated buffers**: `PlaybackEngine` has a `reusableFileBuffer` member that is reused across clips/callbacks. Never heap-allocate (`new`, `AudioBuffer<float>(...)`) on the audio thread.
-- **Pre-loaded readers**: `addClip()` calls `preloadReader()` on the message thread so `AudioFormatReader` objects are cached before the audio thread needs them. The audio thread uses `getCachedReader()` which only does a map lookup — never creates readers or does disk I/O.
+- **Prepared readers**: `addClip()` and bounded background streaming admission prepare readers outside the audio callback. Streaming PCM leases include preparation, published and retiring readers; deferred source descriptors support later reload. The audio thread uses cached bindings/lookups and scalar demand updates — never creates readers, opens files, reserves memory or wakes read-ahead workers. See `docs/streaming-review.md` for capacity and qualification limits.
+- **Source budgets**: eligible decoded PCM is shared by path/size/mtime, with logical clip aliases and a 64 MiB per-source / 256 MiB per-engine budget. Reserve capacity before decoding; source lifetime and eviction must invalidate prepared bindings. Streaming cursors remain independent per clip. Streaming PCM admission has a hard 128 MiB budget and at most 256 readers per engine, including readers being prepared or retired. Deferred sources retain descriptors for later retry; decoder scratch and other engines are outside this budget. Retire readers outside the publication lock. See `StreamingReadAheadBudget.h` and `PlaybackStreamingWorkingSet.inc`.
+- **Read-ahead control**: published readers keep timeout zero permanently. `primeStreamingReader` may poll only on a control/worker thread; the pinned JUCE `requestReadAhead` scheduling wake-up takes a lock and must never enter the audio callback. Preserve nonblocking reads, bounded windows, failure status and the separate synchronous offline-reader policy. See [docs/streaming-review.md](docs/streaming-review.md).
 - **Cached pan gains**: `TrackProcessor` pre-computes `cos`/`sin` pan gains as `std::atomic<float>` (`cachedPanL`, `cachedPanR`) when `setPan()` or `setVolume()` is called on the message thread. `processBlock()` on the audio thread loads these atomics cheaply — no trig computation per callback.
 - **AudioRecorder::writeBlock()** also uses `ScopedTryLock` — same pattern.
 
@@ -332,9 +379,9 @@ Real-time corrector:
 - REAPER-inspired multi-resolution peak cache stored as `.ospeaks` sidecar files alongside audio files
 - 4 mipmap levels at strides: 64, 256, 1024, 4096 samples per peak
 - File format: `PeakFileHeader` (magic `0x4f53504b` / "OSPK", version, source file size/timestamp for invalidation, sample rate, channels, level count) followed by flat float arrays per level
-- `AudioEngine::getWaveformPeaks()` reads from PeakCache — never reads audio files directly. First call generates the cache synchronously; subsequent calls are instant (memory-cached mipmap lookup)
+- Waveform requests use validated PeakCache data. Generation/load and clipped-edge source reads belong on workers, never the audio callback. Retained mipmap payloads have a 256 MiB LRU budget; an active reader can retain an immutable evicted view. This is not a total heap limit, and a miss can reload an existing sidecar.
 - Peak generation is triggered automatically in the background when recording stops (`peakCache.generateAsync()` for each completed clip)
-- `PeakCache::buildPeaks()` reads the audio file in a single pass, computing all 4 mipmap levels simultaneously using per-level accumulators
+- `PeakCache::buildPeaks()` scans source audio once into the finest mip level, then derives the coarser levels from it. Source-generation/identity checks protect publication and invalidation.
 - Background generation uses a `juce::ThreadPool` with 1 thread; completion callbacks fire on the message thread via `juce::MessageManager::callAsync`
 
 ### Bridge Pattern
@@ -388,6 +435,14 @@ Real-time corrector:
 
 **Every** component that calls `useDAWStore()` must use a `useShallow` selector. The RAF-based `setCurrentTime` loop fires at 60fps during playback, so any bare `useDAWStore()` (no selector) causes 60fps re-renders. With N tracks this multiplies. Always use `useShallow((s) => ({ ... }))` and only pick the fields you need.
 
+For repeated controls, return stable projections before `useShallow`: its object
+comparison can itself allocate entries/maps on unrelated updates. Fixed-key
+selectors may use `createStateKeySelector`; prop-dependent meter/MIDI selectors
+are owned per mounted control. Meter projections keep their owner across
+visibility/track changes, including equal idle values; MIDI routing selectors
+follow track identity. Keep `useShallow` around these selectors, preserve live updates and
+document retirement, and measure allocations in the packaged app.
+
 ### Meter State Must Be Isolated from Tracks Array
 
 `meterLevels` and `peakLevels` are separate top-level maps in the store, NOT inside `tracks[]`. Never return a new `tracks` reference when only meters changed — otherwise every track-dependent component re-renders at 60fps.
@@ -406,15 +461,15 @@ In Konva, `onMouseDown` fires before `onClick`. Handle all selection logic in `o
 
 ### Waveform samplesPerPixel Must Use File's Sample Rate
 
-`samplesPerPixel` must use the **file's** sample rate (`clip.sampleRate`), not a hardcoded 44100. For trimmed clips (`clip.offset > 0`), `numPeaks` must cover `(clip.offset + clip.duration) * sampleRate / samplesPerPixel`, not just `clip.duration` — peak data always starts from sample 0.
+`samplesPerPixel` must use the **file's** sample rate (`clip.sampleRate`), not a hardcoded 44100. Current timeline requests use source-aligned tiles with explicit `startSample` and trim bounds; they do not fetch every peak from sample zero. Include `clip.offset` and the source window when planning tiles and drawing their local indices. Preserve bounds at trim edges so samples outside the clip cannot leak into boundary peaks.
 
 ### PlaybackEngine Sample Rate Mismatch
 
-`fillTrackBuffer()` uses the file's own `reader->sampleRate` for sample positions and linearly interpolates to the device rate. Without this, files at different rates play at wrong pitch/speed.
+`fillTrackBuffer()` uses the file's own sample rate for source positions and cubic interpolation for fractional/rate-converted playback. Integer same-rate cursors use direct samples. Preserve the source-rate and bounded-window contract when editing playback; assuming the device rate changes pitch/speed.
 
 ### Plugin Channel Safety & Render State
 
-Some VST3 plugins (e.g., Amplitube) expect specific channel counts — `TrackProcessor` and render path expand buffers before `processBlock()` if needed (`safeRenderFX` lambda). The render path must also re-prepare all FX plugins with render block size (512) and `reset()` them, then restore original state after. Without this, plugins overflow internal buffers and produce noise.
+Some VST3 plugins (e.g., Amplitube) expect specific channel counts — `TrackProcessor` and the render path prepare sufficient channel capacity before processing. Re-prepare all FX plugins with the actual offline block capacity and reset them, then restore the live configuration and state. Do not assume the historical 512-frame block size or infer vendor audio parity from successful preparation.
 
 ### Render and Export Documentation
 
@@ -425,7 +480,10 @@ Some VST3 plugins (e.g., Amplitube) expect specific channel counts — `TrackPro
   `Source/AudioEngine.h/cpp`. Do not infer behavior solely from visible controls.
 - Keep [the user manual](docs/USER_MANUAL.md#12-rendering-and-exporting) and
   [the implemented-feature inventory](docs/implemented_features.md) aligned.
-  Metadata fields remain a disabled placeholder; do not claim they are written.
+  Metadata embedding is opt-in: WAV/MP3 support seven fields, Ogg omits ISRC,
+  and FLAC/AIFF/RAW omit tags explicitly. Old saved text stays disabled until
+  opted in; queued jobs capture metadata independently. See the current
+  [export review](docs/export-delivery-review.md) for queue and plugin-tail limits.
 
 ### C++ Naming Conflicts with C Standard Library Macros
 

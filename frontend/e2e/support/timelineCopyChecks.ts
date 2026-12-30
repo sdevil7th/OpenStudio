@@ -162,7 +162,17 @@ export async function runTimelineCopyChecks(page: Page): Promise<BrowserRegressi
     return stage.find<Konva.Group>('Group').filter(node => node.opacity() === 0.5).map(node => ({
       listening: node.listening(), labels: node.find<Konva.Text>('Text').map(text => text.text()),
       rects: node.find<Konva.Rect>('Rect').map(rect => ({ x: rect.x(), y: rect.y(), width: rect.width(), height: rect.height() })),
-      waveformLines: node.find<Konva.Line>('Line').filter(line => line.points().length > 10).length,
+      noteBars: node.find<Konva.Shape>('.timeline-midi-thumbnail').flatMap(shape => {
+        const bars: { width: number; height: number }[] = [];
+        const context = {
+          setAttr() {},
+          fillRect(_x: number, _y: number, width: number, height: number) { bars.push({ width, height }); },
+        };
+        shape.sceneFunc()(context as unknown as Konva.Context, shape);
+        return bars;
+      }),
+      waveformShapes: node.find<Konva.Shape>('.clip-waveform')
+        .filter(shape => shape.width() > 0 && shape.height() > 0 && shape.isVisible() && !shape.listening()).length,
     }));
   });
   for (const kind of ['audio', 'midi'] as const) {
@@ -187,8 +197,8 @@ export async function runTimelineCopyChecks(page: Page): Promise<BrowserRegressi
     const previews = await previewGeometry();
     assert(previews.length === 2 && previews.every(preview => !preview.listening), `${kind}: entire selection must have noninteractive 50% opacity previews ${JSON.stringify(previews)}`);
     assert(previews.every(preview => preview.labels.length > 0 && preview.rects.length > 0), `${kind}: previews must contain real clip labels/content`);
-    if (kind === 'audio') assert(previews.every(preview => preview.waveformLines > 0), 'audio: every copy must show its waveform');
-    else assert(previews.every(preview => preview.rects.some(rect => rect.height <= 4 && rect.width > 10)), 'MIDI: every copy must show its note thumbnail');
+    if (kind === 'audio') assert(previews.every(preview => preview.waveformShapes > 0), 'audio: every copy must show its waveform');
+    else assert(previews.every(preview => preview.noteBars.some(rect => rect.height <= 4 && rect.width > 10)), 'MIDI: every copy must show its note thumbnail');
     const previewStarts = previews.map(preview => preview.rects[0].x).sort((a, b) => a - b);
     assert(Math.abs(previewStarts[1] - previewStarts[0] - 206) < 0.1, `${kind}: preview timing spacing must remain 206px ${previewStarts}`);
     await page.mouse.up();
@@ -341,6 +351,17 @@ export async function runTimelineCopyChecks(page: Page): Promise<BrowserRegressi
 
   // The optional inline ruler has its own gesture handlers. Exercise real
   // pointer input here as well as the extracted App ruler's recording tests.
+  const advanceWhileHeld = () => page.evaluate(() => new Promise<void>(resolve => {
+    const { store } = window.__clipPointerQA;
+    const started = performance.now();
+    const time = store.getState().transport.currentTime;
+    const tick = (now: number) => {
+      store.getState().setCurrentTime(time + (now - started) / 1000);
+      if (now - started >= 350) resolve();
+      else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }));
   for (const termination of ['vertical zoom', 'horizontal selection', 'mouseup', 'pointercancel', 'blur'] as const) {
     await seed('audio', { snap: false });
     await page.evaluate(() => {
@@ -379,17 +400,7 @@ export async function runTimelineCopyChecks(page: Page): Promise<BrowserRegressi
       `${termination}: advancing transport must really require automatic follow`);
     // Advance transport beyond the normal 200ms idle suppression while keeping
     // the physical button held and the pointer below the movement threshold.
-    await page.evaluate(() => new Promise<void>(resolve => {
-      const { store } = window.__clipPointerQA;
-      const started = performance.now();
-      const time = store.getState().transport.currentTime;
-      const tick = (now: number) => {
-        store.getState().setCurrentTime(time + (now - started) / 1000);
-        if (now - started >= 350) resolve();
-        else requestAnimationFrame(tick);
-      };
-      requestAnimationFrame(tick);
-    }));
+    await advanceWhileHeld();
     const held = await page.evaluate(() => {
       const state = window.__clipPointerQA.store.getState();
       return { zoom: state.pixelsPerSecond, scrollX: state.scrollX, time: state.transport.currentTime };
@@ -416,6 +427,9 @@ export async function runTimelineCopyChecks(page: Page): Promise<BrowserRegressi
         assert(locked.selection && Math.abs(locked.selection.start - (pressed.scrollX + anchorX) / pressed.zoom) < 0.00001
           && Math.abs(locked.selection.end - (pressed.scrollX + anchorX + 90) / pressed.zoom) < 0.00001,
           'inline horizontal movement must retain its ordinary time-selection behavior');
+        await advanceWhileHeld();
+        const scroll = await page.evaluate(() => window.__clipPointerQA.store.getState().scrollX);
+        assert(scroll === pressed.scrollX, 'inline horizontal drag must keep follow paused after zoom protection ends');
       }
     } else if (termination !== 'mouseup') {
       await page.evaluate(event => window.dispatchEvent(new Event(event)), termination);

@@ -1,0 +1,2 @@
+.composition-lane-label { width: var(--composition-tcp-width); }
+.composition-chord-region { left: var(--chord-left); width: var(--chord-width); }

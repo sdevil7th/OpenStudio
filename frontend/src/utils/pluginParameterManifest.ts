@@ -7,6 +7,8 @@ import { getProjectEpoch } from "./projectLifetime";
 interface Manifest { parameters: PluginParameterInfo[]; pluginPath: string }
 const manifests = new Map<string, Manifest>();
 let epoch = getProjectEpoch();
+// A tab transaction has just rebuilt these manifests for its retained lifetime.
+export const rebindPluginParameterManifestLifetime = () => { epoch=getProjectEpoch(); };
 function current() { if (epoch !== getProjectEpoch()) { manifests.clear(); epoch = getProjectEpoch(); } }
 export function registerPluginParameterManifest(trackId: string, prefix: string, parameters: PluginParameterInfo[], pluginPath: string) {
   current(); manifests.set(`${trackId}::${prefix}`, { parameters, pluginPath });

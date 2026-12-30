@@ -1,18 +1,14 @@
 import { AudioDeviceStatus } from "./AudioDeviceStatus";
-import { importMediaWithDialog } from "../services/mediaImport";
-import { appDialogs } from "../services/appDialogs";
-import { useAppUpdateStore } from "../store/appUpdateStore";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { Minus, Square, X, Copy } from "lucide-react";
 import { EditMenu } from "./menus/EditMenu";
 import { MenuDropdown, MenuItemProps } from "./menus/MenuDropdown";
-import { getDisplayEffectiveShortcut, getRegisteredAction } from "../store/actionRegistry";
+import { THEME_ACTION_IDS, executeAvailableRegisteredAction, getDisplayEffectiveShortcut, getRegisteredActions } from "../store/actionRegistry";
 import { useDAWStore, THEME_PRESETS } from "../store/useDAWStore";
 import { useShallow } from "zustand/shallow";
 import { nativeBridge } from "../services/NativeBridge";
 import { usesNativeWindowChrome } from "../utils/windowEnvironment";
-import { createTrackOfType } from "../utils/trackCreation";
-import { GRID_TYPE_MODE_OPTIONS, type GridSize } from "../utils/snapToGrid";
+import { GRID_TYPE_MODE_OPTIONS } from "../utils/snapToGrid";
 
 /**
  * Main Menu Bar Component
@@ -22,56 +18,28 @@ export function MenuBar() {
   const {
     keyboardShortcutProfileId,
     customShortcuts,
-    toggleMixer,
     showMixer,
     showMasterTrackInTCP,
-    toggleMasterTrackInTCP,
-    openSettings,
-    openProjectSettings,
-    openRenderModal,
-    saveProject,
-    requestNewProject,
-    requestOpenProject,
-    requestCloseProject,
-    requestQuit,
-    requestLoadTemplate,
     snapEnabled,
-    toggleSnap,
     gridSize,
-    setGridSize,
     recentProjects,
-    clearRecentProjects,
+    recentActions,
+    customActions,
     showVirtualKeyboard,
-    toggleVirtualKeyboard,
     showUndoHistory,
-    toggleUndoHistory,
   } = useDAWStore(
     useShallow((s) => ({
       keyboardShortcutProfileId: s.keyboardShortcutProfileId,
       customShortcuts: s.customShortcuts,
-      toggleMixer: s.toggleMixer,
       showMixer: s.showMixer,
       showMasterTrackInTCP: s.showMasterTrackInTCP,
-      toggleMasterTrackInTCP: s.toggleMasterTrackInTCP,
-      openSettings: s.openSettings,
-      openProjectSettings: s.openProjectSettings,
-      openRenderModal: s.openRenderModal,
-      saveProject: s.saveProject,
-      requestNewProject: s.requestNewProject,
-      requestOpenProject: s.requestOpenProject,
-      requestCloseProject: s.requestCloseProject,
-      requestQuit: s.requestQuit,
-      requestLoadTemplate: s.requestLoadTemplate,
       snapEnabled: s.snapEnabled,
-      toggleSnap: s.toggleSnap,
       gridSize: s.gridSize,
-      setGridSize: s.setGridSize,
       recentProjects: s.recentProjects,
-      clearRecentProjects: s.clearRecentProjects,
+      recentActions: s.recentActions,
+      customActions: s.customActions,
       showVirtualKeyboard: s.showVirtualKeyboard,
-      toggleVirtualKeyboard: s.toggleVirtualKeyboard,
       showUndoHistory: s.showUndoHistory,
-      toggleUndoHistory: s.toggleUndoHistory,
     })),
   );
   const shortcut = useCallback(
@@ -115,18 +83,9 @@ export function MenuBar() {
     setIsMaximized(newState);
   }, []);
 
-  const handleCheckForUpdates = useCallback(() => {
-    void useAppUpdateStore.getState().check(true);
-  }, []);
-
-  const handleAbout = useCallback(async () => {
-    const version = await nativeBridge.getAppVersion();
-    await appDialogs.about(version);
-  }, []);
-
   // Helper to get just the filename from a full path
   const getFileName = (path: string) => {
-    return path.split("\\").pop() || path.split("/").pop() || path;
+    return path.split(/[/\\]/).pop() || path;
   };
 
   // Keep menu checks and dynamic submenus subscribed without transport ticks.
@@ -136,25 +95,55 @@ export function MenuBar() {
     s.showRoutingMatrix, s.showMediaExplorer, s.showCrosshair, s.showClipLauncher,
     s.freePositioning, s.showVideoWindow, s.showScriptEditor, s.transport.loopEnabled, s.autoCrossfade]));
 
+  const { item, track, actions } = useMemo(() => {
+    const definitions = new Map(getRegisteredActions().map(action => [action.id, action]));
+    const rows = (ids: readonly string[], dividerAfter = false): MenuItemProps[] => {
+      const result = ids.flatMap((actionId) => {
+        const action = definitions.get(actionId);
+        return action ? [{ label: action.name, actionId, shortcut: getDisplayEffectiveShortcut(actionId, action) }] : [];
+      });
+      return result.map((row, index) => ({ ...row, dividerAfter: dividerAfter && index === result.length - 1 }));
+    };
+    const recent = rows(recentActions.slice(0, 8));
+    return {
+      item: [
+        ...rows(["edit.splitAtCursor", "edit.splitAtSelection", "clip.joinSelectedMidi", "edit.duplicateClips"], true),
+        ...rows(["edit.groupClips", "edit.ungroupClips", "edit.muteClips", "edit.toggleClipLock"], true),
+        ...rows(["edit.editPitch", "clip.detectSelectedTempo", "edit.normalizeClips", "clip.renderSelectedInPlace"]),
+      ],
+      track: [
+        ...rows(["insert.audioTrack", "insert.midiTrack", "insert.instrumentTrack", "insert.folderTrack"], true),
+        ...rows(["track.duplicateSelected", "track.deleteSelected", "insert.bus", "track.openSelectedRouting"], true),
+        ...rows(["track.openSelectedPluginBrowser", "track.toggleSelectedFreeze", "track.renderSelectedInPlace"]),
+      ],
+      actions: [
+        ...rows(["view.commandPalette", "view.customActions", "view.toolbarEditor", "view.keyboardShortcuts"], true),
+        { label: "Recent Actions", disabled: recent.length === 0, submenu: recent },
+      ],
+    };
+  }, [recentActions, customActions, customShortcuts, keyboardShortcutProfileId]);
+
   // File menu
   const fileMenuItems: MenuItemProps[] = [
+    { label: "Project Tabs", submenu: [
+      {label:"New Project Tab",actionId:"file.newTab"}, {label:"Open Project in New Tab…",actionId:"file.openTab"},
+      {label:"Close Project Tab",actionId:"file.closeTab"}, {label:"Save Tab Session",actionId:"file.saveTabSession"},
+      {label:"Restore Tab Session",actionId:"file.restoreTabSession"},
+    ] },
     { label: "Import", submenu: [
-      { label: "Audio...", shortcut: shortcut("file.importAudio", "Ctrl+I"), onClick: () => { void importMediaWithDialog("audio"); } },
-      { label: "MIDI...", shortcut: shortcut("file.importMIDI", "Ctrl+Alt+I"), onClick: () => { void importMediaWithDialog("midi"); } },
+      { label: "Audio...", shortcut: shortcut("file.importAudio", "Ctrl+I"), actionId: "file.importAudio"},
+      { label: "AAF session…", actionId: "file.importAAF" },
+      { label: "MIDI...", shortcut: shortcut("file.importMIDI", "Ctrl+Alt+I"), actionId: "file.importMIDI"},
     ] },
     {
       label: "New Project",
       shortcut: shortcut("file.new", "Ctrl+N"),
-      onClick: () => {
-        void requestNewProject();
-      },
+      actionId: "file.new",
     },
     {
       label: "Open Project...",
       shortcut: shortcut("file.open", "Ctrl+O"),
-      onClick: () => {
-        void requestOpenProject();
-      },
+      actionId: "file.open",
     },
     {
       label: "Open Recent",
@@ -164,13 +153,12 @@ export function MenuBar() {
           ? [
               ...recentProjects.map((projectPath) => ({
                 label: getFileName(projectPath),
-                onClick: async () => {
-                  await requestOpenProject(projectPath);
-                },
+                actionId: "file.open",
+                parameters: { kind: "recentProject" as const, path: projectPath },
               })),
               {
                 label: "Clear Recent Projects",
-                onClick: clearRecentProjects,
+                actionId: "file.clearRecentProjects",
                 dividerAfter: false,
               },
             ]
@@ -180,70 +168,47 @@ export function MenuBar() {
     {
       label: "Save Project",
       shortcut: shortcut("file.save", "Ctrl+S"),
-      onClick: () => {
-        saveProject(false).then((success) => {
-          if (success) console.log("Project saved successfully");
-        });
-      },
+      actionId: "file.save",
     },
     {
       label: "Save Project As...",
       shortcut: shortcut("file.saveAs", "Ctrl+Shift+S"),
-      onClick: () => {
-        saveProject(true).then((success) => {
-          if (success) console.log("Project saved as new file");
-        });
-      },
+      actionId: "file.saveAs",
     },
     {
       label: "Save New Version",
-      onClick: () => {
-        useDAWStore
-          .getState()
-          .saveNewVersion()
-          .then((success) => {
-            if (success) console.log("New version saved");
-          });
-      },
+      actionId: "file.saveNewVersion",
     },
     {
       label: "Save as Template...",
-      onClick: async () => {
-        const name = (await appDialogs.prompt("Template name:"));
-        if (name) useDAWStore.getState().saveAsTemplate(name);
-      },
+      actionId: "file.saveAsTemplate",
     },
     {
-      label: "New from Template...",
-      onClick: () => {
-        const state = useDAWStore.getState();
-        const templates = state.projectTemplates;
-        if (templates.length === 0) {
-          void appDialogs.alert("No templates saved yet. Use 'Save as Template' first.");
-          return;
-        }
-        state.toggleProjectTemplates();
+        label: "AI Alternatives & History…",
+        actionId: "view.aiHistory",
       },
+      {
+        label: "Starter Library / Stock Sounds…",
+        actionId: "file.starterLibrary",
+      },
+      {
+        label: "New from Template...",
       submenu: (() => {
         const templates = useDAWStore.getState().projectTemplates;
         if (templates.length === 0)
           return [{ label: "(no templates)", disabled: true }];
         return [
-          ...templates.map((t, i) => ({
+          ...templates.map(t => ({
             label: t.name,
-            onClick: () => {
-              void requestLoadTemplate(i);
-            },
+            actionId: "file.newFromTemplate",
+            parameters: { kind: "template" as const, template: t },
           })),
           {
             label: "Delete Template...",
-            submenu: templates.map((t, i) => ({
+            submenu: templates.map(t => ({
               label: t.name,
-              onClick: async () => {
-                if ((await appDialogs.confirm(`Delete template "${t.name}"?`))) {
-                  useDAWStore.getState().deleteTemplate(i);
-                }
-              },
+              actionId: "file.deleteTemplate",
+              parameters: { kind: "template" as const, template: t },
             })),
           },
         ];
@@ -253,157 +218,156 @@ export function MenuBar() {
     {
       label: "Close Project",
       shortcut: shortcut("file.closeProject", "Ctrl+F4"),
-      onClick: () => {
-        void requestCloseProject();
-      },
+      actionId: "file.closeProject",
       dividerAfter: true,
     },
     {
       label: "Project Settings...",
       shortcut: shortcut("file.projectSettings", "Alt+Enter"),
-      onClick: openProjectSettings,
+      actionId: "file.projectSettings",
     },
     {
       label: "Render...",
       shortcut: shortcut("file.render", "Ctrl+Alt+R"),
-      onClick: openRenderModal,
+      actionId: "file.render",
     },
     {
       label: "Region Render Matrix...",
-      onClick: () => useDAWStore.getState().toggleRegionRenderMatrix(),
+      actionId: "file.regionRenderMatrix",
     },
+    { label: "Export AAF Session…", actionId: "file.exportAAF" },
     {
       label: "Export Project MIDI...",
-      onClick: () => {
-        useDAWStore.getState().exportProjectMIDI();
-      },
+      actionId: "file.exportMIDI",
     },
     {
       label: "Clean Project Directory...",
-      onClick: () => useDAWStore.getState().toggleCleanProject(),
+      actionId: "file.cleanProject",
     },
     {
       label: "Batch File Converter...",
-      onClick: () => useDAWStore.getState().toggleBatchConverter(),
+      actionId: "file.batchConverter",
     },
     {
       label: "DDP Disc Image Export...",
-      onClick: () => useDAWStore.getState().toggleDDPExport(),
+      actionId: "file.ddpExport",
     },
     {
       label: "Open Project (Safe Mode)...",
       shortcut: shortcut("file.openSafeMode", "Ctrl+Shift+O"),
-      onClick: () => {
-        void useDAWStore.getState().requestOpenProject(undefined, { bypassFX: true });
-      },
+      actionId: "file.openSafeMode",
     },
     {
       label: "Archive Session...",
-      onClick: () => {
-        useDAWStore.getState().archiveSession();
-      },
+      actionId: "file.archiveSession",
     },
     {
       label: "Check Interrupted Session Recovery...",
-      onClick: () => window.dispatchEvent(new Event("openstudio:discover-recovery")),
+      actionId: "file.discoverRecovery",
     },
     {
-      label: "Media Pool — unavailable",
-      disabled: true,
+      label: "Project Manager / Media Pool…",
+      actionId: "view.mediaPool",
       dividerAfter: true,
     },
     {
       label: "Quit",
       shortcut: shortcut("file.quit", "Ctrl+Q"),
-      onClick: () => {
-        void requestQuit();
-      },
+      actionId: "file.quit",
     },
   ];
 
   // View menu - frontend only
   const viewMenuItems: MenuItemProps[] = [
+    { label: "AI Alternatives & History…", actionId: "view.aiHistory" },
+    { label: "Stem Results & History…", actionId: "view.stemHistory" },
+    { label: "Local Assistant…", actionId: "view.localAssistant" },
+    {label:"Navigate Workspace & Clips…",actionId:"view.workspaceNavigator",dividerAfter:true},
     {
       label: "Show Mixer",
       shortcut: shortcut("view.toggleMixer", "Ctrl+M"),
-      onClick: toggleMixer,
+      actionId: "view.toggleMixer",
       checked: showMixer,
     },
     {
       label: "Show Master Track in TCP",
-      onClick: toggleMasterTrackInTCP,
+      actionId: "view.toggleMasterTrackTCP",
       checked: showMasterTrackInTCP,
     },
     {
       label: "Show Virtual MIDI Keyboard",
       shortcut: shortcut("view.toggleVirtualKeyboard", "Alt+B"),
-      onClick: toggleVirtualKeyboard,
+      actionId: "view.toggleVirtualKeyboard",
       checked: showVirtualKeyboard,
     },
     {
       label: "Undo History",
       shortcut: shortcut("view.toggleUndoHistory", "Ctrl+Alt+Z"),
-      onClick: toggleUndoHistory,
+      actionId: "view.toggleUndoHistory",
       checked: showUndoHistory,
     },
     {
       label: "Region/Marker Manager",
-      onClick: () => useDAWStore.getState().toggleRegionMarkerManager(),
+      actionId: "view.regionMarkerManager",
       checked: useDAWStore.getState().showRegionMarkerManager,
     },
     {
       label: "Clip Properties",
       shortcut: shortcut("view.clipProperties", "F2"),
-      onClick: () => useDAWStore.getState().toggleClipProperties(),
+      actionId: "view.clipProperties",
       checked: useDAWStore.getState().showClipProperties,
     },
     {
       label: "Big Clock",
-      onClick: () => useDAWStore.getState().toggleBigClock(),
+      actionId: "view.bigClock",
       checked: useDAWStore.getState().showBigClock,
     },
     {
       label: "Render Queue",
-      onClick: () => useDAWStore.getState().toggleRenderQueue(),
+      actionId: "view.renderQueue",
       checked: useDAWStore.getState().showRenderQueue,
     },
     {
       label: "Routing Matrix",
-      onClick: () => useDAWStore.getState().toggleRoutingMatrix(),
+      actionId: "view.routingMatrix",
       checked: useDAWStore.getState().showRoutingMatrix,
     },
+    { label: "Composition & Expression...", actionId: "view.composition"},
+    { label: "Chord Track Lane", actionId: "view.chordTrack", checked: useDAWStore.getState().showChordTrack },
+    { label: "Drum Editor & Step Sequencer...", actionId: "view.drumEditor", checked: useDAWStore.getState().showDrumEditor || useDAWStore.getState().showStepSequencer },
     {
       label: "Media Explorer",
-      onClick: () => useDAWStore.getState().toggleMediaExplorer(),
+      actionId: "view.mediaExplorer",
       checked: useDAWStore.getState().showMediaExplorer,
     },
     {
       label: "Crosshair Cursor",
-      onClick: () => useDAWStore.getState().toggleCrosshair(),
+      actionId: "view.toggleCrosshair",
       checked: useDAWStore.getState().showCrosshair,
     },
     {
       label: "Clip Launcher (Session View)",
-      onClick: () => useDAWStore.getState().toggleClipLauncher(),
+      actionId: "view.clipLauncher",
       checked: useDAWStore.getState().showClipLauncher,
     },
     {
       label: "Free Item Positioning — unavailable",
       disabled: true,
     },
+    ...[{ label: "Dialogue & Dubbing…", actionId: "view.production.dialogue" }, { label: "Speech & Voices…", actionId: "view.production.lyrics" }, { label: "Project Versions & Review…", actionId: "view.production.versions" }, { label: "Score Exchange…", actionId: "view.production.score" }, { label: "Video & Export…", actionId: "view.production.delivery" }],
     {
       label: "Video Window",
-      onClick: () => useDAWStore.getState().toggleVideoWindow(),
+      actionId: "view.videoWindow",
       checked: useDAWStore.getState().showVideoWindow,
     },
     {
       label: "Script Editor",
-      onClick: () => useDAWStore.getState().toggleScriptEditor(),
+      actionId: "view.scriptEditor",
       checked: useDAWStore.getState().showScriptEditor,
     },
     {
       label: "Toolbar Editor...",
-      onClick: () => useDAWStore.getState().toggleToolbarEditor(),
+      actionId: "view.toolbarEditor",
     },
     {
       label: "Metering",
@@ -427,74 +391,63 @@ export function MenuBar() {
         return toolbars.map((t) => ({
           label: t.name,
           checked: t.visible,
-          onClick: () => useDAWStore.getState().toggleToolbarVisibility(t.id),
+          actionId: "view.customToolbar",
+          parameters: { kind: "toolbar" as const, id: t.id },
         }));
       })(),
       dividerAfter: true,
     },
     {
       label: "Audio Settings...",
-      onClick: openSettings,
+      actionId: "file.settings",
     },
     {
       label: "Render...",
       shortcut: shortcut("file.render", "Ctrl+Alt+R"),
-      onClick: openRenderModal,
+      actionId: "file.render",
     },
     {
       label: "Region Render Matrix...",
-      onClick: () => useDAWStore.getState().toggleRegionRenderMatrix(),
+      actionId: "file.regionRenderMatrix",
       dividerAfter: true,
     },
     {
       label: "Zoom In",
       shortcut: shortcut("view.zoomIn", "+"),
-      onClick: () => {
-        getRegisteredAction("view.zoomIn")?.execute();
-      },
+      actionId: "view.zoomIn",
     },
     {
       label: "Zoom Out",
       shortcut: shortcut("view.zoomOut", "-"),
-      onClick: () => {
-        getRegisteredAction("view.zoomOut")?.execute();
-      },
+      actionId: "view.zoomOut",
     },
     {
       label: "Zoom to Full Project",
       shortcut: shortcut("view.zoomToFit", "Ctrl+0"),
-      onClick: () => {
-        getRegisteredAction("view.zoomToFit")?.execute();
-      },
+      actionId: "view.zoomToFit",
+      targetContext: { kind: "timeline" },
       dividerAfter: true,
     },
     {
       label: "Loop Enabled",
       shortcut: shortcut("transport.loop", "L"),
-      onClick: () => useDAWStore.getState().toggleLoop(),
+      actionId: "transport.loop",
       checked: useDAWStore.getState().transport.loopEnabled,
     },
     {
       label: "Set Loop to Selection",
       shortcut: shortcut("view.setLoopToSelection", "Ctrl+L"),
-      onClick: () => {
-        const { setLoopToSelection, timeSelection } = useDAWStore.getState();
-        if (timeSelection) {
-          setLoopToSelection();
-        } else {
-          void appDialogs.alert("No time selection. Please select a time range first.");
-        }
-      },
+      actionId: "view.setLoopToSelection",
       dividerAfter: true,
     },
     {
       label: "Snap Enabled",
-      onClick: toggleSnap,
+      actionId: "view.toggleSnap",
       checked: snapEnabled,
     },
     {
       label: "Auto-Crossfade",
-      onClick: () => useDAWStore.getState().toggleAutoCrossfade(),
+      actionId: "view.toggleAutoCrossfade",
       checked: useDAWStore.getState().autoCrossfade,
       dividerAfter: true,
     },
@@ -504,22 +457,22 @@ export function MenuBar() {
         {
           label: "Save Screenset 1",
           shortcut: shortcut("view.saveScreenset1", "Ctrl+Shift+1"),
-          onClick: () => useDAWStore.getState().saveScreenset(0),
+          actionId: "view.saveScreenset1",
         },
         {
           label: "Save Screenset 2",
           shortcut: shortcut("view.saveScreenset2", "Ctrl+Shift+2"),
-          onClick: () => useDAWStore.getState().saveScreenset(1),
+          actionId: "view.saveScreenset2",
         },
         {
           label: "Save Screenset 3",
           shortcut: shortcut("view.saveScreenset3", "Ctrl+Shift+3"),
-          onClick: () => useDAWStore.getState().saveScreenset(2),
+          actionId: "view.saveScreenset3",
         },
         {
           label: "Load Screenset 1",
           shortcut: shortcut("view.loadScreenset1", "Ctrl+1"),
-          onClick: () => useDAWStore.getState().loadScreenset(0),
+          actionId: "view.loadScreenset1",
         },
       ],
     },
@@ -527,7 +480,7 @@ export function MenuBar() {
       label: "Grid Type",
       submenu: GRID_TYPE_MODE_OPTIONS.map((option) => ({
         label: option.label,
-        onClick: () => setGridSize(option.value as GridSize),
+        actionId: `view.gridType.${option.value.replace(/_/g, "-")}`,
         checked: gridSize === option.value,
       })),
     },
@@ -538,170 +491,73 @@ export function MenuBar() {
     {
       label: "Media file...",
       shortcut: shortcut("insert.mediaFile", "Insert"),
-      onClick: () => { void importMediaWithDialog("media"); },
+      actionId: "insert.mediaFile",
+    },
+    {
+      label: "Text to Speech…",
+      actionId: "view.production.lyrics",
       dividerAfter: true,
     },
     {
       label: "New Audio Track",
       shortcut: shortcut("insert.audioTrack", "Ctrl+T"),
-      onClick: () => {
-        const { addTrack, tracks } = useDAWStore.getState();
-        addTrack({
-          id: crypto.randomUUID(),
-          name: `Audio ${tracks.length + 1}`,
-          type: "audio",
-        });
-      },
+      actionId: "insert.audioTrack",
     },
     {
       label: "New MIDI Track",
       shortcut: shortcut("insert.midiTrack", "Ctrl+Shift+T"),
-      onClick: () => {
-        const { addTrack, tracks } = useDAWStore.getState();
-        addTrack({
-          id: crypto.randomUUID(),
-          name: `MIDI ${tracks.length + 1}`,
-          type: "midi",
-        });
-      },
+      actionId: "insert.midiTrack",
     },
     {
       label: "Virtual Instrument on New Track...",
-      onClick: () => {
-        const { addTrack, tracks, openPluginBrowser } = useDAWStore.getState();
-        const trackId = crypto.randomUUID();
-        addTrack({
-          id: trackId,
-          name: `Instrument ${tracks.filter((t) => t.type === "instrument").length + 1}`,
-          type: "instrument",
-          armed: true,
-          monitorEnabled: true,
-        });
-        // Open plugin browser for this track so user can pick a VSTi
-        openPluginBrowser(trackId);
-      },
+      actionId: "insert.instrumentTrack",
       dividerAfter: true,
     },
     {
       label: "New AI Track",
       shortcut: shortcut("insert.aiTrack", "Ctrl+Alt+T"),
-      onClick: () => {
-        void createTrackOfType("ai");
-      },
+      actionId: "insert.aiTrack",
     },
     {
       label: "New Bus/Group Track",
-      onClick: () => {
-        const { addTrack, tracks } = useDAWStore.getState();
-        addTrack({
-          id: crypto.randomUUID(),
-          name: `Bus ${tracks.filter((t: any) => t.type === "bus").length + 1}`,
-          type: "bus",
-        });
-      },
+      actionId: "insert.busTrack",
     },
     {
       label: "Create Bus from Selected Tracks",
-      onClick: () => useDAWStore.getState().createBusFromSelectedTracks(),
+      actionId: "insert.bus",
     },
     {
       label: "Insert Multiple Tracks...",
-      onClick: async () => {
-        const countStr = (await appDialogs.prompt("How many tracks to insert?", "4"));
-        if (countStr === null) return;
-        const count = Math.min(100, Math.max(1, parseInt(countStr, 10) || 1));
-        const typeStr = (await appDialogs.prompt("Track type? (audio / midi)", "audio"));
-        const trackType = typeStr === "midi" ? "midi" : "audio";
-        const { addTrack, tracks } = useDAWStore.getState();
-        for (let i = 0; i < count; i++) {
-          addTrack({
-            id: crypto.randomUUID(),
-            name: `${trackType === "midi" ? "MIDI" : "Audio"} ${tracks.length + i + 1}`,
-            type: trackType,
-          });
-        }
-      },
+      actionId: "insert.multipleTracks",
     },
     {
       label: "Empty Item (Silent)",
-      onClick: () => {
-        const state = useDAWStore.getState();
-        const targetTrackId = state.selectedTrackIds[0];
-        if (!targetTrackId) {
-          const audioTrack = state.tracks.find((t) => t.type === "audio");
-          if (!audioTrack) {
-            void appDialogs.alert("No audio track. Create one first.");
-            return;
-          }
-          state.addEmptyClip(audioTrack.id, state.transport.currentTime, 4);
-        } else {
-          state.addEmptyClip(targetTrackId, state.transport.currentTime, 4);
-        }
-      },
+      actionId: "insert.emptyItem",
     },
     {
       label: "Empty MIDI Clip",
-      onClick: () => {
-        const state = useDAWStore.getState();
-        const targetTrackId = state.selectedTrackIds[0];
-        if (!targetTrackId) {
-          const midiTrack = state.tracks.find(
-            (t) => t.type === "midi" || t.type === "instrument",
-          );
-          if (!midiTrack) {
-            void appDialogs.alert("No MIDI or instrument track. Create one first.");
-            return;
-          }
-          state.addMIDIClip(midiTrack.id, state.transport.currentTime, 4);
-        } else {
-          state.addMIDIClip(targetTrackId, state.transport.currentTime, 4);
-        }
-      },
+      actionId: "insert.emptyMidiClip",
       dividerAfter: true,
     },
     {
       label: "Marker at Playhead",
       shortcut: shortcut("insert.marker", "M"),
-      onClick: () => {
-        const { addMarker, transport } = useDAWStore.getState();
-        addMarker(transport.currentTime);
-      },
+      actionId: "insert.marker",
     },
     {
       label: "Marker with name...",
       shortcut: shortcut("insert.markerNamed", "Shift+M"),
-      onClick: async () => {
-        const { addMarker, transport } = useDAWStore.getState();
-        const name = (await appDialogs.prompt("Enter marker name:"));
-        if (name !== null) {
-          addMarker(transport.currentTime, name);
-        }
-      },
+      actionId: "insert.markerNamed",
     },
     {
       label: "Region from selection",
       shortcut: shortcut("insert.regionFromSelection", "Shift+R"),
-      onClick: () => {
-        const { addRegion, timeSelection } = useDAWStore.getState();
-        if (timeSelection) {
-          addRegion(timeSelection.start, timeSelection.end);
-        } else {
-          void appDialogs.alert("No time selection. Please select a time range first.");
-        }
-      },
+      actionId: "insert.regionFromSelection",
       dividerAfter: true,
     },
     {
       label: "Track Spacer Below",
-      onClick: () => {
-        const state = useDAWStore.getState();
-        const targetTrackId =
-          state.selectedTrackIds[0] ||
-          state.tracks[state.tracks.length - 1]?.id;
-        if (targetTrackId) {
-          state.addSpacer(targetTrackId);
-        }
-      },
+      actionId: "insert.trackSpacer",
     },
   ];
 
@@ -714,37 +570,37 @@ export function MenuBar() {
     moveEnvelopesWithItems,
   } = useDAWStore.getState();
   const optionsMenuItems: MenuItemProps[] = [
+    { label: "Custom Actions...", actionId: "view.customActions" },
     {
       label: "Keyboard, Mouse & Trackpad…",
-      onClick: () => useDAWStore.getState().toggleKeyboardShortcuts(),
+      actionId: "view.keyboardShortcuts",
       dividerAfter: true,
     },
+    { label: "Metronome Settings…", actionId: "transport.metronomeSettings" },
     {
       label: "Record Mode",
       submenu: [
         {
           label: "Normal",
           checked: recordMode === "normal",
-          onClick: () => useDAWStore.getState().setRecordMode("normal"),
+          actionId: "options.recordNormal",
         },
         {
           label: "Overdub (Layer)",
           checked: recordMode === "overdub",
-          onClick: () => useDAWStore.getState().setRecordMode("overdub"),
+          actionId: "options.recordOverdub",
         },
         {
           label: "Replace",
           checked: recordMode === "replace",
-          onClick: () => useDAWStore.getState().setRecordMode("replace"),
+          actionId: "options.recordReplace",
         },
       ],
     },
     {
       label: "MIDI Panic",
       shortcut: shortcut("midi.panic", "Ctrl+Alt+P"),
-      onClick: () => {
-        void nativeBridge.panicMIDI();
-      },
+      actionId: "midi.panic",
     },
     {
       label: "Ripple Editing",
@@ -752,17 +608,17 @@ export function MenuBar() {
         {
           label: "Off",
           checked: rippleMode === "off",
-          onClick: () => useDAWStore.getState().setRippleMode("off"),
+          actionId: "options.rippleOff",
         },
         {
           label: "Per Track",
           checked: rippleMode === "per_track",
-          onClick: () => useDAWStore.getState().setRippleMode("per_track"),
+          actionId: "options.ripplePerTrack",
         },
         {
           label: "All Tracks",
           checked: rippleMode === "all_tracks",
-          onClick: () => useDAWStore.getState().setRippleMode("all_tracks"),
+          actionId: "options.rippleAllTracks",
         },
       ],
       dividerAfter: true,
@@ -773,36 +629,29 @@ export function MenuBar() {
         {
           label: "Global Lock",
           checked: globalLocked,
-          onClick: () => useDAWStore.getState().toggleGlobalLock(),
+          actionId: "options.toggleGlobalLock",
         },
         {
           label: "Lock Items",
           checked: lockSettings.items,
-          onClick: () =>
-            useDAWStore.getState().setLockSetting("items", !lockSettings.items),
+          actionId: "options.toggleItemLock",
         },
         {
           label: "Lock Envelopes",
           checked: lockSettings.envelopes,
-          onClick: () =>
-            useDAWStore
-              .getState()
-              .setLockSetting("envelopes", !lockSettings.envelopes),
+          actionId: "options.toggleEnvelopeLock",
         },
         {
           label: "Lock Time Selection",
           checked: lockSettings.timeSelection,
-          onClick: () =>
-            useDAWStore
-              .getState()
-              .setLockSetting("timeSelection", !lockSettings.timeSelection),
+          actionId: "options.toggleTimeSelectionLock",
         },
       ],
     },
     {
       label: "Move Envelopes with Items",
       checked: moveEnvelopesWithItems,
-      onClick: () => useDAWStore.getState().toggleMoveEnvelopesWithItems(),
+      actionId: "options.moveEnvelopesWithItems",
       dividerAfter: true,
     },
     {
@@ -813,11 +662,11 @@ export function MenuBar() {
           ...THEME_PRESETS.map((preset) => ({
             label: preset.label,
             checked: currentTheme === preset.name,
-            onClick: () => useDAWStore.getState().setTheme(preset.name),
+            actionId: THEME_ACTION_IDS[preset.name],
           })),
           {
             label: "Theme Editor...",
-            onClick: () => useDAWStore.getState().toggleThemeEditor(),
+            actionId: "view.themeEditor",
             dividerAfter: false,
           },
         ];
@@ -826,55 +675,45 @@ export function MenuBar() {
     },
     {
       label: "Timecode / Sync Settings...",
-      onClick: () => useDAWStore.getState().toggleTimecodeSettings(),
+      actionId: "options.timecodeSettings",
     },
     {
       label: "Preferences...",
       shortcut: shortcut("options.preferences", "Ctrl+,"),
-      onClick: () => useDAWStore.getState().togglePreferences(),
+      actionId: "options.preferences",
     },
   ];
 
   // Help menu
   const helpMenuItems: MenuItemProps[] = [
+      { label: "Starter Library / Stock Sounds…", actionId: "file.starterLibrary" },
     {
       label: "Getting Started Guide",
-      onClick: () => useDAWStore.getState().toggleGettingStarted(),
+      actionId: "help.gettingStarted",
     },
     {
       label: "Help Reference",
       shortcut: shortcut("help.contextualHelp", "F1"),
-      onClick: () => useDAWStore.getState().toggleContextualHelp(),
+      actionId: "help.contextualHelp",
       dividerAfter: true,
     },
     {
       label: "Keyboard, Mouse & Trackpad…",
-      onClick: () => useDAWStore.getState().toggleKeyboardShortcuts(),
+      actionId: "view.keyboardShortcuts",
     },
     {
       label: "Check for Updates...",
-      onClick: () => {
-        void handleCheckForUpdates();
-      },
+      actionId: "help.checkForUpdates",
     },
     {
       label: "Command Palette",
       shortcut: shortcut("view.commandPalette", "Ctrl+Shift+P"),
-      onClick: () => useDAWStore.getState().toggleCommandPalette(),
+      actionId: "view.commandPalette",
       dividerAfter: true,
     },
     {
       label: "About OpenStudio",
-      onClick: () => {
-        void handleAbout();
-        /*
-          "OpenStudio\n\n" +
-          "A hybrid DAW with JUCE C++ backend and React/TypeScript frontend.\n\n" +
-          "Built with:\n  JUCE 9.0.1 — Audio engine, VST3 hosting\n" +
-          "  React — User interface\n  Konva — Timeline canvas\n  Zustand — State management\n\n" +
-          "github.com/sdevil7th/OpenStudio"
-        */
-      },
+      actionId: "help.about",
     },
   ];
 
@@ -896,7 +735,10 @@ export function MenuBar() {
         <EditMenu />
         <MenuDropdown label="View" items={viewMenuItems} />
         <MenuDropdown label="Insert" items={insertMenuItems} />
+        <MenuDropdown label="Item" items={item} />
+        <MenuDropdown label="Track" items={track} />
         <MenuDropdown label="Options" items={optionsMenuItems} />
+        <MenuDropdown label="Actions" items={actions} />
         <MenuDropdown label="Help" items={helpMenuItems} />
       </div>
 
@@ -905,8 +747,8 @@ export function MenuBar() {
         onMouseDown={usesNativeWindowChrome ? undefined : handleDragStart}
         onDoubleClick={usesNativeWindowChrome ? undefined : handleDoubleClick}
       />
-      <div className="flex shrink-0 items-center px-3" data-no-drag>
-        <AudioDeviceStatus onOpen={openSettings} />
+      <div className="flex min-w-0 items-center px-2 sm:px-3" data-no-drag>
+        <AudioDeviceStatus onOpen={() => executeAvailableRegisteredAction("file.settings")} />
       </div>
 
       {!usesNativeWindowChrome && (

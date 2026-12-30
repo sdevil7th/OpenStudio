@@ -1,3 +1,4 @@
+import { fieldDescription } from "../../../utils/fieldAccessibility";
 import { forwardRef, useId } from 'react';
 import classNames from 'classnames';
 import { ChevronDown } from 'lucide-react';
@@ -69,10 +70,12 @@ export const NativeSelect = forwardRef<HTMLSelectElement, NativeSelectProps>(
       formatLabel,
       className,
       title,
+      ...rest
     },
     ref
   ) => {
-    const selectId = useId();
+    const generatedId = useId();
+    const selectId = rest.id ?? generatedId;
     // Normalize options to {value, label, disabled?} format
     const normalizedOptions: NativeSelectOption[] = options.map((opt) => {
       if (typeof opt === 'string' || typeof opt === 'number') {
@@ -108,7 +111,7 @@ export const NativeSelect = forwardRef<HTMLSelectElement, NativeSelectProps>(
     const selectClasses = classNames(
       nativeSelectSizeStyles[size],
       nativeSelectVariantStyles[variant],
-      'w-full appearance-none rounded cursor-pointer transition-colors',
+      'min-w-0 max-w-full w-full appearance-none rounded cursor-pointer transition-colors',
       fullWidth && 'w-full',
       error && 'border-red-500 focus:border-red-500',
       isDisabled && 'opacity-60 cursor-not-allowed',
@@ -117,8 +120,8 @@ export const NativeSelect = forwardRef<HTMLSelectElement, NativeSelectProps>(
     );
 
     const WrapperComponent = label ? 'div' : 'span';
-    const wrapperClasses = classNames(label ? 'block' : 'inline-block', fullWidth && 'w-full');
-    const controlClasses = classNames('relative inline-flex min-w-0', fullWidth && 'w-full');
+    const wrapperClasses = classNames(label ? 'block' : 'inline-block', 'min-w-0 max-w-full', fullWidth && 'w-full');
+    const controlClasses = classNames('relative inline-flex min-w-0 max-w-full', fullWidth && 'w-full');
 
     return (
       <WrapperComponent className={wrapperClasses}>
@@ -130,6 +133,10 @@ export const NativeSelect = forwardRef<HTMLSelectElement, NativeSelectProps>(
 
         <span className={controlClasses}>
           <select
+            {...rest}
+            aria-invalid={error ? true : rest["aria-invalid"]}
+            aria-describedby={fieldDescription(rest["aria-describedby"],`${selectId}-message`,!!error)}
+            aria-busy={loading ? true : rest["aria-busy"]}
             id={selectId}
             ref={ref}
             value={loading ? '' : (value !== undefined ? String(value) : '')}
@@ -168,7 +175,7 @@ export const NativeSelect = forwardRef<HTMLSelectElement, NativeSelectProps>(
         </span>
 
         {error && (
-          <span className="block text-xs text-red-500 mt-1">{error}</span>
+          <span id={`${selectId}-message`} role="alert" className="block text-xs text-red-500 mt-1">{error}</span>
         )}
       </WrapperComponent>
     );

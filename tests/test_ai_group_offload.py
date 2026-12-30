@@ -38,6 +38,36 @@ class GroupOffloadTests(unittest.TestCase):
             torch.manual_seed(seed)
             return Network().eval()
 
+    def test_mapped_groups_reuse_only_the_budgeted_prefix_inside_a_request(self):
+        from ai_group_offload import GroupPlacement
+        model = self.model(2)
+        value = self.torch.ones(2, 8)
+        expected = model(value).detach()
+        owner = GroupPlacement({"transformer": model}, "cpu", disk=True, identity="b"*64,
+                               root=self.root, disk_backend="mapped")
+        try:
+            groups = owner.mapped_groups[0]
+            original = [p.data_ptr() for p in model.parameters()]
+            # One root buffer (32 B), three 288 B layers, one staging slot.
+            with self.torch.inference_mode():
+                groups.begin_request(1024 + 32 + 288 + 320, 1024)
+                with self.assertRaisesRegex(RuntimeError, "cancelled"), owner.lease():
+                    for _ in range(2):
+                        self.assertTrue(self.torch.equal(model(value), expected))
+                    self.assertEqual(groups.upload_bytes, 320 + 4*288)
+                    self.assertEqual(groups.cached_bytes, 320)
+                    raise RuntimeError("cancelled")
+                self.assertFalse(groups.cached)
+                self.assertEqual([p.data_ptr() for p in model.parameters()], original)
+                groups.begin_request(None, 1024)
+                with owner.lease():
+                    model(value)
+                    model(value)
+                    self.assertEqual(groups.upload_bytes, 2*(32 + 3*288))
+                    self.assertFalse(groups.cached)
+        finally:
+            owner.close()
+
     def test_equal_shapes_and_components_keep_their_own_weights(self):
         from ai_group_offload import GroupPlacement
         models = {"first": self.model(7), "second": self.model(8)}
@@ -79,6 +109,34 @@ class GroupOffloadTests(unittest.TestCase):
         owner.close()
         with self.assertRaisesRegex(ValueError, "another hook owner"):
             GroupPlacement({"a": model}, "cpu")
+
+    def test_direct_groups_reuse_checkpoint_without_worker_archive(self):
+        from ai_group_offload import GroupPlacement
+        from ai_model_variants import MappedCheckpoint, _mapped_shards
+        from safetensors.torch import save_file
+        model = self.model(13)
+        value = self.torch.ones(2, 8)
+        expected = model(value).detach()
+        path = self.root / "weights.safetensors"
+        save_file(model.state_dict(), path)
+        original = path.read_bytes()
+        store = MappedCheckpoint()
+        model.load_state_dict(_mapped_shards(self.root, None, store), strict=True, assign=True)
+        model.requires_grad_(False)
+        store.bind(model)
+        owner = GroupPlacement({"transformer": model}, "cpu", disk=True, root=self.root,
+                               quota_bytes=1, checkpoint=store)
+        try:
+            self.assertIsNone(owner.directory)
+            for _ in range(2):
+                with owner.lease(), self.torch.inference_mode():
+                    self.torch.testing.assert_close(model(value), expected, atol=0, rtol=0)
+                self.assertTrue(all(p.data_ptr() in store.locations for p in model.parameters()))
+        finally:
+            owner.close()
+        self.assertFalse(store.files)
+        self.assertEqual(path.read_bytes(), original)
+        del owner, model
 
     def test_quota_failure_precedes_model_mutation(self):
         from ai_group_offload import GroupPlacement

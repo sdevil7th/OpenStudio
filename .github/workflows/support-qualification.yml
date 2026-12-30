@@ -21,13 +21,14 @@ jobs:
           - {os: macos-15, platform: macos, arch: arm64}
           - {os: macos-15-intel, platform: macos, arch: x86_64}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # Hosted Apple silicon jobs can reach the timeout before a runner starts.
+    timeout-minutes: ${{ matrix.arch == 'arm64' && 60 || 20 }}
     env:
       SUPPORT_VERSION: ${{ inputs.version || '0.0.0' }}
       MACOSX_DEPLOYMENT_TARGET: '11.0'
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: frontend/.nvmrc
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548
@@ -38,6 +39,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb xauth desktop-file-utils dpkg-dev rpm
       - run: npm --prefix frontend ci
       - name: Build native support
+        timeout-minutes: 20
         shell: bash
         run: python tools/build-support-tool.py --version "$SUPPORT_VERSION"
       - name: Windows installed support tests
@@ -70,7 +72,7 @@ jobs:
       - name: Archive native payload preserving executable modes and links
         shell: bash
         run: tar -czf support-${{ matrix.platform }}-${{ matrix.arch }}.tgz -C output/support-package .
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: support-${{ matrix.platform }}-${{ matrix.arch }}
           path: |
@@ -82,23 +84,25 @@ jobs:
     needs: native
     if: ${{ !cancelled() }}
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: support-macos-*
           path: output/native
       - name: Assemble both native runtimes and Finder launcher
+        timeout-minutes: 15
         run: |
           mkdir -p output/arm64 output/x86_64
           tar -xzf output/native/support-macos-arm64/support-macos-arm64.tgz -C output/arm64
           tar -xzf output/native/support-macos-x86_64/support-macos-x86_64.tgz -C output/x86_64
           python3 tools/assemble-macos-support.py --arm64 output/arm64/OpenStudioSupport.app --x86-64 output/x86_64/OpenStudioSupport.app --version '${{ inputs.version || '0.0.0' }}' --output output/universal
           python3 tools/sign-macos-support.py output/universal/OpenStudioSupport.app --identity - --no-timestamp
+          python3 tools/sign-macos-support.py 'output/universal/OpenStudio Support.app' --identity - --no-timestamp
           python3 tools/test-macos-support-package.py --bundle output/universal --version '${{ inputs.version || '0.0.0' }}'
           tar -czf support-macos-universal.tgz -C output/universal .
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: support-macos-universal
           path: support-macos-universal.tgz
@@ -108,7 +112,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: support-macos-universal
           path: output/universal

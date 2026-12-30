@@ -3,6 +3,14 @@ import os
 from pathlib import Path
 
 
+def merged_wave_format(frames, channels, subtype):
+    # Match the streaming writer. Keep a margin for the RIFF header and
+    # padding, and use 64-bit size fields only when they're needed.
+    sample_bytes = {"PCM_16": 2, "PCM_24": 3, "PCM_32": 4, "FLOAT": 4, "DOUBLE": 8}
+    size = frames * channels * sample_bytes.get(subtype, 8)
+    return "WAV" if size < 2**32 - 4096 else "RF64"
+
+
 def install_sample_accurate_chunking():
     from audio_separator.separator import audio_chunking
     previous = audio_chunking.AudioChunker
@@ -47,10 +55,12 @@ def install_sample_accurate_chunking():
             if not chunk_paths:
                 raise ValueError("No processed sections to merge")
             info = sf.info(chunk_paths[0])
+            frames = info.frames + sum(sf.info(path).frames for path in chunk_paths[1:])
+            container = merged_wave_format(frames, info.channels, info.subtype)
             temporary = str(output_path) + ".partial"
             try:
                 with sf.SoundFile(temporary, "w", samplerate=info.samplerate, channels=info.channels,
-                                  subtype=info.subtype, format="RF64") as output:
+                                  subtype=info.subtype, format=container) as output:
                     for path in chunk_paths:
                         with sf.SoundFile(path) as source:
                             if (source.samplerate, source.channels) != (info.samplerate, info.channels):

@@ -4,6 +4,7 @@ export interface ClipEditLockState {
 }
 
 export interface LockableTimelineItem {
+  linkedVideo?: unknown;
   locked?: boolean;
 }
 
@@ -21,7 +22,7 @@ export function isClipEditLocked(
   state: ClipEditLockState,
   clip?: LockableTimelineItem | null,
 ): boolean {
-  return Boolean(state.globalLocked || state.lockSettings?.items || clip?.locked);
+  return Boolean(state.globalLocked || state.lockSettings?.items || clip?.locked || clip?.linkedVideo);
 }
 
 /**

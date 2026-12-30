@@ -16,6 +16,7 @@ export interface HelpEntry {
   title: string;
   description: string;
   shortcut?: string;
+  action?: { id: string; label: string };
 }
 
 function shortcut(actionId: string, fallback: string): string {
@@ -88,8 +89,8 @@ function buildHelpTexts(): Record<string, HelpEntry> {
       description: "If storage fails, affected takes stop accepting audio while other tracks and monitoring continue. Stop recording to finalize available samples, then check free space and the recording destination before starting another take. Recovery can only use audio that reached disk.",
     },
     "fx.isolation": {
-      title: "Separate Plugin Process (Windows)",
-      description: "Eligible external plugins offer Separate process (crash protection) in the Plugin Browser on Windows. This per-plugin preference applies on next load, adds the displayed latency, supports up to 32 active audio channels, and disables ARA integration. Existing instances are unchanged; reload after bus-layout changes. For an isolated Audio fault, open the editor and choose Restart worker or remove/reload the plugin. Compatibility still depends on the plugin.",
+      title: "Separate Plugin Process",
+      description: "In the Plugin Browser, enable Separate process (crash protection) for an external plugin. The change applies the next time you load that plugin. It adds the displayed latency, supports up to 32 active audio channels and disables ARA integration. Reload after bus layout changes. If the worker fails, open the editor and choose Restart worker to restore the last acknowledged state.",
     },
     "fx.tone3000Login": {
       title: "Connect NAM Rack to TONE3000",
@@ -422,6 +423,18 @@ function buildHelpTexts(): Record<string, HelpEntry> {
       title: "Phase Correlation Meter",
       description:
         "Use the phase correlation meter to watch stereo compatibility and quickly spot mono-collapse or polarity issues while mixing.",
+    },
+    "speech.narrate": {
+      title: "Turn text into a voiceover",
+      description:
+        "Open Insert → Text to Speech (TTS), choose a language and voice, then generate and listen. Use Add my voice for your own recording. Insert at playhead places the selected take on the timeline.",
+      action: { id: "view.production.lyrics", label: "Open Narrate" },
+    },
+    "video.dubbing": {
+      title: "Dub to picture",
+      description:
+        "Open View → Dialogue & Dubbing to link video, import subtitles or add dialogue at the playhead. Compare takes against the available time, approve each line and insert the scene.",
+      action: { id: "view.production.dialogue", label: "Open Dub to picture" },
     },
     "video.window": {
       title: "Video Window",

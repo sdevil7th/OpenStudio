@@ -434,6 +434,35 @@ test("horizontal ruler range selection remains usable while live peak service is
   await expect.poll(() => geometry(page).then(value => value.time)).toBeGreaterThan(drag.before.time);
 });
 
+for (const end of ["mouseup", "pointercancel", "blur"] as const) {
+  test(`horizontal ruler drag blocks follow until ${end} without holding zoom`, async ({ page }) => {
+    await ready(page);
+    const box = await page.locator(".workspace-sticky-ruler canvas").first().boundingBox();
+    if (!box) throw new Error("Visible workspace ruler is missing");
+    const x = Math.min(350, box.width / 2);
+    await page.mouse.move(box.x + x, box.y + 18);
+    await page.mouse.down();
+    await page.mouse.move(box.x + x + 30, box.y + 18);
+    const press = await page.evaluate(() => window.__recordingZoomIntegration.press!);
+    // Let the 200 ms zoom debounce expire and force the playhead out of view.
+    const moved = await geometry(page);
+    await expect.poll(() => geometry(page).then(v => v.time)).toBeGreaterThan(moved.time + 0.45);
+    await page.evaluate(() => window.__recordingZoomIntegration.store.getState().setCurrentTime(590));
+    await paint(page);
+    await page.mouse.move(box.x + x + 90, box.y + 18);
+    const held = await geometry(page);
+    expect(held.time * press.zoom - press.scrollX).toBeGreaterThan(held.width);
+    expect(held.range.start).toBeCloseTo((press.scrollX + x) / press.zoom, 6);
+    expect(held.range.end).toBeCloseTo((press.scrollX + x + 90) / press.zoom, 6);
+    expect(await page.evaluate(() => window.__recordingZoomIntegration.publications)).toEqual([]);
+    expect(await page.evaluate(() => window.__recordingZoomIntegration.store.getState().isTimelineRulerZooming)).toBe(false);
+    if (end !== "mouseup") await page.evaluate(type => window.dispatchEvent(new Event(type)), end);
+    else await page.mouse.up();
+    await expect.poll(() => geometry(page).then(v => v.scrollX)).toBeGreaterThan(press.scrollX);
+    if (end !== "mouseup") await page.mouse.up();
+  });
+}
+
 test("recording respects the automatic-scroll preference", async ({ page }) => {
   await ready(page);
   const before = await geometry(page);

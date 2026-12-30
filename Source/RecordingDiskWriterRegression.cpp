@@ -1,12 +1,14 @@
 #include "RecordingDiskWriterRegression.h"
 #include "RecordingDiskWriter.h"
 #include "RecordingWriterSafety.h"
+#include "RecordingBufferPolicy.h"
 #include <vector>
 
 struct RecordingDiskWriterRegressionAccess
 {
     static int service(RecordingDiskWriter& writer) { return writer.useTimeSlice(); }
     static int pending(const RecordingDiskWriter& writer) { return writer.fifo.getNumReady(); }
+    static int batchLimit(const RecordingDiskWriter& writer) { return writer.maximumDrainFrames; }
 };
 
 namespace
@@ -17,6 +19,7 @@ struct ObservedPCM
     std::vector<std::vector<float>> samples;
     int writeCalls = 0, flushCalls = 0, failWriteCall = 0;
     bool failFlush = false;
+    std::function<void()> beforeWrite, beforeFlush;
 };
 
 class ObservedWriter final : public juce::AudioFormatWriter
@@ -29,6 +32,7 @@ public:
     bool write(const int** channels, int samples) override
     {
         ++pcm->writeCalls;
+        if (pcm->beforeWrite) pcm->beforeWrite();
         if (pcm->writeCalls == pcm->failWriteCall) return false;
         for (size_t channel = 0; channel < pcm->samples.size(); ++channel)
         {
@@ -37,7 +41,7 @@ public:
         }
         return true;
     }
-    bool flush() override { ++pcm->flushCalls; return !pcm->failFlush; }
+    bool flush() override { ++pcm->flushCalls; if (pcm->beforeFlush) pcm->beforeFlush(); return !pcm->failFlush; }
 private:
     std::shared_ptr<ObservedPCM> pcm;
 };
@@ -78,6 +82,94 @@ void runRecordingDiskWriterRegression(const std::function<void(const char*, bool
 {
     // Stopped worker permits deterministic interleavings without timing claims.
     juce::TimeSliceThread idleThread("RecordingFIFO-Deterministic");
+    for (bool stallFlush : { false, true })
+    {
+        juce::WaitableEvent entered, release;
+        auto stalled = std::make_shared<ObservedPCM>(2), neighbour = std::make_shared<ObservedPCM>(1);
+        bool first = true;
+        const auto hold = [&] { if (first) { first = false; entered.signal(); release.wait(5000); } };
+        if (stallFlush) stalled->beforeFlush = hold; else stalled->beforeWrite = hold;
+        juce::TimeSliceThread worker("RecordingFIFO-StoragePressure");
+        bool accepted = true;
+        constexpr int delayedFrames = 960000; // Ten seconds at 96 kHz, longer than the standard FIFO.
+        {
+            RecordingDiskWriter a(std::make_unique<ObservedWriter>(stalled), worker,
+                RecordingBufferPolicy::capacity(96000, 2, RecordingBufferPolicy::Reserve::extended), 16);
+            RecordingDiskWriter b(std::make_unique<ObservedWriter>(neighbour), worker,
+                RecordingBufferPolicy::capacity(96000, 1, RecordingBufferPolicy::Reserve::extended), 0);
+            juce::AudioBuffer<float> stereo(2, 16), mono(1, 16);
+            fill(stereo, 0); accepted &= a.write(stereo.getArrayOfReadPointers(), 16);
+            accepted &= worker.startThread(juce::Thread::Priority::normal) && entered.wait(1000);
+            // Main fixture is the input producer. Disk consumer is genuinely
+            // blocked, but the test does not depend on wall-clock throughput.
+            for (int sample = 0; sample < delayedFrames; sample += 16)
+            {
+                fill(stereo, sample + 16); fill(mono, sample);
+                accepted &= a.write(stereo.getArrayOfReadPointers(), 16) && b.write(mono.getArrayOfReadPointers(), 16);
+            }
+            release.signal();
+        }
+        worker.stopThread(-1);
+        check(stallFlush ? "recording_blocked_flush_preserves_two_track_continuity" : "recording_blocked_write_preserves_two_track_continuity",
+            accepted && exact(*stalled, delayedFrames + 16) && exact(*neighbour, delayedFrames));
+    }
+    {
+        RecordingBufferPolicy policy(1024);
+        auto active = policy.reserve(512), prepared = policy.reserve(256);
+        const bool bounded = active && prepared && !policy.reserve(257) && policy.usedBytes() == 768;
+        auto retained = active; active.reset();
+        const bool stillOwned = policy.usedBytes() == 768;
+        retained.reset(); prepared.reset();
+        check("recording_reserve_budget_counts_prepared_active_and_retained_owners",
+            bounded && stillOwned && policy.usedBytes() == 0 && policy.reserve(1024) && !policy.reserve(1025));
+        check("recording_reserve_rejects_invalid_formats", RecordingBufferPolicy::capacity(0, 2) == 0
+            && RecordingBufferPolicy::capacity(48000, 0) == 0 && RecordingBufferPolicy::capacity(48000, 65) == 0
+            && RecordingBufferPolicy::capacity(std::numeric_limits<double>::infinity(), 1) == 0);
+    }
+    {
+        bool invariant = true;
+        for (double rate : { 44100.0, 48000.0, 96000.0, 192000.0, 384000.0 })
+            for (int channels : { 1, 2 })
+            {
+                auto pcm = std::make_shared<ObservedPCM>(channels);
+                const int total = static_cast<int>(rate * 3.25) / 16 * 16;
+                {
+                    RecordingDiskWriter writer(std::make_unique<ObservedWriter>(pcm), idleThread,
+                        RecordingBufferPolicy::capacity(rate, channels), static_cast<int>(rate * 5));
+                    juce::AudioBuffer<float> block(channels, 16);
+                    for (int sample = 0; sample < total; sample += 16)
+                    { fill(block, sample); invariant &= writer.write(block.getArrayOfReadPointers(), 16); }
+                    invariant &= pcm->writeCalls == 0 && RecordingDiskWriterRegressionAccess::pending(writer) == total
+                        && writer.capacitySamples() >= static_cast<int>(rate * 4);
+                    drain(writer);
+                    // Resume capture after the simulated stall without duplicating or splicing input.
+                    fill(block, total); invariant &= writer.write(block.getArrayOfReadPointers(), 16);
+                }
+                invariant &= exact(*pcm, total + 16);
+            }
+        check("recording_reserve_preserves_3250ms_stall_and_resume_at_all_rates", invariant);
+    }
+    {
+        auto pcm = std::make_shared<ObservedPCM>(2);
+        RecordingDiskWriter writer(std::make_unique<ObservedWriter>(pcm), idleThread,
+            RecordingBufferPolicy::capacity(96000, 2), 16);
+        juce::AudioBuffer<float> block(2, 256);
+        bool invariant = true;
+        for (int sample = 0; sample < 300032; sample += 256)
+        { fill(block, sample); invariant &= writer.write(block.getArrayOfReadPointers(), 256); }
+        RecordingDiskWriterRegressionAccess::service(writer);
+        invariant &= RecordingDiskWriterRegressionAccess::pending(writer) == 300032 - 16384 && pcm->flushCalls == 0;
+        drain(writer);
+        check("recording_storage_backlog_defers_due_flush_and_caps_service_batch", invariant
+            && RecordingDiskWriterRegressionAccess::batchLimit(writer) == 16384 && pcm->flushCalls > 0 && exact(*pcm, 300032));
+    }
+    {
+        auto pcm = std::make_shared<ObservedPCM>(64);
+        RecordingDiskWriter writer(std::make_unique<ObservedWriter>(pcm), idleThread,
+            RecordingBufferPolicy::capacity(48000, 64), 0);
+        check("recording_multichannel_service_has_bounded_working_set",
+            RecordingDiskWriterRegressionAccess::batchLimit(writer) * 64 * static_cast<int>(sizeof(float)) <= 256 * 1024);
+    }
     for (const int channels : { 1, 2 })
     {
         auto pcm = std::make_shared<ObservedPCM>(channels);

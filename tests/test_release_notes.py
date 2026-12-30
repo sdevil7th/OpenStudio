@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 import os
+import re
 import shutil
 import subprocess
 
@@ -30,6 +31,12 @@ class ReleaseNotesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check_text(self.valid + "\nSummarize the biggest user-facing improvements here.")
 
+    def test_unpublished_preview_is_rejected_but_preview_features_are_valid(self):
+        for phrase in ("Development preview for PR #42", "This preview has no application tag or public distribution."):
+            with self.subTest(phrase=phrase), self.assertRaisesRegex(ValueError, "unpublished"):
+                self.check_text(self.valid.replace("## Highlights", phrase + "\n\n## Highlights"))
+        self.check_text(self.valid + "\nPreview the audio before exporting.")
+
     def test_wrong_version_is_rejected(self):
         with self.assertRaises(ValueError):
             self.check_text(self.valid.replace("# OpenStudio 0.1.01", "# OpenStudio 0.1.02", 1))
@@ -39,6 +46,19 @@ class ReleaseNotesTests(unittest.TestCase):
             with self.subTest(section=section), self.assertRaises(ValueError):
                 self.check_text(self.valid.replace(f"## {section}", f"## Missing {section}", 1))
 
+    def test_subheading_cannot_fill_an_empty_required_section(self):
+        decoy = "### Highlights\n- This text is outside the required heading.\n\n## Highlights\n"
+        with self.assertRaisesRegex(ValueError, "Highlights"):
+            self.check_text(re.sub(r"(?ms)^## Highlights$.*?(?=^## )", decoy, self.valid))
+
+    def test_empty_final_section_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Upgrade Notes"):
+            self.check_text(self.valid.split("## Upgrade Notes")[0] + "## Upgrade Notes")
+
+    def test_source_link_needs_a_target(self):
+        with self.assertRaisesRegex(ValueError, "source comparison"):
+            self.check_text(re.sub(r"/(pull|compare|commit)/[^)]+", r"/\1/", self.valid))
+
     def test_unexpanded_template_token_is_rejected(self):
         with self.assertRaises(ValueError):
             self.check_text(self.valid + "\n{{version}}")
@@ -46,6 +66,18 @@ class ReleaseNotesTests(unittest.TestCase):
     def test_template_filename_is_rejected(self):
         with self.assertRaises(ValueError):
             notes.validate("0.1.01", ROOT / "packaging/release-notes-template.md")
+
+    def test_runtime_notes_are_separate_from_application_notes(self):
+        text=self.valid.replace("# OpenStudio 0.1.01", "# OpenStudio FFmpeg 8.0.1-openstudio.2", 1)
+        self.path.write_text(text,encoding="utf-8")
+        self.assertEqual(notes.validate_runtime("8.0.1-openstudio.2",self.path).strip(),text.strip())
+        with self.assertRaises(ValueError):notes.validate("0.1.01",self.path)
+        with self.assertRaises(ValueError):notes.validate_runtime("8.0.1-openstudio.3",self.path)
+        with self.assertRaises(ValueError):notes.validate_runtime("8.0.1",self.path)
+
+    def test_runtime_notes_reject_unfinished_text(self):
+        self.path.write_text(self.valid.replace("# OpenStudio 0.1.01", "# OpenStudio FFmpeg 8.0.1-openstudio.2", 1)+"\nTODO",encoding="utf-8")
+        with self.assertRaises(ValueError):notes.validate_runtime("8.0.1-openstudio.2",self.path)
 
 
 class DirectPackagingNotesTests(unittest.TestCase):
@@ -70,6 +102,32 @@ class DirectPackagingNotesTests(unittest.TestCase):
             file.write_text("test fixture", encoding="utf-8")
         (self.source / "OpenStudio.version").write_text("0.1.01", encoding="utf-8")
         self.output = self.root / "package-output"
+
+    @unittest.skipIf(os.name == "nt", "Shell entry test runs on POSIX CI")
+    def test_missing_signer_or_partial_notarization_never_downgrades(self):
+        self.path.write_text(self.valid, encoding="utf-8")
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith(("MACOS_", "APPLE_"))}
+        cases = [
+            ({"MACOS_CODESIGN_KIND": "developer-id"}, "requires a certificate identity"),
+            ({"MACOS_CODESIGN_IDENTITY": "Apple Development: Test"}, "requires Developer ID Application"),
+            ({"MACOS_CODESIGN_IDENTITY": "Developer ID Installer: Test"}, "requires Developer ID Application"),
+            ({"MACOS_CODESIGN_IDENTITY": "Apple Distribution: Test"}, "requires Developer ID Application"),
+            ({"MACOS_CODESIGN_IDENTITY": "Developer ID Application: Example", "APPLE_ID": "test",
+              "APPLE_TEAM_ID": "invalid", "APPLE_APP_PASSWORD": "test"}, "ten-character Apple team ID"),
+            ({"MACOS_CODESIGN_KIND": "ad-hoc", "MACOS_CODESIGN_IDENTITY": "test"}, "cannot use a certificate"),
+            ({"APPLE_ID": "test"}, "requires APPLE_ID"),
+            ({"APPLE_ID": "test", "APPLE_TEAM_ID": "test", "APPLE_APP_PASSWORD": "test"}, "Only Developer ID"),
+        ]
+        for config, expected in cases:
+            with self.subTest(expected=expected):
+                result = subprocess.run(["bash", str(self.root / "tools/package-macos-release.sh"),
+                                         str(self.source), "0.1.01", str(self.output)],
+                                        env={**env, **config, "TMPDIR": str(self.root)},
+                                        capture_output=True, text=True, timeout=20)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+                self.assertFalse(list(self.root.glob("openstudio-package.*")))
 
     def invoke(self, kind, custom_notes=None):
         if kind == "prod":

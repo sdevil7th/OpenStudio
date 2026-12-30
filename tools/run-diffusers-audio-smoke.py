@@ -14,10 +14,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model-root", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--optimization", default="standard", choices=["standard", "fp8-storage"])
     args = parser.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(4)
-    worker = worker_module.StableAudioWorker(args.model_root.resolve())
+    worker = worker_module.StableAudioWorker(args.model_root.resolve(), optimization=args.optimization)
     events = []
     worker_module.emit_payload = events.append
     results = []
@@ -33,11 +34,23 @@ def main():
     for workflow, params in cases:
         start = time.monotonic()
         output = args.output_dir / f"{workflow}.wav"
-        success = worker.generate(workflow, json.dumps({**params, "seed": 123, "steps": 8}), output, f"smoke-{workflow}")
+        request = {**params, "seed": 123, "steps": 8, "modelVariant": "original",
+                   "generationOptimization": args.optimization}
+        success = worker.generate(workflow, json.dumps(request), output, f"smoke-{workflow}")
         result = {"workflow": workflow, "status": "pass" if success else "fail", "seconds": time.monotonic() - start}
         if success:
             audio, rate = sf.read(output, always_2d=True, dtype="float32")
             result.update(sampleRate=rate, frames=len(audio), channels=audio.shape[1], peak=float(np.abs(audio).max()), finite=bool(np.isfinite(audio).all()))
+            expected_seconds = 2 if workflow == "continue-clip" else 4
+            if (not result["finite"] or not result["peak"] or audio.shape != (expected_seconds * rate, 2)):
+                result["status"] = "fail"
+            if args.optimization == "fp8-storage":
+                terminal = next(event for event in reversed(events)
+                                if event.get("state") == "done" and event.get("requestId") == f"smoke-{workflow}")
+                storage = terminal["generationDetails"]["execution"]["layerwiseStorage"]
+                result["recipe"] = storage["recipe"]
+                if storage["afterForwardParameterBytesByDtype"] != storage["parameterBytesByDtype"]:
+                    result["status"] = "fail"
             if workflow == "inpaint-selection":
                 original, _ = sf.read(source, always_2d=True, dtype="float32")
                 result["untouchedPcmExact"] = bool(np.array_equal(audio[:rate], original[:rate]) and np.array_equal(audio[2*rate:], original[2*rate:]))

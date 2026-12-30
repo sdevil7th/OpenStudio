@@ -60,7 +60,15 @@ export function getLinkedTrackIds(
 export function syncAutomationLaneToBackend(
   trackId: string,
   lane: { param: string; points: { time: number; value: number }[]; mode?: AutomationBackendMode; readEnabled?: boolean },
+  strict = false,
 ): Promise<unknown[]> {
+  const publish = (requests: Promise<boolean>[]) => strict
+    ? Promise.allSettled(requests).then(results => results.map(result => {
+        if (result.status === "rejected") throw result.reason;
+        if (!result.value) throw new Error("The audio engine rejected automation restoration");
+        return result.value;
+      }))
+    : Promise.all(requests.map(request => request.catch(logBridgeError("sync"))));
   const validated = validatePluginAutomationLane(trackId, lane as AutomationLane);
   if (validated.unavailableParameter) {
     if (!validated.unavailableParameter.parameterOnly) return Promise.resolve([]);
@@ -75,8 +83,9 @@ export function syncAutomationLaneToBackend(
       return !active.unavailableParameter && active.param === original;
     })) return Promise.resolve([]);
     // Clear the original route too: the inert display address cannot disable it.
-    return Promise.all([nativeBridge.setAutomationMode(trackId, validated.unavailableParameter.param, "off"),
-      nativeBridge.setAutomationPoints(trackId, validated.unavailableParameter.param, [])]);
+    const requests = [nativeBridge.setAutomationMode(trackId, validated.unavailableParameter.param, "off"),
+      nativeBridge.setAutomationPoints(trackId, validated.unavailableParameter.param, [])];
+    return strict ? publish(requests) : Promise.all(requests);
   }
   lane = validated;
   const parameterId = lane.param;
@@ -85,9 +94,9 @@ export function syncAutomationLaneToBackend(
     value: automationToBackend(lane.param, p.value),
   }));
   const mode = automationLaneReadEnabled(lane) ? (lane.mode ?? "read") : "off";
-  return Promise.all([
-    nativeBridge.setAutomationPoints(trackId, parameterId, converted).catch(logBridgeError("sync")),
-    nativeBridge.setAutomationMode(trackId, parameterId, mode).catch(logBridgeError("sync")),
+  return publish([
+    nativeBridge.setAutomationPoints(trackId, parameterId, converted),
+    nativeBridge.setAutomationMode(trackId, parameterId, mode),
   ]);
 }
 

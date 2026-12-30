@@ -1,6 +1,7 @@
 import { activeDitherType, ditherOptions } from "../utils/renderDither";
+import { RenderPresetControls } from "./RenderPresetControls";
 import { appDialogs } from "../services/appDialogs";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   useDAWStore,
   type RenderDialogOptions,
@@ -13,6 +14,7 @@ import {
 import { useShallow } from "zustand/shallow";
 import { nativeBridge } from "../services/NativeBridge";
 import { prepareForManualRender } from "../utils/renderPreparation";
+import { beginRenderBatch } from "../utils/renderBatch";
 import { joinNativePath } from "../utils/nativePath";
 import {
   countRenderOutputs,
@@ -25,10 +27,12 @@ import {
   Select,
   Checkbox,
   Modal,
-  ModalHeader,
   ModalContent,
   ModalFooter,
 } from "./ui";
+
+import { RenderMetadataControls } from "./RenderMetadataControls";
+import { renderMetadataForFormat } from "../utils/renderMetadata";
 
 interface RenderModalProps {
   isOpen: boolean;
@@ -50,7 +54,7 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
     secondaryOutputBitDepth, addToProjectAfterRender,
     loopEnabled, loopStart, loopEnd,
     renderDialogOptions, setRenderDialogOptions, lastRenderDirectory, setLastRenderDirectory,
-    showToast, ditherType, setDitherType,
+    showToast, ditherType, setDitherType, renderMetadata,
   } = useDAWStore(useShallow((s) => ({
     tracks: s.tracks,
     timeSelection: s.timeSelection,
@@ -77,10 +81,14 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
     showToast: s.showToast,
     ditherType: s.ditherType,
     setDitherType: s.setDitherType,
+    renderMetadata: s.renderMetadata,
   })));
-  const [isRendering, setIsRendering] = useState(false);
+  const [renderPhase, setRenderPhase] = useState<"idle" | "rendering" | "cancelling" | "finishing">("idle");
+  const isRendering = renderPhase !== "idle";
   const [renderProgress, setRenderProgress] = useState(0);
   const [renderStatus, setRenderStatus] = useState("");
+  const activeRender = useRef<AbortController | null>(null);
+  useEffect(() => () => activeRender.current?.abort(), []);
   const options = renderDialogOptions;
   const setOptions = (
     next:
@@ -229,8 +237,8 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
     return length > 0 ? length.toFixed(3) : "0.000";
   };
 
-  const getResolvedFileName = (trackName?: string, index?: number) => {
-    return resolveRenderWildcards(options.fileName, { projectName, trackName, index });
+  const getResolvedFileName = (trackName?: string, index?: number, regionName?: string) => {
+    return resolveRenderWildcards(options.fileName, { projectName, trackName, index, regionName });
   };
 
   const getRenderPath = (trackName?: string, index?: number) => {
@@ -282,12 +290,13 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
       includedClipIds: resolvedSource === "selected_items" || resolvedSource === "selected_items_master"
         ? selectedAudioClipIds
         : [],
+      metadata: renderMetadataForFormat(renderMetadata, options.format),
     };
   };
 
   /** Render with dither support — delegates to the appropriate bridge method */
-  const doRender = async (overrides: { source?: string; startTime?: number; endTime?: number; filePath: string }) => {
-    const params = buildRenderParams(overrides);
+  const doRender = async (overrides: { source?: string; startTime?: number; endTime?: number; filePath: string }, signal: AbortSignal) => {
+    const params = { ...buildRenderParams(overrides), signal };
     let success: boolean;
     const shouldDither = options.dither
       && !isLossyFormat(options.format)
@@ -299,6 +308,7 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
       success = await nativeBridge.renderProject(params);
     }
     if (!success) {
+      signal.throwIfAborted();
       throw new Error(`Audio engine rejected the ${params.source} render for "${params.filePath}".`);
     }
   };
@@ -311,7 +321,7 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
     endTime: number;
   };
 
-  const renderSecondary = async (primary: CompletedRender) => {
+  const renderSecondary = async (primary: CompletedRender, signal: AbortSignal) => {
     if (!secondaryOutputEnabled) return null;
     const ext = secondaryOutputFormat;
     const secPath = primary.filePath.replace(/\.[^.]+$/, `.${ext}`);
@@ -323,6 +333,8 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
         filePath: secPath,
       }),
       format: secondaryOutputFormat,
+      signal,
+      metadata: renderMetadataForFormat(renderMetadata, secondaryOutputFormat),
       bitDepth: isLossyFormat(secondaryOutputFormat as AudioFormat)
         ? secondaryOutputFormat === "mp3"
           ? options.mp3Bitrate
@@ -339,6 +351,7 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
       success = await nativeBridge.renderProject(secondaryParams);
     }
     if (!success) {
+      signal.throwIfAborted();
       throw new Error(
         `Primary render completed, but the secondary ${secondaryOutputFormat.toUpperCase()} output failed for "${secPath}".`,
       );
@@ -347,32 +360,32 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
   };
 
   /** Add rendered file(s) to project after render */
-  const addRenderedToProject = async (filePaths: string[]) => {
+  const addRenderedToProject = async (filePaths: string[], assertCurrent: () => void) => {
     if (!addToProjectAfterRender) return;
     const store = useDAWStore.getState();
     for (const fp of filePaths) {
-      try {
-        const info = await nativeBridge.importMediaFile(fp);
-        if (info) {
-          const trackId = crypto.randomUUID();
-          const fileName = fp.split(/[/\\]/).pop() || "Rendered";
-          const trackName = fileName.replace(/\.[^.]+$/, "");
-          store.addTrack({ id: trackId, name: trackName, type: "audio" });
-          store.addClip(trackId, {
-            id: crypto.randomUUID(),
-            filePath: info.filePath,
-            name: fileName,
-            startTime: 0,
-            duration: info.duration,
-            offset: 0,
-            color: "#4361ee",
-            volumeDB: 0,
-            fadeIn: 0,
-            fadeOut: 0,
-            sampleRate: info.sampleRate,
-          });
-        }
-      } catch { /* ignore import errors for add-to-project */ }
+      assertCurrent();
+      const info = await nativeBridge.importMediaFile(fp);
+      assertCurrent();
+      if (info) {
+        const trackId = crypto.randomUUID();
+        const fileName = fp.split(/[/\\]/).pop() || "Rendered";
+        const trackName = fileName.replace(/\.[^.]+$/, "");
+        store.addTrack({ id: trackId, name: trackName, type: "audio" });
+        store.addClip(trackId, {
+          id: crypto.randomUUID(),
+          filePath: info.filePath,
+          name: fileName,
+          startTime: 0,
+          duration: info.duration,
+          offset: 0,
+          color: "#4361ee",
+          volumeDB: 0,
+          fadeIn: 0,
+          fadeOut: 0,
+          sampleRate: info.sampleRate,
+        });
+      } else throw new Error(`Could not import the completed output "${fp}".`);
     }
   };
 
@@ -391,6 +404,13 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
   };
 
   const handleRender = async () => {
+    try {
+      renderMetadataForFormat(renderMetadata, options.format);
+      if (secondaryOutputEnabled) renderMetadataForFormat(renderMetadata, secondaryOutputFormat);
+    } catch (failure) {
+      void appDialogs.alert(failure instanceof Error ? failure.message : String(failure));
+      return;
+    }
     if (options.endTime <= options.startTime && options.bounds !== "project_regions" && options.bounds !== "selected_regions") {
       void appDialogs.alert("Invalid render range: end time must be greater than start time.");
       return;
@@ -400,7 +420,23 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
       return;
     }
 
-    setIsRendering(true);
+    let batch: ReturnType<typeof beginRenderBatch>;
+    try { batch = beginRenderBatch(useDAWStore.getState); }
+    catch (error) { void appDialogs.alert(String(error)); return; }
+    const controller = new AbortController();
+    const { signal } = controller;
+    activeRender.current = controller;
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      batch.assertCurrent();
+    };
+    const renderCurrent = async (params: CompletedRender) => {
+      assertCurrent();
+      await doRender(params, signal);
+      recordCompletedRender(params.filePath, params.source, params.startTime, params.endTime);
+      assertCurrent();
+    };
+    setRenderPhase("rendering");
     setRenderProgress(0);
     setRenderStatus("Checking pitch renders...");
     const renderedFiles: string[] = [];
@@ -415,7 +451,8 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
 
     try {
       setRenderStatus("Syncing clips...");
-      await prepareForManualRender(syncClipsWithBackend, "render-modal");
+      await prepareForManualRender(syncClipsWithBackend, "render-modal", assertCurrent);
+      assertCurrent();
       const ranges = getRenderRanges();
       const totalFiles = getFileCount();
       let rendered = 0;
@@ -437,8 +474,7 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
             ? joinNativePath(options.directory, `${resolveRenderWildcards(options.fileName, { projectName, index: 0, ...regionCtx })}.${options.format}`)
             : masterPath;
           const resolvedMaster = reservePath(desiredMaster, range.name ? `${range.name}-master-${ri + 1}` : "master");
-          await doRender({ source: "master", startTime: range.start, endTime: range.end, filePath: resolvedMaster });
-          recordCompletedRender(resolvedMaster, "master", range.start, range.end);
+          await renderCurrent({ source: "master", startTime: range.start, endTime: range.end, filePath: resolvedMaster });
           advanceProgress();
 
           for (let i = 0; i < tracks.length; i++) {
@@ -446,15 +482,13 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
             setRenderStatus(`Rendering stem ${i + 1} of ${tracks.length}: ${track.name}${range.name ? ` (${range.name})` : ""}...`);
             const desiredStemPath = joinNativePath(options.directory, `${resolveRenderWildcards(options.fileName, { projectName, trackName: track.name, index: i + 1, ...regionCtx })}.${options.format}`);
             const stemPath = reservePath(desiredStemPath, `${track.name}-${i + 1}${range.name ? `-${range.name}-${ri + 1}` : ""}`);
-            await doRender({ source: `stem:${track.id}`, startTime: range.start, endTime: range.end, filePath: stemPath });
-            recordCompletedRender(stemPath, `stem:${track.id}`, range.start, range.end);
+            await renderCurrent({ source: `stem:${track.id}`, startTime: range.start, endTime: range.end, filePath: stemPath });
             advanceProgress();
           }
         } else if (options.source === "selected_tracks") {
           const tracksToRender = tracks.filter((t) => selectedTrackIds.includes(t.id));
           if (tracksToRender.length === 0) {
             void appDialogs.alert("No tracks selected. Select tracks in the track control panel first.");
-            setIsRendering(false);
             return;
           }
           for (let i = 0; i < tracksToRender.length; i++) {
@@ -462,15 +496,13 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
             setRenderStatus(`Rendering track ${i + 1} of ${tracksToRender.length}: ${track.name}...`);
             const desiredTrackPath = joinNativePath(options.directory, `${resolveRenderWildcards(options.fileName, { projectName, trackName: track.name, index: i + 1, ...regionCtx })}.${options.format}`);
             const trackPath = reservePath(desiredTrackPath, `${track.name}-${i + 1}${range.name ? `-${range.name}-${ri + 1}` : ""}`);
-            await doRender({ source: `stem:${track.id}`, startTime: range.start, endTime: range.end, filePath: trackPath });
-            recordCompletedRender(trackPath, `stem:${track.id}`, range.start, range.end);
+            await renderCurrent({ source: `stem:${track.id}`, startTime: range.start, endTime: range.end, filePath: trackPath });
             advanceProgress();
           }
         } else if (options.source === "selected_items" || options.source === "selected_items_master") {
           // Render only selected clips — pass as master with clip filtering
           if (selectedAudioClipIds.length === 0) {
             void appDialogs.alert("No audio items selected. Select one or more audio clips in the timeline first.");
-            setIsRendering(false);
             return;
           }
           setRenderStatus(`Rendering ${selectedAudioClipIds.length} selected audio item(s)${range.name ? ` (${range.name})` : ""}...`);
@@ -479,14 +511,12 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
           const source = options.source;
           const desiredItemPath = joinNativePath(options.directory, `${resolveRenderWildcards(options.fileName, { projectName, ...regionCtx })}.${options.format}`);
           const itemPath = reservePath(desiredItemPath, range.name ? `${range.name}-${ri + 1}` : "selected-items");
-          await doRender({ source, startTime: range.start, endTime: range.end, filePath: itemPath });
-          recordCompletedRender(itemPath, source, range.start, range.end);
+          await renderCurrent({ source, startTime: range.start, endTime: range.end, filePath: itemPath });
           advanceProgress();
         } else if (options.source === "razor") {
           // Render each razor edit area as a separate file
           if (razorEdits.length === 0) {
             void appDialogs.alert("No razor edit areas defined. Use the razor tool to define areas first.");
-            setIsRendering(false);
             return;
           }
           for (let i = 0; i < razorEdits.length; i++) {
@@ -495,8 +525,7 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
             setRenderStatus(`Rendering razor area ${i + 1} of ${razorEdits.length}...`);
             const desiredRazorPath = joinNativePath(options.directory, `${resolveRenderWildcards(options.fileName, { projectName, trackName: track?.name, index: i + 1 })}.${options.format}`);
             const razorPath = reservePath(desiredRazorPath, `${track?.name || "track"}-${i + 1}`);
-            await doRender({ source: `stem:${razor.trackId}`, startTime: razor.start, endTime: razor.end, filePath: razorPath });
-            recordCompletedRender(razorPath, `stem:${razor.trackId}`, razor.start, razor.end);
+            await renderCurrent({ source: `stem:${razor.trackId}`, startTime: razor.start, endTime: razor.end, filePath: razorPath });
             advanceProgress();
           }
         } else {
@@ -504,8 +533,7 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
           setRenderStatus(`Rendering master mix${range.name ? ` (${range.name})` : ""}...`);
           const desiredMasterPath = joinNativePath(options.directory, `${resolveRenderWildcards(options.fileName, { projectName, ...regionCtx })}.${options.format}`);
           const masterPath = reservePath(desiredMasterPath, range.name ? `${range.name}-${ri + 1}` : "master");
-          await doRender({ source: options.source, startTime: range.start, endTime: range.end, filePath: masterPath });
-          recordCompletedRender(masterPath, options.source, range.start, range.end);
+          await renderCurrent({ source: options.source, startTime: range.start, endTime: range.end, filePath: masterPath });
           advanceProgress();
         }
       }
@@ -514,16 +542,21 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
       if (secondaryOutputEnabled && renderedFiles.length > 0) {
         setRenderStatus("Rendering secondary output...");
         for (const completedRender of completedRenders) {
-          const secondaryPath = await renderSecondary(completedRender);
+          assertCurrent();
+          const secondaryPath = await renderSecondary(completedRender, signal);
           if (secondaryPath) renderedFiles.push(secondaryPath);
+          assertCurrent();
           advanceProgress();
         }
       }
 
       // Add to project
+      assertCurrent();
       if (addToProjectAfterRender && renderedFiles.length > 0) {
+        activeRender.current = null;
+        setRenderPhase("finishing");
         setRenderStatus("Adding rendered files to project...");
-        await addRenderedToProject(renderedFiles);
+        await addRenderedToProject(renderedFiles, batch.assertCurrent);
       }
 
       showToast(
@@ -532,22 +565,27 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
       );
       setRenderProgress(100);
       setRenderStatus("Complete!");
-      setTimeout(() => {
-        onClose();
-        setIsRendering(false);
-        setRenderProgress(0);
-        setRenderStatus("");
-      }, 500);
+      onClose();
     } catch (error) {
+      if (signal.aborted && error === signal.reason) {
+        const completed = renderedFiles.length;
+        showToast(completed > 0
+          ? `Render cancelled. ${completed} completed file${completed === 1 ? "" : "s"} kept.`
+          : "Render cancelled.", "info");
+        return;
+      }
       console.error("Render failed:", error);
       const detail = error instanceof Error ? error.message : String(error);
       const completedSummary = renderedFiles.length > 0
         ? `\n\n${renderedFiles.length} output file${renderedFiles.length === 1 ? " was" : "s were"} rendered successfully before this later step failed:\n${renderedFiles.join("\n")}`
         : "";
       void appDialogs.alert(`Render did not fully complete: ${detail}${completedSummary}`);
-      setIsRendering(false);
+    } finally {
+      activeRender.current = null;
+      setRenderPhase("idle");
       setRenderProgress(0);
       setRenderStatus("");
+      batch.release();
     }
   };
 
@@ -556,25 +594,38 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
     onClose();
   };
 
+  const cancelRender = () => {
+    if (!activeRender.current || activeRender.current.signal.aborted) return;
+    setRenderPhase("cancelling");
+    activeRender.current.abort();
+  };
+
   // Resolved filename preview
-  const previewFileName = getResolvedFileName();
   const hasWildcards = options.fileName.includes("$");
+  const previewTrack = options.source === "selected_tracks"
+    ? tracks.find((track) => selectedTrackIds.includes(track.id))
+    : options.source === "razor"
+      ? tracks.find((track) => track.id === razorEdits[0]?.trackId)
+      : undefined;
+  const previewIndex = options.source === "stems" ? 0 : previewTrack ? 1 : undefined;
+  const previewRegion = hasWildcards && options.source !== "razor" ? getRenderRanges()[0]?.name : undefined;
+  const previewFileName = getResolvedFileName(previewTrack?.name, previewIndex, previewRegion);
 
   return (
     <Modal
       isOpen={isOpen}
+      title="Render to File"
       onClose={handleCancel}
-      size="lg"
+      size="xl"
       fullHeight
       closeOnOverlayClick={!isRendering}
       closeOnEscape={!isRendering}
     >
-      <ModalHeader title="Render to File" onClose={handleCancel} />
-
       <ModalContent>
         <div className="space-y-4">
+          <RenderPresetControls disabled={isRendering} />
           {/* Source and Bounds */}
-          <div className="flex gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Select
               variant="default"
               size="sm"
@@ -637,8 +688,10 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
                 <span className="text-daw-text-muted">Start:</span>
                 <Input
                   type="number"
+                  aria-label="Render start (seconds)"
                   variant="transparent"
                   size="xs"
+                  fullWidth
                   value={options.startTime.toFixed(3)}
                   onChange={(e) =>
                     setOptions({
@@ -648,6 +701,7 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
                   }
                   step="0.001"
                   className="w-24"
+                  inputClassName="min-w-0 tabular-nums"
                   disabled={isRendering || options.bounds !== "custom"}
                 />
               </div>
@@ -656,8 +710,10 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
                 <span className="text-daw-text-muted">End:</span>
                 <Input
                   type="number"
+                  aria-label="Render end (seconds)"
                   variant="transparent"
                   size="xs"
+                  fullWidth
                   value={options.endTime.toFixed(3)}
                   onChange={(e) =>
                     setOptions({
@@ -667,6 +723,7 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
                   }
                   step="0.001"
                   className="w-24"
+                  inputClassName="min-w-0 tabular-nums"
                   disabled={isRendering || options.bounds !== "custom"}
                 />
               </div>
@@ -678,6 +735,7 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
 
               <div className="flex items-center gap-2">
                 <Checkbox
+                  aria-label="Include render tail"
                   checked={options.addTail}
                   onChange={(e) =>
                     setOptions({ ...options, addTail: e.target.checked })
@@ -687,8 +745,10 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
                 <span className="text-daw-text-muted">Tail:</span>
                 <Input
                   type="number"
+                  aria-label="Render tail (milliseconds)"
                   variant="transparent"
                   size="xs"
+                  fullWidth
                   value={options.tailLength.toString()}
                   onChange={(e) =>
                     setOptions({
@@ -697,6 +757,7 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
                     })
                   }
                   className="w-20"
+                  inputClassName="min-w-0 tabular-nums"
                   disabled={isRendering || !options.addTail}
                 />
                 <span className="text-daw-text-muted">ms</span>
@@ -717,10 +778,12 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
                 variant="default"
                 size="sm"
                 value={options.directory}
+                aria-label="Export directory"
+                fullWidth
                 onChange={(e) =>
                   setOptions({ ...options, directory: e.target.value })
                 }
-                className="flex-1"
+                className="min-w-0 flex-1"
                 disabled={isRendering}
               />
               <Button
@@ -742,10 +805,12 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
                 variant="default"
                 size="sm"
                 value={options.fileName}
+                aria-label="Export file name"
+                fullWidth
                 onChange={(e) =>
                   setOptions({ ...options, fileName: e.target.value })
                 }
-                className="flex-1"
+                className="min-w-0 flex-1"
                 placeholder="$project"
                 disabled={isRendering}
               />
@@ -766,7 +831,7 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
               <label className="text-sm text-daw-text-muted w-24">
                 Render to:
               </label>
-              <div className="flex-1 bg-daw-darker border border-daw-border rounded px-3 py-1.5 text-sm text-daw-text-muted">
+              <div className="min-w-0 flex-1 break-all bg-daw-darker border border-daw-border rounded px-3 py-1.5 text-sm text-daw-text-muted">
                 {hasWildcards ? (
                   <>
                     <span className="text-daw-text">{previewFileName}</span>
@@ -786,9 +851,9 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
           <div className="space-y-2">
             <h3 className="text-sm font-medium text-daw-text">Options</h3>
 
-            <div className="flex gap-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="flex items-center gap-2 flex-1">
-                <label className="text-sm text-daw-text-muted">
+                <label className="shrink-0 whitespace-nowrap text-sm text-daw-text-muted">
                   Sample rate:
                 </label>
                 <Select
@@ -814,7 +879,7 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
               </div>
 
               <div className="flex items-center gap-2 flex-1">
-                <label className="text-sm text-daw-text-muted">
+                <label className="shrink-0 whitespace-nowrap text-sm text-daw-text-muted">
                   Channels:
                 </label>
                 <Select
@@ -1062,8 +1127,8 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
           {/* Progress Bar */}
           {isRendering && (
             <div className="space-y-2">
-              <div className="text-sm text-daw-text-muted">
-                {renderStatus} {renderProgress}%
+              <div className="text-sm text-daw-text-muted" role="status">
+                {renderPhase === "cancelling" ? "Cancelling render…" : `${renderStatus} ${renderProgress}%`}
               </div>
               <div className="w-full bg-daw-darker rounded-full h-2">
                 <div
@@ -1074,24 +1139,27 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
             </div>
           )}
         </div>
+          <RenderMetadataControls format={options.format}
+            secondaryFormat={secondaryOutputEnabled ? secondaryOutputFormat : undefined} disabled={isRendering} />
       </ModalContent>
 
       <ModalFooter>
         <Button
           variant="secondary"
           size="md"
-          onClick={handleCancel}
-          disabled={isRendering}
+          onClick={isRendering ? cancelRender : handleCancel}
+          disabled={renderPhase === "cancelling" || renderPhase === "finishing"}
         >
-          Cancel
+          {isRendering ? "Cancel render" : "Cancel"}
         </Button>
         <Button
           variant="default"
           size="md"
-          onClick={() => {
-            useDAWStore.getState().addToRenderQueue({
+          onClick={async () => {
+            const added=await useDAWStore.getState().addToRenderQueue({
               ...options,
               projectName,
+              metadata: { ...renderMetadata },
               tracks: tracks.map(({ id, name }) => ({ id, name })),
               selectedTrackIds: [...selectedTrackIds],
               selectedClipIds: [...selectedAudioClipIds],
@@ -1103,7 +1171,7 @@ export function RenderModal({ isOpen, onClose }: RenderModalProps) {
               secondaryOutputFormat,
               secondaryOutputBitDepth,
             });
-            onClose();
+            if(added)onClose();
           }}
           disabled={
             isRendering

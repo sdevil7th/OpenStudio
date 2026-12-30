@@ -164,21 +164,27 @@ export function applyNoteMetadataValueToEvents(
   });
 }
 
-export function parseMIDINotePairs(events: MIDIEvent[] = [], clipId = ""): MIDINotePair[] {
-  const pairs: MIDINotePair[] = [];
-  const usedNoteOffs = new Set<number>();
+/** Matched release index at each onset, -2 at consumed releases, -1 otherwise.
+ * Shared by editing and drawing without constructing editor metadata or IDs. */
+export function matchMIDINotePairs(events: MIDIEvent[] = []): Int32Array {
+  const matches = new Int32Array(events.length).fill(-1);
   // Onsets retain source order, even for unsorted/imported clips. Each onset
   // consumes the earliest compatible release strictly after it, with source
   // index breaking equal-time ties. Index releases once instead of scanning
   // every event for every note when a long MIDI clip first enters the viewport.
-  type ReleaseQueue = { indices: number[]; next: number[] };
-  const releases = new Map<string, Map<number | undefined, ReleaseQueue>>();
+  type ReleaseQueue = { indices: number[]; offset: number };
+  const releases = new Map<string | number, Map<number | undefined, ReleaseQueue>>();
   // Explicit pairs must never consume a different note's release. Legacy clips
   // keep their original earliest-release interpretation within the untagged set.
-  const releaseKey = (event: MIDIEvent) => JSON.stringify([event.note, event.notePairId ?? null]);
+  // Untagged notes need no temporary tuple or JSON string. Tagged identities
+  // occupy a separate key type, preserving their previous collision rules.
+  const releaseKey = (event: MIDIEvent) => event.notePairId == null
+    ? event.note! : JSON.stringify([event.note, event.notePairId]);
   const indexed = events.every(event => Number.isFinite(event.timestamp)
     && (event.note === undefined || Number.isFinite(event.note))
     && (event.channel == null || Number.isFinite(event.channel)));
+  const usedNoteOffs = indexed ? undefined : new Set<number>();
+  let links = new Int32Array(0);
   if (indexed) {
     events.forEach((event, index) => {
       if (event.type !== "noteOff" || event.note === undefined) return;
@@ -187,50 +193,58 @@ export function parseMIDINotePairs(events: MIDIEvent[] = [], clipId = ""): MIDIN
       if (!channels) releases.set(key, channels = new Map());
       const channel = event.channel ?? undefined;
       let queue = channels.get(channel);
-      if (!queue) channels.set(channel, queue = { indices: [], next: [] });
+      if (!queue) channels.set(channel, queue = { indices: [], offset: 0 });
       queue.indices.push(index);
     });
+    let linkCount = 0;
+    const order = (a: number, b: number) => events[a].timestamp - events[b].timestamp || a - b;
     for (const channels of releases.values()) for (const queue of channels.values()) {
-      queue.indices.sort((a, b) => events[a].timestamp - events[b].timestamp || a - b);
-      queue.next = Array.from({ length: queue.indices.length + 1 }, (_, index) => index);
+      queue.indices.sort(order);
+      queue.offset = linkCount; linkCount += queue.indices.length + 1;
     }
+    // One packed successor table replaces a separate boxed array per queue.
+    links = new Int32Array(linkCount);
+    for (let index = 0; index < linkCount; index++) links[index] = index;
   }
   const available = (queue: ReleaseQueue, position: number): number => {
+    position += queue.offset;
     let next = position;
-    while (queue.next[next] !== next) next = queue.next[next];
+    while (links[next] !== next) next = links[next];
     while (position !== next) {
-      const previous = queue.next[position];
-      queue.next[position] = next;
+      const previous = links[position];
+      links[position] = next;
       position = previous;
     }
-    return next;
+    return next - queue.offset;
+  };
+
+  let offIndex = -1, onTime = 0, selectedPosition = -1;
+  let selectedQueue: ReleaseQueue | undefined;
+  const consider = (queue: ReleaseQueue | undefined) => {
+    if (!queue) return;
+    let low = 0, high = queue.indices.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (events[queue.indices[middle]].timestamp <= onTime) low = middle + 1;
+      else high = middle;
+    }
+    const position = available(queue, low);
+    if (position === queue.indices.length) return;
+    const index = queue.indices[position];
+    if (offIndex < 0 || events[index].timestamp < events[offIndex].timestamp
+      || (events[index].timestamp === events[offIndex].timestamp && index < offIndex)) {
+      offIndex = index; selectedQueue = queue; selectedPosition = position;
+    }
   };
 
   for (let onIndex = 0; onIndex < events.length; onIndex += 1) {
     const noteOn = events[onIndex];
     if (noteOn.type !== "noteOn" || noteOn.note === undefined) continue;
 
-    let offIndex = -1;
+    offIndex = -1;
     if (indexed) {
       const channels = releases.get(releaseKey(noteOn));
-      let selectedQueue: ReleaseQueue | undefined;
-      let selectedPosition = -1;
-      const consider = (queue: ReleaseQueue | undefined) => {
-        if (!queue) return;
-        let low = 0, high = queue.indices.length;
-        while (low < high) {
-          const middle = (low + high) >>> 1;
-          if (events[queue.indices[middle]].timestamp <= noteOn.timestamp) low = middle + 1;
-          else high = middle;
-        }
-        const position = available(queue, low);
-        if (position === queue.indices.length) return;
-        const index = queue.indices[position];
-        if (offIndex < 0 || events[index].timestamp < events[offIndex].timestamp
-          || (events[index].timestamp === events[offIndex].timestamp && index < offIndex)) {
-          offIndex = index; selectedQueue = queue; selectedPosition = position;
-        }
-      };
+      onTime = noteOn.timestamp; selectedPosition = -1;
       const channel = noteOn.channel ?? undefined;
       if (channel === undefined) {
         // Legacy clips without a channel can pair with any channel's release.
@@ -239,11 +253,12 @@ export function parseMIDINotePairs(events: MIDIEvent[] = [], clipId = ""): MIDIN
         consider(channels?.get(channel));
         consider(channels?.get(undefined));
       }
-      if (selectedQueue) selectedQueue.next[selectedPosition] = available(selectedQueue, selectedPosition + 1);
+      // Only a match from this onset may consume the reused selection scratch.
+      if (offIndex >= 0 && selectedQueue) links[selectedQueue.offset + selectedPosition] = selectedQueue.offset + available(selectedQueue, selectedPosition + 1);
     } else for (let index = 0; index < events.length; index += 1) {
       const candidate = events[index];
       if (
-        usedNoteOffs.has(index) ||
+        usedNoteOffs!.has(index) ||
         candidate.type !== "noteOff" ||
         candidate.note !== noteOn.note ||
         candidate.notePairId !== noteOn.notePairId ||
@@ -259,16 +274,29 @@ export function parseMIDINotePairs(events: MIDIEvent[] = [], clipId = ""): MIDIN
     }
 
     if (offIndex === -1) continue;
-    if (!indexed) usedNoteOffs.add(offIndex);
+    if (!indexed) usedNoteOffs!.add(offIndex);
 
+    matches[onIndex] = offIndex;
+    matches[offIndex] = -2;
+  }
+  return matches;
+}
+
+export function parseMIDINotePairs(events: MIDIEvent[] = [], clipId = ""): MIDINotePair[] {
+  const matches = matchMIDINotePairs(events);
+  const pairs: MIDINotePair[] = [];
+  for (let onIndex = 0; onIndex < matches.length; onIndex++) {
+    const offIndex = matches[onIndex];
+    if (offIndex < 0) continue;
+    const noteOn = events[onIndex];
     const noteOff = events[offIndex];
     pairs.push({
-      id: noteIdFor(clipId, noteOn.timestamp, noteOn.note, noteOn.notePairId),
+      id: noteIdFor(clipId, noteOn.timestamp, noteOn.note!, noteOn.notePairId),
       onIndex,
       offIndex,
       noteOn,
       noteOff,
-      noteNumber: noteOn.note,
+      noteNumber: noteOn.note!,
       channel: noteOn.channel ?? noteOff.channel,
       velocity: noteOn.velocity || 80,
       releaseVelocity: noteOff.releaseVelocity ?? ((noteOff.velocity ?? 0) > 0 ? noteOff.velocity : undefined),

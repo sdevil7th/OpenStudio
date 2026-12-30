@@ -14,6 +14,7 @@ import {
 import {
   applyDetachedMidiQuantizeRequest,
   applyDetachedLoopRegionRequest,
+  createDetachedMainActionRequest,
   executeDetachedMainActionRequest,
   getDetachedActionOwnership,
   isLiveDetachedMidiSessionId,
@@ -22,6 +23,7 @@ import {
   setDetachedMainActionAvailability,
 } from "../utils/detachedMainActionRouting";
 import { noteIdFor } from "../utils/midiNotes";
+import { retireProjectActivation } from "../utils/projectLifetime";
 import { dispatchGlobalShortcut, getEffectiveActionShortcuts } from "../utils/globalShortcutDispatcher";
 import { activateShortcutContext, resetShortcutContextForTests } from "../utils/shortcutContext";
 import { KEYBOARD_SHORTCUT_PROFILES } from "../utils/shortcutProfiles";
@@ -38,6 +40,7 @@ import {
   extractMidiEditorUISnapshot,
   flushPendingMidiRemoteEdits,
   parseMidiEditorUISnapshot,
+  startMidiEditorUISync,
 } from "../utils/midiEditorWindowSync";
 
 const originalState = useDAWStore.getState();
@@ -148,6 +151,43 @@ afterEach(() => {
 });
 
 describe("authoritative detached-window project routing", () => {
+  it("rejects a stale detached Delete without falling back to the main track, range or razor", () => {
+    const track = { ...createDefaultTrack("a", "A", "#abc", "audio"), clips: [audioClip("old")] };
+    const remove = vi.fn().mockResolvedValue(undefined);
+    const razor = vi.fn();
+    useDAWStore.setState({ tracks: [track], selectedTrackId: "a", selectedTrackIds: ["a"],
+      selectedClipIds: ["old"], selectedClipId: "old", deleteSelectedTracks: remove, deleteRazorEditContent: razor });
+    const request = createDetachedMainActionRequest("edit.delete")!;
+    const send = (update: object) => executeDetachedMainActionRequest({ ...request, ...update }, getRegisteredAction);
+    expect(send({ selectedClipIds: ["gone"] })).toBe(false);
+    expect(send({ selectedClipIds: ["old", "gone"], timeSelection: { start: 0, end: 1 } })).toBe(false);
+    expect(send({ projectToken: undefined })).toBe(false);
+    expect(send({ sessionId: "retired-midi-window" })).toBe(false);
+    useDAWStore.setState({ razorEdits: [{ trackId: "a", start: 0, end: 1 }] });
+    expect(send({})).toBe(false);
+    expect(remove).not.toHaveBeenCalled();
+    expect(razor).not.toHaveBeenCalled();
+    expect(useDAWStore.getState().selectedClipIds).toEqual(["old"]);
+    expect(useDAWStore.getState().tracks[0].clips).toHaveLength(1);
+  });
+
+  it("rejects delayed track commands and mixer edits when a new activation reuses the same IDs", () => {
+    const track = createDefaultTrack("a", "A", "#abc", "audio");
+    useDAWStore.setState({ tracks: [track], selectedTrackIds: ["a"] });
+    const request = createDetachedMainActionRequest("track.deleteSelected")!;
+    const snapshot = extractMixerUISnapshot();
+    snapshot.tracks[0].muted = true;
+    const execute = vi.fn();
+    const send = (payload: unknown) => executeDetachedMainActionRequest(payload, () => ({execute}));
+    expect(send({ ...request, selectedTrackIds: ["a", "missing"] })).toBe(false);
+    retireProjectActivation();
+    expect(send(request)).toBe(false);
+    applyRemoteMixerUISnapshot(snapshot);
+    expect(useDAWStore.getState().tracks[0].muted).toBe(false);
+    expect(flushPendingMixerRemoteEdit()).toBe(false);
+    expect(send(createDetachedMainActionRequest("track.deleteSelected"))).toBe(true);
+    expect(execute).toHaveBeenCalledOnce();
+  });
   it("classifies every catalog action and every macOS/Windows profile binding for detached ownership", () => {
     const actions = getRegisteredActions();
     for (const profile of KEYBOARD_SHORTCUT_PROFILES) {
@@ -738,6 +778,48 @@ describe("authoritative detached-window project routing", () => {
       midiEditRange: null,
     }, "main")).toBe(false);
     expect(isLiveDetachedMidiSessionId("stale-session", "main")).toBe(false);
+  });
+
+  it("keeps a stale detached view packet out of MIDI quantize history before and after undo", async () => {
+    const track = createDefaultTrack("midi-track", "MIDI", "#222", "midi", []);
+    const original = noteEvents(60).map((event) => ({ ...event, timestamp: event.timestamp + 0.03 }));
+    track.midiClips = [{ ...midiClip("midi-clip"), events: original }];
+    const session = windowedMidiSession(track.id, "midi-clip");
+    useDAWStore.setState({ tracks: [track], midiEditorSessions: [session], activeMidiEditorSessionId: session.sessionId });
+    let receive: ((envelope: unknown) => void) | undefined;
+    vi.spyOn(nativeBridge, "subscribe").mockImplementation((event, callback) => {
+      if (event === "midiEditorUISync") receive = callback;
+      return () => {};
+    });
+    vi.spyOn(nativeBridge, "publishMidiEditorUISnapshot").mockResolvedValue(true);
+    const stop = startMidiEditorUISync();
+    const previous = extractMidiEditorUISnapshot();
+    const current = () => currentMidiClip(track.id, session.clipId);
+    const selection = [noteIdFor(session.clipId, original[0].timestamp, 60)];
+    try {
+      expect(applyDetachedMidiQuantizeRequest({
+        command: "midi.quantize", sessionId: session.sessionId, selectedNoteIds: selection, midiEditRange: null,
+      }, "main")).toBe(true);
+      const quantized = extractMidiEditorUISnapshot();
+      const expected = current().events;
+      expect(expected[0].timestamp).not.toBe(original[0].timestamp);
+      receive!({ originWindowId: "detached", revision: 1, editsContent: false, payload: previous });
+      await Promise.resolve();
+      expect(current().events).toEqual(expected);
+      expect(flushPendingMidiRemoteEdits()).toBe(0);
+
+      useDAWStore.getState().undo();
+      receive!({ originWindowId: "detached", revision: 2, editsContent: false, payload: { ...quantized, scrollY: 42 } });
+      await Promise.resolve();
+      expect(current().events).toEqual(original);
+      expect(useDAWStore.getState().midiEditorSessions[0].scrollY).toBe(42);
+      expect(flushPendingMidiRemoteEdits()).toBe(0);
+      expect(commandManager.getRedoStack()).toHaveLength(1);
+      useDAWStore.getState().redo();
+      expect(current().events).toEqual(expected);
+    } finally {
+      stop();
+    }
   });
 
   it("validates MIDI payloads and applies loop-from-selection only to its live windowed clip", () => {

@@ -12,8 +12,8 @@
  *
  * Generates `.ospeaks` sidecar files alongside audio files containing
  * pre-computed min/max peak data at multiple resolution levels (mipmaps).
- * This eliminates the need to read audio files for waveform display —
- * scrolling and zooming are instant regardless of file length.
+ * Cached viewport queries avoid full audio rescans. A miss may reload a sidecar;
+ * trimmed boundary buckets use bounded source reads on waveform workers.
  *
  * Mipmap levels (samples per peak): 64, 256, 1024, 4096
  * File format: header + flat float arrays per level (memory-mappable).
@@ -61,6 +61,9 @@ public:
      * Use this for offline rendering or when you need peaks immediately.
      */
     bool generateSync(const juce::File& audioFile);
+
+    static constexpr juce::int64 MAX_RESIDENT_PEAK_BYTES = 256LL * 1024LL * 1024LL;
+    juce::int64 getResidentBytes() const { const juce::ScopedLock guard(cacheLock); return residentBytes; }
 
 private:
     // Mipmap resolution levels (samples per peak)
@@ -141,6 +144,13 @@ private:
 
     // In-memory cache: audioFilePath -> CacheEntry
     mutable std::map<juce::String, std::shared_ptr<const CacheEntry>> memoryCache;
+    mutable std::map<juce::String, juce::uint64> memoryAccess;
+    mutable juce::uint64 accessSerial = 0;
+    mutable juce::int64 residentBytes = 0;
+    juce::int64 residentLimitBytes = MAX_RESIDENT_PEAK_BYTES;
+    static juce::int64 entryBytes(const CacheEntry&);
+    void removeMemoryEntryLocked(const juce::String&) const;
+    void retainMemoryEntryLocked(const juce::String&, std::shared_ptr<const CacheEntry>) const;
     mutable std::map<juce::String, juce::uint64> sourceGenerations;
     mutable juce::CriticalSection cacheLock;
     // Only final sidecar rename/delete and brief publication checks share this

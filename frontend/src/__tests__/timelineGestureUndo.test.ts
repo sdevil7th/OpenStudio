@@ -116,6 +116,7 @@ describe("compound timeline track insertion", () => {
   });
 
   it("can insert a backend-precreated track without adding a second undo command", () => {
+    useDAWStore.setState({ isModified: false });
     useDAWStore.getState().addTrack({
       id: "generated",
       name: "Audio 2",
@@ -126,6 +127,7 @@ describe("compound timeline track insertion", () => {
     });
 
     expect(useDAWStore.getState().tracks.map((track) => track.id)).toEqual(["generated"]);
+    expect(useDAWStore.getState().isModified).toBe(false);
     expect(commandManager.getUndoStack()).toHaveLength(0);
     expect(nativeBridge.addTrack).not.toHaveBeenCalled();
   });

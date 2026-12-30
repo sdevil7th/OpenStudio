@@ -3,6 +3,9 @@ import json
 from pathlib import Path, PurePosixPath
 import sys
 
+MACOS_EXTERNAL_FILES = ('OpenStudio Support needs access to read selected files and '
+                        'save diagnostic reports on external drives.')
+
 
 def layout(bundle, platform=None):
     root = Path(bundle).resolve(strict=True)

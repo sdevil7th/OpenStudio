@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 /** Original, physically informed fuzz voices, not circuit-exact pedal replicas.
     Each voice has separate stereo state, coupling/tone filters and two nonlinear
@@ -74,6 +75,7 @@ public:
     void reset() noexcept
     {
         channels = {};
+        historiesMatch = true;
         wasProcessing = false;
     }
 
@@ -141,6 +143,14 @@ public:
         }
         std::array<float*, 2> data { buffer.getWritePointer(0),
             count > 1 ? buffer.getWritePointer(1) : nullptr };
+        // A mono source is often routed to both rack lanes. The three voices,
+        // detector and gate share all controls, including octave excitation.
+        // After any split (even a one-channel call), equal input alone cannot
+        // prove their tails match again. Only a full reset restores that proof.
+        const bool shared = historiesMatch && count == 2
+            && std::memcmp(data[0], data[1], sizeof(float) * static_cast<size_t>(buffer.getNumSamples())) == 0;
+        historiesMatch = shared;
+        const int lanes = shared ? 1 : count;
         for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
         {
             const float wetPower = power.next();
@@ -172,7 +182,7 @@ public:
                 continue; // Leave incoming samples exactly unchanged.
             }
             wasProcessing = true;
-            for (int channel = 0; channel < count; ++channel)
+            for (int channel = 0; channel < lanes; ++channel)
             {
                 auto& state = channels[static_cast<size_t>(channel)];
                 const float dry = std::isfinite(data[static_cast<size_t>(channel)][sample])
@@ -295,6 +305,11 @@ public:
                 data[static_cast<size_t>(channel)][sample] = std::isfinite(output) ? output : 0.0f;
             }
         }
+        if (shared)
+        {
+            channels[1] = channels[0];
+            buffer.copyFrom(1, 0, buffer, 0, 0, buffer.getNumSamples());
+        }
     }
 
 private:
@@ -393,6 +408,7 @@ private:
     Ramp inputHighPass, inputLowPass, interstageLowPass, toneLowPass, sustainLowPass, sustainHighPass;
     std::array<Ramp, 3> voiceWeights {};
     std::array<Channel, 2> channels {};
+    bool historiesMatch = true;
     Parameters cachedParameters;
     bool parametersCached = false;
     bool wasProcessing = false;

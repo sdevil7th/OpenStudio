@@ -151,13 +151,13 @@ export function ClipPropertiesPanel() {
   }, [clipId, commitClipFadeEdit]);
 
   return (
-    <div className="flex flex-col w-72 bg-daw-panel border border-daw-border rounded shadow-lg text-sm text-daw-text">
+    <div className="pointer-events-auto flex min-h-0 max-h-full w-72 max-w-[calc(100vw-1rem)] flex-col bg-daw-panel border border-daw-border rounded shadow-lg text-sm text-daw-text">
       {/* Header */}
-      <div className="flex items-center justify-between px-3 py-2 border-b border-daw-border">
+      <div className="flex shrink-0 items-center justify-between px-3 py-2 border-b border-daw-border">
         <h3 className="text-xs font-semibold uppercase text-daw-text-muted">
           Clip Properties
         </h3>
-        <Button variant="ghost" size="icon-sm" onClick={toggleClipProperties}>
+        <Button variant="ghost" size="icon-sm" aria-label="Close Clip Properties" onClick={toggleClipProperties}>
           <X size={14} />
         </Button>
       </div>
@@ -167,7 +167,7 @@ export function ClipPropertiesPanel() {
           No clip selected. Click a clip to view its properties.
         </div>
       ) : (
-        <div className="flex flex-col gap-2 px-3 py-2 overflow-y-auto">
+        <div className="flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain break-words px-3 py-2 [&>*]:shrink-0">
           {/* Name */}
           <div>
             <label className="text-xs text-daw-text-muted">Name</label>
@@ -177,7 +177,7 @@ export function ClipPropertiesPanel() {
           {/* File Path */}
           <div>
             <label className="text-xs text-daw-text-muted">File</label>
-            <div className="text-xs mt-0.5 truncate opacity-70" title={clip.filePath}>
+            <div className="mt-0.5 max-h-20 select-text overflow-y-auto break-all text-xs text-daw-text-secondary" title={clip.filePath}>
               {clip.filePath.split(/[/\\]/).pop()}
             </div>
           </div>
@@ -187,6 +187,9 @@ export function ClipPropertiesPanel() {
             <label className="text-xs text-daw-text-muted">Track</label>
             <div className="text-xs mt-0.5">{trackName}</div>
           </div>
+
+          <Button size="sm" onClick={() => useDAWStore.getState().openTakeCompEditor(clip.id)}>Take lanes & comping…</Button>
+          <Button size="sm" onClick={() => useDAWStore.getState().openAudioWarpEditor(clip.id)}>Audio warp & grooves…</Button>
 
           {/* Position */}
           <div className="grid grid-cols-2 gap-2">

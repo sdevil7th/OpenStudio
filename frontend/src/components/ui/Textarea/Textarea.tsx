@@ -1,3 +1,4 @@
+import { fieldDescription } from "../../../utils/fieldAccessibility";
 import classNames from 'classnames';
 import { forwardRef, useId } from 'react';
 import { TextareaProps, textareaSizeStyles } from './Textarea.types';
@@ -71,14 +72,17 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
           disabled={disabled}
           className={textareaClasses}
           {...rest}
+          required={required}
+          aria-invalid={error ? true : rest["aria-invalid"]}
+          aria-describedby={fieldDescription(rest["aria-describedby"],`${textareaId}-message`,!!(error||helperText))}
         />
 
         {error && (
-          <span className="block text-xs text-red-500 mt-1">{error}</span>
+          <span id={`${textareaId}-message`} role="alert" className="block text-xs text-red-500 mt-1">{error}</span>
         )}
 
         {helperText && !error && (
-          <span className="block text-xs text-daw-text-muted mt-1">{helperText}</span>
+          <span id={`${textareaId}-message`} className="block text-xs text-daw-text-muted mt-1">{helperText}</span>
         )}
       </div>
     );

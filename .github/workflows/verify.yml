@@ -9,7 +9,7 @@ on:
     inputs:
       version:
         description: Unpublished candidate version to qualify
-        default: "0.1.09"
+        default: "0.1.10"
         type: string
       snap_source_run:
         description: Diagnostic Snap only using candidate-linux-x64 from this explicit prior Verify run; no publication
@@ -28,7 +28,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/snap-qualification.yml
     with:
-      version: ${{ inputs.version || '0.1.09' }}
+      version: ${{ inputs.version || '0.1.10' }}
       artifact: candidate-linux-x64
       source-run: ${{ inputs.snap_source_run }}
 
@@ -41,14 +41,14 @@ jobs:
     needs: verify-linux
     uses: ./.github/workflows/snap-qualification.yml
     with:
-      version: ${{ inputs.version || '0.1.09' }}
+      version: ${{ inputs.version || '0.1.10' }}
       artifact: candidate-linux-x64
 
   support-packages:
     if: inputs.snap_source_run == ''
     uses: ./.github/workflows/support-qualification.yml
     with:
-      version: ${{ inputs.version || '0.1.09' }}
+      version: ${{ inputs.version || '0.1.10' }}
 
   verify-python-tools:
     if: inputs.snap_source_run == ''
@@ -74,10 +74,18 @@ jobs:
         run: >-
           python3 -m unittest
           tests.test_release_notes
+          tests.test_verify_candidate
+          tests.test_render_metadata_verification
+          tools.test_session_interchange
           tests.test_release_build_policy
+          tests.test_node_toolchain
+          tests.test_tone3000_release
           tests.test_support_identity
           tests.test_build_process_lifecycle
+          tests.test_macos_debug_signing
+          tests.test_macos_qa_dmg
           tests.test_juce_lv2_identifier_patch
+          tests.test_juce_vorbis_metadata_patch
           tests.test_juce_mac_browser_navigation_patch
           tests.test_linux_qualification
           tests.test_linux_native_packaging
@@ -117,7 +125,7 @@ jobs:
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: '3.12'
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .cache/stem-qualification
@@ -135,7 +143,7 @@ jobs:
           --backend cpu --expected-auto-backend cpu
           --models-dir .cache/stem-models
           --timeout 1800
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: stem-installation-cpu
@@ -166,9 +174,13 @@ jobs:
       - name: Verify device budgets and model routing without GPU dependencies
         run: python -m unittest tests.test_ai_execution_policy tests.test_ai_benchmark tests.test_diffusers_memory_policy tests.test_ace_diffusers_generation tests.test_ai_generation_preflight tests.test_ai_memory_manager tests.test_generation_automatic_memory tests.test_ai_compilation tests.test_ai_compiler_setup tests.test_ai_layerwise_storage tests.test_ai_rocm_startup tests.test_stem_acceleration tests.test_stem_worker tests.test_stem_installation_qualification tests.test_ai_runtime_dependency_pins
 
+      - name: Verify offline Hub setup, model adapters and file integrity
+        working-directory: tools
+        run: python -m unittest test_hub_models test_qwen4_adapter test_deformer_adapter test_yue2_adapter
+
       - name: Cache macOS standalone Python and AI wheels
         if: runner.os == 'macOS'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .cache/ai-runtime
@@ -200,7 +212,7 @@ jobs:
 
       - name: Retain qualified macOS AI smoke archive
         if: runner.os == 'macOS'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-ai-runtime-smoke
           path: |
@@ -239,7 +251,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: frontend/.nvmrc
           cache: npm
@@ -306,7 +318,7 @@ jobs:
 
       - name: Retain UI qualification evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: control-ui-${{ matrix.artifact }}
           path: |
@@ -318,7 +330,7 @@ jobs:
     if: inputs.snap_source_run == ''
     runs-on: windows-latest
     env:
-      VERSION: ${{ inputs.version || '0.1.09' }}
+      VERSION: ${{ inputs.version || '0.1.10' }}
       BUILD_DIR: build-verify-windows
       ASIO_SDK_DIR: thirdparty/asio
       ONNXRUNTIME_VERSION: 1.24.4
@@ -340,7 +352,7 @@ jobs:
 
       - name: Test Windows startup qualification and process cleanup fixtures
         shell: pwsh
-        run: python -B -m unittest tests.test_desktop_qualification tests.test_free_suite_ui_regression -v
+        run: python -B -m unittest tests.test_desktop_qualification tests.test_free_suite_ui_regression tests.test_build_process_lifecycle -v
 
       - name: Test Windows signing safeguards
         shell: pwsh
@@ -350,7 +362,7 @@ jobs:
         shell: pwsh
         run: ./tools/test-windows-store-package.ps1
 
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: frontend/.nvmrc
           cache: npm
@@ -419,9 +431,12 @@ jobs:
             -Name "Microsoft Edge WebView2 Runtime"
 
       - name: Configure CMake
+        env:
+          TONE3000_PUBLISHABLE_KEY: ${{ vars.TONE3000_PUBLISHABLE_KEY }}
         shell: pwsh
         run: |
           cmake -S . -B $env:BUILD_DIR -A x64 `
+            "-DOPENSTUDIO_TONE3000_CLIENT_ID_VALUE=$env:TONE3000_PUBLISHABLE_KEY" `
             "-DOPENSTUDIO_APP_VERSION=$env:VERSION" `
             "-DJUCE_ASIOSDK_PATH=$env:GITHUB_WORKSPACE/$env:ASIO_SDK_DIR" `
             "-DOPENSTUDIO_REQUIRE_ASIO=ON" `
@@ -431,6 +446,10 @@ jobs:
       - name: Build OpenStudio
         shell: pwsh
         run: cmake --build $env:BUILD_DIR --config Release --target OpenStudio
+
+      - name: Verify TONE3000 in the candidate binary
+        if: vars.TONE3000_PUBLISHABLE_KEY != ''
+        run: python tools/verify_tone3000.py --app "$env:BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio.exe" --build-dir "$env:BUILD_DIR"
 
       - name: Qualify standalone offline support
         shell: pwsh
@@ -463,7 +482,7 @@ jobs:
 
       - name: Retain free FX editor qualification evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: free-suite-ui-windows-${{ github.run_attempt }}
           path: |
@@ -501,6 +520,11 @@ jobs:
             throw "Windows startup self-test failed."
           }
 
+      - name: Verify desktop workers (Windows Release)
+        shell: pwsh
+        timeout-minutes: 15
+        run: python -B tools/check_desktop_workers.py --app "$env:BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio.exe"
+
       - name: Verify signed updater and restart persistence (Windows Release)
         shell: pwsh
         run: |
@@ -508,6 +532,19 @@ jobs:
           $report = Join-Path $env:RUNNER_TEMP "updater-regression"
           $process = Start-Process -FilePath $exe -ArgumentList @("--updater-self-test", "`"$report`"") -WindowStyle Hidden -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Signed updater regression failed." }
+
+      - name: Verify audio AAF round trip (Windows Release)
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $exe = Join-Path $env:GITHUB_WORKSPACE "$env:BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio.exe"
+          $report = Join-Path $env:RUNNER_TEMP "interchange.json"
+          $process = Start-Process -FilePath $exe -ArgumentList @("--interchange-regression-headless", "--report", "`"$report`"") -WindowStyle Hidden -Wait -PassThru
+          $result = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+          if ($process.ExitCode -ne 0 -or $result.overallPass -ne $true -or !$result.checks) {
+            Get-Content -LiteralPath $report
+            throw "Audio AAF regression failed."
+          }
 
       - name: Verify native FX processing order and automation (Windows Release)
         shell: pwsh
@@ -541,7 +578,7 @@ jobs:
 
       - name: Retain realtime track safety evidence (Windows)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: realtime-tracks-windows-${{ github.run_attempt }}
           path: ${{ runner.temp }}/OpenStudio_RealtimeTrackRegression.json
@@ -549,7 +586,7 @@ jobs:
 
       - name: Retain native FX order regression evidence (Windows)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fx-order-windows-${{ github.run_attempt }}
           path: ${{ runner.temp }}/OpenStudio_FXStageAutomationRegression.json
@@ -567,7 +604,7 @@ jobs:
 
       - name: Retain native signal and scheduling evidence (Windows)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signal-scheduling-windows-${{ github.run_attempt }}
           path: |
@@ -666,7 +703,7 @@ jobs:
 
       - name: Upload Windows native-window lifecycle report
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: window-lifecycle-windows-${{ github.run_attempt }}
           path: |
@@ -712,7 +749,7 @@ jobs:
 
       - name: Retain native stem qualification evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-stem-windows-cpu
           path: |
@@ -744,7 +781,11 @@ jobs:
             if ($uninstall.ExitCode -ne 0) { throw 'Candidate uninstall failed.' }
           }
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - name: Upgrade the previous Windows release, repair and uninstall
+        shell: pwsh
+        run: python tools/test-desktop-upgrade.py --candidate dist/windows/OpenStudio-Setup-x64.exe --version "$env:VERSION"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: candidate-windows-x64
           path: |
@@ -764,7 +805,7 @@ jobs:
       matrix:
         os: [macos-15, macos-15-intel]
     env:
-      VERSION: ${{ inputs.version || '0.1.09' }}
+      VERSION: ${{ inputs.version || '0.1.10' }}
       BUILD_DIR: build-verify-macos
       CALLBACK_DIAGNOSTICS: ${{ matrix.os == 'macos-15-intel' && 'ON' || 'OFF' }}
     steps:
@@ -776,17 +817,16 @@ jobs:
 
       - name: Test POSIX desktop ownership and lifecycle identity
         shell: bash
-        run: python3 -B -m unittest tests.test_desktop_qualification -v
-
-      - name: Prepare system FFmpeg for audio conversion qualification
-        shell: bash
         run: |
-          if ! command -v ffmpeg >/dev/null 2>&1; then
-            brew install ffmpeg
-          fi
-          ffmpeg -version
+          xcrun swiftc -typecheck tools/run-macos-debug.swift
+          python3 -B -m unittest tests.test_desktop_qualification tests.test_macos_debug_signing tests.test_build_process_lifecycle -v
 
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - name: Verify isolated FFmpeg and FFprobe for audio conversion
+        shell: bash
+        timeout-minutes: 10
+        run: bash tools/setup-macos-verify-ffmpeg.sh
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: frontend/.nvmrc
           cache: npm
@@ -800,11 +840,14 @@ jobs:
           npm run build
 
       - name: Configure CMake
+        env:
+          TONE3000_PUBLISHABLE_KEY: ${{ vars.TONE3000_PUBLISHABLE_KEY }}
         shell: bash
         run: |
           cmake -S . -B "$BUILD_DIR" \
             -DCMAKE_BUILD_TYPE=Release \
             -DOPENSTUDIO_ENABLE_CALLBACK_DIAGNOSTICS="$CALLBACK_DIAGNOSTICS" \
+            -DOPENSTUDIO_TONE3000_CLIENT_ID_VALUE="$TONE3000_PUBLISHABLE_KEY" \
             -DOPENSTUDIO_APP_VERSION="$VERSION" \
             -DOPENSTUDIO_ENABLE_EXTERNAL_PYTHON_AI_FALLBACK=OFF \
             -DFETCHCONTENT_UPDATES_DISCONNECTED=ON
@@ -812,6 +855,10 @@ jobs:
       - name: Build OpenStudio
         shell: bash
         run: cmake --build "$BUILD_DIR" --config Release --target OpenStudio --parallel 2
+
+      - name: Verify TONE3000 in the candidate binary
+        if: vars.TONE3000_PUBLISHABLE_KEY != ''
+        run: python tools/verify_tone3000.py --app "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio.app" --build-dir "$BUILD_DIR"
 
       - name: Find app bundle
         shell: bash
@@ -847,11 +894,28 @@ jobs:
             exit 1
           fi
 
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Verify desktop workers (macOS Release)
+        shell: bash
+        timeout-minutes: 15
+        run: python3 -B tools/check_desktop_workers.py --app "$APP_BUNDLE/Contents/MacOS/OpenStudio"
+
       - name: Verify signed updater and restart persistence (macOS Release)
         shell: bash
         run: |
           "$APP_BUNDLE/Contents/MacOS/OpenStudio" --updater-self-test "$RUNNER_TEMP/updater-regression"
           "$APP_BUNDLE/Contents/Helpers/OpenStudioUpdateInstaller" --self-test "$HOME/updater-installer-regression"
+
+      - name: Verify audio AAF round trip (macOS Release)
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          REPORT="$RUNNER_TEMP/interchange.json"
+          "$APP_BUNDLE/Contents/MacOS/OpenStudio" --interchange-regression-headless --report "$REPORT" || { cat "$REPORT"; exit 1; }
+          python3 -c 'import json, sys; r = json.load(open(sys.argv[1], encoding="utf-8-sig")); assert r["overallPass"] is True and r["checks"], r' "$REPORT"
 
       - name: Verify native FX processing order and automation (macOS Release)
         shell: bash
@@ -876,7 +940,7 @@ jobs:
 
       - name: Retain realtime track safety evidence (macOS)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: realtime-tracks-${{ matrix.os }}-${{ github.run_attempt }}
           path: |
@@ -888,7 +952,7 @@ jobs:
 
       - name: Retain native FX order regression evidence (macOS)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fx-order-${{ matrix.os }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/OpenStudio_FXStageAutomationRegression.json
@@ -903,7 +967,7 @@ jobs:
 
       - name: Upload macOS native-window lifecycle report
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: window-lifecycle-${{ matrix.os }}-${{ github.run_attempt }}
           path: |
@@ -911,7 +975,7 @@ jobs:
             ${{ runner.temp }}/OpenStudio_WindowLifecycleHarness.startup.log
           if-no-files-found: warn
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: env.CALLBACK_DIAGNOSTICS == 'OFF'
         with:
           name: support-macos-universal
@@ -932,26 +996,32 @@ jobs:
         if: env.CALLBACK_DIAGNOSTICS == 'OFF'
         run: python3 tools/test-macos-candidate.py --dmg dist/macos/OpenStudio-macOS.dmg --version "$VERSION" --output "$RUNNER_TEMP/candidate-macos-installed"
 
+      - name: Exercise Mac bundle replacement and rollback from the previous release
+        if: env.CALLBACK_DIAGNOSTICS == 'OFF'
+        run: python3 tools/test-desktop-upgrade.py --candidate dist/macos/OpenStudio-macOS.dmg --version "$VERSION"
+
       - name: Check callback diagnostic build contract
         shell: pwsh
         run: ./tools/run-render-export-headless-regression.ps1 -AppPath "$env:APP_BUNDLE/Contents/MacOS/OpenStudio" -Configuration Release -SkipBuild -OutputRoot "$env:RUNNER_TEMP/candidate-render" -TimeoutSeconds 300
 
       - name: Retain Mac render/export diagnostics
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: render-export-${{ matrix.os }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/candidate-render/**/render_export_regression_result.json
+          path: |
+            ${{ runner.temp }}/candidate-render/**/render_export_regression_result.json
+            ${{ runner.temp }}/candidate-render/**/metadata-independent-verification.json
           if-no-files-found: warn
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && env.CALLBACK_DIAGNOSTICS == 'OFF'
         with:
           name: candidate-macos-universal
           path: dist/macos/*
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && env.CALLBACK_DIAGNOSTICS == 'OFF'
         with:
           name: candidate-macos-installed-arm64
@@ -965,16 +1035,16 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 15
     env:
-      VERSION: ${{ inputs.version || '0.1.09' }}
+      VERSION: ${{ inputs.version || '0.1.10' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: candidate-macos-universal
           path: candidate
       - name: Qualify the same finished DMG on Intel
         run: python3 tools/test-macos-candidate.py --dmg candidate/OpenStudio-macOS.dmg --version "$VERSION" --output "$RUNNER_TEMP/candidate-macos-installed"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: candidate-macos-installed-intel
@@ -986,7 +1056,7 @@ jobs:
     runs-on: ubuntu-22.04
     env:
       # AppImage verification exercises the real release-notes gate.
-      VERSION: ${{ inputs.version || '0.1.09' }}
+      VERSION: ${{ inputs.version || '0.1.10' }}
       BUILD_DIR: build-verify-linux
       ONNXRUNTIME_VERSION: 1.24.4
       ONNXRUNTIME_LINUX_X64_SHA256: 3a211fbea252c1e66290658f1b735b772056149f28321e71c308942cdb54b747
@@ -1011,9 +1081,9 @@ jobs:
               | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
           fi
           bash ./tools/setup-linux-prereqs.sh
-          sudo apt-get install -y xvfb xauth openbox python3-tk
+          sudo apt-get install -y xvfb xauth openbox python3-tk dbus-daemon gnome-keyring
 
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: frontend/.nvmrc
           cache: npm
@@ -1036,10 +1106,13 @@ jobs:
           tar -xzf onnxruntime.tgz --strip-components=1 -C thirdparty/onnxruntime
 
       - name: Configure CMake
+        env:
+          TONE3000_PUBLISHABLE_KEY: ${{ vars.TONE3000_PUBLISHABLE_KEY }}
         shell: bash
         run: |
           cmake -S . -B "$BUILD_DIR" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DOPENSTUDIO_TONE3000_CLIENT_ID_VALUE="$TONE3000_PUBLISHABLE_KEY" \
             -DOPENSTUDIO_APP_VERSION="$VERSION" \
             -DOPENSTUDIO_UPDATE_MANIFEST_URL_VALUE="https://openstudio.org.in/releases/stable/latest.json" \
             -DOPENSTUDIO_UPDATE_APPCAST_URL_VALUE="https://openstudio.org.in/appcast/linux-stable.xml" \
@@ -1052,11 +1125,15 @@ jobs:
         shell: bash
         run: cmake --build "$BUILD_DIR" --config Release --target OpenStudio
 
+      - name: Verify TONE3000 in the candidate binary
+        if: vars.TONE3000_PUBLISHABLE_KEY != ''
+        run: python tools/verify_tone3000.py --app "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio" --build-dir "$BUILD_DIR"
+
       - name: Verify and archive Linux native/frontend symbol matches
         run: |
           python3 -m unittest tests.test_support_identity tests.test_release_build_policy -v
           python3 tools/build-symbols.py archive --app "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio" --build-dir "$BUILD_DIR" --output output/linux-symbols
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: candidate-linux-debug-symbols
           path: output/linux-symbols/
@@ -1079,6 +1156,21 @@ jobs:
             exit 1
           fi
 
+      - name: Verify desktop workers with a temporary Secret Service keyring (Linux Release)
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          profile=$(mktemp -d "$RUNNER_TEMP/voice-test.XXXXXXXX")
+          trap 'rm -rf -- "$profile"' EXIT
+          export HOME="$profile" XDG_RUNTIME_DIR="$profile/run" XDG_DATA_HOME="$profile/data" XDG_CONFIG_HOME="$profile/config"
+          mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME"
+          export TMPDIR="$profile"
+          dbus-run-session -- bash -euo pipefail -c '
+            printf "%s" "disposable-test-keyring" | gnome-keyring-daemon --unlock --components=secrets
+            xvfb-run -a python3 -B tools/check_desktop_workers.py --app "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio"
+          '
+
       - name: Qualify native Linux automatic AI runtime migration
         shell: bash
         timeout-minutes: 40
@@ -1093,7 +1185,7 @@ jobs:
 
       - name: Retain native Linux AI migration evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-stem-migration-linux
           path: |
@@ -1108,6 +1200,14 @@ jobs:
         run: |
           xvfb-run -a "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio" --updater-self-test "$RUNNER_TEMP/updater-regression"
           "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudioUpdateInstaller" --self-test "$HOME/updater-installer-regression"
+
+      - name: Verify audio AAF round trip (Linux Release)
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          REPORT="$RUNNER_TEMP/interchange.json"
+          xvfb-run -a "$BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio" --interchange-regression-headless --report "$REPORT" || { cat "$REPORT"; exit 1; }
+          python3 -c 'import json, sys; r = json.load(open(sys.argv[1], encoding="utf-8-sig")); assert r["overallPass"] is True and r["checks"], r' "$REPORT"
 
       - name: Verify native FX processing order and automation (Linux Release)
         shell: bash
@@ -1127,7 +1227,7 @@ jobs:
 
       - name: Retain realtime track safety evidence (Linux)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: realtime-tracks-linux-${{ github.run_attempt }}
           path: ${{ runner.temp }}/OpenStudio_RealtimeTrackRegression.json
@@ -1135,7 +1235,7 @@ jobs:
 
       - name: Retain native FX order regression evidence (Linux)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fx-order-linux-${{ github.run_attempt }}
           path: ${{ runner.temp }}/OpenStudio_FXStageAutomationRegression.json
@@ -1157,6 +1257,10 @@ jobs:
           sudo apt-get install -y ./dist/linux/OpenStudio-*-ubuntu-22.04-amd64.deb
           xvfb-run -a python3 tools/run-linux-qualification.py --app /usr/bin/OpenStudio --output output/linux-native --desktop --render --features --nam-fixtures "$BUILD_DIR/_deps/neural_amp_modeler_core-src/example_models"
           xvfb-run -a python3 tools/run-linux-qualification.py --app /usr/bin/OpenStudio --output output/linux-native-safe --desktop --safe-mode
+
+      - name: Upgrade the previous Ubuntu package after clean-install checks
+        shell: bash
+        run: xvfb-run -a python3 tools/test-desktop-upgrade.py --candidate ./dist/linux/OpenStudio-*-ubuntu-22.04-amd64.deb --version "$VERSION"
 
       - name: Package AppImage
         shell: bash
@@ -1199,7 +1303,7 @@ jobs:
 
       - name: Retain Linux qualification evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-qualification
           path: |
@@ -1208,7 +1312,7 @@ jobs:
             output/linux-appimage
           if-no-files-found: warn
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: candidate-linux-x64
           path: |
@@ -1225,7 +1329,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: candidate-windows-x64
           path: candidate
@@ -1235,7 +1339,7 @@ jobs:
           $packages = @(Get-ChildItem -LiteralPath candidate -Filter '*.msix' -Recurse -File)
           if ($packages.Count -ne 1) { throw 'Expected exactly one candidate MSIX.' }
           ./tools/run-windows-certification.ps1 -PackagePath $packages[0].FullName -OutputDirectory "$env:RUNNER_TEMP/candidate-wack"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: candidate-windows-certification

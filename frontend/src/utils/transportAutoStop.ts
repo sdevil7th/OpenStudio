@@ -35,7 +35,10 @@ interface ShouldAutoStopPlaybackOptions {
   transport: TransportAutoStopState;
   metronomeEnabled: boolean;
   metronomePracticeEnabled?: boolean;
+  launcherActive?: boolean;
+  rehearsalActive?: boolean;
   nextTime: number;
+  contentBounds?: PlaybackContentBounds;
 }
 
 function isFiniteTime(value: unknown): value is number {
@@ -119,9 +122,12 @@ export function shouldAutoStopPlayback({
   transport,
   metronomeEnabled,
   metronomePracticeEnabled = false,
+  launcherActive = false,
+  rehearsalActive = false,
   nextTime,
+  contentBounds,
 }: ShouldAutoStopPlaybackOptions): AutoStopPlaybackDecision {
-  const bounds = getPlaybackContentBounds(tracks, transport);
+  const bounds = contentBounds ?? getPlaybackContentBounds(tracks, transport);
   const keepPlaying = (reason: AutoStopReason | null = null): AutoStopPlaybackDecision => ({
     shouldStop: false,
     reason,
@@ -129,7 +135,7 @@ export function shouldAutoStopPlayback({
     bounds,
   });
 
-  if (!transport.isPlaying || transport.isRecording || metronomeEnabled || metronomePracticeEnabled || !isFiniteTime(nextTime)) {
+  if (!transport.isPlaying || transport.isRecording || metronomeEnabled || metronomePracticeEnabled || launcherActive || rehearsalActive || !isFiniteTime(nextTime)) {
     return keepPlaying();
   }
 
@@ -167,4 +173,20 @@ export function shouldAutoStopPlayback({
   }
 
   return keepPlaying();
+}
+
+/** Scope to one playback owner; position/meter ticks do not change clip bounds. */
+export function createPlaybackContentBoundsReader() {
+  let previousTracks: readonly TrackWithArrangementClips[] | undefined;
+  let previousLoop: LoopRange = {};
+  let bounds: PlaybackContentBounds;
+  return (tracks: readonly TrackWithArrangementClips[], loop: LoopRange): PlaybackContentBounds => {
+    if (previousTracks !== tracks || previousLoop.loopEnabled !== loop.loopEnabled
+      || previousLoop.loopStart !== loop.loopStart || previousLoop.loopEnd !== loop.loopEnd) {
+      bounds = getPlaybackContentBounds(tracks, loop);
+      previousTracks = tracks;
+      previousLoop = { loopEnabled: loop.loopEnabled, loopStart: loop.loopStart, loopEnd: loop.loopEnd };
+    }
+    return bounds;
+  };
 }

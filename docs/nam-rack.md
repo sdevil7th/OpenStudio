@@ -9,6 +9,15 @@ OpenStudio does not charge to unlock the rack or its built-in effects. NAM and
 OpenStudio are open source. Third-party captures and impulse responses still
 retain their creators' licenses.
 
+## Move between stages
+
+Select a stage in **Signal chain** to focus its first editing target.
+Open **Gate**, **Pedal Capture**, **Room**, **Mod** or **Delay** to see
+the additional parameters in **Device controls**. Press Escape inside the
+panel to close it and return focus to the launcher. The remaining stages
+take you to the faceplate or the header. Navigation alone preserves the
+current values, power switches and post-effect order.
+
 ## Sign in and browse
 
 Open the capture or IR library from the Amp, Pedal NAM, or Cab signal block.
@@ -83,6 +92,12 @@ Select round trip and provider review remain release acceptance checks.
    already contains a cabinet bypasses the separate cabinet stage.
 5. Shape the front end with the native pedalboard and finish the sound with EQ,
    modulation, delay, and reverb.
+
+To add a captured pedal, open **Pedals → Pedal Captures**. Choose **Local .nam**
+from the type filter to audition a file in the Pedal Capture slot. **Use Capture**
+keeps it and returns to the rack. **Stop Audition** restores the previous pedal
+slot. The **Signal Chain** shows the captured pedal separately from the amp and
+cabinet.
 6. Save the complete rack as a tone or project state.
 
 ### Multi-capture packs and audition
@@ -468,8 +483,8 @@ Perceived externalisation, naturalness, and similarity to a named product are
 still `not_asserted` until a level-matched musician audition.
 
 Cabinet Space is controlled independently from the external Cab/IR switch. Its
-compact Signal Chain entry owns Room and Doubler access; the Cab faceplate only
-links users to that separate stage. Room and Doubler retain independent power
+Signal chain entries open Room in Device controls and focus Doubler Mix in the
+header. Room and Doubler retain independent power
 and stored controls, so either may be bypassed while the other remains audible,
 and Width/Spread shape only their corresponding active field.
 
@@ -618,9 +633,9 @@ and LEDs indicate the two active sections. The PRE row is 784 pixels wide,
 centred on the existing rack artboard. The October 23 layout integrates a
 dedicated Clean knob beside Voice, with a visible percentage. Enter/right-click
 opens exact entry; Escape cancels, double-click resets, and keyboard adjustment
-and Undo share the normal parameter path. Device Controls retains the same
-parameter. A registered SVG silkscreen overlays the unchanged olive body;
-stationary artwork and interactive controls have separate, measured bounds.
+and Undo share the normal parameter path. The Signal chain shortcut focuses
+Clean directly. A registered SVG silkscreen overlays the unchanged olive body.
+Stationary artwork and interactive controls have separate, measured bounds.
 
 The October 15 follow-up shortens the faceplate and compact product name to
 **Octaver Fuzz**. Stereo/polyphonic operation is unchanged.
@@ -811,6 +826,22 @@ Racks meet an 8-frame hardware deadline; see the dated
 
 ### CPU and pedal interaction contract
 
+The [November 16 Nolly X comparison and bounded plan](nam-nolly-comparison-plan.md)
+adds direct processor service-time measurements with sections off, amp/cab,
+common/full rigs, native pedals separately and mono/stereo routing. It preserves
+the earlier fixes and pending deadline/hardware/listening limits described here.
+Its initial Peavey capture includes a cab and suppresses the separate requested
+IR; that historical matrix is not a matched external-cab comparison. See the
+correction in its Results section.
+
+The subsequent [bounded Distortion pass](nam-distortion-optimisation.md) is
+closed after two approaches. Settled `tanh(bias)` subtraction is reused once per
+block; active symmetry smoothing keeps the original sample-by-sample path.
+Tested output is PCM-exact against the prior executable, with no quality/schema
+change. Antiderivative memoisation was rejected and removed. The measured gain
+is modest/inconclusive, not a demonstrated live-capacity improvement; deadline
+qualification and user audition remain pending.
+
 The working tree implements exact sample-boundary Octaver retirement,
 unchanged-control Drive/Distortion coefficient caches, broader offline scenario
 coverage and clearer Fuzz/preset/device-setting workflows. Tone approval and
@@ -838,7 +869,7 @@ the effective rate or oversampling during the reported session.
 | P0 | Actual-source probing confirmed callback-dependent Octaver re-entry after full or individual wet-voice retirement, including a profile change overlapping retirement. | Implemented exact sample-boundary retirement, preservation of the still-active voice's shared state, and settled fully bypassed profile state. Permanent tests cover 3,024 retirement, 168 profile and 216 Octaver-to-Fuzz comparisons with exact output/excitation parity; 72 frozen unaffected cases remain exact. |
 | P1 | Drive/Distortion redesigned unchanged coefficients each callback; Drive also calculated retired OD808 circuit coefficients on the public Precision path. | Implemented sanitized control/profile/effective-rate caches, separate gain/calibration caching and conditional historical circuit design. Prepare/reset invalidates caches. Smoothing and compatibility code remain. Forced-redesign parity and all 129 frozen default Fuzz WAVs pass; no DSP/schema version was changed. |
 | P1 | Telemetry scans, normalization calculations and disabled-stage resets add overhead. | Moved unchanged normalization work behind the existing cache check. More invasive scan/reset changes are deferred: current stage timing does not isolate their benefit, and they must preserve meters, finite/peak protection and off-state edits. Safety guards remain at audio cadence. |
-| P1 | Active Fuzz computes all three voices, including at Clean 100%; Octaver processes both stereo lanes. | Measured Fuzz's incremental cost is small in the retained stage fixtures; voice suspension and mono reuse are deferred because they change warm state/re-entry semantics. Keep all voices warm and independent channel state. This is an optimization candidate, not a demonstrated cause of the reported crackle. |
+| P1 | Active Fuzz keeps all three voices warm, including at Clean 100%. A centred input previously ran both the Fuzz and Octaver circuits twice. | Matching stereo lanes can now share work while their histories agree. Separate histories survive splits, profile ramps and voice changes. [Pedal measurements](audio-and-speech-qualification.md#pedal-processing-at-16-samples) cover output parity and processing time. The cause of the reported audible crackle remains unconfirmed. |
 | P1 | The old full-chain matrix omitted Crunch, Octave-off comparisons and partial Fuzz Clean. | Implemented 531 functional full-chain cases: all 64 discrete topologies at two settings per material plus Clean, calibration, gate and octave-presence contexts. Both recovered bass presets are separately qualified for CPU with their own resources. Alternate amp families and real bass performance listening remain open; do not treat this as every continuous combination. |
 | P2 | Serial clipping and Clean-blend phase differences can obscure Fuzz character. Several gates and cumulative sub-bass filtering can alter decay. | Added Clean/gate/presence/calibration coverage and aligned nonlinear residual diagnostics with independent measurement controls. Native-level listening files remain available. Exact-artifact preference and real-bass performance remain unasserted; no new hidden normalization, delay or Fuzz voicing change was made in this follow-up. |
 | P2 | Clean, Level and the scope of oversampling are easy to misunderstand. | Implemented an integrated Clean knob with exact-entry, keyboard adjustment, reset and Undo, explaining the incoming octave sum, Level and downstream order. The Drive-only oversampling label remains explicit. Preset Profile review offers a named corrected copy without changing the original or active Rack. Settings reports requested versus accepted values and stays open on substitution. |
@@ -854,14 +885,187 @@ callback and retain a separate headroom check.
 
 #### Four-track live-monitoring acceptance target
 
+Start with the [optimization history](nam-optimization-history.md) to check
+earlier experiments and the [run index](nam-monitoring-runs.csv) to find
+matching device settings, workload and failure counters.
+
+Use [the December 15 qualification](nam-qualification-2026-12-15.md)
+for the live capture, exact render comparison and remaining limits.
+Run `python tools/check_nam_live_capacity.py <run-directory>` on the
+loaded 48 kHz / 16-frame fixture with four 4× racks, both editors,
+four backing tracks, recording and the documented headroom settings.
+The checker verifies the native report against the frame log and each
+rack count. A short or internally timed run cannot pass the sustained
+gate. External instrumentation must be recorded separately. Physical
+round-trip latency, driver telemetry and listening are separate checks.
+
+See the [Windows scheduling investigation](audio-and-speech-qualification.md#windows-scheduling-investigation)
+for stage timing, the original and revised WAV comparison and the Audient runs.
+The development build avoids duplicate work when a mono source reaches both
+pedal inputs. Each circuit checks the actual samples and its own state.
+
+* Precision, Screamer and the first Distortion cells compare the whole block
+  and the relevant histories bit for bit. They copy the updated histories
+  along with the result. Distortion also checks the delayed dry tap, filtered
+  diode outputs and bass filter states before sharing the final blend.
+* The embedded diode stage keeps both low-cut and tone filters running.
+  It reuses the nonlinear result only for matching blocks with identical
+  filtered drive, previous capacitor voltage, asymmetry and mode mix on that
+  sample. Both channels retain the same two solver iterations and smoothing.
+* Fuzz keeps Vintage, Sustain and Gated active through voice changes. It
+  mirrors their full state and gate counters while the inputs stay equal.
+  Octaver shares the filter bank until the first different block, then copies
+  its bands, resampler phase, pending samples and profile ramp before the split.
+  After a split, both pedals keep independent histories until their respective
+  resets, even if the incoming samples become identical again.
+
+The [pedal tests](audio-and-speech-qualification.md#pedal-processing-at-16-samples)
+exercise these transitions. Oversampling, output routing and the separate Pad
+filter optimization are unchanged.
+
+The tone stack, pre-EQ and graphic EQ use two fixed-order filter banks.
+Each channel keeps its own history. A new target starts from a cleared
+bank and crossfades at the original sample positions. Reverb prepares
+the fixed delay taps once per block, including both tank sizes during a
+transition. The crossfade and the older engine's modulated taps still
+advance every sample. See the [December 13 comparison](monitoring-pedals-workspace-review.md#december-13-eq-and-reverb-comparison)
+for sample parity and the remaining live timing limits.
+
+The eight-channel A2 model on baseline MSVC x64 also has a short-block
+matrix path for up to 128 samples. It keeps the selected model size and
+weights. The [measured results](audio-and-speech-qualification.md#eight-channel-bass-model)
+include the remaining scheduling outliers.
+
+On supported MSVC x64 builds, the short matrix product selects AVX only
+when the processor and OS both support saving YMM state. The fallback
+uses SSE2. Both keep the same dot-product order. Cabinet processing now
+distributes the products of older FFT partitions over the incoming
+window. The current partition, transform, overlap and output still occur
+at the same sample positions. This change also covers the built-in
+convolution effect's delayed partitions.
+
+At 44.1 or 48 kHz with a 16-sample ASIO buffer, Windows builds can select
+four physical cores sharing a last-level cache away from the boot core.
+This uses the Windows topology for the current process. It skips mixed
+efficiency classes, parked or allocated CPUs, multiple processor groups,
+existing process restrictions and machines without a suitable second
+cache. The first three helpers bind during startup. A short-lived control
+thread uses the published callback thread ID and retains a handle to
+restore the original mask on stop. It leaves a previously constrained
+thread alone. The remaining workers retain normal Windows scheduling.
+Check `trackExecution.asioCallbackCpu` (−1 when unbound) and
+`asioPlacedHelpers` while the device is running. Set
+`OPENSTUDIO_ASIO_PLACEMENT=off` before launch to disable the policy,
+including its code-page warmup. No polling loop runs between batches by
+default. Driver interrupts, other processes and the user's saved device
+preferences are unchanged.
+
+The development build also accepts `OPENSTUDIO_ASIO_PLACEMENT=flex`
+for a temporary comparison. Each of those three workers keeps its own
+preferred processor and can use a spare physical core on the same cache.
+The callback stays on its original selected core. With exactly four suitable
+cores there is no spare and placement stays fixed. Check
+`trackExecution.asioFlexibleHelpers` to see how many helpers received
+the wider mask. Leave the variable unset for normal fixed placement.
+Moving a worker can cost cache locality and cannot avoid a pause on all
+cores. See the [Windows traces](monitoring-pedals-workspace-review.md#thirty-minutes-with-kernel-attribution).
+
+For a fixed-placement comparison after tracing interference on a
+specific helper, the development build accepts
+`OPENSTUDIO_ASIO_PLACEMENT=avoid-helper-22` for that process. Replace
+22 with the logical CPU of the affected helper on the test machine.
+The policy tries the lowest-numbered spare among the separate physical
+cores already identified on the same cache. It leaves the callback and
+other helpers in place. A valid number that matches no helper, or no
+available spare, leaves the normal selection intact. Use only decimal
+CPU numbers within the processor group. Unsupported placement values
+disable binding. Check `trackExecution.asioHelperPrimaryCpus` alongside
+`asioCallbackCpu`. The three entries give the primary logical CPU for
+each placed helper, with −1 for an unbound slot. Flexible placement
+can run on a different CPU. This diagnostic option does not change
+driver or interrupt affinity. See the [simultaneous kernel and rack
+capture](monitoring-pedals-workspace-review.md#december-13-simultaneous-kernel-and-rack-timing).
+
+The Windows x64 development build also offers a short hardware wait for
+closely spaced callbacks. For a process-only comparison, set
+`OPENSTUDIO_ASIO_MONITOR_US=64` before opening ASIO at 16 samples,
+44.1 or 48 kHz. The first three helpers can monitor the next batch
+publication for 1–64 µs after finishing their work. If the next batch
+does not arrive during that window they resume normal event sleep.
+The requested window is a time to check, not a scheduling guarantee.
+The callback never executes a hardware wait. The feature requires the
+MONITORX CPU capability. An unsupported CPU, an unset variable or an
+invalid window leaves event sleep in place. An explicit probe spin
+interval takes precedence. No saved device preference changes.
+
+Check `workerMonitorMicroseconds` for the active setting and
+`workerMonitorBatches` for the number of individual helper observations
+after monitoring. Compare `workerEventSignals` over the same interval.
+The window can increase CPU usage. Leave the variable unset by default.
+See [the hardware wait comparison](monitoring-pedals-workspace-review.md#december-13-hardware-wait-comparison).
+
+For a silent live probe, use `--probe-tracks 4 --probe-oversampling 4
+--probe-recording --probe-session-load --probe-mix-headroom` with both
+presets, rate, buffers and a fresh output directory. The load adds four
+synthetic playback tracks and polls meters while recording. The headroom
+switch lowers only the probe track faders by 12 dB. Add
+`--probe-editor-load` with a single buffer size for the two live editors
+and changing controls. `--probe-load-pad` enables Pad and Reverb in the
+temporary states. `--probe-guitar-headroom` lowers only the test guitar
+Output by 3 dB before its protection curve. Use
+`--probe-thread-cycles` separately for timing diagnosis because tracing
+adds overhead. A host overrun fails overall capacity even when the worker
+and callback timers pass. The driver can report no counter at all.
+
+For a silent probe, join `parallel_failure` and `deadline_miss` CSV rows
+by frame. A worker can miss its collection deadline while the engine
+finishes within the device budget. The former rows include warmup.
+`parallelFailureWarmupBlocks` counts those initial failures and
+`parallelFailureDeadlineOverlap` counts measured blocks with both
+events. Check `parallelFailureTraceDropped` before assuming every
+failure has a row. The first 4,096 are retained independently of
+uniform sampling and detailed job tracing.
+
+For startup delays, run `python tools/analyze_nam_dispatch.py <probe-folder>`
+on a separate capture with `--probe-thread-cycles` and up to four tracks.
+The summary uses the regular stride after warmup for median, p99 and maximum.
+It lists failures and callbacks that spent over half the block reaching the
+end of the wake checks separately. Look up a frame in the matching
+`buffer-16-dispatch.csv` and `buffer-16-jobs.csv` files for the original
+clock ticks. The wake columns follow helper order. The claim columns follow
+job slots. A helper can start before the callback finishes signalling.
+The earliest observed claim and job start bracket a diagnostic cycle
+query. Missing timestamps are zero in the CSV. A cancelled job has no
+measured start. A slow wake check includes any interruption of the host
+thread during the call. Driver attribution needs separate scheduler evidence.
+
+An explicit `OPENSTUDIO_ENABLE_CALLBACK_DIAGNOSTICS=ON` build with
+`--probe-thread-cycles` also saves `buffer-16-stages.csv` and
+`buffer-16-tail.csv`. The first file gives absolute start and end
+ticks for each DSP interval in the first callback and failed published
+batches, up to 256 batches. The probe preserves a late job's storage
+until the engine drains. The job's original collection state stays in
+the record. A finish after collection still counts as late. The
+thread-cycle count covers the entire job and repeats on every stage
+row. Never sum it across those rows. The second file splits the
+post-collection interval for every retained dispatch row, including
+serial tracks, the master path and meters. A callback with no batch
+has no collection timestamp.
+
+Check `stageTraceComplete` and `stageTraceDropped`. The dispatch
+analyzer checks frame, slot and timestamp agreement and exposes
+`drained_stages` for retained failures. Compare against a separate
+uninstrumented build before assessing capacity. See the [December 14
+combined trace](monitoring-pedals-workspace-review.md#december-14-combined-dsp-and-kernel-trace).
+
 The requested target is **four armed, recording and software-monitored tracks
 with full NAM Racks at 16 samples**, with **8 samples as the stretch target**.
 Retain 4x native-drive oversampling and the requested tone; qualify explicit
 preset/model/IR combinations on the user's machine at 44.1 and 48 kHz.
 The earlier 128-sample result is a temporary measured operating point, not
 acceptance of this requirement or evidence that a lower buffer is impossible.
-The expanded silent live probe supports recording and larger track counts,
-but still excludes visible editors and physical instrument signals.
+The silent live probe discards physical input and sends silence to the
+device. Audition and round-trip checks require separate hardware tests.
 
 At 44.1 kHz, the complete callback has 362.8 microseconds at 16 samples and
 181.4 microseconds at 8. The former serial track loop could not use additional
@@ -913,11 +1117,14 @@ remaining serial/master work; the outer callback meter still covers all of it.
 The collection deadline does not interrupt native DSP
 already running, including a job claimed by the callback itself. Unclaimed
 jobs can be cancelled atomically. Completed lanes can still be mixed in order;
-unfinished lanes produce no late output in a later block. If workers remain
-active, every processor queued in that old batch stays quarantined until
-ownership drains, including already-completed lanes. Unowned tracks continue
-serial processing, sends, sidechains, recording and mixing in the existing
-dependency order; no new parallel batch starts while the old one remains.
+unfinished lanes produce no late output in a later block. If a worker remains
+active, the callback can keep processing its own completed, reserved lane
+on fresh input when the routing snapshot is unchanged. Helpers cannot claim
+that slot. Other queued lanes stay quarantined until ownership drains. After
+a routing edit the engine checks processor identity against the pinned graph
+and quarantines all its queued lanes. Unowned tracks continue serial processing,
+sends, sidechains, recording and mixing in dependency order. The engine starts
+no new parallel batch while the old one remains.
 Raw armed-track recording for quarantined NAM lanes continues through a
 separate callback-owned tap, without touching their processor buffers. That
 tap retains incoming sends from the current routing snapshot, including a
@@ -927,6 +1134,14 @@ unrelated existing routes retain their normal signal path. Stop/reprepare, offli
 render and teardown drain workers off the audio thread. These containment
 rules prevent unsafe buffer reuse; a cancelled, rejected or quarantined job
 still fails capacity and can interrupt monitoring.
+
+For simultaneous guitar and bass monitoring, check the master peak with both
+playing. Two individually safe Rack outputs can sum above full scale. Lower
+the track faders to leave headroom without changing the signal driving the amps.
+For an **Overload** warning, try 128 samples in Audio Settings and verify the
+accepted buffer. Compare Pad off and then Reverb off at matched levels. Give
+tails time to drain between comparisons. See the [December measurements and
+remaining checks](audio-and-speech-qualification.md).
 
 The routing audit also corrected stopped-transport live monitoring: hardware
 input now adds to an existing incoming-send mixture instead of overwriting

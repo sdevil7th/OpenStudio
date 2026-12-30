@@ -106,7 +106,7 @@ export function parseInputProfileWindowSnapshot(
 
 export function applyInputProfileWindowSnapshot(value: unknown): boolean {
   if (isRecord(value)) {
-    setDetachedMainActionAvailability(value.availableDetachedMainActionIds);
+    setDetachedMainActionAvailability(value.availableDetachedMainActionIds, value.projectToken);
   }
   const snapshot = parseInputProfileWindowSnapshot(value);
   if (!snapshot) return false;
@@ -121,7 +121,7 @@ function applyEnvelopeIfCurrent(
   const envelope = readEnvelope(value);
   if (!envelope || envelope.revision < latestRevision.current) return false;
   if (isRecord(envelope.payload)) {
-    setDetachedMainActionAvailability(envelope.payload.availableDetachedMainActionIds);
+    setDetachedMainActionAvailability(envelope.payload.availableDetachedMainActionIds, envelope.payload.projectToken);
   }
   const snapshot = parseInputProfileWindowSnapshot(envelope.payload);
   if (!snapshot) return false;
