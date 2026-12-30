@@ -46,7 +46,7 @@ for (const width of [320,1180]) test('live channel insert, isolated pre send, ma
   await click('Undo')
   await expect(p.getByRole('button',{name:'Mute send 2'})).toHaveAttribute('aria-pressed','false')
   await click('Undo')
-  await expect(p.getByRole('button',{name:'Bypass FX'})).toHaveAttribute('aria-pressed','false')
+  await expect(p.getByRole('button',{name:'Bypass FX',exact:true})).toHaveAttribute('aria-pressed','false')
   await ready()
   await p.reload()
   await open()

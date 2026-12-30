@@ -254,6 +254,10 @@ for (const [width,height] of [[320,700],[667,375],[1024,720]]) {
     await master.fill('-inf')
     await master.press('Enter')
     await expect(page.getByLabel('Master',{exact:true})).toHaveValue('0')
+    // Re-applying silence should not push a second history entry.
+    await master.tap()
+    await master.fill('-inf')
+    await master.press('Enter')
     await close()
     await button(page,'Undo').click()
     await open()

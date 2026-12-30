@@ -190,7 +190,10 @@ export function Fader({ name, levelOwner, value, min = 0, max = 100, percentOnly
     <span className="slider-vertical-control">{slider}</span>
     <div className="strip-db">
       <MixerLevelInput name={name.replace(/ volume$/,'')} value={gain>0?20*Math.log10(gain):-Infinity}
-        editOwner={levelOwner} unityCeiling onChange={next=>commit(next<=MIXER_LEVEL_MIN_DB?0:10**(next/20))}/>
+        editOwner={levelOwner} unityCeiling onChange={next=>{
+          const linear=next<=MIXER_LEVEL_MIN_DB?0:10**(next/20)
+          if(linear!==value)commit(linear)
+        }}/>
     </div>
   </div>
   return <label className={strip ? 'strip-pan' : undefined}>
