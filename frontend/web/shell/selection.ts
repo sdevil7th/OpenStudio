@@ -71,8 +71,23 @@ function at(clip: Clip, start: number) {
 // ordinary paste path alone can restore a removed source channel by identity.
 export type PasteTargets = readonly (string | null)[]
 
+// The pointer anchors the first clipboard row. Review every destination
+// before committing, preserving separate mixes rather than folding rows.
+export function cursorTargets(doc: Session, clipboard: Clipboard, track?: Track): PasteTargets {
+  if (clipboard.project !== doc.id) throw Error('The clipboard belongs to a different project.')
+  const start = track ? doc.tracks.indexOf(track) : doc.tracks.length
+  if (start < 0) throw Error('This track changed. Choose the paste location again.')
+  return clipboard.rows.map((_, i) => {
+    const id = doc.tracks[start + i]?.id ?? null
+    if (id === doc.desktop?.trackId) throw Error('The desktop print is locked.')
+    return id
+  })
+}
+
 export function checkPasteTargets(doc: Session, clipboard: Clipboard, frame: number, targets: PasteTargets) {
   if (clipboard.project !== doc.id) throw Error('The clipboard belongs to a different project.')
+  if (!Number.isSafeInteger(frame) || frame < 0 || frame > FRAME_LIMIT)
+    throw Error('Enter a whole frame on the project timeline.')
   if (!targets.length || targets.length !== clipboard.rows.length) throw Error('Choose a destination for each track.')
   const existing = doc.tracks.reduce((n, t) => n + t.clips.length, 0)
   const added = clipboard.rows.reduce((n, row) => n + row.track.clips.length, 0)

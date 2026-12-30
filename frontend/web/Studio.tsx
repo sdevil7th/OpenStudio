@@ -32,7 +32,7 @@ import type { PracticeState, PracticeTransport } from './metronome/usePractice'
 import { practicing, standalone } from './metronome/Controls'
 import { Exchange } from './collaboration/Exchange'
 import { members, locked, pickMembers, protectLocked, setClipOption, type ClipOption } from './shell/clipPolicy'
-import { allEditable, copyClips, editClips, moveClipsTo, pasteClips, healSplit, repeatSelection, type Clipboard, type SelectionAction } from './shell/selection'
+import { allEditable, copyClips, cursorTargets, editClips, moveClipsTo, pasteClips, healSplit, repeatSelection, type Clipboard, type SelectionAction } from './shell/selection'
 import { AlternateTakes } from './shell/AlternateTakes'
 import { chooseTake, nextTake, takePeers } from './shell/takes'
 import { MarkerManager } from './shell/MarkerManager'
@@ -289,6 +289,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
   const [copies,setCopies]=useState('2')
   const [multi, setMulti] = useState(false)
   const [clipboard, setClipboard] = useState<Clipboard>()
+  const [pastePoint,pointPaste]=useState<{owner:Snapshot;copy:Clipboard;frame:number;targets:ReturnType<typeof cursorTargets>}>()
   const [linked, setLinked] = useState(true)
   const [ripple,setRipple]=useState<RippleMode>('off')
   const [rippleReview,stageRipple]=useState<RippleReview>()
@@ -331,6 +332,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
   const laneFocus=useRef('')
   const navigationFocus=useRef<WorkspaceTarget|undefined>(undefined)
   useLayoutEffect(()=>{if(sheet!=='track-lanes')askLane(undefined)},[sheet])
+  useLayoutEffect(()=>{if(sheet!=='paste-to')pointPaste(undefined)},[sheet])
   const [trackFolder,openFolder]=useState<{ids:string[];path:string[]}>()
   useLayoutEffect(()=>{if(sheet!=='manage-tracks')openFolder(undefined)},[sheet])
   useEffect(()=>{if(sheet!=='review-ripple')stageRipple(undefined)},[sheet])
@@ -1701,6 +1703,13 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
         }
         if(drawRange) setDrawRange(false)
       }} linked={linked} pointer={pointer} dragClip={dragClip}
+      pasteAt={clipboard&&!areas.length&&!painting?(at,track)=>{
+        if(busy||history.isBusy()||activeWorkspace.current!==state)return
+        try{
+          pointPaste({owner:state,copy:clipboard,frame:at,targets:cursorTargets(doc,clipboard,track)})
+          setSheet('paste-to')
+        }catch(error){fail(error)}
+      }:undefined}
       resizeTracks={delta=>setView(current=>({...current,enlargement:Math.max(0,Math.min(3,current.enlargement+delta))}))}
       fit={fit} autoScroll={view.follow || !running} enlargement={view.enlargement} openMeter={()=>setSheet('meter-map')} openTempo={()=>setSheet('tempo-map')} openChords={()=>setSheet('chords')} openMarkers={() => setSheet('markers')} range={drawRange==='loop'||drawRange==='punch'?range:editRange} grid={grid} trackSettings={id=>{selectTrack(id);setSheet('track')}} trackIds={trackIds} selectTrack={selectTrack}
       focusId={trackFocus?channel?.id:undefined} routed={routing?.targets??[]} armTrack={armTrack} splitInput={!!splitInput} inputName={inputName(inputRoute)} instrument={() => setSheet('instrument')} frame={frame} selected={selected} scale={scale} busy={busy}
@@ -2146,12 +2155,14 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
       <button className="choice" disabled={hasLock} onClick={() => { close(); change('delete') }}><Trash2 size={18}/> {multiple ? 'Delete selected clips' : 'Delete clip'}</button>
     </Sheet>}
     {placement && <Sheet title={moving?'Move to tracks':'Paste to tracks'} roomy={placement.rows.length>1} close={close}>
-      <PastePanel doc={doc} clipboard={placement} selected={trackIds} moving={!!moving} frame={moving?.start??editFrame} busy={busy} close={close}
+      {pastePoint&&(pastePoint.owner!==state||pastePoint.copy!==placement)?<p role="alert">The project or clipboard changed. Choose the paste location again.</p>:
+      <PastePanel doc={doc} clipboard={placement} selected={trackIds} moving={!!moving} frame={moving?.start??pastePoint?.frame??editFrame} busy={busy} close={close}
+        cursor={pastePoint&&{targets:pastePoint.targets,addTrack:()=>setSheet('add')}}
         rippleCursor={moving && ripple!=='off'?editFrame:undefined}
         commit={async (targets,at)=>{
           if(busy || history.isBusy() || activeWorkspace.current!==state || areas.length) throw Error('The selection changed. Choose destinations again.')
           if(moving && ripple!=='off')return reviewRipple(selectedIds,{action:'move',delta:at-moving.start,targets})
-          const next=moving ? moveClipsTo(state,moving,moving.start,targets) : pasteClips(state,placement,editFrame,targets)
+          const next=moving ? moveClipsTo(state,moving,moving.start,targets) : pasteClips(state,placement,at,targets)
           setMode('loading')
           try {
             const tracks=next.state.doc.tracks
@@ -2160,7 +2171,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
             await apply(moving?'move to tracks':'paste to tracks',next.state,false,false,next.ids,undefined,undefined,focus)
             close()
           } finally {setMode('idle')}
-        }}/>
+        }}/>}
     </Sheet>}
     {sheet==='glue' && <Sheet title="Glue selected audio" close={close}>
       <GluePanel state={state} ids={selectedIds} budget={host.budget} busy={busy} close={close}

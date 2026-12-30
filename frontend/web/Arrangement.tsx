@@ -116,6 +116,7 @@ interface Props extends Snapshot, PaintControls {
   pointer: PointerProfile
   linked: boolean
   resizeTracks(delta:number):void
+  pasteAt?(frame:number, track?:Track):void
   dragClip(id:string,delta:number,copy:boolean,rowDelta?:DragTarget):void
   autoScroll?:boolean
   focused?:boolean
@@ -358,6 +359,11 @@ export function Arrangement(p: Props) {
     if(event.target instanceof Element && event.target.closest('.audio-clip'))return
     if(p.busy || p.painting || p.drawRange || gestures.busyGesture() || marquee.dragging.current)return
     event.preventDefault()
+    if(p.pasteAt && !p.areas?.length && timeline.current && (!track || track.id!==p.doc.desktop?.trackId)){
+      // Desktop uses the actual pointer position, independent of grid snap.
+      const at=Math.round((event.clientX-timeline.current.getBoundingClientRect().left)*RATE/p.scale)
+      if(Number.isSafeInteger(at)&&at>=0&&at<=FRAME_LIMIT)return p.pasteAt(at,track)
+    }
     if(track && track.id!==p.doc.desktop?.trackId)p.selectTrack(track.id)
     p.addTrack()
   }

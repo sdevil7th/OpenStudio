@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { allEditable, copyClips, editClips, moveClipsTo, pasteClips, healSplit, repeatSelection } from './selection'
+import { allEditable, copyClips, cursorTargets, editClips, moveClipsTo, pasteClips, healSplit, repeatSelection } from './selection'
 import { addTake, blank, edit, FRAME_LIMIT, type Media, RATE, validate } from '../session'
 import { archive, unpack } from '../archive'
 import { rackDefaults } from '../process/rack'
@@ -26,6 +26,29 @@ function fixture() {
   validate(doc, media)
   return { doc, media }
 }
+
+it('anchors the complete clipboard to a reviewed row and unsnapped frame without moving existing strips',()=>{
+  const state=fixture(),{doc}=state
+  const picked=copyClips(state,new Set(allEditable(doc)))
+  const [print,first,last]=doc.tracks
+  expect(cursorTargets(doc,picked,first)).toEqual([first.id,last.id])
+  expect(cursorTargets(doc,picked)).toEqual([null,null])
+  expect(()=>cursorTargets(doc,picked,print)).toThrow(/locked/)
+  expect(()=>cursorTargets(doc,picked,{...last})).toThrow(/changed/)
+  expect(()=>cursorTargets(blank(),picked)).toThrow(/different project/)
+  const targets=cursorTargets(doc,picked,last)
+  expect(targets).toEqual([last.id,null])
+  for(const at of [-1,NaN,3001.5,FRAME_LIMIT])
+    expect(()=>pasteClips(state,picked,at,targets)).toThrow(/timeline/)
+  expect(()=>pasteClips(state,picked,1600,targets)).toThrow(/overlaps/)
+  const {state:next}=pasteClips(state,picked,4501,targets)
+  expect(next.doc.tracks[0]).toBe(print)
+  expect(next.doc.tracks[1]).toBe(first)
+  expect(next.doc.tracks[2].clips[0]).toBe(last.clips[0])
+  expect(next.doc.tracks[2].clips[1]).toMatchObject({start:4501,offset:150,processing:{dry:'dry'}})
+  expect(next.doc.tracks[3].clips[0]).toMatchObject({start:4801,asset:'other'})
+  expect(next.media.get('wet')).toBe(state.media.get('wet'))
+})
 
 it('cuts and pastes across channels with original offsets, channel order and source references', async () => {
   const state = fixture()
