@@ -422,7 +422,7 @@ function permanentPages(index:Inventory) {
 
 // Another client could be compacting a branch we have not seen advance.
 // A resolution owns its own data unless the source is permanently pinned.
-async function resolutionPages(where:Access,index:Inventory,chosen:Manifest) {
+function resolutionPages(index:Inventory,chosen:Manifest) {
   const reuse=permanentPages(index)
   const fresh=new Map<string,Part>()
   const parts=chosen.parts.map(part=>{
@@ -435,13 +435,7 @@ async function resolutionPages(where:Access,index:Inventory,chosen:Manifest) {
     return saved
   })
   const bytes=[...fresh.values()].reduce((n,p)=>n+sealedSize(p.bytes),0)
-  if (index.used+bytes+MAX_INDEX>MIRROR_CAP || index.count+fresh.size+1>MAX_ENTRIES)
-    throw new MirrorFull('Not enough room for a separate protected resolution. Both branches kept.')
-  for (const [id,part] of fresh) {
-    await create(where.directory,pageName(id),await seal(await checkedPage(where,part),where.key))
-    await checkedPage(where,{...part,id})
-  }
-  return parts
+  return {parts,fresh,bytes}
 }
 
 // Explicitly select one saved mix. A new manifest references its original
@@ -474,14 +468,22 @@ export async function resolveMirror(where:Access, space:string, base:string, app
   const index = await inventory(where)
   checkHeads(index)
   for (const id of expected) valid(JSON.stringify(index.items.get(id)) === JSON.stringify(before.items.get(id)))
+  // Plan the exact sealed publication before writing even one page.
+  // Released revisions still in the provider's trash queue occupy slots.
+  const pages=index.cleanup ? resolutionPages(index,chosen) : undefined
   const item:Manifest = { ...chosen, id:uid(), saved:Date.now(), parent:base,
-    ...(index.cleanup && {writer:uid(),parts:await resolutionPages(where,index,chosen)}),
+    ...(pages && {writer:uid(),parts:pages.parts}),
     version:2, resolved:approved.filter(id=>id!==base).sort() }
   parseManifest(item,index,item.id)
   const data = await seal(jsonFile(item),where.key)
-  if (data.size > MAX_INDEX || index.used + data.size > MIRROR_CAP ||
-      index.metadata + data.size > MAX_METADATA || index.items.size >= MAX_MANIFESTS || index.count >= MAX_ENTRIES)
+  if (data.size > MAX_INDEX || (index.usage?.bytes ?? index.used) + (pages?.bytes ?? 0) + data.size > MIRROR_CAP ||
+      index.metadata + data.size > MAX_METADATA || (index.usage?.versions ?? index.items.size) >= MAX_MANIFESTS ||
+      index.count + (pages?.fresh.size ?? 0) >= MAX_ENTRIES)
     throw new MirrorFull('Folder limit reached · export a private copy before switching folders')
+  if (pages) for (const [id,part] of pages.fresh) {
+    await create(where.directory,pageName(id),await seal(await checkedPage(where,part),where.key))
+    await checkedPage(where,{...part,id})
+  }
   await create(where.directory,headName(item.id),data)
   await verifyManifest(where,item)
   const saved = await inventory(where)
@@ -577,9 +579,9 @@ export async function saveMirror(where: Access, mirror: Mirror, snapshot: Snapsh
     extra += sealedSize(parts[i].bytes)
     entries++
   }
-  if (sealedSize(data.size) > MAX_INDEX || index.used + extra + sealedSize(data.size) > MIRROR_CAP ||
+  if (sealedSize(data.size) > MAX_INDEX || (index.usage?.bytes ?? index.used) + extra + sealedSize(data.size) > MIRROR_CAP ||
     index.metadata + sealedSize(data.size) > MAX_METADATA ||
-    index.items.size + index.incomplete >= MAX_MANIFESTS || index.count + entries > MAX_ENTRIES)
+    (index.usage?.versions ?? index.items.size + index.incomplete) >= MAX_MANIFESTS || index.count + entries > MAX_ENTRIES)
     throw new MirrorFull('Folder limit reached · start another folder or export a private copy')
   const ownership=writer ? {cleanup:true,writer} : {}
   const plan={ ...mirror, ...ownership, pending:{ manifest, revision } }
@@ -629,8 +631,9 @@ async function retireHistory(where:Access,mirror:Mirror,index:MirrorIndex,now:nu
   if (!eligible(current)) return summary(current)
   if (!work.size) {
     const plan=await planRetirement(current,store,writer,where.key,now)
-    if (!plan || plan.bytes.size>MAX_INDEX || current.metadata+plan.bytes.size>MAX_METADATA ||
-        current.used+plan.bytes.size>MIRROR_CAP || current.count>=MAX_ENTRIES) return summary(current)
+    if (!plan || (current.usage?.versions ?? current.items.size)>MAX_MANIFESTS ||
+        plan.bytes.size>MAX_INDEX || current.metadata+plan.bytes.size>MAX_METADATA ||
+        (current.usage?.bytes ?? current.used)+plan.bytes.size>MIRROR_CAP || current.count>=MAX_ENTRIES) return summary(current)
     // Verify every retained dependency, including audio referenced by another
     // revision. Pins are valid only for the same object version and hash.
     for (const item of current.items.values()) await verifyPages(where,item)

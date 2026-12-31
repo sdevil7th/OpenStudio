@@ -223,6 +223,7 @@ it('a hidden editor runs a single delegated upload only when idle, online and st
   expect(backups.requestSync()).toBe('retry')
   await clock()
   expect(jobs).toHaveLength(1)
+  expect(jobs[0].request?.scheduled).toBe(true)
   await jobs[0].send({persist:{latest:2}})
   await jobs[0].send({done:true})
   await clock(day)

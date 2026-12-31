@@ -720,7 +720,7 @@ export class Backups {
           } catch { failed() }
         }
         const clean=grant.direct && target.revision===grant.latest && !grant.mirror?.pending
-        job.postMessage({ mode:'save', grant, revision:target.revision, snapshot:clean?undefined:target.snapshot })
+        job.postMessage({ mode:'save', grant, revision:target.revision, scheduled:delegated, snapshot:clean?undefined:target.snapshot })
       } catch { failed() }
     }, delay)
   }

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { blank, addTake, type Sound } from '../../session'
 import { importCode, newCode, seal, unseal } from '../private'
 import { createMirror, listMirror, maintainMirror, openSuccessor, resolveMirror, restoreMirror, saveMirror,
-  type Mirror } from '../mirror'
+  MirrorFull, mirrorLimits, type Mirror } from '../mirror'
 import { checkpointLink, CloudFiles, type Link } from './files'
 import { disposable } from './manifestCache'
 import { CleanupDeferred } from './retention'
@@ -84,6 +84,58 @@ beforeEach(()=>{vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(now)})
 afterEach(()=>vi.useRealTimers())
 
 describe('managed Drive history',()=>{
+  it.each(['versions','metadata'] as const)('bounds extra %s to read-only recovery',async budget=>{
+    const p=await project(false,0)
+    const size=budget==='metadata'?262144:100
+    const limit=budget==='metadata'?mirrorLimits.metadata/size:mirrorLimits.versions
+    // Exercise listing bounds without allocating or parsing 32 MiB of blobs.
+    const catalog=await p.storage.list()
+    const add=()=>catalog.set(crypto.randomUUID()+'.osrevision',{size,version:'test'})
+    vi.spyOn(p.storage,'list').mockResolvedValue(catalog)
+    const writes=vi.spyOn(p.storage,'create')
+    for (let n=0;n<2*limit;n++) add()
+    const {directory}=p.session(connect())
+    await directory.refresh()
+    await expect(directory.create(crypto.randomUUID()+'.oschunk',new Blob([new Uint8Array(80)]))).rejects.toThrow(/limit/)
+    expect(writes).not.toHaveBeenCalled()
+    add()
+    await expect(directory.refresh()).rejects.toThrow(/limit/)
+  })
+
+  it('recovers both racing tips beyond the write limit without orphaning resolution pages',async()=>{
+    const p=await project(true,2)
+    const {space}=p.mirror
+    const [root,tip]=p.ids
+    const file=p.storage.files.get(root+'.osrevision')!
+    const original=JSON.parse(await (await unseal(file.bytes,p.key)).text())
+    // Grow a second branch sharing the first mix's pages. Only its last
+    // publisher raced the first writer to the final available version.
+    let parent=root
+    async function append() {
+      const id=crypto.randomUUID()
+      const data=new Blob([JSON.stringify({...original,parent,id})])
+      await p.storage.create(id+'.osrevision',await seal(data,p.key))
+      parent=id
+    }
+    for (let n=2;n<mirrorLimits.versions;n++) await append()
+    const fresh=p.session(connect())
+    const writes=vi.spyOn(p.storage,'create')
+    await expect(resolveMirror(fresh,space,tip,[tip,parent])).rejects.toBeInstanceOf(MirrorFull)
+    expect(writes).not.toHaveBeenCalled()
+    await append()
+    writes.mockClear()
+    const recovery=p.session(connect())
+    const index=await listMirror(recovery)
+    expect(index.rows).toHaveLength(mirrorLimits.versions+1)
+    expect(new Set(index.rows.filter(r=>r.head).map(r=>r.id))).toEqual(new Set([tip,parent]))
+    expect((await restoreMirror(recovery,space,tip)).doc.name).toBe('Version 2')
+    expect((await restoreMirror(recovery,space,parent)).doc.name).toBe('Version 1')
+    await expect(resolveMirror(recovery,space,tip,[tip,parent])).rejects.toBeInstanceOf(MirrorFull)
+    await expect(p.save('Do not publish')).rejects.toBeInstanceOf(MirrorFull)
+    expect(writes).not.toHaveBeenCalled()
+    expect(p.storage.trashBin.size).toBe(0)
+  })
+
   it('does not issue a retirement receipt when a second writer publishes during verification',async()=>{
     const p=await project()
     // Hold back a real encrypted successor from the first listing.

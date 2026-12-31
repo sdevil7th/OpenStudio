@@ -364,6 +364,11 @@ jobs:
           npx --no-install vite build --config web/vite.config.ts
           npm run test:web:e2e -- --project=chromium web/e2e/android-render.spec.ts
 
+      - name: Verify cloud retention with an intercepted Drive worker
+        if: matrix.os == 'ubuntu-24.04' && matrix.shard == '1/4'
+        timeout-minutes: 3
+        run: node --test --test-name-pattern='^chromium managed Drive worker round trip$' web/sync/direct/retention.smoke.mjs
+
       - name: Run shortcut and input-profile browser tests
         run: npm run test:e2e -- --shard=${{ matrix.shard }}
 
