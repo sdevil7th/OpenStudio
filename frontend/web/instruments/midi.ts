@@ -347,8 +347,11 @@ export function writeMidi(input: Pattern,switches:readonly Keyswitch[]=[]) {
   const track = [
     0, 255, 0x58, 4, 4, 2, 24, 8,
     0, 255, 0x51, 3, micros >> 16, (micros >> 8) & 255, micros & 255,
-    0, 0xc0 | channel, programs[voice],
   ]
+  const triggers=prepareSwitches(pattern,switches)
+  // An explicit initial program replaces the automatic voice. Use the actual
+  // trigger tick since the lead can bring a later note’s program back to zero.
+  if(!triggers.some(t=>t.type==='program' && t.start===0))track.push(0,0xc0 | channel,programs[voice])
   let cursor = 0
   function advance(step: number) {
     const tick = Math.round(step * (ppq / 4))
@@ -367,7 +370,7 @@ export function writeMidi(input: Pattern,switches:readonly Keyswitch[]=[]) {
   if(mpe) expressive('lower',notes.map(note=>({note,key:note.pitch,start:note.step,
     end:note.step+note.length,time:at=>note.step+at/4})),(step,data,order)=>events.push({step,order,data}))
   for (const point of controls) events.push({step:point.step,order:1,data:controlBytes(point,channel)})
-  for(const trigger of prepareSwitches(pattern,switches)){
+  for(const trigger of triggers){
     // Even with zero lead, setup precedes musical attacks at this tick.
     const {key,velocity:value,type}=trigger
     const data=type==='cc'?[0xb0,key,value]:type==='program'?[0xc0,key]:[0x90,key,value]

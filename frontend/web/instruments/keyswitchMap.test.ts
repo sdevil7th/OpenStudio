@@ -86,3 +86,35 @@ it('rejects mistyped, hidden, duplicated, over-budget or unrecognized data and c
   await expect(readMap(new Blob([Uint8Array.of(0xff)]),pattern)).rejects.toThrow()
   for(const number of [64,66,69,120,127])expect(()=>writeMidi(pattern,[{...cc,number}])).toThrow()
 })
+
+it('uses the chosen initial program just once, before the first chord',async()=>{
+  const chord={...pattern,voice:'bass' as const,notes:[note,{...note,pitch:64}]}
+  for(const number of [0,17,33]){
+    const trigger={...initialSwitch(chord,0),type:'program' as const,number,leadMs:0}
+    const midi=writeMidi(chord,[trigger])
+    const bytes=Buffer.from(await midi.arrayBuffer())
+    expect((await readMidi(midi)).sourceEvents?.programs).toBe(1)
+    expect(bytes.includes(Buffer.from([0xc0,number,0,0x90,60,100,0,0x90,64,100]))).toBe(true)
+  }
+})
+
+it('uses the trigger tick when a program leads the first attack',async()=>{
+  const delayed={...pattern,voice:'bass' as const,tempo:125,notes:[{...note,step:1}]}
+  const trigger={...initialSwitch(delayed,0),type:'program' as const,number:0,leadMs:120}
+  const start=writeMidi(delayed,[trigger])
+  expect((await readMidi(start)).sourceEvents?.programs).toBe(1)
+  expect(Buffer.from(await start.arrayBuffer()).includes(Buffer.from([0xc0,0,120,0x90,60,100]))).toBe(true)
+  const after=writeMidi(delayed,[{...trigger,leadMs:119}])
+  expect((await readMidi(after)).sourceEvents?.programs).toBe(2)
+  expect(Buffer.from(await after.arrayBuffer()).includes(Buffer.from([0xc0,33,1,0xc0,0,119,0x90,60,100]))).toBe(true)
+})
+
+it('keeps the initial voice when a program comes later or only a controller is assigned',async()=>{
+  const bass={...pattern,voice:'bass' as const}
+  const later=writeMidi(bass,[change])
+  expect((await readMidi(later)).sourceEvents?.programs).toBe(2)
+  expect(Buffer.from(await later.arrayBuffer()).includes(Buffer.from([0xc0,33,0,0x90,60,100]))).toBe(true)
+  const controller=writeMidi(bass,[{...cc,step:0,pitch:60}])
+  expect((await readMidi(controller)).sourceEvents?.programs).toBe(1)
+  expect(Buffer.from(await controller.arrayBuffer()).includes(Buffer.from([0xc0,33,0,0xb0,3,28]))).toBe(true)
+})
