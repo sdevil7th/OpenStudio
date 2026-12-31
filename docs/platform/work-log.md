@@ -380,3 +380,5 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 - [Priority 2 · recording and hardware](pr44-0ae6ca34.md#check-02) · Staff review and regression checks covered input release, journal integrity and stale context ownership. 110 Chromium cases passed (route-final). Synthetic Android only, permissions unchanged.
 
 - [Priority 3a · workspace](pr44-0ae6ca34.md#check-27) · Staff reviewed compact layout, focus and press behavior. No global accessibility settings were changed.
+
+- [Priority 3d · audition and export](pr44-0ae6ca34.md#check-53) · Staff found both stalled reads, stale progress and a detached reply risk, then reviewed the fixes. Both stalled reads reproduced before the changes. 19 unit and 20 Chromium checks passed (green3d, verify3d). Java build tracked separately.

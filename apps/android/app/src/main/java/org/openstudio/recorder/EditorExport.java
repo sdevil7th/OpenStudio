@@ -93,14 +93,27 @@ final class EditorExport {
                 if (closed || waiting != this) return;
                 waiting = null;
                 if (last) active = false;
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))
-                    reply.postMessage(result);
+                if (!respond(reply, result) && !last) {
+                    active = false;
+                    worker.execute(EditorExport.this::closeStream);
+                }
             });
         }
 
         void fail() {
             closeStream();
             finish("error", true);
+        }
+    }
+
+    private static boolean respond(JavaScriptReplyProxy reply, String message) {
+        try {
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false;
+            reply.postMessage(message);
+            return true;
+        } catch (RuntimeException detached) {
+            // A picker or write can outlive the originating WebView.
+            return false;
         }
     }
 
@@ -113,8 +126,7 @@ final class EditorExport {
             return;
         }
         if (waiting != null || choosing || command == null) {
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))
-                reply.postMessage("error");
+            respond(reply, "error");
             return;
         }
         Request request = waiting = new Request(reply);

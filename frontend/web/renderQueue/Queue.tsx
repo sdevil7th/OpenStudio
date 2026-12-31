@@ -40,7 +40,10 @@ export function Queue({state,draft,download,recovery}:{
       await run(db,owner.signal)
     } catch(e) {
       if(owner.signal.aborted) report('Paused. Resume starts at the first unfinished file.')
-      else warn(failure(e))
+      else {
+        report('')
+        warn(failure(e))
+      }
     } finally {
       if(db) {
         try {setList(await jobs(db))}
@@ -63,7 +66,13 @@ export function Queue({state,draft,download,recovery}:{
         if(blob) {
           signal.throwIfAborted()
           show(undefined)
-          await download(blob,job.name)
+          try {
+            await download(blob,job.name)
+          } catch(error) {
+            if(!(error instanceof DOMException && error.name==='AbortError')) throw error
+            report('Save cancelled. Your file is still in the queue.')
+            return
+          }
         }
       }
       report(save?'Save requested. Verify your copy before removing this job.':'Render complete. Save the files below.')

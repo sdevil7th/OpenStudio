@@ -5,8 +5,8 @@ import {wav} from '../wav'
 
 const button=(p:Page,name:string)=>p.getByRole('button',{name,exact:true})
 const click=(p:Page,name:string)=>button(p,name).click()
-async function importTracks(p:Page,count=1,extraFrames=0){
-  await p.goto('/')
+async function importTracks(p:Page,count=1,extraFrames=0,url='/'){
+  await p.goto(url)
   await expect(button(p,'Session options')).toBeEnabled()
   for(let i=0;i<count;i++){
     const plane=new Float32Array(RATE*(i?3:1)+extraFrames).fill((i+1)/8)
@@ -141,6 +141,7 @@ test('resume a terminated normalized FLAC batch with its original gain and compl
   await damage('gain')
   await click(p,'Resume')
   await expect(p.getByRole('alert')).toContainText('damaged')
+  await expect(p.getByText(/^Rendering 1 of/)).toHaveCount(0)
   await damage('format')
   await click(p,'Resume')
   await expect(p.getByRole('alert')).toContainText('plan changed')
@@ -182,6 +183,7 @@ test('a malformed sibling cannot erase another job and a damaged output cannot b
   await mutate(true)
   await click(p,'Save result')
   await expect(p.getByRole('alert')).toContainText('damaged')
+  await expect(p.getByText(/^Verifying /)).toHaveCount(0)
 })
 
 test('reopening preserves a recent writer and reclaims only abandoned staging before a retry',async({page:p})=>{
@@ -249,4 +251,34 @@ test('mono AIFF queue keeps odd-frame padding, format and name after reload',asy
   expect(data.readIntBE(54+3*RATE,3)/8388608).toBeCloseTo(.125,6)
   expect(data.at(-1)).toBe(0)
   expect(await p.getByRole('dialog').evaluate(d=>d.scrollWidth-d.clientWidth)).toBeLessThanOrEqual(1)
+})
+
+test('a cancelled Android picker leaves the verified file ready to save again',async({page:p,baseURL})=>{
+  const origin='https://appassets.androidplatform.net'
+  await p.route(origin+'/**',async route=>{
+    const response=await route.fetch({url:route.request().url().replace(origin,baseURL!)})
+    await route.fulfill({response})
+  })
+  await p.addInitScript(()=>{
+    let cancel=true
+    const port={
+      onmessage:null as null|((message:{data:string})=>void),
+      postMessage(data:string){
+        if(data==='abort') return
+        const refused=cancel && data.startsWith('begin:')
+        if(refused) cancel=false
+        queueMicrotask(()=>port.onmessage?.({data:refused?'cancel':'ok'}))
+      },
+    }
+    Object.assign(window,{OpenStudioFiles:port})
+  })
+  await importTracks(p,1,0,origin+'/')
+  await settings(p)
+  await queue(p)
+  await click(p,'Render job')
+  await click(p,'Save result')
+  await expect(p.getByText('Save cancelled. Your file is still in the queue.')).toBeVisible()
+  await expect(p.getByText(/^Verifying /)).toHaveCount(0)
+  await click(p,'Save result')
+  await expect(p.getByText(/^Save requested/)).toBeVisible()
 })

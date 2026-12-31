@@ -182,6 +182,22 @@ const chunk = 96 * 1024
 const limit = 1152 * 1024 * 1024
 let writing = false
 
+// Waiting for a provider acknowledgement and reading local storage are
+// independent. A late Blob read must never write to a subsequent export.
+async function readExportChunk(part: Blob) {
+  let timer: number | undefined
+  try {
+    return await Promise.race([
+      part.arrayBuffer(),
+      new Promise<never>((_, reject) => {
+        timer = window.setTimeout(() => reject(Error('Reading the export timed out. Try saving again.')), 30000)
+      }),
+    ])
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
 export async function androidExport(blob: Blob, name: string, share=false) {
   const channel = android && window.OpenStudioFiles
   if (!channel) throw Error('This Android WebView cannot export files. Update Android System WebView.')
@@ -206,7 +222,7 @@ export async function androidExport(blob: Blob, name: string, share=false) {
     const filename = name.replace(/[^a-zA-Z0-9 ._-]/g, '_')
     await send((share?'share:':'begin:') + blob.size + ':' + filename)
     for (let offset = 0; offset < blob.size; offset += chunk) {
-      const bytes = new Uint8Array(await blob.slice(offset, offset + chunk).arrayBuffer())
+      const bytes = new Uint8Array(await readExportChunk(blob.slice(offset, offset + chunk)))
       let binary = ''
       for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192))
       await send('data:' + btoa(binary))

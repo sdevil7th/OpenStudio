@@ -74,7 +74,7 @@ export async function audition(passage:Passage,stereo:boolean,setup:MonitorSetup
     context.addEventListener('statechange',interrupted)
     if(context.sampleRate!==RATE || document.hidden) throw Error('A foreground 48 kHz audio route is required.')
     const {offset,count}=passageWindow(passage)
-    const source=await readFrames(passage.source,offset,count)
+    const source=await awaitRoute(readFrames(passage.source,offset,count),interruption.signal)
     const selected=offline?[await previewNam(offline,source[0],interruption.signal)]:stereo?source:[source[0]]
     const planes=await renderMonitor(selected,setup,interruption.signal,'passage')
     interruption.signal.throwIfAborted()

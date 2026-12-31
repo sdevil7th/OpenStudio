@@ -222,3 +222,30 @@ it('aborts cancelled or failed writes and allows another attempt', async () => {
   await androidExport(new Blob(['test']), 'test.wav')
   expect(calls.at(-1)).toBe('finish')
 })
+
+it('retires a stalled local export read and ignores its bytes after a retry',async()=>{
+  vi.useFakeTimers()
+  try{
+    const {calls,port}=setup()
+    const {androidExport}=await import('./android')
+    const blob=new Blob(['old'])
+    let resolveRead!:(bytes:ArrayBuffer)=>void
+    const pending=new Promise<ArrayBuffer>(resolve=>{resolveRead=resolve})
+    const part=blob.slice()
+    const read=vi.spyOn(part,'arrayBuffer').mockReturnValue(pending)
+    vi.spyOn(blob,'slice').mockReturnValue(part)
+    const failed=vi.fn()
+    const attempt=androidExport(blob,'old.wav').catch(failed)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(read).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(30001)
+    expect(failed).toHaveBeenCalledWith(expect.objectContaining({message:expect.stringMatching(/timed out/i)}))
+    expect(port.onmessage).toBeNull()
+    await androidExport(new Blob(['new']),'new.wav')
+    resolveRead(new ArrayBuffer(3))
+    await attempt
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls).toEqual(['begin:3:old.wav','abort','begin:3:new.wav','data:bmV3','finish'])
+    expect(vi.getTimerCount()).toBe(0)
+  }finally{vi.useRealTimers()}
+})

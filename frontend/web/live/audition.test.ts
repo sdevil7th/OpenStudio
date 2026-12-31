@@ -167,3 +167,37 @@ it('retires a tuned preview on silent output drift, including drift at the last 
     vi.useRealTimers()
   }
 })
+
+it('releases a cancelled passage before a stalled disk read settles and never starts it later',async()=>{
+  vi.useFakeTimers()
+  try{
+    vi.stubGlobal('document',{hidden:false})
+    const close=vi.fn(async()=>{}), play=vi.fn()
+    vi.stubGlobal('AudioContext',class extends EventTarget {
+      state='running'
+      sampleRate=48000
+      close=close
+      createBufferSource=play
+    })
+    const plane=new Blob([new ArrayBuffer(4096)])
+    let resolveRead!:(bytes:ArrayBuffer)=>void
+    const pending=new Promise<ArrayBuffer>(resolve=>{resolveRead=resolve})
+    const part=plane.slice()
+    const read=vi.spyOn(part,'arrayBuffer').mockReturnValue(pending)
+    vi.spyOn(plane,'slice').mockReturnValue(part)
+    const clip={id:'a',asset:'asset',name:'Voice',offset:0,start:0,length:1024}
+    const ctrl=new AbortController()
+    const result=vi.fn()
+    const attempt=audition({clip,cursor:0,source:{kind:'pcm-f32',frames:1024,planes:[plane]}},
+      false,setup,ctrl.signal).catch(result)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(read).toHaveBeenCalledOnce()
+    ctrl.abort()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(result).toHaveBeenCalledWith(ctrl.signal.reason)
+    resolveRead(new ArrayBuffer(4096))
+    await attempt
+    expect(close).toHaveBeenCalledOnce()
+    expect(play).not.toHaveBeenCalled()
+  }finally{vi.useRealTimers()}
+})
