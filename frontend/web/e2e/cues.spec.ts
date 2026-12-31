@@ -1,6 +1,44 @@
 import {expect,test} from '@playwright/test'
 import {readFile} from 'node:fs/promises'
 import {wav} from '../wav'
+for(const csv of [true,false]) test('cancel a stalled cue import and ignore late '+(csv?'CSV':'subtitle')+' text',async({page})=>{
+  await page.setViewportSize({width:350,height:740})
+  await page.goto('/')
+  const click=(name:string)=>page.getByRole('button',{name,exact:true}).click()
+  await page.getByLabel('Import audio file').setInputFiles({name:'Speech.wav',mimeType:'audio/wav',
+    buffer:Buffer.from(wav([new Float32Array(96000)]))})
+  await expect(page.locator('.audio-clip')).toHaveCount(1)
+  await click('Session options')
+  await click('Lyrics & captions')
+  const input=page.getByLabel(csv?'Import dialogue CSV':'Import timed text')
+  const file=(line:string)=>({name:csv?'lines.csv':'Test.lrc',mimeType:csv?'text/csv':'text/plain',
+    buffer:Buffer.from(csv?'speaker,start,end,source,language\nA,0,1,'+line+',en':'[00:00.00]'+line)})
+  await page.evaluate(()=>{
+    const read=File.prototype.text
+    File.prototype.text=function(){
+      File.prototype.text=read
+      document.body.dataset.heldCue='yes'
+      return new Promise(resolve=>window.addEventListener('finish-old-cues',()=>resolve(read.call(this)),{once:true}))
+    }
+  })
+  await input.setInputFiles(file('Stale'))
+  await expect(page.locator('body')).toHaveAttribute('data-held-cue','yes')
+  if(csv) await click('Cancel cue import')
+  else await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')))
+  await expect(input).toBeEnabled()
+  await input.setInputFiles(file('New line'))
+  await expect(page.getByRole('button',{name:'Export SRT'})).toBeEnabled()
+  await page.evaluate(()=>window.dispatchEvent(new Event('finish-old-cues')))
+  await click('Close')
+  const current=page.getByRole('button',{name:'Current lyric or speech cue'})
+  await expect(current).toHaveText('New line')
+  await click('Undo')
+  await expect(current).toHaveCount(0)
+  await expect(page.locator('.audio-clip')).toHaveCount(1)
+  await click('Redo')
+  await expect(current).toHaveText('New line')
+})
+
 test('portable cue review, punch placement, SRT output, reload and undo',async({page})=>{
   await page.setViewportSize({width:350,height:740})
   await page.goto('/')

@@ -132,8 +132,22 @@ test('on a narrow phone, split the local picture, leave a gap and relink identic
   await expect(page.getByText(/without overlapping/)).toBeVisible()
   await page.getByLabel('Segment start (s)').fill('0.75')
   expect(await page.getByRole('dialog').evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1)
+  // A suspended local file provider must not own the panel after Cancel.
+  await page.evaluate(()=>{
+    const read=Blob.prototype.arrayBuffer
+    Blob.prototype.arrayBuffer=function(){
+      Blob.prototype.arrayBuffer=read
+      document.body.dataset.pendingPicture='yes'
+      return new Promise(resolve=>window.addEventListener('finish-old-video',()=>resolve(read.call(this)),{once:true}))
+    }
+  })
+  await click('Apply picture segments')
+  await expect(page.locator('body')).toHaveAttribute('data-pending-picture','yes')
+  await click('Cancel video check')
+  await expect(page.getByRole('button',{name:'Apply picture segments'})).toBeEnabled()
   await click('Apply picture segments')
   await expect(page.getByText('Segment 1 / 2')).toBeVisible()
+  await page.evaluate(()=>window.dispatchEvent(new Event('finish-old-video')))
   await page.locator('.ruler').click({position:{x:40,y:8}})
   await expect(page.getByText('Picture gap · paused')).toBeVisible()
   await expect(video).toBeHidden()

@@ -4,7 +4,7 @@ import {deliverySource,deliveryPhrases,deliveryKey,readMarks,serializeMarks,repl
 import {clock,end,FRAME_LIMIT,RATE,type Clip,type Media,type Sound,type Session} from '../session'
 import {checkSpan,rangeSeconds,type Span} from '../stream/range'
 import {desktopDialogue} from '../archive'
-import {awaitRoute} from '../live/output'
+import {awaitTask} from '../awaitTask'
 import {inputName} from '../live/input'
 import {guidedPlan,type GuidedCue} from './guidedCue'
 import type {Rights} from './approvedDialogue'
@@ -32,8 +32,9 @@ export function CuePanel({doc,media,frame,span,commit,jump,save,splitStereo,guid
   const [evidence,note]=useState('')
   const slot=useRef<(()=>void)|undefined>(undefined)
   const pending=useRef<AbortController|undefined>(undefined)
-  const [preparing,prepare]=useState(false)
-  const cancelZip=useRef<HTMLButtonElement>(null)
+  const [preparing,prepare]=useState<'zip'|'import'>()
+  const importOrigin=useRef<HTMLInputElement|null>(null)
+  const cancelRead=useRef<HTMLButtonElement>(null)
   const submitZip=useRef<HTMLButtonElement>(null)
   const returnToZip=useRef(false)
   useLayoutEffect(()=>{
@@ -74,7 +75,13 @@ export function CuePanel({doc,media,frame,span,commit,jump,save,splitStereo,guid
   },[])
   const [busy,setBusy]=useState(false)
   useLayoutEffect(()=>{
-    if(preparing)cancelZip.current?.focus()
+    if(preparing)cancelRead.current?.focus()
+    else if(!busy && importOrigin.current){
+      const input=importOrigin.current
+      importOrigin.current=null
+      if(!document.hidden && input.isConnected && (document.activeElement===document.body ||
+          document.activeElement===input.closest('dialog'))) input.focus()
+    }
     else if(!busy && returnToZip.current){
       returnToZip.current=false
       const submit=submitZip.current
@@ -108,6 +115,28 @@ export function CuePanel({doc,media,frame,span,commit,jump,save,splitStereo,guid
     try{await fn()}
     catch(e){warn(e instanceof Error?e.message:'Could not update cues.')}
     finally{setBusy(false)}
+  }
+  async function append(file:File,input:HTMLInputElement,parse:(text:string)=>Cue[]){
+    const ctrl=pending.current=new AbortController()
+    prepare('import')
+    importOrigin.current=input
+    let rows:Cue[]
+    try {
+      const text=await awaitTask(file.text(),ctrl.signal)
+      if(document.hidden || pending.current!==ctrl) ctrl.abort()
+      ctrl.signal.throwIfAborted()
+      rows=parse(text)
+    } catch(e) {
+      if(ctrl.signal.aborted) throw Error('Cue import cancelled. No lines were added.')
+      throw e
+    } finally {
+      if(pending.current===ctrl) {
+        pending.current=undefined
+        prepare(undefined)
+      }
+    }
+    // A committed edit is reversible with Undo. Do not detach its write.
+    await install([...list,...rows])
   }
   async function install(next:Cue[]){
     next.sort((a,b)=>a.from-b.from)
@@ -233,7 +262,7 @@ export function CuePanel({doc,media,frame,span,commit,jump,save,splitStereo,guid
           e.target.value=''
           if(file)void run(async()=>{
             if(file.size>1048576||!/[.]csv$/i.test(file.name))throw Error('Choose a dialogue CSV up to 1 MiB.')
-            await install([...list,...desktopLines(await file.text())])
+            await append(file,e.target,desktopLines)
           })
         }}/>
     </label>
@@ -258,22 +287,22 @@ export function CuePanel({doc,media,frame,span,commit,jump,save,splitStereo,guid
       <button ref={submitZip} className="choice" disabled={dirty||!rights||!evidence.trim()} onClick={()=>void run(async()=>{
         if(!rights||document.hidden)return
         const ctrl=pending.current=new AbortController()
-        prepare(true)
+        prepare('zip')
         let file:Blob
         try{
           // A file read or digest may still be pending after cancellation.
           // Detach preparation only. Never retire an active system chooser.
-          file=await awaitRoute(desktopDialogue(doc,media,rights,evidence,ctrl.signal,alternates),ctrl.signal)
+          file=await awaitTask(desktopDialogue(doc,media,rights,evidence,ctrl.signal,alternates),ctrl.signal)
           ctrl.signal.throwIfAborted()
         }catch(e){
           if(ctrl.signal.aborted)throw Error('Export cancelled. No recordings were shared.')
           throw e
         }finally{
           const active=document.activeElement
-          returnToZip.current=!active || active===cancelZip.current || active===document.body ||
+          returnToZip.current=!active || active===cancelRead.current || active===document.body ||
             active===submitZip.current?.closest('dialog')
           pending.current=undefined
-          prepare(false)
+          prepare(undefined)
         }
         // The system destination picker can legitimately background Studio.
         await save(file,'Approved-dialogue.zip')
@@ -301,15 +330,15 @@ export function CuePanel({doc,media,frame,span,commit,jump,save,splitStereo,guid
           e.target.value=''
           if(file) void run(async()=>{
             if(file.size>1048576||!/\.(srt|lrc)$/i.test(file.name)) throw Error('Choose an SRT or LRC file up to 1 MiB.')
-            await install([...list,...readCues(await file.text(),/\.lrc$/i.test(file.name)?'lrc':'srt')])
+            await append(file,e.target,text=>readCues(text,/\.lrc$/i.test(file.name)?'lrc':'srt'))
           })
         }}/>
     </label>
     <button className="action secondary" disabled={dirty||!list.length} onClick={()=>void run(()=>save(
       new Blob([subtitles(list)],{type:'application/x-subrip'}),doc.name+'.srt'))}>Export SRT</button>
   </fieldset>
-  {preparing&&<button ref={cancelZip} className="action secondary sticky bottom-0 w-full"
-    onClick={()=>pending.current?.abort()}>Cancel ZIP preparation</button>}
+  {preparing&&<button ref={cancelRead} className="action secondary sticky bottom-0 w-full"
+    onClick={()=>pending.current?.abort()}>{preparing==='zip'?'Cancel ZIP preparation':'Cancel cue import'}</button>}
   </>
 }
 

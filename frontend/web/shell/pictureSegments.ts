@@ -1,3 +1,4 @@
+import {awaitTask} from '../awaitTask'
 import type {CommandManager} from '../../src/store/commands/CommandManager'
 import {linkMetadata,recall,remember,validSegments,type PictureLink,type PictureSegment} from './pictureSync'
 
@@ -29,16 +30,16 @@ export async function pictureIdentity(file:Blob,signal:AbortSignal,progress?:(pe
   for(let i=0;i<count;i++){
     signal.throwIfAborted()
     const start=i*page,end=Math.min(start+page,file.size)
-    const bytes=await file.slice(start,end).arrayBuffer()
+    const bytes=await awaitTask(file.slice(start,end).arrayBuffer(),signal)
     signal.throwIfAborted()
     if(bytes.byteLength!==end-start)throw Error('Video changed. Choose the original again.')
-    hashes.set(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),i*32)
+    hashes.set(new Uint8Array(await awaitTask(crypto.subtle.digest('SHA-256',bytes),signal)),i*32)
     signal.throwIfAborted()
     const percent=Math.floor(100*(i+1)/count)
     if(percent!==shown){shown=percent;progress?.(percent)}
   }
   signal.throwIfAborted()
-  const index=await crypto.subtle.digest('SHA-256',hashes)
+  const index=await awaitTask(crypto.subtle.digest('SHA-256',hashes),signal)
   signal.throwIfAborted()
   return Array.from(new Uint8Array(index),b=>b.toString(16).padStart(2,'0')).join('')
 }

@@ -1948,7 +1948,10 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
           await apply('create two mono takes',{doc:next,media:files},false,false,ids)
           close()
         }}
-        commit={cues=>apply('edit cues',{doc:{...doc,cues},media})}
+        commit={async cues=>{
+          if(activeWorkspace.current!==state || history.isBusy() || busy) throw Error('The project changed. Review the cues again.')
+          await apply('edit cues',{doc:{...doc,cues},media})
+        }}
         jump={(at,punch)=>{setRange(punch&&{...punch,mode:'punch'});seek(at);close()}}/>
     </Sheet>}
     {sheet==='balance' && <Sheet title="Balance tracks" close={close}>
