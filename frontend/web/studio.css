@@ -496,10 +496,16 @@ select.choice, .hardware-panel select {
 /* Reserve a lane above the transport on short landscape screens. A pending
    tempo decision temporarily occupies the edit row. Keep capture and MIDI
    safety controls visible, and restore clip edits as soon as it closes. */
-@media (max-height:370px) and (max-width:740px) {
+@media (max-height:400px) and (max-width:1023px) {
   .studio .tools { min-height:var(--touch); padding-block:0; }
   .studio .transport { padding-block:1px; }
   .transport-layout { row-gap:1px; }
+}
+@media (min-width:768px) and (max-width:1023px) and (max-height:400px) and (pointer:coarse) {
+  /* Two 44px control rows plus the gap must clear the tempo and edit bars. */
+  .studio .timeline-scroll { --height:96px; }
+}
+@media (max-height:370px) and (max-width:740px) {
   .studio:has(> [aria-label="Imported tempo"], > .range-bar) .clip-actions { display:none; }
 }
 /* In short landscape the active range replaces the import suggestion.

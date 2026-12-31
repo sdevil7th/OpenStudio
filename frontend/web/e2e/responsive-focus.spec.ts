@@ -25,8 +25,8 @@ for(const [name,start,end] of [['expand',compact,wide],['collapse',wide,compact]
   })
 }
 
-for (const viewport of [compact,{width:667,height:375}]) {
-  test('compact mixer follows both sheet entries and section jumps at '+viewport.width,async({page,browserName})=>{
+for (const viewport of [compact,{width:667,height:375},{width:815,height:384},{width:800,height:1200},{width:1280,height:720}]) {
+  test('mixer follows both sheet entries and section jumps at '+viewport.width,async({page,browserName})=>{
     await page.setViewportSize(viewport)
     await page.goto('/')
     const button=(name:string)=>page.getByRole('button',{name,exact:true})
@@ -63,3 +63,23 @@ for (const viewport of [compact,{width:667,height:375}]) {
     }
   })
 }
+
+test('closing the mixer restores the focused arrangement toolbar',async({page,browserName})=>{
+  await page.setViewportSize(compact)
+  await page.goto('/')
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await button('Instruments & drums').click()
+  await button('C4 step 1').click()
+  await page.getByRole('dialog').getByRole('button',{name:'Add track',exact:true}).click()
+  const focus=button('Focus arrangement')
+  await focus.press('Enter')
+  await expect(button('Mixer and recording settings')).toHaveCount(0)
+  await button('Session options').press('Enter')
+  await button('Mixer, metronome & recording').press('Enter')
+  await expect(button('Mixer')).toBeFocused()
+  await button('Close mixer settings').press('Enter')
+  await expect(focus).toBeFocused()
+  await expect(focus).toHaveAttribute('aria-pressed','true')
+  await page.keyboard.press(browserName==='webkit' && process.platform==='darwin'?'Alt+Tab':'Tab')
+  await expect(button('Undo')).toBeFocused()
+})

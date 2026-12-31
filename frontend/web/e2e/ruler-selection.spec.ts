@@ -394,3 +394,17 @@ test('saved one-frame edit survives Undo, Redo and reload without changing an ar
   await expect(area).toContainText('Loop · 00:00.250 – 00:00.750')
   await expect(area).toContainText('1 fr')
 })
+
+test('a short landscape loop keeps the selected clip editing controls reachable', async ({page}) => {
+  await load(page)
+  await arm(page)
+  await drag(page,40,120)
+  await page.setViewportSize({width:815,height:360})
+  await expect(caption(page)).toBeInViewport()
+  const edits=button(page,'More edits')
+  await expect(edits).toBeInViewport({ratio:.99})
+  await edits.tap()
+  await expect(button(page,'Mixer & automation')).toBeVisible()
+  await button(page,'Close').click()
+  await expect(caption(page)).toContainText('00:00.500 – 00:01.500')
+})

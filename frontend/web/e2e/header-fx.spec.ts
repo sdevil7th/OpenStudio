@@ -118,9 +118,17 @@ test('rotating during tempo review keeps track toggles and FX reachable',async({
   await expect(tempo).toBeVisible()
   await page.setViewportSize({width:815,height:384})
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
-  // Playwright's tap can scroll. First check the initial layout without its help.
+  // Android can leave a sliver of a button underneath clip actions while
+  // a tempo choice is pending. Check the whole face before any automatic scroll.
   const toggles=['Mute Lead','Solo Lead']
-  for(const label of ['Track FX for Lead',...toggles]){
+  for (const height of [401,400,384,379,375,371,370]) {
+    await page.setViewportSize({width:815,height})
+    for(const label of ['Track FX for Lead','Arm track Lead',...toggles]){
+      await expect(button(label)).toBeInViewport({ratio:.99})
+    }
+    await expect(tempo).toBeInViewport({ratio:.99})
+  }
+  for(const label of ['Track FX for Lead','Arm track Lead',...toggles]){
     await expect.poll(()=>button(label).evaluate(el=>{
       const box=el.getBoundingClientRect()
       return el.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2))
@@ -128,7 +136,6 @@ test('rotating during tempo review keeps track toggles and FX reachable',async({
   }
   for(const label of toggles){
     const control=button(label)
-    await control.scrollIntoViewIfNeeded()
     await expect(control).toBeInViewport({ratio:.99})
     await control.tap()
     await expect(control).toHaveAttribute('aria-pressed','true')

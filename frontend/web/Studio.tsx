@@ -372,7 +372,9 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
       if(destination&&!document.querySelector('dialog[open]')&&focusWorkspaceTarget(workspace.current,destination))return
       if(requested&&!document.querySelector('dialog[open]')&&focusLaneClip(workspace.current,requested))return
       if (document.querySelector('dialog[open]')) return
-      if (mixer && matchMedia('(max-width:767px)').matches) {
+      // A mixer command explicitly leaves the sheet for the inspector,
+      // even when a wide screen keeps the arrangement beside it.
+      if (mixer) {
         const target=workspace.current?.querySelector<HTMLButtonElement>('.inspector-head button')
         if (target) {target.focus({preventScroll:true});return}
       }
@@ -1827,7 +1829,10 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
             Array.from(document.querySelectorAll<HTMLButtonElement>('.mixer-dock [data-strip-fx]'))
               .find(button=>button.dataset.stripFx===id):undefined
           if(!target||target.matches(':disabled')||!target.getClientRects().length){
-            inspectorToggle.current?.focus({preventScroll:true})
+            // Focus arrangement replaces the inspector toggle on close.
+            const toolbar=inspectorToggle.current ?? workspace.current?.closest('.studio')
+              ?.querySelector<HTMLButtonElement>('button[aria-label="Focus arrangement"]')
+            toolbar?.focus({preventScroll:true})
             return
           }
           if(target.ownerDocument!==document)target.ownerDocument.defaultView?.focus()
