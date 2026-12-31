@@ -65,6 +65,11 @@ async function preparePair(page:Page,separate:boolean,recorderClock=false) {
   await expect(page.getByText(/live NAM amp/)).toBeVisible()
   if(separate) await page.getByRole('checkbox',{name:/separate mono tracks/}).check()
   await button('Close').click()
+  await synthesizePair(page,recorderClock)
+  return button
+}
+
+async function synthesizePair(page:Page,recorderClock:boolean) {
   await page.evaluate(sameClock => {
     const context = new AudioContext({sampleRate:48000})
     const dest = context.createMediaStreamDestination()
@@ -111,7 +116,6 @@ async function preparePair(page:Page,separate:boolean,recorderClock=false) {
       return dest.stream
     }
   },recorderClock)
-  return button
 }
 
 for(const separate of [false,true]) test('stereo routing stores '+(separate?'two mono tracks in one command':'independent planes in one track'),async ({page}) => {
@@ -156,6 +160,55 @@ for(const separate of [false,true]) test('stereo routing stores '+(separate?'two
   expect(samples.middle[1]).toBeCloseTo(-.16,3)
   await page.reload()
   await expect(page.locator('.audio-clip')).toHaveCount(separate?2:1)
+})
+
+for (const reason of ['stop','pagehide','route']) test('release the microphone before a stalled draft finishes on '+reason,async({page})=>{
+  const button=await preparePair(page,false,true)
+  await page.evaluate(()=>{
+    const get=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+    navigator.mediaDevices.getUserMedia=async options=>{
+      const stream=await get(options)
+      const track=stream.getAudioTracks()[0]
+      const stop=track.stop.bind(track)
+      track.stop=()=>{stop();document.body.dataset.stopped=track.readyState}
+      return stream
+    }
+    const add=IDBObjectStore.prototype.add
+    IDBObjectStore.prototype.add=function(value,key) {
+      if (this.name==='info' && key==='draft') {
+        IDBObjectStore.prototype.add=add
+        const tx=this.transaction, complete=tx.oncomplete!
+        tx.oncomplete=event=>{
+          document.body.dataset.held='yes'
+          window.addEventListener('release-draft',()=>complete.call(tx,event),{once:true})
+        }
+      }
+      return add.call(this,value,key)
+    }
+  })
+  await button('Record take').click()
+  const body=page.locator('body')
+  await expect(body).toHaveAttribute('data-held','yes')
+  if (reason==='stop') await button('Stop').click()
+  else if (reason==='pagehide') await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')))
+  else await page.evaluate(()=>navigator.mediaDevices.dispatchEvent(new Event('devicechange')))
+  await expect(body).toHaveAttribute('data-stopped','ended')
+  await page.evaluate(()=>window.dispatchEvent(new Event('release-draft')))
+  await expect(button('Record take')).toBeEnabled()
+  await expect(page.locator('.audio-clip')).toHaveCount(0)
+  expect(await page.evaluate(async()=>{
+    const read=<T,>(r:IDBRequest<T>)=>new Promise<T>((ok,fail)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>fail(r.error)})
+    const db=await read(indexedDB.open('openstudio-workspace'))
+    const tx=db.transaction(['info','chunks'])
+    const results=await Promise.all([read(tx.objectStore('info').count('draft')),read(tx.objectStore('chunks').count())])
+    db.close()
+    return results
+  })).toEqual([0,0])
+  await synthesizePair(page,true)
+  await button('Record take').click()
+  await expect(page.locator('[data-local-recording]')).toContainText(/block [1-9]/)
+  await button('Stop recording').click()
+  await expect(page.locator('.audio-clip')).toHaveCount(1)
 })
 
 for(const loss of ['ended','mute','quota','close','unplug','pagehide'] as const) test('keeps one split pair after '+loss+' during capture',async ({page,context})=>{

@@ -201,10 +201,24 @@ export class BrowserHost implements Host {
     }
     let abortStart!: (error: unknown) => void
     const stopped = new Promise<never>((_, reject) => { abortStart = reject })
+    let capturePosted=false
+    function releaseRecordingInput() {
+      lease?.close()
+      releaseInput(stream)
+      releaseCapture?.()
+      if (capturePosted) {
+        capturePosted=false
+        try {window.OpenStudioFiles?.postMessage('capture-end')} catch { /* Activity detached. */ }
+      }
+    }
     this.currentStop = reason => {
       cancelled = true
       cancel.abort(reason ? Error(reason) : undefined)
       abortStart(cancel.signal.reason)
+      // A strict journal transaction may still be waiting on disk. Release
+      // the mic immediately but keep the transport busy until draft cleanup.
+      // Running takes install their own Stop below to drain the worklet.
+      releaseRecordingInput()
     }
     // Native and Web Audio notifications can be delivered after teardown,
     // including a queued processorerror after the next take has started.
@@ -297,7 +311,10 @@ export class BrowserHost implements Host {
         }
         cancel.signal.throwIfAborted()
         if (!android) keepAwake(cancel.signal)
-        if (android) window.OpenStudioFiles?.postMessage('capture-start')
+        if (android && window.OpenStudioFiles) {
+          window.OpenStudioFiles.postMessage('capture-start')
+          capturePosted=true
+        }
         source = ctx.createMediaStreamSource(stream)
         await this.library.begin(draft)
         draftOpen = true
@@ -488,17 +505,14 @@ export class BrowserHost implements Host {
       stopSpaceWatch?.()
       clearInterval(routeCheck)
       feed?.close()
-      releaseCapture?.()
+      releaseRecordingInput()
       cancel.abort()
       ctx.removeEventListener('statechange', onState)
       ctx.removeEventListener('sinkchange', checkOutput)
-      lease?.close()
       source?.disconnect()
       node?.disconnect()
       restoreAudio?.()
       node?.port.close()
-      releaseInput(stream)
-      if (android && stream) window.OpenStudioFiles?.postMessage('capture-end')
       try {
         if (cancelled || routeLost || (ctx.state==='running' && !await suspendForReuse(ctx))) {
           if(this.context===ctx){
