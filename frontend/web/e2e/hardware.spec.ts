@@ -123,7 +123,7 @@ for(const packaged of [false,true])test((packaged?'USB':'Web MIDI')+' output fol
   const output=p.getByLabel('MIDI output',{exact:false})
   await expect(output.locator('option')).toHaveCount(2)
   await output.selectOption('0')
-  const selectedTrack=p.getByLabel('Instrument track',{exact:true}).locator('option:checked')
+  const selectedTrack=p.getByRole('combobox',{name:'Instrument track',exact:true}).locator('option:checked')
   await p.getByLabel('Voice mode').selectOption('upper')
   await expect(selectedTrack).toHaveText(/ · MPE upper$/)
   await p.getByLabel('Voice mode').selectOption('lower')

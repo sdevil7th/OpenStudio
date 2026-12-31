@@ -1,12 +1,17 @@
 import { currentOutput, resumeOutput } from '../live/output'
-import { sampleRate, type Pattern, type Voice } from './pattern'
-import { loadVoices } from './render'
+import { patternFrames, sampleRate, stereoModel, stereoPattern, type Pattern, type Voice } from './pattern'
+import { loadVoices, previewTiming } from './render'
 import { starters } from './starters'
 
 type Planes=Float32Array[]
-function validOutput(value:unknown):value is Planes{
-  return Array.isArray(value) && (value.length===1 || value.length===2) &&
-    value.every(p=>p instanceof Float32Array && p.length>0 && p.length===value[0].length)
+function validOutput(value:unknown,channels?:number,frames?:number):value is Planes{
+  if(!Array.isArray(value) || (value.length!==1 && value.length!==2))return false
+  if(channels!==undefined && value.length!==channels)return false
+  const [left,right]=value
+  if(!(left instanceof Float32Array) || !left.length || (frames!==undefined && left.length!==frames))return false
+  // Array.every would skip sparse entries. Independent transferred planes
+  // are required before a worker reply may become a project asset.
+  return value.length===1 || (right instanceof Float32Array && right.buffer!==left.buffer && right.length===left.length)
 }
 
 type Sound=Pick<Pattern,'voice'|'starter'|'synth'|'kit'|'acoustic'|'studio'>
@@ -17,7 +22,7 @@ export class Player {
   private bank?: ReturnType<typeof loadVoices>
   private pending?: { worker: Worker; reject: (error: Error) => void }
   private ambient?:Worker
-  private previews:{resolve(samples:Planes|undefined):void;reject(error:Error):void}[]=[]
+  private previews:{channels:number;frames:number;resolve(samples:Planes|undefined):void;reject(error:Error):void}[]=[]
   private fallback=0
   private sources = new Set<AudioBufferSourceNode>()
   private frame = 0
@@ -84,8 +89,8 @@ export class Player {
         worker.onmessage=({data})=>{
           if (this.ambient!==worker) return
           const next=this.previews.shift()
-          if (validOutput(data)) next?.resolve(data)
-          else next?.reject(Error(String(data)))
+          if (next && validOutput(data,next.channels,next.frames)) next.resolve(data)
+          else next?.reject(Error(typeof data==='string'?data.slice(0,200):'Incomplete instrument preview.'))
         }
         worker.onerror=worker.onmessageerror=()=>{
           if (this.ambient===worker) this.retirePreviews(Error('Cannot preview this instrument.'))
@@ -94,7 +99,8 @@ export class Player {
       const worker=this.ambient
       return new Promise<Planes|undefined>((resolve,reject)=>{
         worker.postMessage({starter,pitch,velocity,studio})
-        this.previews.push({resolve,reject})
+        this.previews.push({resolve,reject,channels:stereoModel(starters[starter].studio!.model)?2:1,
+          frames:previewTiming(starter,pitch,studio).frames})
       })
     }
     const generation=this.generation
@@ -135,14 +141,16 @@ export class Player {
 
   renderChannels(pattern: Pattern,wide=true): Promise<Planes> {
     this.stop()
+    const channels=wide && stereoPattern(pattern)?2:1
+    const frames=patternFrames(pattern)
     const worker = new Worker(new URL('./render.worker.ts', import.meta.url), { type: 'module' })
     return new Promise<Planes>((resolve, reject) => {
       this.pending = { worker, reject }
       worker.onerror = worker.onmessageerror = () => reject(Error('Could not render this pattern. Your notes are still here.'))
       worker.onmessage = ({ data }) => {
-        if (!wide && data instanceof Float32Array) resolve([data])
-        else if (validOutput(data)) resolve(data)
-        else reject(Error(typeof data==='string'?data:'Incomplete instrument audio.'))
+        const planes=!wide && data instanceof Float32Array?[data]:data
+        if (validOutput(planes,channels,frames)) resolve(planes)
+        else reject(Error(typeof data==='string'?data.slice(0,200):'Incomplete instrument audio.'))
       }
       worker.postMessage(wide?{pattern,channels:true}:pattern)
     }).finally(() => {

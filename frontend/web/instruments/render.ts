@@ -39,6 +39,16 @@ function studioEvents(pattern:Pattern) {
   return events.sort((a,b)=>a[0]-b[0]||priority[a[1]]-priority[b[1]])
 }
 
+// One timing contract for worker admission and synthesis. Percussion owns
+// the entire decay, while held tones have a gate followed by a release.
+export function previewTiming(starter:string,pitch:number,settings=factoryStudio(starter)){
+  const rise=settings.attack
+  const gate=rise?Math.round(sampleRate*(1.4+rise/1000)):21600
+  const frames=starters[starter].voice==='drums'?Math.round(sampleRate*kitDecayMs(pitch)/1000):
+    gate+Math.ceil(sampleRate*settings.release/1000)
+  return {gate,frames}
+}
+
 export class VoiceBank {
   private memory: WebAssembly.Memory
   private studioData:(count:number)=>number
@@ -154,9 +164,7 @@ export class VoiceBank {
         [[0,4,pitch,velocity,0,0],[21600,0,pitch,0,0,0]],38400,wide)
     // Tone and Browse hear the preset through the end of its envelope.
     // A drum one-shot ignores finger-up and owns its entire decay.
-    const gate=rise?Math.round(sampleRate*(1.4+rise/1000)):21600
-    const duration=voice==='drums'?Math.round(sampleRate*kitDecayMs(pitch)/1000):
-      gate+Math.ceil(sampleRate*settings.release/1000)
+    const {gate,frames:duration}=previewTiming(starter,pitch,settings)
     const frames=short?Math.min(duration,38400):duration
     return this.studio(starter,studio,voice==='drums'?[[0,4,pitch,velocity,0,0]]:
       [[0,4,pitch,velocity,0,0],[gate,0,pitch,0,0,0]],frames,wide)
