@@ -94,13 +94,28 @@ export function checkCapacity(items:Job[],next:Job,space?:StorageEstimate) {
     throw Error('Too little local space for this render. Save and remove a job or free storage.')
 }
 
+// Do not open a write transaction until this advisory check has settled.
+// A late estimate after the timeout cannot enqueue a duplicate on retry.
+async function queueSpace() {
+  if (!navigator.storage?.estimate) return
+  let timer:ReturnType<typeof setTimeout>|undefined
+  try {
+    return await Promise.race([
+      navigator.storage.estimate().catch(()=>undefined),
+      new Promise<never>((_,reject)=>{
+        timer=setTimeout(()=>reject(Error('Storage check timed out. Nothing was queued. Try again or save this mix directly.')),5000)
+      }),
+    ])
+  } finally {clearTimeout(timer)}
+}
+
 export async function enqueue(db:IDBDatabase,state:Snapshot,range:Span|undefined,format:RenderOptions) {
   const {doc,media}=state
   validate(doc,media)
   const {items,bytes,batch}=plan(doc,range,format)
   const job:Job={id:uid(),revision,created:Date.now(),name:renderName(doc,format,range),
     batch,names:items.map(i=>i.name),bytes,input:storageBytes(media),completed:0,written:0,range,format}
-  const space=await navigator.storage?.estimate?.().catch(()=>undefined)
+  const space=await queueSpace()
   await transaction(db,async tx=>{
     const headers=tx.objectStore('jobs')
     const list=await headersFrom(headers)

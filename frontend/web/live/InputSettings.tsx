@@ -12,7 +12,7 @@ import { checkNam, type NamReport } from './namCheck'
 import {controlsAvailable,formatLabel} from './captureFormat'
 import { assignPin,patchPins,InputUnavailable,defaultPatch, deviceShift, inputPin, inputName, inputs, resetShift, type InputRoute, type InputMode } from './input'
 import { inputInventory, scanDevices } from './inputInventory'
-import { awaitRoute, hasOutputPicker, outputSupported, pickOutput, selectedOutput, selectOutput, type OutputChoice } from './output'
+import { awaitRoute, hasOutputPicker, OutputUnavailable, outputSupported, pickOutput, selectedOutput, selectOutput, type OutputChoice } from './output'
 import { calibrate, CalibrationRouteChanged, calibrationUnavailable } from './calibration'
 import {calibrationRoute, reusableCalibration, type Calibration} from './delays'
 import type { RouteStatus } from './routeStatus'
@@ -482,7 +482,15 @@ export function InputSettings({ arm, applied, input, change, children, passage, 
       const settings=dry?{db,lowCut:false,compress:false}:setup
       await audition(passage,input.mode==='stereo',settings,ctrl.signal,dry?undefined:offline)
     } catch(e) {
-      if(!ctrl.signal.aborted) {confirm(false);warn(e instanceof Error?e.message:'Preview stopped. Check your headphones.')}
+      if(!ctrl.signal.aborted) {
+        if(e instanceof OutputUnavailable) {
+          retireRoute()
+          warn('Output changed. Monitoring, assignments and delay are off. Check your headphones and try again.')
+        } else {
+          confirm(false)
+          warn(e instanceof Error?e.message:'Preview stopped. Check your headphones.')
+        }
+      }
     } finally {active('');task.current=undefined}
   }
   return <div className="space-y-3 text-sm leading-relaxed">

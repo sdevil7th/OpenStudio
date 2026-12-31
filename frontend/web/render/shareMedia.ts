@@ -96,7 +96,7 @@ function adts(packet:Uint8Array) {
 
 // Native codec calls can stall indefinitely even after close(). Limit each
 // wait independently of the length of the recording. The caller owns cleanup.
-function codecWait<T>(job:Promise<T>,signal:AbortSignal) {
+function codecWait<T>(job:Promise<T>,signal:AbortSignal,timeout='Encoder did not respond. Save WAV or FLAC and the cover separately.') {
   return new Promise<T>((resolve,reject)=>{
     function dispose(){
       signal.removeEventListener('abort',abort)
@@ -105,7 +105,7 @@ function codecWait<T>(job:Promise<T>,signal:AbortSignal) {
     function abort(){dispose();reject(signal.reason)}
     const timer=setTimeout(()=>{
       dispose()
-      reject(Error('Encoder did not respond. Save WAV or FLAC and the cover separately.'))
+      reject(Error(timeout))
     },10000)
     signal.addEventListener('abort',abort,{once:true})
     if(signal.aborted) abort()
@@ -274,7 +274,9 @@ export async function compressMix(wav:Blob,signal:AbortSignal,progress:(ratio:nu
     prepared:Awaited<ReturnType<typeof prepareCompression>>){
   const {picture,delay}=prepared
   signal.throwIfAborted()
-  const header=new Uint8Array(await wav.slice(0,44).arrayBuffer())
+  const read=(from:number,to:number)=>codecWait(wav.slice(from,to).arrayBuffer(),signal,
+    'Reading the mix timed out. Try again or save a WAV instead.')
+  const header=new Uint8Array(await read(0,44))
   const frames=(wav.size-44)/4
   if(!Number.isSafeInteger(frames)||frames<1||frames>FRAME_LIMIT||
       !waveHeader(2,frames,16).every((value,i)=>header[i]===value)) throw Error('Expected the stereo 48 kHz mix.')
@@ -305,7 +307,7 @@ export async function compressMix(wav:Blob,signal:AbortSignal,progress:(ratio:nu
     for(let from=0;from<frames;from+=32768){
       signal.throwIfAborted()
       const length=Math.min(32768,frames-from)
-      const data=await wav.slice(44+4*from,44+4*(from+length)).arrayBuffer()
+      const data=await read(44+4*from,44+4*(from+length))
       signal.throwIfAborted()
       const input=new AudioData({format:'s16',sampleRate:RATE,numberOfChannels:2,numberOfFrames:length,
         timestamp:Math.round(from*1e6/RATE),data})

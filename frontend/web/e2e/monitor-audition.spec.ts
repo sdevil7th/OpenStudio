@@ -32,6 +32,14 @@ test('compares the same trimmed source with no microphone, cancels on a route ch
   await shortcut.click()
   await expect(button('Play dry')).toBeDisabled()
   const consent=page.getByLabel(/wearing wired headphones/)
+  const manual=page.getByLabel('Manual delay (ms)',{exact:true})
+  async function setDelay(){
+    await button('Delay').click()
+    await manual.fill('29')
+    await button('Use manual delay').click()
+    await expect(page.getByText('Manual · 29 ms · 1392 samples')).toBeVisible()
+  }
+  await setDelay()
   await consent.check()
   await button('Play dry').click()
   const preview=()=>page.evaluate(()=>document.body.dataset.preview?.split(',').map(Number))
@@ -39,12 +47,14 @@ test('compares the same trimmed source with no microphone, cancels on a route ch
   const dry=await preview()
   expect(dry![1]).toBeGreaterThan(.001)
   await button('Cancel').click()
+  await expect(manual).toHaveValue('29')
   await button('Play with FX').click()
   await expect.poll(async()=>(await preview())?.[1]).toBeLessThan(.00001)
   expect((await preview())![0]).toBe(dry![0])
   await page.evaluate(()=>navigator.mediaDevices.dispatchEvent(new Event('devicechange')))
   await expect(consent).not.toBeChecked()
   await expect(button('Monitor next take')).toBeDisabled()
+  await setDelay()
   // A browser may change output without dispatching either change event.
   // Keep playback disconnected and pending so the new periodic check must
   // retire the comparison instead of relying on the player's ended event.
@@ -59,6 +69,8 @@ test('compares the same trimmed source with no microphone, cancels on a route ch
   await consent.check()
   await button('Play dry').click()
   await expect(page.getByRole('alert')).toContainText('Check your headphones')
+  await expect(manual).toHaveValue('0')
+  await expect(page.getByText('Manual · 29 ms · 1392 samples')).toHaveCount(0)
   await expect(consent).not.toBeChecked()
   await expect(button('Monitor next take')).toBeDisabled()
   expect(await page.evaluate(()=>document.body.dataset.mic)).toBeUndefined()

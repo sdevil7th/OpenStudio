@@ -132,6 +132,27 @@ const canvas={width:720,height:720} as HTMLCanvasElement
 const frames=48001
 const audio=(header=waveHeader(2,frames,16))=>new Blob([header,new Uint8Array(frames*4)])
 
+it.each([0,44])('cancels a stalled WAV read at byte %i and ignores late completion',async from=>{
+  const close=packets(), owner=new AbortController(), progress=vi.fn()
+  const source=audio(), slice=source.slice.bind(source)
+  let resume!:(bytes:ArrayBuffer)=>void
+  const held=new Promise<ArrayBuffer>(resolve=>{resume=resolve})
+  const read=vi.fn(()=>held)
+  vi.spyOn(source,'slice').mockImplementation((start,end)=>{
+    const part=slice(start,end)
+    if(start===from) vi.spyOn(part,'arrayBuffer').mockImplementation(read)
+    return part
+  })
+  const task=compressMix(source,owner.signal,progress,{delay:1024,picture:undefined})
+  await vi.waitFor(()=>expect(read).toHaveBeenCalledTimes(1))
+  owner.abort()
+  await expect(task).rejects.toMatchObject({name:'AbortError'})
+  resume(await slice(from,from+44).arrayBuffer())
+  await held
+  expect(progress).not.toHaveBeenCalled()
+  expect(close).toHaveBeenCalledTimes(from?1:0)
+})
+
 it.each([false,true])('writes exact AAC edit, offset and optional cover duration (video=%s)',async video=>{
   const close=packets(video?'zero':'')
   const prepared=await prepareCompression(signal,video?canvas:undefined)

@@ -33,6 +33,35 @@ async function queue(p:Page){
   await expect(button(p,'Render job')).toBeEnabled()
 }
 
+test('a stalled storage check releases Queue and a late estimate cannot add a second mix',async({page:p})=>{
+  await importTracks(p)
+  await settings(p)
+  await click(p,'Add to render queue')
+  await p.evaluate(()=>{
+    const proto=Object.getPrototypeOf(navigator.storage)
+    const estimate=proto.estimate
+    proto.estimate=function(){
+      proto.estimate=estimate
+      return new Promise(resolve=>{
+        document.body.dataset.waiting='yes'
+        window.addEventListener('resolve-estimate',()=>resolve({usage:0,quota:1024**3}),{once:true})
+      })
+    }
+  })
+  await click(p,'Queue this mix')
+  await expect(p.locator('body')).toHaveAttribute('data-waiting','yes')
+  await expect(p.getByRole('alert')).toContainText('Storage check timed out',{timeout:9000})
+  await expect(button(p,'Cancel')).toBeEnabled()
+  await click(p,'Queue this mix')
+  await expect(button(p,'Render job')).toBeEnabled()
+  await p.evaluate(()=>window.dispatchEvent(new Event('resolve-estimate')))
+  await click(p,'Close')
+  await click(p,'Export')
+  await click(p,'Render queue')
+  await expect(p.getByText(/1 \/ 4 jobs/)).toBeVisible()
+  await expect(button(p,'Render job')).toHaveCount(1)
+})
+
 test('phone queue uses the original session after an edit and releases temporary files when removed',async({page:p},info)=>{
   await p.setViewportSize({width:320,height:740})
   await importTracks(p)

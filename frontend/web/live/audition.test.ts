@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { audition, passageLimit, passageWindow, renderMonitor } from './audition'
 import { InputMonitor } from './monitor'
+import { OutputUnavailable } from './output'
 import { vocalDelay } from './vocal'
 
 const setup={db:-12,lowCut:true,compress:true}
@@ -158,7 +159,7 @@ it('retires a tuned preview on silent output drift, including drift at the last 
       sink='fallback'
       if(terminal)source.onended()
       else await vi.advanceTimersByTimeAsync(101)
-      expect((await attempt).message).toMatch(/headphones/)
+      expect(await attempt).toBeInstanceOf(OutputUnavailable)
       expect(close).toHaveBeenCalledOnce()
       expect(source.disconnect).toHaveBeenCalledOnce()
       expect(vi.getTimerCount()).toBe(0)

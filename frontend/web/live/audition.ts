@@ -3,7 +3,7 @@ import { InputMonitor, type MonitorSetup } from './monitor'
 import { QUANTUM } from './nam'
 import { vocalDelay } from './vocal'
 import { previewNam, type PreviewFiles } from './namCheck'
-import { awaitRoute, currentOutput, resumeOutput } from './output'
+import { awaitRoute, currentOutput, OutputUnavailable, resumeOutput } from './output'
 
 // Audition only the selected dry source. No recording device, live session,
 // inserts, undo history or journal are involved. Both buttons read this span.
@@ -62,7 +62,8 @@ export async function audition(passage:Passage,stereo:boolean,setup:MonitorSetup
   let check:ReturnType<typeof setInterval>|undefined
   const stop=()=>{player?.disconnect();void context.close().catch(()=>{})}
   const interruption=new AbortController()
-  const changed=()=>interruption.abort(Error('Check your headphones and try again.'))
+  const changed=()=>interruption.abort(currentOutput(context)
+    ? Error('Check your headphones and try again.') : new OutputUnavailable())
   const cancel=()=>interruption.abort(signal.reason)
   signal.addEventListener('abort',cancel,{once:true})
   interruption.signal.addEventListener('abort',stop,{once:true})
@@ -78,7 +79,8 @@ export async function audition(passage:Passage,stereo:boolean,setup:MonitorSetup
     const selected=offline?[await previewNam(offline,source[0],interruption.signal)]:stereo?source:[source[0]]
     const planes=await renderMonitor(selected,setup,interruption.signal,'passage')
     interruption.signal.throwIfAborted()
-    if(!currentOutput(context) || context.state!=='running' || document.hidden) throw Error('Check your headphones and try again.')
+    if(!currentOutput(context)) throw new OutputUnavailable()
+    if(context.state!=='running' || document.hidden) throw Error('Check your headphones and try again.')
     const buffer=context.createBuffer(planes.length,count,RATE)
     planes.forEach((plane,i)=>buffer.getChannelData(i).set(plane))
     player=context.createBufferSource()
