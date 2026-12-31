@@ -29,12 +29,13 @@ class StudioLive extends AudioWorkletProcessor {
   private bends=new Int16Array(16)
   private pressures=new Uint8Array(16)
   private slides=new Uint8Array(16).fill(64)
-  private master=0
-  private expression=127
-  private zonePressure=0
-  private zoneSlide=64
-  private zoneWheel=0
-  private zoneSoft=0
+  // Keep each sender's raw values, including the manager at 0 or 15.
+  // The voice bank only sees the merged values on its member channels.
+  private wheel=new Uint8Array(16)
+  private expression=new Uint8Array(16).fill(127)
+  private damper=new Uint8Array(16)
+  private sostenuto=new Uint8Array(16)
+  private soft=new Uint8Array(16)
   constructor({processorOptions}: {processorOptions:Options}) {
     super()
     const {wasm,model,colour,vibrato,glide,release,gain,manager,attack=0}=processorOptions
@@ -78,15 +79,53 @@ class StudioLive extends AudioWorkletProcessor {
       this.clearGesture(ch)
       // MidiTake ends the pedal along with the held notes on panic.
       this.kernel.studioMidi(176|ch,64,0,2)
-    } else if (a===121) {
-      this.clearGesture(ch)
-      if (this.master) this.kernel.studioBend(ch,0,this.master)
-      if (this.expression!==127) this.kernel.studioMidi(176|ch,11,this.expression,2)
-      if (this.zonePressure) this.kernel.studioMidi(208|ch,this.zonePressure,0,2)
-      if (this.zoneSlide!==64) this.kernel.studioMidi(176|ch,74,this.zoneSlide,2)
-      if (this.zoneWheel) this.kernel.studioMidi(176|ch,1,this.zoneWheel,2)
-      if (this.zoneSoft) this.kernel.studioMidi(176|ch,67,this.zoneSoft,2)
+    } else if (a===121) this.clearGesture(ch)
+  }
+  // Match StudioMidiRouting::sendControl. In particular, a second high
+  // sostenuto source must not latch fingers struck after the first edge.
+  private merge(ch:number,cc:number,source:Uint8Array) {
+    const local=source[ch],global=source[this.manager]
+    const value=cc===1 ? Math.min(127,global+local)
+      : cc===11 ? Math.floor((global*local+63)/127)
+      : cc===64 ? Math.max(global,local)
+      : (global>=64 || local>=64 ? 127 : 0)
+    this.kernel.studioMidi(176|ch,cc,value,2)
+  }
+  private zoneControl(ch:number,cc:number,value:number) {
+    const manager=ch===this.manager
+    const source=cc===1?this.wheel:cc===11?this.expression:cc===64?this.damper:
+      cc===66?this.sostenuto:cc===67?this.soft:undefined
+    if (source) {
+      source[ch]=value
+      if (!manager) this.merge(ch,cc,source)
+      else for(let i=0;i<16;i++) if(i!==ch) this.merge(i,cc,source)
+      return true
     }
+    if (cc!==120 && cc!==121 && cc!==123) return false
+    for (let i=0;i<16;i++) if (manager || i===ch) {
+      this.damper[i]=this.sostenuto[i]=0
+      if (cc===121) {
+        this.wheel[i]=this.soft[i]=0
+        this.expression[i]=127
+      }
+      if (i===this.manager) continue
+      if (manager || cc!==121) this.route(i,11,cc,0)
+      else {
+        // Sending CC121 then restoring the manager would damp sustained
+        // notes and re-latch the wrong chord. Leave global bend, pressure
+        // and colour in the bank and reset only this finger's gesture.
+        this.clearGesture(i)
+        this.gesture(i)
+        this.merge(i,1,this.wheel)
+        this.merge(i,11,this.expression)
+        this.merge(i,67,this.soft)
+      }
+      if (!manager) {
+        this.merge(i,64,this.damper)
+        this.merge(i,66,this.sostenuto)
+      }
+    }
+    return true
   }
   private midi(status:number,a:number,b:number) {
     const ch=status&15,kind=status>>4
@@ -117,24 +156,14 @@ class StudioLive extends AudioWorkletProcessor {
       }
       return
     }
+    if (kind===11 && this.zoneControl(ch,a,b)) return
     // Manager bend stays on the channel. The native voice sums this with
     // its independent ±48 member gesture, including during release.
     if (ch===this.manager) {
       if (kind===14) {
-        this.master=b*128+a-8192
-        for (let i=0;i<16;i++) if (i!==ch) this.kernel.studioBend(i,0,this.master)
+        for (let i=0;i<16;i++) if (i!==ch) this.kernel.studioBend(i,0,b*128+a-8192)
         return
       }
-      if (kind===11 && a===121) {
-        this.master=this.zonePressure=this.zoneWheel=this.zoneSoft=0
-        this.expression=127
-        this.zoneSlide=64
-      }
-      if (kind===13) this.zonePressure=a
-      if (kind===11 && a===74) this.zoneSlide=b
-      if (kind===11 && a===1) this.zoneWheel=b
-      if (kind===11 && a===67) this.zoneSoft=b
-      if (kind===11 && a===11) this.expression=b
       for (let i=0;i<16;i++) if (i!==ch) this.route(i,kind,a,b)
       return
     }

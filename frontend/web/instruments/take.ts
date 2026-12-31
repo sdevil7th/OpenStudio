@@ -1,5 +1,5 @@
 import {neutral,stamp,trimGesture,type Zone} from './mpe'
-import { compact } from './expression'
+import { compact,level } from './expression'
 import {defaults,laneForCC,pointId,pointLimit,type Lane} from './controllerLanes'
 import {starters} from './starters'
 import { noteOn } from './controllerInput'
@@ -14,6 +14,11 @@ export class MidiTake {
   private voices=new Map<number,{note:Note;channel:number;released:boolean;latched?:boolean}>()
   private sostenuto=new Set<number>()
   private pedals=new Set<number>()
+  private zoneDamper=new Uint8Array(16)
+  private zoneSostenuto=new Uint8Array(16)
+  private zoneSoft=new Uint8Array(16)
+  private softStrikes=new Set<Note>()
+  private heldEnds=new Set<number>()
   private points=new Map<number,Control>()
   private changed=new Set<Lane>()
   private point(step:number,lane:Lane,value:number) {
@@ -46,7 +51,7 @@ export class MidiTake {
     const elapsed = this.position(this.last) - note.step - (note.delay ?? 0)/120
     return Math.max(0, Math.round(elapsed*4))
   }
-  private release(pitch:number,step:number) {
+  private release(pitch:number,step:number,panic=false) {
     const old=this.voices.get(pitch)
     if (!old) return
     const note=old.note
@@ -60,6 +65,8 @@ export class MidiTake {
       const trim=note.length*120-ticks
       if(trim) note.releaseTrim=trim
     }
+    if (this.zone && (old.released || panic || !this.armed))
+      this.heldEnds.add(note.step+note.length-(note.releaseTrim??0)/120)
     this.voices.delete(pitch)
     if(this.members.get(old.channel)===old.note){
       this.members.delete(old.channel)
@@ -69,6 +76,25 @@ export class MidiTake {
   // The manager applies pedal and channel-mode messages to every member.
   // The pedal owns the sounding duration, not the member's finger gestures:
   // key-up frees that member immediately for a new note or pre-note bend.
+  private lift(ch:number,pitch:number,edge:number) {
+    const old=this.voices.get(pitch)
+    if (!old || old.channel!==ch || old.released) return
+    if (!this.pedals.has(ch) && !old.latched) return this.release(pitch,edge)
+    old.released=true
+    if (this.members.get(ch)===old.note) {
+      this.members.delete(ch)
+      this.values.delete(ch)
+    }
+  }
+  private resetGesture(ch:number) {
+    this.values.delete(ch)
+    const voice=this.members.get(ch)
+    if (voice) stamp(voice,{...neutral,at:this.gestureTime(voice)})
+    for(const held of this.voices.values()) {
+      if (held.channel!==ch || held.released || !held.note.mpe?.at(-1)?.keyPressure) continue
+      stamp(held.note,{...neutral,at:this.gestureTime(held.note),keyPressure:true})
+    }
+  }
   private control(ch:number,cc:number,value:number,edge:number) {
     if (cc===64 && value>=64) { this.pedals.add(ch);return }
     if (cc===66 && value>=64) {
@@ -81,19 +107,34 @@ export class MidiTake {
     if (cc!==66) this.pedals.delete(ch)
     if (cc!==64) this.sostenuto.delete(ch)
     const panic=cc===120 || cc===123
-    if (panic || cc===121) this.values.delete(ch)
-    if (cc===121) {
-      const voice=this.members.get(ch)
-      if (voice) stamp(voice,{...neutral,at:this.gestureTime(voice)})
-      for(const held of this.voices.values()) {
-        if (held.channel!==ch || held.released || !held.note.mpe?.at(-1)?.keyPressure) continue
-        stamp(held.note,{...neutral,at:this.gestureTime(held.note),keyPressure:true})
-      }
-    }
+    if (panic) this.values.delete(ch)
+    if (cc===121) this.resetGesture(ch)
     for (const [key,item] of this.voices) {
       if (item.channel!==ch) continue
       if (cc!==64) item.latched=false
-      if (panic || (item.released && !item.latched && !this.pedals.has(ch))) this.release(key,edge)
+      if (panic || (item.released && !item.latched && !this.pedals.has(ch))) this.release(key,edge,panic)
+    }
+  }
+  private zoneControl(manager:number,ch:number,cc:number,value:number,edge:number) {
+    const source=cc===64?this.zoneDamper:cc===66?this.zoneSostenuto:undefined
+    if (source) {
+      source[ch]=value
+      for(let i=0;i<16;i++) if(i!==manager && (manager===ch || i===ch))
+        this.control(i,cc,Math.max(source[manager],source[i]),edge)
+      return
+    }
+    // A zone reset clears all sources. A local reset must leave the
+    // manager's held chord and the original sostenuto edge intact.
+    for(let i=0;i<16;i++) if (manager===ch || i===ch) {
+      this.zoneDamper[i]=this.zoneSostenuto[i]=0
+      if (cc===121) this.zoneSoft[i]=0
+      if (i===manager) continue
+      if (manager===ch || cc!==121) this.control(i,cc,0,edge)
+      else this.resetGesture(i)
+      if (manager!==ch) {
+        this.control(i,64,this.zoneDamper[manager],edge)
+        this.control(i,66,this.zoneSostenuto[manager],edge)
+      }
     }
   }
   receive(data: Uint8Array|null,time:number) {
@@ -102,7 +143,8 @@ export class MidiTake {
         data[1]>127 || data[2]>127) return
     const kind=data[0]>>>4,channel=data[0]&15,pitch=data[1],value=data[2]
     this.last=Math.max(this.last,time)
-    const member=!!this.zone && channel!==(this.zone==='lower'?0:15)
+    const manager=this.zone==='lower'?0:this.zone==='upper'?15:-1
+    const member=manager>=0 && channel!==manager
     if(kind===10){
       // Poly pressure belongs to the depressed key, never a released note
       // held by the pedal or a different input playing the same pitch.
@@ -136,14 +178,16 @@ export class MidiTake {
     if (precise>=this.steps) return
     const edge=this.quantize?Math.round(precise):precise,step=Math.min(this.steps-1,this.quantize?edge:Math.floor(precise))
     if (attack) {
-      if(member && this.members.has(channel)) this.release(this.members.get(channel)!.pitch,this.members.get(channel)!.pitch===pitch?step:edge)
+      const finger=member && this.members.get(channel)
+      if(finger) this.lift(channel,finger.pitch,finger.pitch===pitch?step:edge)
       const previous=this.voices.get(pitch)
-      if(member && previous && previous.channel!==channel) throw Error('Use distinct pitches for simultaneous MPE notes.')
+      if(member && previous && !previous.released && previous.channel!==channel) throw Error('Use distinct pitches for simultaneous MPE notes.')
       if (previous) this.release(pitch,step)
       if (this.notes.length>=noteLimit(this.pattern.bars)) throw Error('Note limit reached. Try a shorter phrase.')
       const delay=this.quantize?0:Math.min(119,Math.round((precise-step)*120))
       const note={...attack,step,length:1,...(delay&&{delay})}
       if(member){
+        if (this.zoneSoft[channel]>=64) this.softStrikes.add(note)
         this.members.set(channel,note)
         stamp(note,{at:0,...this.values.get(channel)??neutral})
       }
@@ -152,23 +196,12 @@ export class MidiTake {
       return attack
     }
     if (this.pattern.voice==='drums') return
-    if (kind===8 || kind===9 && !value) {
-      const old=this.voices.get(pitch)
-      if (old?.channel===channel) {
-        if (this.pedals.has(channel) || old.latched) {
-          old.released=true
-          if (this.members.get(channel)===old.note) {
-            this.members.delete(channel)
-            this.values.delete(channel)
-          }
-        }
-        else this.release(pitch,edge)
-      }
-    }
+    if (kind===8 || kind===9 && !value) this.lift(channel,pitch,edge)
+    if (member && kind===11 && pitch===67 && this.pattern.starter && starters[this.pattern.starter]?.studio)
+      this.zoneSoft[channel]=value
     if (kind===11 && ([64,120,121,123].includes(pitch) || (pitch===66 && this.pattern.starter==='Concert grand'))) {
-      if (this.zone && !member) {
-        for (let ch=0;ch<16;ch++) if (ch!==channel) this.control(ch,pitch,value,edge)
-      } else if(!this.zone && this.pattern.starter==='Concert grand' && (pitch===64 || pitch===66 || pitch===121)) {
+      if (this.zone) this.zoneControl(manager,channel,pitch,value,edge)
+      else if(this.pattern.starter==='Concert grand' && (pitch===64 || pitch===66 || pitch===121)) {
         for(let ch=0;ch<16;ch++){
           if(pitch===121 && ch!==channel){
             // Split inputs share the grand's pedals. Pressure is local
@@ -204,6 +237,22 @@ export class MidiTake {
     const edge=this.position(Math.max(time,this.last))
     for (const pitch of this.voices.keys()) this.release(pitch,edge)
     const controls=compact([...this.points.values()])
+    // Only the manager has controller lanes. A local soft strike uses the
+    // same excitation scale as the bank, once even if both pedals are down.
+    for (const note of this.softStrikes) if (level(controls,'soft',note.step)<64)
+      note.velocity=Math.max(1,Math.round(note.velocity*.68))
+    // A global full-damper run can cross a baked release after a member
+    // panic, stopping mid-pedal or snapping a re-pedal to the same step.
+    // Those holds are already in note lengths. Keep the other pedal runs
+    // and partial depths, but do not sustain a released note a second time.
+    let up=this.steps
+    const ends=[...this.heldEnds]
+    for(let i=controls.length-1;i>=0;i--) {
+      const p=controls[i]
+      if (p.lane!=='damper') continue
+      if (p.value<64) up=p.step
+      else if (ends.some(end=>p.step<=end && end<up)) p.value=0
+    }
     const next={...this.pattern,notes:this.notes.map(trimGesture)}
     delete next.controls
     if (controls.length) next.controls=controls

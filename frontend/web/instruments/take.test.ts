@@ -6,8 +6,8 @@ import {trimGesture} from './mpe'
 import {readMidi,writeMidi} from './midi'
 import {MidiTake} from './take'
 
-function record(zone:Zone) {
-  const take=new MidiTake(emptyPattern())
+function record(zone:Zone,grand=false) {
+  const take=new MidiTake({...emptyPattern(),...(grand&&{starter:'Concert grand'})})
   take.zone=zone
   const manager=zone==='lower'?0:15
   const send=(step:number,...bytes:number[])=>take.receive(Uint8Array.from(bytes),step*125)
@@ -15,6 +15,90 @@ function record(zone:Zone) {
 }
 
 for (const zone of ['lower','upper'] as const) {
+  it(zone+' holds both sources independently and releases them together on zone reset',()=>{
+    const {take,manager,send}=record(zone,true)
+    send(0,145,48,100)
+    send(0,146,52,100)
+    send(0,177,64,100)
+    send(0,176|manager,64,72)
+    send(1,129,48,0)
+    send(1,130,52,0)
+    send(2,178,121,0)
+    expect(take.held).toEqual([48,52])
+    send(3,176|manager,64,40)
+    expect(take.held).toEqual([48])
+    send(4,145,60,100)
+    send(5,129,60,0)
+    send(6,176|manager,121,0)
+    expect(take.held).toEqual([])
+    send(7,145,63,100)
+    send(8,129,63,0)
+    const result=take.finish(9*125)
+    expect(result.notes.map(n=>n.length)).toEqual([6,3,2,1])
+    expect(result.controls?.filter(p=>p.lane==='damper').map(p=>p.value)).toEqual([72,40,0])
+  })
+  it(zone+' overlapping sostenuto edges never recapture a later finger on a reused channel',()=>{
+    const {take,manager,send}=record(zone,true)
+    send(0,145,48,100)
+    send(1,177,66,127)
+    send(2,129,48,0)
+    send(2,145,55,100)
+    send(3,176|manager,66,64)
+    send(3,177,121,0)
+    send(4,129,55,0)
+    expect(take.held).toEqual([48])
+    send(5,177,64,90)
+    send(6,176|manager,66,0)
+    expect(take.held).toEqual([48])
+    send(7,177,121,0)
+    expect(take.held).toEqual([])
+    expect(take.finish(8*125).notes.map(n=>n.length)).toEqual([7,2])
+  })
+  it(zone+' member panic stops its own notes once, then inherits the manager pedal again',()=>{
+    const {take,manager,send}=record(zone,true)
+    send(0,176|manager,64,110)
+    send(0,145,52,100)
+    send(0,146,59,100)
+    send(1,129,52,0)
+    send(1,130,59,0)
+    send(2,177,123,0)
+    expect(take.held).toEqual([59])
+    send(3,145,55,100)
+    send(4,129,55,0)
+    expect(take.held).toEqual([59,55])
+    send(6,176|manager,64,0)
+    const result=take.finish(7*125)
+    expect(result.notes.map(n=>n.length)).toEqual([2,6,3])
+    expect(result.controls?.some(p=>p.lane==='damper'&&p.value>=64)).toBe(false)
+  })
+  it(zone+' keeps loose pedal lengths when a member changes pitch and recording stops mid-hold',()=>{
+    const {take,manager,send}=record(zone,true)
+    take.quantize=false
+    send(0,145,48,100)
+    send(1,176|manager,64,127)
+    send(1.5,145,57,90) // an implicit note-off under sustain
+    send(2,209,91)
+    expect(take.held).toEqual([48,57])
+    const result=take.finish(4.25*125)
+    expect(performed(result).map(n=>n.step+n.length)).toEqual([4.25,4.25])
+    expect(result.notes[0].mpe).toEqual([{at:0,...neutral}])
+    expect(result.notes[1].mpe?.at(-1)?.pressure).toBe(91)
+    expect(result.controls?.some(p=>p.lane==='damper'&&p.value>=64)).toBe(false)
+  })
+  it(zone+' softens individual strikes only once while preserving manager controls',()=>{
+    const {take,manager,send}=record(zone,true)
+    send(0,177,67,64)
+    send(0,145,52,100)
+    send(0,146,56,100)
+    send(1,176|manager,67,127)
+    send(2,145,54,100)
+    send(3,177,121,0)
+    send(3,176|manager,67,0)
+    send(4,145,59,100)
+    const result=take.finish(5*125)
+    expect(result.notes.map(n=>n.velocity)).toEqual([68,100,100,100])
+    expect(result.controls?.map(p=>p.value)).toEqual([127,0])
+  })
   it(zone+' manager pedal sustains two members while one channel is reused with a fresh gesture',()=>{
     const {take,send,manager}=record(zone)
     send(0,176|manager,64,127)

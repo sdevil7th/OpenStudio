@@ -2,6 +2,9 @@ import {readFileSync} from 'node:fs'
 import {afterEach,beforeEach,expect,it,vi} from 'vitest'
 import {VoiceBank} from './render'
 import {factoryStudio} from './starters'
+import {MidiTake} from './take'
+import {emptyPattern} from './pattern'
+import {PendingZonePedals} from './studioLive'
 
 const wasm=new WebAssembly.Module(readFileSync(new URL('./voices.wasm',import.meta.url)))
 interface Processor {
@@ -25,11 +28,12 @@ beforeEach(async()=>{
 })
 afterEach(()=>{vi.unstubAllGlobals()})
 
-function monitor(capture:boolean,grand=false) {
+function monitor(capture:boolean,grand=false,manager=-1) {
   const processor=new Worklet({processorOptions:{
-    ...factoryStudio(grand?'Concert grand':'Concert flute'),wasm,capture,manager:-1,model:grand?12:4,
+    ...factoryStudio(grand?'Concert grand':'Concert flute'),wasm,capture,manager,model:grand?12:4,
   }})
   return {
+    processor,
     send(status:number,a:number,b:number) {
       processor.port.onmessage({data:status|(a<<8)|(b<<16)})
     },
@@ -39,6 +43,102 @@ function monitor(capture:boolean,grand=false) {
       return samples
     },
   }
+}
+
+for(const manager of [0,15]) {
+  const owner=176|manager,zone=manager?'upper':'lower'
+  it(zone+' matches saved grand audio across overlapping sostenuto, sustain and member resets',()=>{
+    const take=new MidiTake({...emptyPattern(),starter:'Concert grand'})
+    take.zone=zone
+    const live=monitor(true,true,manager)
+    const events=[
+      [0,145,48,102],[1,177,66,127],[2,129,48,0],[2,145,55,88],
+      [3,owner,66,127],[3,177,121,0],[4,129,55,0],
+      [7,177,64,90],[8,owner,66,0],[9,owner,64,127],[10,177,121,0],[11,owner,64,0],
+    ]
+    const frames=new Float32Array(16*6000)
+    let cursor=0
+    for(let i=0;i<frames.length;i+=120){
+      while(events[cursor]?.[0]===i/6000) {
+        const [step,status,a,b]=events[cursor++]
+        take.receive(Uint8Array.of(status,a,b),step*125)
+        live.send(status,a,b)
+      }
+      expect(live.processor.process([],[[frames.subarray(i,i+120)]])).toBe(true)
+    }
+    const saved=take.finish(16*125)
+    expect(saved.notes.map(n=>n.length)).toEqual([11,2])
+    const rendered=new VoiceBank(wasm).renderPattern(saved)
+    let delta=0
+    for(let i=0;i<frames.length;i++) delta=Math.max(delta,Math.abs(rendered[i]-frames[i]))
+    expect(delta).toBeLessThan(1e-6)
+  })
+  it(zone+' combines wheel, expression, soft and partial damper, then resets all sources',()=>{
+    const merged=monitor(true,false,manager),reference=monitor(true,false,manager)
+    merged.send(177,1,93)
+    merged.send(owner,1,54)
+    reference.send(owner,1,127)
+    merged.send(177,11,64)
+    merged.send(owner,11,100)
+    reference.send(owner,11,50)
+    merged.send(177,67,88)
+    merged.send(owner,67,0)
+    reference.send(owner,67,127)
+    for(const m of [merged,reference]) m.send(145,62,104)
+    expect(merged.block(80)).toEqual(reference.block(80))
+    merged.send(177,121,0)
+    reference.send(owner,1,54)
+    reference.send(owner,11,100)
+    reference.send(owner,67,0)
+    expect(merged.block(80)).toEqual(reference.block(80))
+    const a=monitor(true,true,manager),b=monitor(true,true,manager)
+    a.send(177,64,52)
+    a.send(owner,64,10)
+    b.send(owner,64,52)
+    for(const m of [a,b]) {
+      m.send(145,50,98)
+      m.block(14)
+      m.send(129,50,0)
+    }
+    expect(a.block(72)).toEqual(b.block(72))
+    a.send(177,64,127)
+    a.send(177,66,127)
+    for(const m of [a,b]) {
+      m.send(owner,121,0)
+      m.send(145,67,90)
+      m.block(14)
+      m.send(129,67,0)
+    }
+    expect(a.block(200).every(x=>!x)).toBe(true)
+    expect(b.block(200).every(x=>!x)).toBe(true)
+  })
+  for (const managerFirst of [false,true]) it(zone+' transfers sustained startup ownership, manager first '+managerFirst,()=>{
+    const pending=new PendingZonePedals(manager)
+    const held=new Map<number,number>()
+    const voice=monitor(true,true,manager)
+    const first=managerFirst?manager:1,second=managerFirst?1:manager
+    const packet=(key:number)=>145|(key<<8)
+    pending.update(held,first,66,127)
+    held.set(packet(55),packet(55)|(92<<16))
+    for(let n=0;n<400;n++) pending.update(held,second,66,127)
+    pending.update(held,first,66,0)
+    if(!managerFirst) pending.update(held,1,121,0)
+    expect(held.size).toBe(managerFirst?2:16)
+    const post=(data:number)=>{ voice.processor.port.onmessage({data});return true }
+    for(const data of held.values()) post(data)
+    pending.handoff(post)
+    expect(voice.block(20).some(x=>Math.abs(x)>.001)).toBe(true)
+    voice.send(129,55,0)
+    expect(voice.block(170).every(x=>!x)).toBe(true)
+    voice.send(176|second,66,0)
+    voice.send(145,60,102)
+    voice.send(176|second,66,127)
+    voice.block(16)
+    voice.send(129,60,0)
+    expect(voice.block(170).some(x=>Math.abs(x)>.001)).toBe(true)
+    voice.send(176|second,66,0)
+    expect(voice.block(170).every(x=>!x)).toBe(true)
+  })
 }
 
 it('recording shares bend and expression across a split controller while audition stays channel-local',()=>{

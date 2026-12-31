@@ -29,6 +29,42 @@ export interface StudioInput {
   send(bytes:Uint8Array|null,time:number,attack:boolean):boolean
 }
 
+// While WASM loads, the first effective CC66 edge for each member
+// determines which fingers are caught. One source may lift while the
+// other stays down, so keeping just the last event per source is lossy.
+export class PendingZonePedals {
+  private down=new Uint8Array(16)
+  constructor(private manager:number) {}
+
+  update(held:Map<number,number>,ch:number,cc:number,value:number) {
+    if (cc!==66 && ch===this.manager) this.down.fill(0)
+    else this.down[ch]=Number(cc===66 && value>=64)
+    for(let i=0;i<16;i++) if (i!==this.manager && (ch===this.manager || i===ch)) {
+      const key=176|i|(66<<8)
+      if (!this.down[this.manager] && !this.down[i]) held.delete(key)
+      else if (!held.has(key)) held.set(key,key|(127<<16))
+    }
+    if (cc===66) return
+    // The processor starts empty. Remove superseded controls instead
+    // of queuing a raw reset that would also clear the inherited edge.
+    for (const key of held.keys()) {
+      const channel=key&15,kind=(key>>4)&15,a=key>>8
+      if ((ch!==this.manager && channel!==ch) || (kind===11 && a===66)) continue
+      const finger=channel!==this.manager && (kind===13 || kind===14 || kind===11 && a===74)
+      const retired=kind===9 || kind===10 || (kind===11 && a===64) || finger
+      if (cc===121 ? kind!==9 : retired) held.delete(key)
+    }
+  }
+
+  // Transfer ownership without another rising or falling edge. At most
+  // 16 additional packets after the bounded 192-entry startup snapshot.
+  handoff(post:(packet:number)=>boolean) {
+    if (!this.down[this.manager]) return
+    if (!post(176|this.manager|(66<<8)|(127<<16))) return
+    for(let i=0;i<16;i++) if (!this.down[i] && !post(176|i|(66<<8))) return
+  }
+}
+
 // A negative manager is ordinary MIDI. Re-arming a take must discard the
 // previous surface's live controllers even when its manager is unchanged.
 export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,manager=-1,connected=false,captureSession?:MidiTake) {
@@ -48,6 +84,7 @@ export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,man
     let node:AudioWorkletNode|undefined
     let context:AudioContext|undefined
     const held=new Map<number,number>()
+    const zonePedals=manager>=0?new PendingZonePedals(manager):undefined
     const timer=setTimeout(stop,5000)
     function close() {
       ended=true
@@ -107,14 +144,18 @@ export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,man
         }
         return true
       }
+      if (zonePedals && kind===11 && (a===66 || a===120 || a===121 || a===123)) {
+        zonePedals.update(held,ch,a,b)
+        if (held.size>192) { stop();return false }
+        return true
+      }
       if (kind===11 && (a===120 || a===121 || a===123)) {
         for (const key of held.keys()) {
           if (ch!==manager && (key&15)!==ch) continue
           const type=(key>>4)&15
           if (type===11 && (key>>8)===66) held.delete(key)
           if (a===121) continue
-          if (type===9 || type===10 || manager>=0 && (key&15)!==manager &&
-              (type===13 || type===14 || type===11 && key>>8===74)) held.delete(key)
+          if (type===9 || type===10) held.delete(key)
         }
       }
       // Replace in chronological order so later resets and split-channel
@@ -196,6 +237,7 @@ export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,man
         clearTimeout(timer)
         ready=true
         for (const packet of held.values()) if (!post(packet)) return
+        zonePedals?.handoff(post)
         held.clear()
         wait(false)
       }
