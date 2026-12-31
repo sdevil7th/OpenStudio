@@ -390,6 +390,8 @@
 .os-find button,.os-find input,.os-rec-choice button { background:#292c31; min-height:44px; min-width:44px; }
 .os-find button[aria-pressed="true"],.os-rec-choice button[aria-pressed="true"],.os-steps button[aria-pressed="true"] { background:#124b78; color:#d7edff; }
 .os-find button[aria-label^="Favorite"][aria-pressed="true"] { color:#ffc65a; }
+.os-midi .os-take-expression summary {min-height:44px;line-height:44px;cursor:pointer;color:#97d5ff}
+.os-midi .os-take-expression input[type=range] {min-height:44px;touch-action:none}
 .os-midi .os-take-keys .os-keys,.os-midi .os-take-keys .os-pads { min-height:116px; height:clamp(116px,18dvh,190px); }
 .os-midi .os-take-keys .os-pads[aria-label="Soft drum pads"] { filter:saturate(.45); }
 .os-rec-choice { justify-content:space-between; flex-wrap:wrap; }

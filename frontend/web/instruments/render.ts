@@ -1,5 +1,6 @@
+import {cc} from './controllerLanes'
 import {performed} from './drumTiming'
-import { localStep, patternFrames, sampleRate, validatePattern, type Pattern, type Voice } from './pattern'
+import { kitDecayMs, localStep, patternFrames, sampleRate, validatePattern, type Pattern, type Voice } from './pattern'
 import { performanceRuns, sourceLength, mixPerformance } from './expression'
 import { factoryStudio,shapeStarter,starters } from './starters'
 import { ids, readSynth, type Synth } from './synth'
@@ -18,7 +19,10 @@ const semitones=(bend:number,range:number)=>range*bend/(bend<0?8192:8191)
 function studioEvents(pattern:Pattern) {
   const events:StudioEvent[]=[]
   for(const {step,lane,value} of pattern.controls??[]){
-    events.push([localStep(pattern,step),lane==='bend'?2:3,0,lane==='bend'?semitones(value,2):value,0,0])
+    const frame=localStep(pattern,step)
+    if(lane==='bend')events.push([frame,2,0,semitones(value,2),0,0])
+    else if(lane==='pressure')events.push([frame,6,0,value,0,0])
+    else events.push([frame,3,cc[lane],value,0,0])
   }
   for(const note of performed(pattern)){
     const {step,length,pitch,velocity}=note
@@ -30,7 +34,8 @@ function studioEvents(pattern:Pattern) {
       if(frame<stop)events.push([frame,5,pitch,semitones(point.bend,48),point.pressure/127,(point.slide-64)/128])
     }
   }
-  return events.sort((a,b)=>a[0]-b[0]||a[1]-b[1])
+  const priority=[0,1,2,3,4,5,3] // channel pressure also precedes attack
+  return events.sort((a,b)=>a[0]-b[0]||priority[a[1]]-priority[b[1]])
 }
 
 export class VoiceBank {
@@ -141,10 +146,14 @@ export class VoiceBank {
       if (short && rise)
         return this.studio(starter,{...settings,attack:Math.min(rise,200),release:Math.min(settings.release,300)},
           [[0,4,pitch,velocity,0,0],[21600,0,pitch,0,0,0]],38400)
-      // Preview the swell and part of the tail, including a custom slow rise.
+      // Tone and Browse hear the preset through the end of its envelope.
+      // A drum one-shot ignores finger-up and owns its entire decay.
       const gate=rise?Math.round(sampleRate*(1.4+rise/1000)):21600
-      return this.studio(starter,studio,[[0,4,pitch,velocity,0,0],[gate,0,pitch,0,0,0]],
-        voice==='drums'?60000:rise?gate+sampleRate*2:38400)
+      const duration=voice==='drums'?Math.round(sampleRate*kitDecayMs(pitch)/1000):
+        gate+Math.ceil(sampleRate*settings.release/1000)
+      const frames=short?Math.min(duration,38400):duration
+      return this.studio(starter,studio,voice==='drums'?[[0,4,pitch,velocity,0,0]]:
+        [[0,4,pitch,velocity,0,0],[gate,0,pitch,0,0,0]],frames)
     }
     if (kit || (voice==='drums' && articulation(pitch)))
       return limit(this.hit(kit?readKit(kit):defaultKit,pitch,velocity,sampleRate)).slice()

@@ -159,14 +159,15 @@ it('includes a preceding held note in an excerpt only when pedal interpretation 
   expect(()=>midiPattern({...song,sustain:false},excerpt)).toThrow(/No notes/)
 })
 
-it('reports original-only and partially interpreted events without putting them in the pattern',async()=>{
+it('round trips channel pressure while excluding poly pressure, unlisted controls and SysEx',async()=>{
   const source=file([[0,255,5,1,65,0,240,2,125,247,0,247,1,0,0,192,1,0,176,7,29,
     0,10,21,0,144,60,90,0,208,38,0,160,60,51,96,128,60,0,...end]])
   const song=await readMidi(source,'standard')
   expect(song.sourceEvents).toEqual({sysEx:2,otherMeta:1,programs:1,controllers:2,pressure:2})
   const {pattern}=midiPattern(song,excerptFor(song,0))
   const edited=await readMidi(writeMidi(pattern))
-  expect(edited.sourceEvents).toMatchObject({sysEx:0,pressure:0,controllers:0})
+  expect(edited.sourceEvents).toMatchObject({sysEx:0,pressure:1,controllers:0})
+  expect(edited.performance?.[0]).toEqual([{step:0,lane:'pressure',value:38}])
   expect(edited.parts[0].notes).toHaveLength(1)
 })
 

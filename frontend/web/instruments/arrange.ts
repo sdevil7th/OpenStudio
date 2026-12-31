@@ -253,7 +253,8 @@ export function arrangeSong(context: ArrangementContext, song: TimedSong, choice
     try {
       const events = quantize(song, plan, part, voice, remaining,longHolds || !!clock.windows.length)
       remaining -= events.length
-      const controls=song.useControls && voice!=='drums' ? song.performance?.[controlsFor(part)] : undefined
+      const source=song.useControls && voice!=='drums' ? song.performance?.[controlsFor(part)] : undefined
+      const controls=song.sustain===false ? source?.filter(p=>p.lane!=='damper') : source
       if (clock.windows.length) splitWindows(plan,lane,voice,events,clock.windows,controls)
       else split(plan, lane, voice, events, longHolds,controls)
       check(lane.segments.length, 'No notes in this part.')

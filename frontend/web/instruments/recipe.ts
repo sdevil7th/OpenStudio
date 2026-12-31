@@ -2,8 +2,11 @@ import { validatePattern, type Pattern, type Control } from './pattern'
 
 // Retain the existing 24-bit ZIP encoding byte-for-byte for ordinary patterns.
 // In an extended recipe each note uses four bytes. Controller points use the
-// top bit of the step byte for the lane, followed by two seven-bit data bytes.
+// top step bit for bend. With that bit clear, high byte zero still means
+// expression. The other whitelisted tags identify one-byte controls.
 // Only canonical base64 of bounded values goes into the portable ZIP.
+const tags={expression:0,modulation:1,damper:64,soft:67,timbre:74,pressure:96} as const
+const tagged=Object.entries(tags) as [keyof typeof tags,number][]
 export function pack(pattern: Pattern) {
   const { notes, controls, ...header } = pattern
   const timing=notes.flatMap((n,i)=>n.hit?[i,n.hit.chance,n.hit.gate]:[])
@@ -21,7 +24,7 @@ export function pack(pattern: Pattern) {
   for (const point of controls ?? []) {
     const bend=point.lane==='bend'
     const value=point.value+(bend ? 8192 : 0)
-    events.push(point.step | (bend ? 128 : 0), value>>>7, value & 127)
+    events.push(point.step | (bend ? 128 : 0), point.lane==='bend'?value>>>7:tags[point.lane], value & 127)
   }
   return { ...header, ...(trims.length&&{trims:btoa(String.fromCharCode(...trims))}), ...(delays.length&&{delays:btoa(String.fromCharCode(...delays))}), ...(timing.length&&{timing:btoa(String.fromCharCode(...timing))}), ...(gestures.length&&{gestures:btoa(String.fromCharCode(...gestures))}), count:notes.length, events:btoa(String.fromCharCode(...events)) }
 }
@@ -88,7 +91,9 @@ export function unpack(input: unknown) {
       const first=bytes.charCodeAt(i),high=bytes.charCodeAt(i+1),low=bytes.charCodeAt(i+2)
       check(high<128 && low<128)
       const bend=(first & 128)!==0
-      controls.push({lane:bend?'bend':'expression',step:first&127,value:high*128+low-(bend?8192:0)})
+      const lane=bend?'bend':tagged.find(([,tag])=>tag===high)?.[0]
+      check(lane)
+      controls.push({lane,step:first&127,value:bend?high*128+low-8192:low})
     }
     return validatePattern({...header,notes,...(controls.length && {controls})})
   }

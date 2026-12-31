@@ -24,6 +24,7 @@ class StudioLive extends AudioWorkletProcessor {
   private count=0
   private manager:number
   private capture:boolean
+  private piano:boolean
   private keys=new Int16Array(16).fill(-1)
   private bends=new Int16Array(16)
   private pressures=new Uint8Array(16)
@@ -34,6 +35,7 @@ class StudioLive extends AudioWorkletProcessor {
     super()
     const {wasm,model,colour,vibrato,glide,release,gain,manager,attack=0}=processorOptions
     this.manager=manager
+    this.piano=model===12
     this.capture=processorOptions.capture
     const kernel=this.kernel=new WebAssembly.Instance(wasm).exports as Kernel
     kernel._initialize()
@@ -81,20 +83,28 @@ class StudioLive extends AudioWorkletProcessor {
   private midi(status:number,a:number,b:number) {
     const ch=status&15,kind=status>>4
     if (this.manager<0) {
-      // An ordinary recorded pattern has one wheel and one CC11 lane.
-      // A split controller or an on-screen wheel must affect held keys
-      // on every channel exactly as they will when replaying that take.
-      if (this.capture && (kind===14 || kind===11 && a===11)) {
+      // A recorded pattern shares its controller lanes. Broadcast screen
+      // controls to split keyboards only during ordinary (non-MPE) takes.
+      // Other instruments encode sustain locally in note lengths.
+      if (this.capture && (kind===14 || kind===13 || kind===11 &&
+          (a===1 || a===11 || a===67 || a===74 || (this.piano && (a===64 || a===66))))) {
         for (let i=0;i<16;i++) this.route(i,kind,a,b)
         return
       }
       this.route(ch,kind,a,b)
       if (this.capture && kind===11 && a===121) {
-        // Reset the two shared lanes but keep other channels' pedals,
-        // pressure and modulation local to the original channel.
+        // Do not clear polyphonic pressure or channel-local holds.
         for (let i=0;i<16;i++) if (i!==ch) {
           this.kernel.studioMidi(224|i,0,64,2)
           this.kernel.studioMidi(176|i,11,127,2)
+          this.kernel.studioMidi(176|i,1,0,2)
+          this.kernel.studioMidi(176|i,67,0,2)
+          this.kernel.studioMidi(176|i,74,64,2)
+          this.kernel.studioMidi(208|i,0,0,2)
+          if (this.piano) {
+            this.kernel.studioMidi(176|i,64,0,2)
+            this.kernel.studioMidi(176|i,66,0,2)
+          }
         }
       }
       return

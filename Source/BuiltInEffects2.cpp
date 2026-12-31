@@ -31218,7 +31218,8 @@ OpenStudioPianoInstrument::OpenStudioPianoInstrument()
 
 double OpenStudioPianoInstrument::getTailLengthSeconds() const
 {
-    if (studio.model.load()) return studio.releaseMs.load() * .001 + .025;
+    // Include the slowest part-pedal release even if the pedal has moved.
+    if (studio.model.load()) return std::min(6.,studio.releaseMs.load() * .006) + .025;
     // Expressive voices latch their performance mode at note-on. Even if the
     // current mode is Legacy, a sounding expressive voice may have a .25 release
     // speed from note-off velocity. The bound assumes both pedals are released.

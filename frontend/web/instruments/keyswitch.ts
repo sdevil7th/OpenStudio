@@ -1,4 +1,5 @@
 import type {ArticulationEntry} from '../../src/utils/midiArticulations'
+import {laneForCC} from './controllerLanes'
 import type {Pattern} from './pattern'
 
 // Keep defaults pure for MIDI writers. keyswitchMap tests check the desktop stock map.
@@ -43,8 +44,9 @@ export function prepareSwitches(pattern:Pattern,switches:readonly Keyswitch[]){
   const result=switches.map(s=>{
     const type=s.type??'keyswitch'
     validateTrigger({...s,type})
-    if(type==='cc'&&s.number===11&&pattern.controls?.some(p=>p.lane==='expression'))
-      throw Error('CC11 already controls expression in this pattern. Choose a different controller.')
+    const lane=type==='cc'&&laneForCC(s.number)
+    if(lane&&pattern.controls?.some(p=>p.lane===lane))
+      throw Error('CC'+s.number+' already controls '+lane+' in this pattern. Choose a different controller.')
     if(type==='keyswitch'&&pitched.has(s.number))throw Error('The pattern already plays that switch key. Choose an unused pitch.')
     const note=pattern.notes.find(n=>n.step===s.step&&n.pitch===s.pitch)
     if(!note)throw Error('Choose a note in the current pattern.')

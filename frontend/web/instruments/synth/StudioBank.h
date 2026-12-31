@@ -25,12 +25,14 @@ extern "C" const float* studioRender(int model, float colour, float vibrato, flo
     for (unsigned i=0;i<count;++i)
     {
         const auto& e = events[i];
-        if (!(e.frame>=cursor && e.frame<=frames && e.type>=0 && e.type<=5 &&
+        if (!(e.frame>=cursor && e.frame<=frames && e.type>=0 && e.type<=6 &&
               e.pitch>=0 && e.pitch<=127 && e.value>=-48 && e.value<=127 &&
               e.pressure>=0 && e.pressure<=1 && e.slide>=-.5f && e.slide<=.5f)) return nullptr;
         if (e.frame!=std::floor(e.frame) || e.type!=std::floor(e.type) || e.pitch!=std::floor(e.pitch) ||
             (e.type==2 && std::abs(e.value)>2) || (e.type==5 && std::abs(e.value)>48) ||
-            ((e.type==3 || e.type==4) && (e.value!=std::floor(e.value) || e.value<(e.type==4 ? 1.f : 0.f)))) return nullptr;
+            (e.type==3 && e.pitch!=0 && e.pitch!=1 && e.pitch!=11 && e.pitch!=64 &&
+                e.pitch!=67 && e.pitch!=74) ||
+            ((e.type==3 || e.type==4 || e.type==6) && (e.value!=std::floor(e.value) || e.value<(e.type==4 ? 1.f : 0.f)))) return nullptr;
         const unsigned frame = unsigned(e.frame);
         studioBank.render(samples+cursor,int(frame-cursor));
         cursor=frame;
@@ -40,7 +42,8 @@ extern "C" const float* studioRender(int model, float colour, float vibrato, flo
             case 0: studioBank.noteOff(0,key); break;
             case 1: studioBank.noteOff(0,key,true); break;
             case 2: studioBank.bend(0,e.value); break;
-            case 3: studioBank.control(0,11,int(e.value)); break;
+            case 3: studioBank.control(0,key==0?11:key,int(e.value)); break;
+            case 6: studioBank.pressure(0,e.value/127.f); break;
             case 4: studioBank.noteOn(0,key,int(e.value)); break;
             case 5: studioBank.gesture(0,key,e.value,e.pressure,e.slide); break;
         }

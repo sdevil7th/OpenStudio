@@ -45,6 +45,39 @@ Hold a chord on the poly sound and then a single note on the lead. The poly voic
 
 The [Prophet-6 manual addendum](https://sequential.com/wp-content/uploads/2022/02/Prophet-6-Manual-Addendum-OS-v1.6.7.pdf) and [Sequential users' discussion](https://forum.sequential.com/index.php?topic=5846.0) distinguish differences among individual voices from continuous pitch drift. The saw and pulse oscillators use polynomial edge corrections to reduce aliasing. See [Välimäki, Pekonen and Nam on bandlimited synthesis](https://pubmed.ncbi.nlm.nih.gov/22280720/).
 
+### Playing through a slide
+
+Set Glide above zero and overlap a soft note with a stronger one. Both synths
+now ease toward the new key’s level and filter brightness while keeping the
+oscillators and envelopes running. Lift the second key while holding the first
+to return to its touch. Leave a gap for a fresh attack. With Glide off the
+polyphonic voices stay independent. This choice of legato response draws on
+[Native Instruments’ mono modes](https://docs.native-instruments.com/ni-tech-manuals/conflux-manual/en/settings-page)
+and a [player discussion of retriggering](https://forum.sequential.com/index.php?topic=2968.0).
+
+The [Prophet-5 guide](https://sequential.com/wp-content/uploads/2021/02/Prophet-5-Users-Guide-1.3.pdf#page=37)
+describes separate filter and loudness envelopes. Here, the poly filter opens
+more slowly than the level rises. The lead has a short velocity-sensitive
+filter accent that also changes pulse width. Its main oscillator carries more
+of the sustained tone. The octave-down oscillator tapers away as the played
+pitch moves from 86 Hz down to 45 Hz on either synth.
+
+`pass` for [the synth checks](../../tools/tests/studio_synth.cpp) in optimized
+and sanitizer builds. The previous bank failed two cases. A later touch did
+not change the sustained velocity, and beating between the two main
+oscillators could leave the lower octave stronger than the played pitch.
+The regression includes held-key return, 32 interruptions, two render
+block sizes and moving controls at nine rates from 8 to 768 kHz. The shared
+key voice occupies 792 bytes on the test Mac after this revision.
+
+`diagnostic_only` for a separate four-second 440 Hz hold at 48 kHz, velocity
+0.88, factory Colour and vibrato off. Across eight seeds we compared 440 and
+220 Hz magnitudes in 480 consecutive 50 ms Hann windows excluding the first
+second of each strike. The sub was stronger in 32 windows on the earlier poly
+and 76 on the earlier lead. It was stronger in zero windows on each revised
+voice. Reports are local under `instruments-219c4894/synth`. Subjective
+preference and instrument response on hardware remain `not_asserted`.
+
 ## Listening and limits
 
 Audition at matched levels, both solo and with other voices. Check whether soft attacks speak clearly, held notes stay in tune and rapid accents leave room for the next hit. The models require no samples, paid services or network calls. Deterministic signal checks can identify clipping, discontinuities and incorrectly routed gestures. Perceived realism and musical preference require listening.

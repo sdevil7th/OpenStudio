@@ -9,6 +9,7 @@ import { Controller } from './Controller.tsx'
 import type { StudioInput } from './studioLive'
 import type { Player } from './player'
 import { TakeRecorder, type Receiver } from './TakeRecorder'
+import type { FretTechnique } from './stringInput'
 import {ExpressionEditor} from './ExpressionEditor'
 import { ControlEditor } from './ControlEditor'
 import { assignEntry, mapFile, readMap, rememberTrigger, triggerDetails, type Library, type Assignments, type MapReview } from './keyswitchMap'
@@ -21,6 +22,7 @@ interface Props {
   open: boolean
   direct:boolean
   startFrets?:boolean
+  startTechnique?:FretTechnique
   startVelocity?:number
   snap:boolean
   disabled: boolean
@@ -50,7 +52,7 @@ function previewFile(song: MidiSong, excerpt: Excerpt) {
   catch (reason) { return { pattern: undefined, error: message(reason) } }
 }
 
-export function MidiExchange({ context, complete, direct, startFrets, startVelocity, snap, pattern, save, replace, close, open, disabled, preview, connected, octave, applyControls, applyMpe, player, monitor, ...controller }: Props) {
+export function MidiExchange({ context, complete, direct, startFrets, startTechnique, startVelocity, snap, pattern, save, replace, close, open, disabled, preview, connected, octave, applyControls, applyMpe, player, monitor, ...controller }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const [file,setFile]=useState<File>()
@@ -111,7 +113,7 @@ export function MidiExchange({ context, complete, direct, startFrets, startVeloc
     {arranging && context && <SequencePane context={context} pattern={pattern} song={song}
       back={() => arrange(false)} close={close} complete={complete} lock={setBusy}/>}
     {panel==='switches' && <SwitchExport {...{pattern,busy,error}} close={()=>{report('');show(undefined)}} save={download} file={save} lock={setBusy}/>}
-    {open && panel==='take' && <TakeRecorder startFrets={startFrets} startVelocity={startVelocity} player={player} context={context} snap={snap} members={allMembers} pattern={pattern} close={()=>direct?close():show(undefined)}
+    {open && panel==='take' && <TakeRecorder startFrets={startFrets} startTechnique={startTechnique} startVelocity={startVelocity} player={player} context={context} snap={snap} members={allMembers} pattern={pattern} close={()=>direct?close():show(undefined)}
       apply={replace} {...{receiver,preview,connected,octave}}/>}
     {panel==='mpe' && <ExpressionEditor initial={pattern.notes} close={()=>show(undefined)} apply={applyMpe}/>}
     {panel==='controls' && <ControlEditor pattern={pattern} close={()=>show(undefined)} apply={applyControls}/>}
@@ -170,7 +172,7 @@ export function MidiExchange({ context, complete, direct, startFrets, startVeloc
         {song.performance && <>
           <label className="os-seq-confirm"><input type="checkbox" checked={!!song.useControls}
             onChange={e=>setSong({...song,useControls:e.currentTarget.checked})}/>Import bend and expression</label>
-          <p>CC11 and channel bend use the last change at each step. Per-note MPE stays independent.</p>
+          <p>Channel bend, pressure, modulation, expression, colour and pedals keep the last value per step. Select a Studio voice for all controls. Per-note MPE stays independent.</p>
         </>}
         {context && <button className="choice" onClick={() => arrange(true)}>Import song · {song.bars} {song.bars === 1 ? 'bar' : 'bars'}</button>}
         {song.meter ? <p>{song.meter.numerator}/{song.meter.denominator} · {song.meters?.length ? song.meters.length+' meter changes · ' : ''}{context ? 'Choose Import song to preserve this meter in an empty project.' : 'Use New instrument → MIDI → Import song to add this file.'} Single excerpts use 4/4.</p> : <>
@@ -363,7 +365,7 @@ function SwitchExport({pattern,close,save,busy,error,file,lock}:{pattern:Pattern
           <option value="">Custom key</option>
           {guitarSwitches.map((name,i)=><option key={name} value={i+24}>{name} · key {i+24}</option>)}
         </select>
-      </label>:<p>{kind==='cc'?'CC 0–119, excluding hold pedals and any existing CC11 lane.':'Program 0–127, after the pattern’s initial program.'} Changes persist until reset by the receiver or another event.</p>}
+      </label>:<p>{kind==='cc'?'CC 0–119, excluding hold pedals and controllers used by this pattern lane.':'Program 0–127, after the pattern’s initial program.'} Changes persist until reset by the receiver or another event.</p>}
       <div className="grid grid-cols-2 gap-2">
         {field('number',kind==='keyswitch'?'Switch key':kind==='cc'?'CC number':'Program number',0,kind==='cc'?119:127)}
         {kind!=='program'&&field('value',kind==='cc'?'CC value':'Switch velocity',kind==='cc'?0:1,127)}

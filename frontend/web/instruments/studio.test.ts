@@ -128,3 +128,16 @@ it('prints separate MPE fingers on a monophonic preset without collapsing them t
   expect(render(pattern,120)).toEqual(render(pattern,0))
   expect(render(plain,120)).not.toEqual(render(plain,0))
 })
+
+it('previews into the late crash and through each selected release',()=>{
+  const crash=bank.audition('drums',49,108,'Acoustic kit')
+  expect(crash.length).toBe(48000*3.8)
+  expect(crash.subarray(96000).some(x=>Math.abs(x)>.000001)).toBe(true)
+  expect(Math.abs(crash.at(-1)!)).toBe(0)
+  const voice='Concert grand'
+  const controls={...factoryStudio(voice),release:1800}
+  const piano=bank.audition('keys',59,110,voice,undefined,undefined,undefined,controls)
+  expect(piano.length).toBe(48000*2.25)
+  expect(piano.subarray(48000).some(x=>Math.abs(x)>.0001)).toBe(true)
+  expect(Math.abs(piano.at(-1)!)).toBe(0)
+})

@@ -14,7 +14,8 @@ class StudioMidiRouting
     {
         int wheel = 0, pressure = 0, slide = 64;
         int modulation = 0, volume = 127, expression = 127;
-        bool sustain = false, sostenuto = false, soft = false;
+        int sustain = 0;
+        bool sostenuto = false, soft = false;
     };
     struct Channel
     {
@@ -76,7 +77,7 @@ class StudioMidiRouting
             case 1: value = std::min(127,local.modulation+global.modulation); break;
             case 7: value = (local.volume*global.volume+63)/127; break;
             case 11: value = (local.expression*global.expression+63)/127; break;
-            case 64: value = (local.sustain || global.sustain) ? 127 : 0; break;
+            case 64: value = std::max(local.sustain,global.sustain); break;
             case 66: value = (local.sostenuto || global.sostenuto) ? 127 : 0; break;
             case 67: value = (local.soft || global.soft) ? 127 : 0; break;
             case 74: value = global.slide; break;
@@ -170,7 +171,8 @@ class StudioMidiRouting
                 }
                 else
                 {
-                    target.controls.sustain = target.controls.sostenuto = false;
+                    target.controls.sustain = 0;
+                    target.controls.sostenuto = false;
                     if (i != manager) releaseMember(target);
                     bank.control(i,cc,0);
                     if (ch != manager) inherit(i);
@@ -184,7 +186,7 @@ class StudioMidiRouting
             case 1: c.modulation = value; break;
             case 7: c.volume = value; break;
             case 11: c.expression = value; break;
-            case 64: c.sustain = value >= 64; break;
+            case 64: c.sustain = value; break;
             case 66: c.sostenuto = value >= 64; break;
             case 67: c.soft = value >= 64; break;
             case 74: c.slide = value; if (ch != manager) { gesture(ch); return 0; } break;

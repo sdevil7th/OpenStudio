@@ -110,6 +110,15 @@ it('sostenuto keeps the original chord while later keys damp, including overlapp
   expect(take.finish(8*125).notes.map(n=>[n.pitch,n.length])).toEqual([[48,6],[60,1]])
 })
 
+it('applies the on-screen grand pedals to split keyboard input',()=>{
+  const take=new MidiTake({...emptyPattern(),starter:'Concert grand'})
+  take.receive(Uint8Array.of(145,60,85),0)
+  take.receive(Uint8Array.of(176,64,100),125)
+  take.receive(Uint8Array.of(129,60,0),250)
+  take.receive(Uint8Array.of(176,64,40),375)
+  expect(take.finish(625).notes[0].length).toBe(3)
+})
+
 it('a loose MPE attack contributes its delay once to rendered and exported points',async()=>{
   const {take,send}=record('lower')
   take.quantize=false

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 
 // Self-contained sample-clock models for the native and WebAssembly voices.
@@ -97,7 +98,7 @@ class Voice
     enum class Contact : unsigned char { stick, wires, plate };
     Contact contact = Contact::stick;
     float oscillatorA = 0, oscillatorB = 0, oscillatorSub = 0;
-    float detune = 0, brightness = 1, filterHz = 0;
+    float detune = 0, brightness = 1, filterHz = 0, targetVelocity = 0;
 
     void add(float frequency, float amplitude, float seconds, float tint, float phase) noexcept
     {
@@ -509,7 +510,7 @@ class Voice
     void startSynth(float v) noexcept
     {
         const bool solo = model == lead;
-        gain = v*(.76f+.24f*v);
+        gain = targetVelocity = v;
         // Vary envelope timing and filter trim independently of oscillator
         // tuning. The voice remains repeatable across offline render passes.
         attackPole = pole((solo ? .0023f : .012f)*(1.f+.085f*noise()));
@@ -518,13 +519,23 @@ class Voice
         oscillatorA = .16f+.09f*noise();
         oscillatorB = .41f+.15f*noise();
         oscillatorSub = .72f+.04f*noise();
-        brightness = (.52f+.48f*v)*(.96f+.08f*noise());
+        brightness = .96f+.08f*noise();
+        // Independent filter attack. A short edge on the lead precedes
+        // full level. On the poly, let the chord open after the onset.
+        sweepPole = pole((solo ? .00085f : .044f)*(1.f+.11f*noise()));
         filterHz = noteHz;
     }
 
     float synth(float hz) noexcept
     {
         const bool solo = model == lead;
+        // Glide connects to the next touch without a new VCA or VCF
+        // attack. Keep this sample unchanged at the control boundary.
+        const float v = gain;
+        gain += (solo ? .25f : .14f)*smoothing*(targetVelocity-gain);
+        const float env = 1.f-decay(attack,attackPole);
+        const float sweepLevel = decay(burst,burstPole);
+        const float contour = (1.f-decay(sweep,sweepPole))*sweepLevel;
         const float drift = cosine(advance(driftPhase,(solo ? .36f : .18f)*invRate));
         const float step = clip(hz*invRate,.000001f,.42f);
         const float stepA = step*(1.f-.38f*detune);
@@ -532,24 +543,32 @@ class Voice
         const float a = saw(advance(oscillatorA,stepA),stepA);
         const float bPhase = advance(oscillatorB,stepB);
         const float b = saw(bPhase,stepB);
-        float opposite = bPhase + .48f + drift*.083f;
+        float opposite = bPhase + .48f + drift*(solo ? .074f : .117f)
+                       + .038f*pressure + (solo ? .087f*v*contour : 0.f);
         if (opposite >= 1.f) opposite -= 1.f;
         const float pulse = .5f*(b-saw(opposite,stepB));
-        const float sub = cosine(advance(oscillatorSub, step*.5f));
-        const float env = 1.f-decay(attack,attackPole);
-        const float sweepLevel = decay(burst,burstPole);
-        const float shape = .39f*a + (solo ? .18f : .23f)*b + .22f*pulse + (solo ? .125f : .07f)*sub;
+        // B and the pulse share a phase. Together they used to cancel A
+        // on a slow beat, leaving the octave below stronger than the root.
+        // Keep the lead centred and let the poly pair beat more freely.
+        const float sub = cosine(advance(oscillatorSub, step*.5f))*unit((hz-45.f)/41.f);
+        const float shape = solo ? .494f*a+.104f*b+.152f*pulse+.121f*sub
+                                 : .454f*a+.152f*b+.164f*pulse+.063f*sub;
         const float base = (solo ? 670.f : 420.f) + 2.2f*hz;
-        const float target = (.42f + 1.16f*colour + .88f*pressure)*brightness
-                           * (base + (solo ? 6200.f : 3850.f)*env*sweepLevel);
-        filterHz += smoothing*(target-filterHz);
-        body.tune(filterHz*invRate,solo ? .84f : 1.03f);
+        const float target = (.42f + 1.16f*colour + .88f*pressure)*brightness*(.5f+.5f*v)
+                           * (base + (solo ? 4100.f+2700.f*v : 3850.f)*contour);
+        filterHz += smoothing*(std::max(.88f*hz,target)-filterHz);
+        body.tune(filterHz*invRate,solo ? .85f-.09f*pressure : 1.03f+.065f*drift);
         body.band(shape);
         const float level = (.77f+.23f*sweepLevel)*(.9f+.17f*pressure);
-        return gain*env*level*body.low;
+        return v*(.76f+.24f*v)*env*level*body.low;
     }
 
 public:
+    void connect(float velocity) noexcept
+    {
+        if (model == poly || model == lead) targetVelocity = unit(velocity);
+    }
+
     void start(int selected, float sampleRate, float hz, float velocity, unsigned seed) noexcept
     {
         *this = Voice{};

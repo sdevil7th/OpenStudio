@@ -1,10 +1,12 @@
 import {neutral,stamp,trimGesture,type Zone} from './mpe'
 import { compact } from './expression'
+import {defaults,laneForCC,pointId,pointLimit,type Lane} from './controllerLanes'
+import {starters} from './starters'
 import { noteOn } from './controllerInput'
 import { noteLimit, validatePattern, type Pattern, type Note, type Control } from './pattern'
 
-// A single armed take. Keep at most two controller changes per step even
-// when a wheel sends many messages in rapid succession. First strike sets zero.
+// A single armed take. Keep the last value per lane per step, even when
+// a wheel sends many messages in rapid succession. First strike sets zero.
 export class MidiTake {
   private first?:number
   private last=0
@@ -13,6 +15,14 @@ export class MidiTake {
   private sostenuto=new Set<number>()
   private pedals=new Set<number>()
   private points=new Map<number,Control>()
+  private changed=new Set<Lane>()
+  private point(step:number,lane:Lane,value:number) {
+    const id=pointId(step,lane)
+    if(this.points.size>=pointLimit && !this.points.has(id))
+      throw Error('The take has 256 controller points. Record fewer controls or a shorter phrase.')
+    this.changed.add(lane)
+    this.points.set(id,{lane,step,value})
+  }
   private notes:Note[]=[]
   private members=new Map<number,Note>()
   private values=new Map<number,typeof neutral>()
@@ -138,13 +148,28 @@ export class MidiTake {
     if (kind===11 && ([64,120,121,123].includes(pitch) || (pitch===66 && this.pattern.starter==='Concert grand'))) {
       if (this.zone && !member) {
         for (let ch=0;ch<16;ch++) if (ch!==channel) this.control(ch,pitch,value,edge)
+      } else if(!this.zone && this.pattern.starter==='Concert grand' && (pitch===64 || pitch===66 || pitch===121)) {
+        for(let ch=0;ch<16;ch++)this.control(ch,pitch,value,edge)
       } else this.control(channel,pitch,value,edge)
     }
     if(member) return
-    if (kind===14 || kind===11 && pitch===121)
-      this.points.set(step*2,{lane:'bend',step,value:kind===14 ? (value<<7)+pitch-8192 : 0})
-    if (kind===11 && (pitch===11 || pitch===121))
-      this.points.set(step*2+1,{lane:'expression',step,value:pitch===11 ? value : 127})
+    if (kind===11 && pitch===121) {
+      for(const lane of this.changed) this.point(step,lane,defaults[lane])
+      this.point(step,'bend',0)
+      this.point(step,'expression',127)
+    }
+    if (kind===14) this.point(step,'bend',(value<<7)+pitch-8192)
+    if (kind===11 && pitch===11) this.point(step,'expression',value)
+    const studio=this.pattern.starter && starters[this.pattern.starter]?.studio
+    if(studio){
+      if (kind===13 && !this.zone) this.point(step,'pressure',pitch)
+      if (kind===11) {
+        const lane=laneForCC(pitch)
+        if (lane==='modulation' || lane==='soft' || (lane==='timbre' && !this.zone) ||
+            (lane==='damper' && studio.model===12)) this.point(step,lane,value)
+        if ((pitch===120 || pitch===123) && this.changed.has('damper')) this.point(step,'damper',0)
+      }
+    }
   }
   finish(time:number) {
     if (!this.armed || !this.notes.length) throw Error('Play a note before finishing the take.')

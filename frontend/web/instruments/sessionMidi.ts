@@ -92,6 +92,7 @@ export function sessionMidi(doc: Session) {
         const offset=localStep(p,point.step)-clip.offset
         if (offset>0 && offset<clip.length) emit(point.lane,point.value,offset)
       }
+      emit('damper',0,clip.length)
       states.set(key,state)
       parts.set(key,{voice:p.voice,events,attacks})
     }

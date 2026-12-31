@@ -3,6 +3,7 @@ import {expressive,type Zone} from './mpe'
 import {controlsFor,decodeZones,expressiveLayers,expressionSlice,zoneSetup,type ImportMode,type Message} from './zoneImport'
 import { validTempo, tempoHelp } from '../metronome/tempo'
 import { compact, sliceControls } from './expression'
+import {cc,defaults,laneForCC} from './controllerLanes'
 import {performed} from './drumTiming'
 import { noteLimit, type Control, type Gesture, lanes, validatePattern, type Note, type Pattern, type Voice } from './pattern'
 
@@ -147,7 +148,8 @@ function parseMidi(bytes:ArrayBuffer,mode:ImportMode):MidiSong {
   const ports=new Map<number,Message[]>()
   const signatures:MeterEvent[]=[]
   const pedals=Array.from({length:16},():Pedal[]=>[])
-  const automation=Array.from({length:16},():Control[]=>[])
+  type Automated=Control|{lane:'reset';step:number}
+  const automation=Array.from({length:16},():Automated[]=>[])
   const releases=new WeakMap<EventNote,number>()
   const sourceEvents = {sysEx:0, otherMeta:0, programs:0, controllers:0, pressure:0}
   let events = 0, notes = 0, end = 0
@@ -206,15 +208,17 @@ function parseMidi(bytes:ArrayBuffer,mode:ImportMode):MidiSong {
       if (command === 11) sourceEvents.controllers++
       if (command === 10 || command === 13) sourceEvents.pressure++
       if (command === 12) { sourceEvents.programs++; programs.set(lane,pitch); continue }
-      if (command === 13) continue
       pedals[lane]??=[]
       automation[lane]??=[]
       if (command===11 && (pitch===64 || pitch===121))
         pedals[lane].push({tick,order:events,down:pitch===64 && velocity>=64})
       if (command===14) automation[lane].push(message.control={lane:'bend',step:tick,value:(velocity<<7)+pitch-8192})
-      if (command===11 && pitch===11) automation[lane].push({lane:'expression',step:tick,value:velocity})
-      if (command===11 && pitch===121) automation[lane].push(
-        {lane:'expression',step:tick,value:127},{lane:'bend',step:tick,value:0})
+      if (command===13) automation[lane].push({lane:'pressure',step:tick,value:pitch})
+      if (command===11) {
+        const id=laneForCC(pitch)
+        if(id) automation[lane].push({lane:id,step:tick,value:velocity})
+        if(pitch===121) automation[lane].push({lane:'reset',step:tick})
+      }
       if (command !== 8 && command !== 9) continue
       const key = lane * 128 + pitch
       if (command === 9 && velocity > 0) {
@@ -269,9 +273,26 @@ function parseMidi(bytes:ArrayBuffer,mode:ImportMode):MidiSong {
   const steps=customMeter ? Math.ceil(end*4/ppq) : bars*16
   const sustain=sustainNotes(grouped,pedals,releases,end)
   const parts=expressiveLayers(grouped,ppq,steps)
-  const performance=automation.map(lane=>compact(lane.sort((a,b)=>a.step-b.step)
-    .map(point=>({...point,step:Math.round(point.step*4/ppq)}))
-    .filter(point=>point.step<steps)))
+  const performance=automation.map(lane=>{
+    // A format-1 reset can be on another track. Resolve it in tick order
+    // without emitting new hardware controls for untouched lanes.
+    const seen=new Set<Control['lane']>(['bend','expression'])
+    const points:Control[]=[]
+    for(const p of lane.sort((a,b)=>a.step-b.step)){
+      const step=Math.round(p.step*4/ppq)
+      if(step>=steps)break
+      if(p.lane==='reset'){
+        for(const name of seen)points.push({step,lane:name,value:defaults[name]})
+        seen.clear()
+        seen.add('bend')
+        seen.add('expression')
+      }else{
+        seen.add(p.lane)
+        points.push({...p,step})
+      }
+    }
+    return compact(points)
+  })
   return { parts, ppq, tempos, bars, sourceEvents, endTick:end, ...(meters.length && {meters}), ...(customMeter && {meter:customMeter}), ...(sustain && {sustain}),
     ...(performance.some(lane=>lane.length) && {performance,useControls:true}) }
 }
@@ -320,7 +341,8 @@ export function midiPattern(song: MidiSong, excerpt: Excerpt) {
   check(notes.length, 'No notes in this range. Choose another bar or part.')
   const controls=song.useControls && voice!=='drums'
     ? sliceControls(song.performance?.[controlsFor(parts[index])],(first-1)*16,bars*16) : []
-  const pattern = validatePattern({ version: 1, tempo, bars, voice, notes, ...(controls.length && {controls}) })
+  const selected=song.sustain===false ? controls.filter(p=>p.lane!=='damper') : controls
+  const pattern = validatePattern({ version: 1, tempo, bars, voice, notes, ...(selected.length && {controls:selected}) })
   return { pattern, adjusted, tempoRounded: Math.round(60000000 / tempo) !== micros }
 }
 
@@ -329,7 +351,8 @@ export const programs: Record<Voice, number> = {
 }
 
 export function controlBytes(point:Control,channel:number) {
-  if (point.lane==='expression') return [0xb0 | channel,11,point.value]
+  if (point.lane==='pressure') return [0xd0 | channel,point.value]
+  if (point.lane!=='bend') return [0xb0 | channel,cc[point.lane],point.value]
   const bend=point.value+8192
   return [0xe0 | channel,bend&127,bend>>>7]
 }
@@ -370,6 +393,9 @@ export function writeMidi(input: Pattern,switches:readonly Keyswitch[]=[]) {
   if(mpe) expressive('lower',notes.map(note=>({note,key:note.pitch,start:note.step,
     end:note.step+note.length,time:at=>note.step+at/4})),(step,data,order)=>events.push({step,order,data}))
   for (const point of controls) events.push({step:point.step,order:1,data:controlBytes(point,channel)})
+  // A held pedal must not leak beyond this MIDI region.
+  if(controls.some(p=>p.lane==='damper'))
+    events.push({step:bars*16,order:1,data:[0xb0|channel,64,0]})
   for(const trigger of triggers){
     // Even with zero lead, setup precedes musical attacks at this tick.
     const {key,velocity:value,type}=trigger

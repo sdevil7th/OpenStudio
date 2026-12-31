@@ -2,6 +2,7 @@ import { useLayoutEffect, useState } from 'react'
 import { currentOutput } from '../live/output'
 import type { Pattern } from './pattern'
 import type { Player } from './player'
+import type { MidiTake } from './take'
 import { starters } from './starters'
 import worklet from './studioLive.worklet.ts?worker&url'
 import engine from './voices.wasm?url'
@@ -28,9 +29,9 @@ export interface StudioInput {
   send(bytes:Uint8Array|null,time:number,attack:boolean):boolean
 }
 
-// A negative manager is ordinary MIDI. A take has two global controller
-// lanes, whereas plain audition keeps all of its channels independent.
-export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,manager=-1,connected=false,capture=false) {
+// A negative manager is ordinary MIDI. Re-arming a take must discard the
+// previous surface's live controllers even when its manager is unchanged.
+export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,manager=-1,connected=false,captureSession?:MidiTake) {
   const preset=pattern.starter ? starters[pattern.starter]?.studio : undefined
   const model=preset?.model
   const {colour,vibrato,glide,release,gain}=pattern.studio??preset??{}
@@ -160,9 +161,8 @@ export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,man
           }
         }
       } else if (kind===11) {
-        // Standard modulation, colour and pressure are monitor-only. The
-        // recorder independently stores its normal lanes and MPE points.
-        if (a!==64 && a!==66 && a!==120 && a!==121 && a!==123 && a!==1 &&
+        // Channel controls and MPE finger gestures are captured separately.
+        if (a!==64 && a!==66 && a!==120 && a!==121 && a!==123 && a!==1 && a!==67 &&
             !(a===11 && !member) && !(a===74 && ch!==manager)) return false
         if (a===120 || a===123) {
           if (ch===manager) memberKeys.fill(-1)
@@ -184,7 +184,7 @@ export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,man
       if (ended) return
       const live=node=new AudioWorkletNode(ctx,'studio-live',{
         numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[1],
-        processorOptions:{wasm,model,colour,vibrato,glide,release,gain,manager,attack,capture},
+        processorOptions:{wasm,model,colour,vibrato,glide,release,gain,manager,attack,capture:!!captureSession},
       })
       live.onprocessorerror=stop
       live.port.onmessage=({data})=>{
@@ -204,6 +204,6 @@ export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,man
     setInput(listener)
     void start().catch(stop)
     return ()=>{close();clearFallback?.()}
-  },[player,enabled,model,colour,vibrato,glide,release,gain,manager,connected,attack,capture])
+  },[player,enabled,model,colour,vibrato,glide,release,gain,manager,connected,attack,captureSession])
   return {input,loading}
 }

@@ -1,0 +1,154 @@
+// Direct, in-memory checks of the shared string and wind oscillator bank.
+// These cover control behaviour and numerical bounds. They do not score tone.
+#include "../../Source/StudioWinds.h"
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+namespace
+{
+using StudioWinds::Voice;
+using Buffer = std::vector<float>;
+constexpr int rate = 48000;
+
+void check(bool ok, const char* reason)
+{
+    if (!ok)
+    {
+        std::fprintf(stderr, "Studio winds: %s\n", reason);
+        std::exit(EXIT_FAILURE);
+    }
+}
+
+Buffer render(Voice& voice, float hz, int frames, float pressure = 0, float colour = .5f, float vibrato = 0)
+{
+    Buffer audio(frames);
+    for (auto& x : audio)
+    {
+        x = voice.next(hz, pressure, colour, vibrato);
+        check(std::isfinite(x) && std::abs(x) <= .571f, "non-finite or out of bounds");
+    }
+    return audio;
+}
+
+double rms(const Buffer& x)
+{
+    double sum = 0;
+    for (double s : x) sum += s*s;
+    return std::sqrt(sum / x.size());
+}
+
+double at(const Buffer& x, double hz)
+{
+    constexpr double tau = 6.283185307179586;
+    double re = 0, im = 0;
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        const double s = x[i] * (1. - std::cos(tau * i / x.size()));
+        re += s * std::cos(tau * i * hz / rate);
+        im += s * std::sin(tau * i * hz / rate);
+    }
+    return std::hypot(re, im) / x.size();
+}
+
+void controls(int kind)
+{
+    Voice v;
+    v.start(kind, rate, 440, .82f, 178);
+    const auto reference = render(v, 440, 4800);
+    v.start(kind, rate, 440, .82f, 178);
+    check(render(v, 440, 4800) == reference, "reused slot retained phase or controller state");
+    v.start(kind, rate, 440, .82f, 179);
+    check(render(v, 440, 4800) != reference, "seed variation missing");
+    v.start(kind, rate, 440, .24f, 178);
+    check(rms(render(v, 440, 4800)) * 1.5 < rms(reference), "velocity response missing");
+    v.start(kind, rate, 440, .82f, 178);
+    auto pressure = v, colour = v, wheel = v;
+    check(render(pressure, 440, 4800, 1) != reference, "pressure ignored");
+    check(render(colour, 440, 4800, 0, 1) != reference, "colour ignored");
+    check(render(wheel, 440, 4800, 0, .5f, 1) != reference, "wheel ignored");
+
+    for (int sr : {8000, 11025, 22050, 44100, 48000, 96000, 192000, 352800, 384000, 768000})
+    {
+        v.start(kind, float(sr), 110, 1, 178);
+        for (float hz : {110.f, 263.f, 659.f, 1046.f, .4f * sr, 110.f})
+            render(v, hz, sr / 100, 1, 1, 1);
+    }
+}
+
+void connected(int kind)
+{
+    Voice voice;
+    voice.start(kind, rate, 220, .8f, 178);
+    render(voice, 220, rate / 3);
+    voice.connect(.8f, 7, 4200);
+    // Interrupt a moving key or bow. Resetting the attenuation pulse on
+    // this frame used to cause a step in the output at each reversal.
+    for (int i = 0; i < 36; ++i)
+    {
+        render(voice, 220, 629);
+        auto uninterrupted = voice;
+        voice.connect(.8f, i % 2 ? -7 : 7, 3500);
+        check(voice.next(220, 0, .5f, 0) == uninterrupted.next(220, 0, .5f, 0),
+              "a slur reset the previous note");
+    }
+    auto quiet = voice;
+    quiet.connect(.19f, -4, 300);
+    voice.connect(.95f, -4, 300);
+    render(quiet, 175, rate / 5);
+    render(voice, 175, rate / 5);
+    check(rms(render(voice, 175, 4800)) > 2 * rms(render(quiet, 175, 4800)), "slur lost dynamics");
+}
+
+void registerResponse()
+{
+    const auto flute = [](float hz, float pressure) {
+        Voice v;
+        v.start(Voice::flute, rate, hz, .82f, 1);
+        render(v, hz, 9600, pressure);
+        const auto x = render(v, hz, 2400, pressure);
+        const double root = at(x, hz);
+        check(root > .01 && root > 3 * at(x, hz + 55), "flute lost its fundamental");
+        return at(x, 2 * hz) / root;
+    };
+    const double low = flute(261.63f, 0), high = flute(1046.5f, 0);
+    check(low > 2 * high, "one invariant jet spectrum across all registers");
+    check(flute(261.63f, 1) > low * 1.4, "breath failed to excite overtones");
+
+    for (int kind : {Voice::tenor, Voice::violin, Voice::section})
+    {
+        Voice v;
+        v.start(kind, rate, 220, .82f, 1);
+        render(v, 220, rate / 4);
+        const auto x = render(v, 220, rate / 12);
+        check(at(x, 220) > 3 * at(x, 260), "missing held root");
+        render(v, 440, rate / 6);
+        const auto bent = render(v, 440, rate / 12);
+        check(at(bent, 440) > 3 * at(bent, 220), "held pitch failed to follow bend");
+    }
+}
+
+void shortStrokes()
+{
+    for (int kind : {Voice::pizzicato, Voice::spiccato})
+    {
+        Voice v;
+        v.start(kind, rate, 440, .85f, 1);
+        const auto onset = rms(render(v, 440, rate / 20));
+        render(v, 440, rate / 4);
+        const auto later = rms(render(v, 440, rate / 20));
+        check(kind == Voice::spiccato ? later < .01 * onset : later > .1 * onset, "stroke decay");
+        render(v, 440, rate * 5);
+        check(rms(render(v, 440, 64)) == 0, "short stroke never retired");
+    }
+}
+}
+
+int main()
+{
+    for (int kind = Voice::violin; kind <= Voice::spiccato; ++kind) controls(kind);
+    for (int kind : {Voice::violin, Voice::section, Voice::flute, Voice::tenor}) connected(kind);
+    registerResponse();
+    shortStrokes();
+}

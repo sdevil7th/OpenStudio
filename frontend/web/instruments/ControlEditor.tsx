@@ -4,9 +4,24 @@ import {shapeController,shapes,type Shape,type ShapeSettings} from './controller
 import { level, compact, initial } from './expression'
 import { type Pattern, type Lane, type Control } from './pattern'
 
+import {pointLimit} from './controllerLanes'
+import {starters} from './starters'
+
+const labels={damper:'Damper · CC64',modulation:'Mod wheel · CC1',pressure:'Channel pressure',
+  soft:'Soft pedal · CC67',timbre:'Colour · CC74',expression:'Expression · CC11',bend:'Pitch bend'}
+const help={
+  bend:'Bend up or down two semitones. Zero returns to pitch.',
+  expression:'127 gives full volume. Zero silences the instrument.',
+  damper:'On Concert grand, 1–63 slows the decay. 64–127 holds notes. Return to 0 to damp.',
+  pressure:'Add pressure to held notes. The effect depends on the instrument.',
+  modulation:'Add vibrato to a held note or motion to a pad.',
+  soft:'Values of 64 and up soften new strikes. Return to 0 for normal attacks.',
+  timbre:'Darken below 64 or brighten above it.',
+}
 export function ControlEditor({pattern,close,apply}:{
   pattern:Pattern; close():void; apply(points:Control[]):void
 }) {
+  const studio=pattern.starter && starters[pattern.starter]?.studio
   const [lane,select]=useState<Lane>('expression')
   const [points,change]=useState(pattern.controls ?? [])
   const [step,seek]=useState(pattern.controls?.[0]?.step ?? 0)
@@ -30,10 +45,12 @@ export function ControlEditor({pattern,close,apply}:{
       <select value={lane} onChange={e=>{select(e.target.value as Lane); input(undefined)}}>
         <option value="expression">Expression · CC11</option>
         <option value="bend">Pitch bend</option>
+        {(['modulation','pressure','timbre','damper','soft'] as const).map(name=>
+          (studio || points.some(p=>p.lane===name)) && <option key={name} value={name}>{labels[name]}</option>)}
       </select>
     </label>
-    <p>{bend ? 'Bend up or down two semitones. Zero returns to pitch.' :
-      '127 gives full volume. Zero silences the instrument.'} Each change holds until the next point.</p>
+    <p>{help[lane]} Each change holds until the next point.</p>
+    {!studio && lane!=='bend' && lane!=='expression' && <p>Choose a Studio voice to hear this controller. It stays in MIDI export.</p>}
     <div className="os-seq-actions">
       <button disabled={!first} aria-label="Previous controller steps" onClick={()=>go(step-8)}><ChevronLeft size={16}/></button>
       <label>Step <select aria-label="Controller step" value={step} onChange={e=>go(Number(e.target.value))}>
@@ -63,7 +80,7 @@ export function ControlEditor({pattern,close,apply}:{
       onChange={e=>set(e.target.valueAsNumber)}/>
     {invalid && <p role="alert">Choose an integer between {lo} and {hi}.</p>}
     <div className="os-seq-actions">
-      <button onClick={()=>set(initial[lane])}>{bend?'Center':'Full'}</button>
+      <button onClick={()=>set(initial[lane])}>{bend||lane==='timbre'?'Center':lane==='expression'?'Full':'Off'}</button>
       <button disabled={!marked(step)} onClick={()=>{input(undefined);change(points.filter(p=>p.lane!==lane||p.step!==step))}}>Remove point</button>
     </div>
     {!invalid&&<ControllerRange key={lane+'-'+step} points={points} lane={lane} steps={maxStep+1} start={step} stage={next=>{
@@ -71,7 +88,8 @@ export function ControlEditor({pattern,close,apply}:{
       change(next)
     }}/>}
     <button disabled={!points.some(p=>p.lane===lane)} onClick={()=>{input(undefined);change(points.filter(p=>p.lane!==lane))}}>Clear lane</button>
-    <button className="primary" disabled={invalid} onClick={()=>apply(points)}>Apply controllers</button>
+    {points.length>pointLimit && <p role="alert">Remove {points.length-pointLimit} points to stay within the 256-point pattern limit.</p>}
+    <button className="primary" disabled={invalid||points.length>pointLimit} onClick={()=>apply(points)}>Apply controllers</button>
   </fieldset>
 }
 
@@ -92,7 +110,7 @@ function ControllerRange({points,lane,start,steps,stage}:{
     catch(error){return error instanceof Error?error.message:'Check this controller range.'}
   })()
   return <details className="min-w-0 rounded border border-neutral-700 px-2">
-    <summary className="min-h-11 cursor-pointer py-3">Shape {bend?'pitch bend':'CC11'} from step {start+1}</summary>
+    <summary className="min-h-11 cursor-pointer py-3">Shape {bend?'pitch bend':lane==='expression'?'CC11':labels[lane]} from step {start+1}</summary>
     <div className="grid min-w-0 gap-2 pb-2">
       <label>Through step
         <select value={end} onChange={e=>{through(+e.target.value);remember(undefined)}}>

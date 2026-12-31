@@ -30,6 +30,7 @@ struct Channel
 {
     float bend = 0, pressure = 0, slide = 0, wheel = 0, expression = 1, volume = 1;
     float stolen = 0;
+    int damper = 0;
     bool sustain = false, soft = false, sostenuto = false;
     std::array<HeldKey,128> held {};
 
@@ -55,6 +56,9 @@ struct Slot
     // Double precision keeps cents-per-frame steps accurate on long, slow
     // slides at high sample rates. Each voice advances its own glide clock.
     double hz = 0, target = 0, increment = 1;
+    // Only a piano key release can be caught again with the pedal. Steals,
+    // hard gates, retriggers and transport stops never reopen a damper.
+    bool damping = false;
     float last = 0, fadeBase = 1;
     int slideFrames = 0, fade = 0, release = 0;
     float bend = 0, pressure = 0, colour = .5f, vibrato = 0, level = 1;
@@ -62,6 +66,7 @@ struct Slot
 
     void releaseIn(int frames) noexcept
     {
+        damping = false;
         if (fretted)
         {
             strings.stopSlide();
@@ -77,7 +82,6 @@ struct Slot
                 const float remaining = float(fade)/release;
                 fadeBase *= remaining*remaining;
             }
-            else fadeBase = 1;
             fade = release = frames;
         }
         down = false;
@@ -107,7 +111,7 @@ struct Slot
     {
         if (model <= 6) return winds.next(frequency, pressure, colour, vibrato);
         if (model <= 11) return strings.next(frequency, pressure, colour, vibrato);
-        if (model >= 16) return atmosphere.next(frequency, pressure, colour, vibrato);
+        if (model >= 16) return atmosphere.next(frequency, pressure, colour, vibrato, fade != 0);
         return keys.next(frequency, pressure, colour, vibrato);
     }
 };
@@ -132,7 +136,48 @@ class VoiceBank
         return std::min(rate*.4f, 440.f*std::exp2((note-69)/12.f));
     }
     int ms(float duration) const noexcept { return std::max(1,int(duration*.001f*rate+.5f)); }
-    void lift(Slot& s) const noexcept { s.releaseIn(ms(preset.release)); }
+    int pianoRelease(int pedal) const noexcept
+    {
+        // Keep switch pedals compatible. Continuous positions below the
+        // hold threshold lift the felt part-way, lengthening string decay.
+        const float lift = pedal / 64.f;
+        return ms(std::min(6000.f,preset.release*(1.f+5.f*lift*lift)));
+    }
+    void lift(Slot& s) const noexcept
+    {
+        if (preset.model != 12) s.releaseIn(ms(preset.release));
+        else
+        {
+            s.releaseIn(pianoRelease(channels[s.channel].damper));
+            s.damping = true;
+        }
+    }
+    void adjustDamper(Slot& s, const Channel& ch) const noexcept
+    {
+        if (!s.fade)
+        {
+            if (!ch.sustain) lift(s);
+            return;
+        }
+        if (!s.damping) return;
+        const float remaining = float(s.fade)/s.release;
+        if (ch.sustain)
+        {
+            // Catch the string where it is. Never restore lost energy.
+            s.fadeBase *= remaining*remaining;
+            s.fade = s.release = 0;
+            s.damping = false;
+        }
+        else
+        {
+            // Scale the *remaining* time, so a stream of pedal events
+            // cannot keep restarting a note from full level.
+            const int duration = pianoRelease(ch.damper);
+            if (duration == s.release) return;
+            s.fade = std::max(1,int(duration*remaining+.5f));
+            s.release = duration;
+        }
+    }
     bool kit() const noexcept { return preset.model == drumKit; }
     bool mono() const noexcept { return !kit() && preset.glide > 0; }
     bool sustained() const noexcept
@@ -208,6 +253,8 @@ class VoiceBank
                 travel = previous->strings.slide(float(previous->hz),pitch,held.velocity/127.f * (c.soft ? .68f : 1.f),travel);
             else if (preset.model <= 6)
                 previous->winds.connect(held.velocity/127.f * (c.soft ? .68f : 1.f),key-previous->note,travel);
+            else if (preset.model == 13 || preset.model == 15)
+                previous->keys.connect(held.velocity/127.f * (c.soft ? .68f : 1.f));
             previous->glideTo(key,pitch,travel);
             previous->serial = held.serial;
             previous->apply(held);
@@ -224,7 +271,7 @@ class VoiceBank
         auto& s = allocate();
         s.channel = channel; s.note = key; s.serial = held.serial;
         s.firstFrame = previous == nullptr;
-        s.down = true; s.latched = false; s.fade = s.release = s.slideFrames = 0;
+        s.down = true; s.damping = s.latched = false; s.fade = s.release = s.slideFrames = 0;
         s.hz = pitch; s.last = 0; s.fadeBase = 1;
         s.life = kit() ? unsigned(ms(float(drumDuration(key)-20))) : 0;
         s.apply(held);
@@ -395,6 +442,7 @@ public:
                 break;
             case 120: case 123: case 124: case 125: case 126: case 127:
                 c.sostenuto = c.sustain = false;
+                c.damper = 0;
                 for (auto& held : c.held) held.presses = 0;
                 for (auto& s : slots) if (s.note >= 0 && s.channel == ch)
                 {
@@ -405,6 +453,7 @@ public:
                         // All Notes Off. Keep one-shots and existing tails.
                         s.down = s.latched = false;
                         if (!kit() && !s.fade) lift(s);
+                        s.damping = false;
                     }
                 }
                 if (cc == 120) c.stolen = 0;
@@ -422,8 +471,13 @@ public:
                 [[fallthrough]];
             case 64:
                 c.sustain = value >= 64;
-                if (!c.sustain && !kit()) for (auto& s : slots)
-                    if (s.note >= 0 && s.channel == ch && !s.down && !s.latched && !s.fade) lift(s);
+                c.damper = value;
+                if (!kit()) for (auto& s : slots)
+                {
+                    if (s.note < 0 || s.channel != ch || s.down || s.latched) continue;
+                    if (preset.model == 12) adjustDamper(s,c);
+                    else if (!c.sustain && !s.fade) lift(s);
+                }
                 break;
         }
     }
@@ -476,6 +530,7 @@ public:
                     x *= s.fadeBase*k*k;
                     if (s.fade == 0) s.note = -1;
                 }
+                else x *= s.fadeBase;
                 s.last = x;
                 output[i] += x;
                 if (s.note < 0) break;

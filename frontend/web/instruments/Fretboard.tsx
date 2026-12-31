@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { pitchName, pitches } from './pattern'
+import type { FretTechnique } from './stringInput'
 import './fretboard.css'
 
 interface Sound {
@@ -55,7 +56,8 @@ type Contact = {
   column: number
 }
 
-export function Fretboard({ bass, ...sound }: Sound & { bass: boolean }) {
+export function Fretboard({ bass, technique, ...sound }: Sound & { bass: boolean; technique?: FretTechnique }) {
+  const solo = technique === 'slide' || technique === 'hammer'
   const tuning = bass ? bassGuitar : guitar
   const neck = useRef<HTMLDivElement>(null)
   const [count, setCount] = useState(4)
@@ -84,6 +86,7 @@ export function Fretboard({ bass, ...sound }: Sound & { bass: boolean }) {
   function startNote(id: number | 'keyboard', cell: HTMLButtonElement, row: number, column: number, top = 0) {
     const channel = row + 1
     if (contacts.current.has(id) || cell.matches(':disabled')) return
+    if (solo && contacts.current.size) return
     // A second finger on a vibrating string must not steal its bend or its note-off.
     for (const contact of contacts.current.values()) if (contact.press.channel === channel) return
     const line = cell.parentElement!
@@ -105,15 +108,19 @@ export function Fretboard({ bass, ...sound }: Sound & { bass: boolean }) {
         light(held.row, held.column, true)
       }
     }
-    const wheel = held.press.drag(pitchAt(held.press.channel - 1, held.column), held.top - e.clientY)
+    const wheel = held.press.drag(pitchAt(held.press.channel - 1, held.column), solo ? 0 : held.top - e.clientY)
     if (wheel !== undefined) held.row.style.setProperty('--lift', -wheel / 1024 + 'px')
   }
   useLayoutEffect(() => {
-    const observer = new ResizeObserver(([entry]) => {
-      const width = entry.contentRect.width
+    // Size a newly opened neck before the first key press. A delayed
+    // initial ResizeObserver notification must not lift the first note.
+    const measure = () => {
+      const width = neck.current?.clientWidth
       if (!width) return
       setCount(Math.max(1, Math.min(12, Math.floor((width - 46) / 44))))
-    })
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
     observer.observe(neck.current!)
     const hidden = () => { if (document.hidden) clear() }
     document.addEventListener('visibilitychange', hidden)
@@ -132,7 +139,9 @@ export function Fretboard({ bass, ...sound }: Sound & { bass: boolean }) {
   const shift = (by: number) => setStart(Math.max(1, Math.min(first + by, 25 - count)))
   const step = Math.max(1, count - 1)
   return <div className="os-frets" role="group" aria-label={bass ? 'Bass fretboard' : 'Guitar fretboard'}
-    aria-description="Use the arrow keys to choose a note and hold Space or Enter to play. Drag along a string to slide or vertically to bend up to two semitones.">
+    aria-description={'Choose a fret with the arrows. Hold Space or Enter to play. ' +
+      (technique ? 'While holding, use left and right to move along the string. ' : '') +
+      (solo ? 'Play one string at a time.' : 'Drag along a string to slide or vertically to bend up to two semitones.')}>
     <div className="os-fret-tools">
       <button type="button" aria-label="Lower frets" disabled={first === 1} onClick={() => shift(-step)}>
         <ChevronLeft size={18} aria-hidden/>
@@ -141,7 +150,7 @@ export function Fretboard({ bass, ...sound }: Sound & { bass: boolean }) {
       <button type="button" aria-label="Higher frets" disabled={last === 24} onClick={() => shift(step)}>
         <ChevronRight size={18} aria-hidden/>
       </button>
-      <small>↔ Slide · ↕ Bend</small>
+      <small>{solo ? (technique === 'hammer' ? '↔ Hammer / pull' : '↔ Slide · Mono') : '↔ Slide · ↕ Bend'}</small>
     </div>
     <div ref={neck} className="os-fret-neck" style={{ '--frets': count } as CSSProperties}>
       <div className="os-fret-index" aria-hidden>
@@ -156,10 +165,16 @@ export function Fretboard({ bass, ...sound }: Sound & { bass: boolean }) {
           const label = pitchName(pitch, false)
           return <button type="button" key={column} aria-label={`${label}, string ${row + 1}, ${fret ? 'fret ' + fret : 'open'}`}
             tabIndex={row === Math.min(cursor[0], tuning.length - 1) && column === Math.min(cursor[1], count) ? 0 : -1}
-            onFocus={() => setCursor([row, column])} onBlur={() => lift('keyboard')}
+            onFocus={() => setCursor([row, column])} onBlur={e => {
+              const held = contacts.current.get('keyboard')
+              // The old cell blurs after keyboard travel has already moved
+              // the contact. WebKit may omit relatedTarget on that blur.
+              if (held && e.currentTarget === held.row.children[held.column]) lift('keyboard')
+            }}
             onPointerDown={e => {
               if (e.button !== 0) return
               e.preventDefault()
+              if (solo && contacts.current.size) return
               e.currentTarget.focus({ preventScroll: true })
               e.currentTarget.setPointerCapture(e.pointerId)
               startNote(e.pointerId, e.currentTarget, row, column, e.clientY)
@@ -175,6 +190,13 @@ export function Fretboard({ bass, ...sound }: Sound & { bass: boolean }) {
                 e.stopPropagation()
                 const rows = neck.current!.querySelectorAll('.os-fret-string')
                 const target = rows[r]?.children[c] as HTMLButtonElement | undefined
+                const held = contacts.current.get('keyboard')
+                if (target && technique && held && r === row) {
+                  light(held.row, held.column, false)
+                  held.column = c
+                  light(held.row, c, true)
+                  held.press.drag(pitchAt(row, c), 0)
+                }
                 target?.focus()
               } else if (e.key === ' ' || e.key === 'Enter') {
                 e.preventDefault()

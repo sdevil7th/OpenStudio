@@ -164,7 +164,9 @@ export function StudioVoiceEditor(props: ApprovedEffectEditorProps) {
           <dt>Mod wheel</dt><dd>{ambient ? "CC1 adds motion" : "CC1 adds vibrato"}</dd>
           {ambient && <><dt>Rise</dt><dd>Turn up for a slower swell. Hold notes to hear the full chord.</dd></>}
           <dt>Expression</dt><dd>CC11 shapes the level of held notes</dd>
-          <dt>Sustain</dt><dd>CC64 holds notes after key release</dd>
+          <dt>Sustain</dt><dd>{model===12
+            ? "CC64 at 1–63 eases damping. At 64 and up it holds or catches a fading note."
+            : "CC64 holds notes after key release"}</dd>
           {model===12 && <><dt>Sostenuto</dt><dd>CC66 holds only the keys down when you press the pedal.</dd></>}
           <dt>Colour</dt><dd>CC74 changes the tone</dd>
         </>}

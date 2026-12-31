@@ -1,0 +1,116 @@
+// Synthetic, in-memory controls and envelope checks. No audio device.
+#include "../../Source/StudioPerformance.h"
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+namespace
+{
+using StudioPerformance::Settings;
+using Bank = StudioPerformance::VoiceBank<1>;
+using Buffer = std::vector<float>;
+constexpr std::array<Settings,3> pads {{
+    {16, .42f, .41f, 0, 4400, -6, 900},
+    {17, .59f, .55f, 0, 5100, -6, 550},
+    {18, .37f, .47f, 0, 6200, -7, 1450}
+}};
+
+void check(bool ok, const char* reason)
+{
+    if (!ok)
+    {
+        std::fprintf(stderr, "Studio atmosphere: %s\n", reason);
+        std::exit(EXIT_FAILURE);
+    }
+}
+
+Buffer render(Bank& bank, int frames, int block = 512)
+{
+    Buffer out(frames);
+    for (int i = 0; i < frames; i += block)
+        bank.render(out.data() + i, std::min(block, frames - i));
+    return out;
+}
+
+double energy(const Buffer& samples)
+{
+    double total = 0;
+    for (double x : samples) total += x*x;
+    return total / samples.size();
+}
+
+void interruptRise(Settings pad, int rate)
+{
+    Bank held;
+    held.configure(float(rate), pad);
+    held.noteOn(0, 60, 112);
+    check(energy(render(held, rate*80/1000)) > 0, "silent onset");
+    auto tap = held, pedal = held;
+    tap.noteOff(0, 60);
+    pedal.control(0, 64, 127);
+    pedal.noteOff(0, 60);
+
+    // The envelope at 80 ms is below a tenth of full scale on every pad.
+    // One second after lift a fading tap must still trail the held note.
+    // Previously the rise would keep growing beneath the release fade.
+    render(tap, rate);
+    const double tail = energy(render(tap, rate));
+    check(render(held, rate, 127) == render(pedal, rate), "pedal interrupted rise");
+    const auto full = render(held, rate);
+    check(full == render(pedal, rate, 37), "pedal changed the held timbre");
+    check(tail > 0 && tail < .03 * energy(full), "tap kept swelling after key-up");
+
+    // Both release paths must start at the same instant and include the
+    // full user-selected tail, independent of render boundaries.
+    held.noteOff(0, 60);
+    pedal.control(0, 64, 0);
+    const int frames = int(float(rate) * (.001f * pad.release) + .5f);
+    const auto fade = render(held, frames - 1);
+    check(held.active() == 1 && fade == render(pedal, frames - 1, 129), "pedal release length");
+    check(energy(fade) > .02 * energy(full), "full release muted");
+    check(render(held, 1)[0] == 0 && !held.active(), "tail did not retire");
+}
+
+void controls(int model, int rate)
+{
+    StudioAtmosphere::Voice voice;
+    voice.start(model, float(rate), 220.f, .91f, 3215, 10.f);
+    auto repeat = voice, touch = voice, colour = voice, motion = voice;
+    double pressureDiff = 0, colourDiff = 0, motionDiff = 0;
+    for (int i = 0; i < rate/25; ++i)
+    {
+        const float hz = 110.f + float(i) * (11000.f/float(rate));
+        const float x = voice.next(hz, 0, .5f, 0);
+        check(x == repeat.next(hz, 0, .5f, 0), "unrepeatable strike");
+        pressureDiff += std::abs(x - touch.next(hz, 1, .5f, 0));
+        colourDiff += std::abs(x - colour.next(hz, 0, 1, 0));
+        motionDiff += std::abs(x - motion.next(hz, 0, .5f, 1));
+    }
+    check(pressureDiff > 0 && colourDiff > 0 && motionDiff > 0, "ignored control");
+    auto held = voice;
+    check(voice.next(440, 0, .5f, 0, true) == held.next(440, 0, .5f, 0),
+          "release reset a partial or filter state");
+    for (float hz : {8.f, 110.f, 261.626f, 1760.f, 12543.856f, .4f * rate})
+        for (int i = 0; i < rate/200; ++i)
+        {
+            const float x = voice.next(hz, 1, 1, 1, true);
+            check(std::isfinite(x) && std::abs(x) <= 1.f, "unbounded release");
+        }
+}
+}
+
+int main()
+{
+    for (auto pad : pads)
+    {
+        for (int rate : {8000, 44100, 48000, 96000}) interruptRise(pad, rate);
+        auto slow = pad;
+        slow.attack = 8000;
+        slow.release = 10000;
+        interruptRise(slow, 8000);
+        for (int rate : {8000, 11025, 22050, 44100, 48000, 96000, 192000, 384000, 768000})
+            controls(pad.model - 16, rate);
+    }
+}

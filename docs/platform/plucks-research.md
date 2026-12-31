@@ -46,6 +46,24 @@ Four of the original 33 oscillators now follow the fourth, fifth, seventh and te
 
 For comparison, play the same E3 at velocities 52 and 108. Listen past the first 300 ms and again near one second. Check whether the firm stroke keeps a distinct steel-string edge without a pulsing chord or a single overtone sticking out. Repeat on the two open E pitches (MIDI 40 and 64) and bend a sustained note through the fixed body resonances.
 
+## Web and mobile fretboard
+
+Open **Play instrument → Frets** on Steel acoustic, Clean electric, Driven electric, Palm-muted drive or Fingerstyle bass. Choose a technique before recording. A vertical movement changes pitch only in Bend. To use a keyboard, focus a fret, hold Space or Enter and press the left or right arrow. Lift to start a new pick.
+
+| Technique | How to play | What the pattern keeps |
+| --- | --- | --- |
+| Bend | Hold a note on each string. Move sideways to change frets and vertically to bend up to two semitones. | Each string has its own MPE pitch curve. Use different pitches when recording simultaneous notes. |
+| Hammer / pull | Hold one string. Move to a higher fret to hammer on or a lower fret to pull off. | Separate overlapping notes with Glide at 12 ms, or the current value if it falls within 1–25 ms. |
+| Slide | Drag along one string. The string travels to each new fret. | Separate overlapping notes with Glide at 80 ms, or the current value when it exceeds 25 ms. Fingerstyle bass starts with 78 ms Glide. |
+
+The Record button carries the current technique and velocity into the take. Switching playing surfaces or expression input before the first note clears the previous input's controllers. Hammer / pull and Slide use free timing. A one-tick overlap keeps the notes connected when the sequencer processes releases before attacks at the same instant.
+
+If an earlier note still occupies that pitch in the same sixteenth, the recorder shows **Repeat on a new step** and keeps the previous fret ringing. Move to another free fret or lift and try again on the next step. The take review counts skipped repeats. Use Bend for very fast returns within a single step.
+
+Glide is shared by the whole pattern. Overdub a connected phrase into a pattern using the same Glide without MPE, or record the phrase separately. **Replace with take** replaces the original notes and commits the selected Glide together. Undo restores both. On browsers with short previews only, use Loop after keeping the take to hear the articulation.
+
+The [portable tests](../../frontend/web/instruments/fretTake.test.ts) compare played and recorded PCM for both connected techniques across the five voices. They also check timing at fractional tempos, fast repetitions and the note limit.
+
 ## Listening checks and limits
 
 Compare softer and harder strikes of the same note at matched listening level. Hold a bend before adding vibrato, then release the bend without a fresh attack. Compare a low picked note on the two driven voices for root clarity and the point where the mute dies away. Check bass sustain on headphones and its upper harmonics on a small speaker. Try the same fifth with a gap, a short overlap at 78 ms Glide, and a slow slide at 300 ms. Listen for a single pick during overlap and a distinct second pick after a gap. Repeat after a long quiet hold.

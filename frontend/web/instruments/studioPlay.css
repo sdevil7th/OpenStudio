@@ -56,6 +56,9 @@
   background:#111316; padding:3px; min-width:0; max-width:100%; flex:1 1 auto;
 }
 .os-instrument .os-play-segment button {min-width:0;min-height:44px;flex:1;background:transparent;padding:0 6px;color:#c7cdd7}
+.os-play-actions .os-fret-techniques {flex-basis:248px}
+.os-instrument .os-fret-techniques button:nth-child(2) {flex:1.85}
+.os-instrument .os-fret-techniques button {padding-inline:3px}
 .os-instrument .os-play-segment button[aria-pressed=true],.os-play-wheels button[aria-pressed=true]{
   color:#e4f4ff;background:#174b73; box-shadow:inset 0 0 0 1px #3d83b7;
 }
@@ -128,6 +131,7 @@
   .os-play-deck header {min-height:53px}
   .os-play-deck .os-play-wheels {gap:6px}
   .os-play-deck .os-register {height:44px}
+  .os-play-deck:has(.os-frets) .os-play-readout {display:none}
 }
 /* In a short landscape viewport the left column scrolls independently of
    the sounding keys. All six strings stay available across a drag. */
@@ -147,6 +151,7 @@
   .os-play-deck .os-play-segment button {font-size:12px;padding:0 2px}
   .os-play-deck .os-play-actions {gap:4px}
   .os-play-deck .os-play-wheels {gap:5px}
+  .os-instrument .os-play-deck .os-play-wheels button {font-size:12px;padding-inline:2px;flex:1 1 68px}
   .os-play-deck .os-play-wheels label {flex-basis:46%;position:relative}
   .os-play-deck .os-play-wheels span {position:absolute;pointer-events:none;top:0;line-height:13px}
   .os-play-deck .os-play-wheels input {box-sizing:border-box;height:32px;padding:0;margin:12px 0 0}

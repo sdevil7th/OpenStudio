@@ -1,4 +1,5 @@
 import { readPortableProject, type PortableProject } from '../src/platform/project/portableProject'
+import {cc as controlCC,controlLanes,defaults as controlDefaults} from './instruments/controllerLanes'
 import {performed} from './instruments/drumTiming'
 import { localStep } from './instruments/pattern'
 import { RATE, type Clip, type Session, type Track } from './session'
@@ -405,12 +406,14 @@ function noteClip(clip:Clip,color:string) {
     events.push({...pair,type:'noteOn',timestamp:start,velocity:n.velocity},
       {...pair,type:'noteOff',timestamp:stop,velocity:0})
   }
-  for (const lane of ['expression','bend'] as const) {
+  // Preserve the desktop ordering for simultaneous CC and pitch-bend events.
+  for (const lane of [...controlLanes.filter(l=>l!=='bend'),'bend' as const]) {
     const controls=pattern.controls?.filter(c=>c.lane===lane)
     if (!controls?.length) continue
-    const reset=lane==='bend'?0:127
+    const reset=controlDefaults[lane]
     const send=(timestamp:number,v:number)=>events.push(lane==='bend'?
-      {type:'pitchBend',timestamp,value:v+8192}:{type:'cc',timestamp,controller:11,value:v})
+      {type:'pitchBend',timestamp,value:v+8192}:lane==='pressure'?
+      {type:'channelPressure',timestamp,value:v}:{type:'cc',timestamp,controller:controlCC[lane],value:v})
     let initial=reset
     for (const c of controls) {
       const at=time(c.step)

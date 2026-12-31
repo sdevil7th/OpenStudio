@@ -1,3 +1,4 @@
+import { isLane, pointLimit, type Lane } from './controllerLanes'
 import { releaseFrames } from './matrix'
 import { validTempo } from '../metronome/tempo'
 import { factoryStudio,starters } from './starters'
@@ -12,7 +13,7 @@ export type Voice = keyof typeof voices
 // at is measured from note-on in 64th notes. Pitch is signed 14-bit MPE.
 export interface Gesture {at:number;bend:number;pressure:number;slide:number}
 export interface Note { releaseTrim?:number; delay?:number; hit?:{chance:number;gate:number}; pitch: number; step: number; length: number; velocity: number; mpe?:Gesture[] }
-export type Lane = 'bend' | 'expression'
+export type {Lane} from './controllerLanes'
 export interface Control { lane: Lane; step: number; value: number }
 export function noteLimit(bars: number) { return bars === 8 ? 256 : 128 }
 export const patternSizes = [1,2,4,8] as const
@@ -58,6 +59,8 @@ function integer(x: unknown, min: number, max: number) {
 // Upper bounds in ms for the portable subset of StudioPerformance::drumDuration.
 const kitLifetime:Record<number,number>={36:1050,37:350,38:850,41:1450,42:350,44:350,45:1450,46:1650,50:1450}
 
+export const kitDecayMs=(pitch:number)=>kitLifetime[pitch]??3800
+
 export function validatePattern(input: unknown): Pattern {
   const has=(key:string)=>!!input && typeof input==='object' && Object.prototype.hasOwnProperty.call(input,key)
   const [phased,preset,automated,patched,configured,acousticVoice]=
@@ -83,11 +86,11 @@ export function validatePattern(input: unknown): Pattern {
     throw Error('Use Colour and Gain with the acoustic kit.')
   const automation: Control[] = []
   if (automated) {
-    if (voice==='drums' || !Array.isArray(controls) || !controls.length || controls.length>bars*32)
+    if (voice==='drums' || !Array.isArray(controls) || !controls.length || controls.length>pointLimit)
       throw Error('Invalid instrument controllers.')
     for (const item of controls) {
       const {lane, value, step} = object(item,3)
-      if (lane!=='bend' && lane!=='expression') throw Error('Unknown MIDI controller.')
+      if (!isLane(lane)) throw Error('Unknown MIDI controller.')
       const prior=automation[automation.length-1]
       const current = integer(step,0,bars*16-1)
       if (prior && (prior.step>current || prior.step===current && prior.lane>=lane))
@@ -152,9 +155,12 @@ export function validatePattern(input: unknown): Pattern {
     // every closed hat rejects ordinary eight-bar patterns on slower songs.
     if(voice==='drums'){
       cost=events.reduce((sum,n)=>{
-        const ms=kitLifetime[n.pitch]??3800
+        const ms=kitDecayMs(n.pitch)
         return sum+Math.min(duration-atStep(tempo,n.step)+1,Math.ceil(ms*sampleRate/1000)+1)
       },0)
+    }else if(automation.some(c=>c.lane==='damper' && c.value>0)){
+      // Pedalling can keep any strike active through the end of the clip.
+      cost=events.reduce((sum,n)=>sum+duration-atStep(tempo,n.step)+1,0)
     }else cost+=Math.ceil(sampleRate*settings.release/1000+1)*events.length
     // No Studio voice renders past the clip or outside the 32-slot pool.
     cost=Math.min(cost,32*duration)

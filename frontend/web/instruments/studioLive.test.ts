@@ -25,9 +25,9 @@ beforeEach(async()=>{
 })
 afterEach(()=>{vi.unstubAllGlobals()})
 
-function monitor(capture:boolean) {
+function monitor(capture:boolean,grand=false) {
   const processor=new Worklet({processorOptions:{
-    ...factoryStudio('Concert flute'),wasm,capture,manager:-1,model:4,
+    ...factoryStudio(grand?'Concert grand':'Concert flute'),wasm,capture,manager:-1,model:grand?12:4,
   }})
   return {
     send(status:number,a:number,b:number) {
@@ -57,6 +57,17 @@ it('recording shares bend and expression across a split controller while auditio
   }
 })
 
+it('uses the same captured pressure, colour, wheel, soft and damper controls across a split piano',()=>{
+  const split=monitor(true,true),single=monitor(true,true)
+  for (const [status,a,b] of [[176,67,127],[176,64,40],[144,60,94],[208,78,0],[176,1,80],
+      [176,74,100],[128,60,0],[176,64,127],[176,121,0]]) {
+    split.send(status===144||status===128?status+1:status,a,b)
+    single.send(status+1,a,b)
+    expect(split.block(14)).toEqual(single.block(14))
+  }
+  expect(split.block(300).every(x=>x===0)).toBe(true)
+})
+
 it('shared lane reset leaves a held pedal on another input channel intact',()=>{
   const voice=monitor(true)
   voice.send(145,60,98)
@@ -79,6 +90,6 @@ it('limits the fallback pad strike without shortening the saved envelope',()=>{
   expect(hit.length).toBe(38400)
   expect(hit.some(x=>Math.abs(x)>.001)).toBe(true)
   expect(hit.slice(-500).every(x=>!x)).toBe(true)
-  expect(strike(false).length).toBe(547200)
+  expect(strike(false).length).toBe(48*(9400+settings.release))
   expect(settings.attack).toBe(8000)
 })

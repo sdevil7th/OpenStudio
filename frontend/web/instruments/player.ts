@@ -68,7 +68,7 @@ export class Player {
 
   private async strike(sound:Sound,pitch:number,velocity:number) {
     const {voice,starter,synth,kit,acoustic,studio}=sound
-    if (starter && starters[starter]?.studio?.category==='Ambient' && !this.fallback && typeof Worker!=='undefined') {
+    if (starter && starters[starter]?.studio && !this.fallback && typeof Worker!=='undefined') {
       // A single FIFO worker keeps simultaneous Tone previews bounded.
       if (this.previews.length>=4) throw Error('Four previews are playing. Use Play to hold a larger chord.')
       if (!this.ambient) {
@@ -80,7 +80,7 @@ export class Player {
           else next?.reject(Error(String(data)))
         }
         worker.onerror=worker.onmessageerror=()=>{
-          if (this.ambient===worker) this.retirePreviews(Error('Cannot preview this ambient voice.'))
+          if (this.ambient===worker) this.retirePreviews(Error('Cannot preview this instrument.'))
         }
       }
       const worker=this.ambient

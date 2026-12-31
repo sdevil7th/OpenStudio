@@ -1,9 +1,9 @@
 import { localStep, type Control, type Lane, type Pattern } from './pattern'
 
-export const lanes = ['bend','expression'] as const
-export const initial = {bend:0,expression:127}
+import {controlLanes as lanes,defaults as initial,pointId} from './controllerLanes'
+export {lanes,initial}
 export function compare(a:Control,b:Control) {
-  return a.step-b.step || Number(a.lane==='expression')-Number(b.lane==='expression')
+  return a.step-b.step || lanes.indexOf(a.lane)-lanes.indexOf(b.lane)
 }
 export function level(points: Control[], lane: Lane, step: number) {
   for (let i=points.length-1;i>=0;--i)
@@ -15,7 +15,7 @@ export function level(points: Control[], lane: Lane, step: number) {
 // by absolute tick and stable file order by the importer before this pass.
 export function compact(points:Control[]) {
   const entries = new Map<number,Control>()
-  for (const p of points) entries.set(p.step*2 + Number(p.lane==='expression'),p)
+  for (const p of points) entries.set(pointId(p.step,p.lane),p)
   return [...entries.values()].sort(compare)
 }
 

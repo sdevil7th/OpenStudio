@@ -291,6 +291,58 @@ void sostenuto()
     }
 }
 
+void partPedal()
+{
+    for (int sr : {8000,44100,48000,96000,192000})
+    {
+        Bank piano, held, mid;
+        const int duration = sr/5;
+        for (auto* b : {&piano,&held,&mid})
+        {
+            b->configure(float(sr), {12,.5f,0,0,200});
+            b->noteOn(0,53,103);
+            render(*b,sr/6);
+        }
+        mid.control(0,64,40);
+        mid.noteOff(0,53);
+        piano.noteOff(0,53);
+        render(piano,duration/2);
+        render(held,duration/2);
+        // With half of the quadratic fade elapsed, re-pedalling should
+        // retain a quarter of the held reference, without a level jump.
+        piano.control(0,64,64);
+        auto caught = render(piano,duration,75);
+        auto open = render(held,duration,123);
+        require(rms(caught)>.0001, "Re-pedal did not catch a sounding string");
+        for (int i=0; i<duration; ++i)
+            require(std::abs(caught[i]-.25f*open[i])<.000001f, "Re-pedal restored lost energy");
+        piano.control(0,64,0);
+        render(piano,duration-1);
+        require(piano.active()==1, "Re-pedalled release ended early");
+        render(piano,1);
+        require(!piano.active(), "Re-pedalled release never ended");
+        render(mid,duration);
+        require(mid.active() && rms(render(mid,32))>.00001, "Part-pedal ignored");
+        for (int n=0; n<32; ++n)
+        {
+            mid.control(0,64,40);
+            render(mid,duration/10);
+        }
+        require(!mid.active(), "Repeated pedal values restarted a release");
+        mid.noteOn(0,60,75);
+        mid.noteOff(0,60);
+        mid.control(0,64,127);
+        mid.noteOn(0,60,90);
+        mid.control(0,64,127);
+        render(mid,sr/50);
+        require(mid.active()==1, "Re-pedal revived a retriggered note");
+        mid.control(0,123,0);
+        mid.control(0,64,127);
+        render(mid,duration);
+        require(!mid.active(), "Re-pedal revived a transport stop");
+    }
+}
+
 void exportTail()
 {
     for (int model : {1,8,12,14,16,17,18})
@@ -393,5 +445,6 @@ int main()
     preBend();
     cymbalWash();
     exportTail();
+    partPedal();
     hats();
 }

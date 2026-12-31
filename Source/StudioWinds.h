@@ -30,11 +30,23 @@ struct Voice
         const float onset = kind == pizzicato ? .0014f : kind == spiccato ? .009f + .006f * softness
             : kind == section ? .08f + .07f * softness : kind == tenor ? .023f + .037f * softness
             : kind == flute ? .030f + .038f * softness : .036f + .048f * softness;
-        attackSpeed = inverseRate / (onset * (1.0f + .08f * variation));
+        const float response = kind == flute ? 1.12f - .32f * unit((hz - 260.f) / 700.f)
+                             : kind == tenor ? 1.23f - .42f * unit((hz - 110.f) / 220.f)
+                             : kind == violin ? 1.09f - .23f * unit((hz - 200.f) / 520.f) : 1.f;
+        attackSpeed = inverseRate / (response * onset * (1.0f + .08f * variation));
         breathPole = pole(kind == flute ? 5900.0f : 4200.0f);
         breathBase = pole(kind == flute ? 1450.0f : 970.0f);
+        // Keep the noise bed consistent when the device clock changes.
+        // This is the white-noise power gain of the two one-pole stages
+        // used to produce hiss - low. Preserve the 48 kHz reference level.
+        const float a = breathPole, b = breathBase;
+        const float power = 2.f * a * a * (1.f-b) * (1.f-b)
+                          / ((2.f-a)*(2.f-b)*(a+b-a*b));
+        noiseScale = (kind == flute ? .51f : .44f) / std::sqrt(power);
+        driftScale = 1.f / std::sqrt(48000.f * inverseRate);
         pitchDrift = pole(13.0f);
         smoothing = pole(42.0f);
+        transitionPole = pole(220.f);
         dark = pole(kind == tenor ? 1050.0f : 1570.0f);
         bright = pole(kind == tenor ? 5600.0f : 7600.0f);
         transientLoss = loss(kind == pizzicato ? .006f : kind == spiccato ? .015f : .024f);
@@ -48,12 +60,17 @@ struct Voice
         }
         else if (kind != flute)
         {
-            // Fixed body modes stay put while the string sweeps across them.
+            // Give low section and pizzicato notes a larger resonating body.
+            // Once chosen, its modes stay fixed through a bend or slur.
+            const float size = kind == section || kind == pizzicato
+                ? .55f + .45f*smooth(unit((hz - 80.f) / 150.f)) : 1.f;
             const float width = kind == section ? .58f : 1.0f;
-            formant[0].tune(277, 4.8f * width, inverseRate);
-            formant[1].tune(466, 6.4f * width, inverseRate);
-            formant[2].tune(552, 5.7f * width, inverseRate);
-            formant[3].tune(2550, 1.95f * width, inverseRate);
+            formant[0].tune(277*size, 4.8f * width, inverseRate);
+            formant[1].tune(466*size, 6.4f * width, inverseRate);
+            formant[2].tune(552*size, 5.7f * width, inverseRate);
+            formant[3].tune(2550*(.52f + .48f*size), 1.95f * width, inverseRate);
+            if (kind == section)
+                for (float& phase : vibratos) phase = .5f + .5f * noise();
             if (kind == violin || kind == spiccato)
             {
                 // Irregular resonances between the signature body modes
@@ -72,11 +89,11 @@ struct Voice
             // Stopped high notes ring for less time. The upper partials die first.
             const float registerWeight = unit(hz / 1300.0f);
             stringLoss = loss(kind == spiccato ? .041f : .32f - .17f * registerWeight);
-            edgeLoss = loss(kind == spiccato ? .025f : .125f);
+            edgeLoss = loss(kind == spiccato ? .025f : .174f);
             contact = kind == spiccato ? .051f + .043f * level + .009f * variation : 0.0f;
             if (kind == pizzicato)
             {
-                const float position = .175f + .035f * variation;
+                const float position = .220f - .067f*level + .035f * variation;
                 for (int i = 1; i <= 9; ++i)
                     pluck[i - 1] = std::sin(pi * position * i) / (i * std::sin(pi * position));
             }
@@ -108,16 +125,14 @@ struct Voice
             level += slurRate*(targetLevel-level);
             gain = level * (.58f + .42f * level);
         }
-        const float contactPulse = 4.f*changePhase*(1.f-changePhase);
-        changePhase = unit(changePhase+changeStep);
         force += smoothing * (unit(pressure) - force);
         tone += smoothing * (unit(colour) - tone);
         depth += smoothing * (unit(vibrato) - depth);
         const float air = noise();
-        wander += pitchDrift * (air - wander);
+        wander += pitchDrift * (air * driftScale - wander);
         hiss += breathPole * (air - hiss);
         low += breathBase * (hiss - low);
-        const float texture = hiss - low;
+        const float texture = noiseScale * (hiss - low);
         const float seconds = float(age) * inverseRate;
         if (seconds < 2.0f) ++age;
         onsetPhase = unit(onsetPhase + attackSpeed);
@@ -133,72 +148,105 @@ struct Voice
         float sample;
         if (kind == flute)
         {
-            // Air pulses primarily move level and upper harmonics. Keep pitch narrow.
-            const float step = pitch * (1 + .0015f * wave + .009f * wander - .004f * transient);
+            // The low octave can overblow into strong second and third
+            // harmonics. The upper register concentrates on the fundamental.
+            const float bottom = 1.f - smooth(unit((hz - 285.f) / 265.f));
+            const float top = smooth(unit((hz - 540.f) / 465.f));
+            const float step = pitch * (1 + (.0018f - .0006f*top) * wave
+                                      + .009f * wander - (.002f + .003f*bottom) * transient);
             const float phase = advance(players[0], step);
-            const float jet = unit(energy + .11f * wave);
-            const float x = sine(phase) + jet * jet *
-                (.63f * harmonic(phase, step, 2) + .35f * harmonic(phase, step, 3)
-                 + .22f * jet * harmonic(phase, step, 4) + .12f * jet * harmonic(phase, step, 5));
-            const float chiff = (.087f + .30f * transient) * texture * (.84f + .16f * x);
-            sample = .219f * (attack * x * (1 + .056f * wave) + chiff * unit(seconds * 330));
+            const float jet = unit(energy + .070f*wave + .018f*motion + .14f*wander);
+            const float x = airJet(phase, step, jet * (.42f + .58f*attack), bottom, top);
+            const float breath = .064f + (.072f + .038f*bottom) * (1.f-jet);
+            const float chiff = (breath + .30f * transient) * texture * (.87f + .13f * x);
+            sample = .220f * (attack * x * (1 + .050f * wave) + chiff * unit(seconds * 330));
         }
         else if (kind == tenor)
         {
             // The tongue releases the reed before the bore settles. Pressure
             // drives the waveform from nearly round to asymmetric and buzzy.
-            const float step = pitch * (1 + .0072f * wave + .022f * wander - .019f * transient);
+            const float bottom = 1.f - smooth(unit((hz - 110.f) / 125.f));
+            const float vent = smooth(unit((hz - 225.f) / 90.f));
+            const float step = pitch * (1 + .0072f * wave + .022f * wander
+                                       - (.013f + .008f*bottom) * transient);
             const float phase = advance(players[0], step);
             const float breath = unit(energy + .059f * wave + .044f * motion + .14f * wander);
             const float bite = breath * (.34f + .66f * attack);
             // Reed closure occupies a larger part of a loud cycle. Shift
             // the edge continuously and taper harmonics near Nyquist.
-            const float aperture = .29f + .14f*bite + .014f*cycle;
+            const float aperture = .28f + .14f*bite + .014f*cycle + .032f*vent;
             const float reed = -(ramp(phase, step) + .23f*ramp(wrap(phase + aperture), step));
             const float core = (.88f - .68f*bite) * sine(phase)
                 + bite*(.44f*harmonic(phase,step,2) + .22f*bite*harmonic(phase,step,3));
+            // A soft bottom note has more turbulent air relative to reed
+            // vibration. Venting the upper register changes the balance.
+            const float airSound = .075f + (.040f + .118f*bottom) * (1.f - bite);
             const float x = core + (.40f + .89f*bite)*bite*reed
-                + (.089f + .18f*transient) * texture * (1.f + .42f*core);
+                + (airSound + .18f*transient) * texture * (1.f + .42f*core);
             const float pipe = .46f*x + .68f*formant[0].process(x) + .62f*formant[1].process(x)
                 + (.22f + .69f*tone)*formant[2].process(x) + (.10f + .82f*bite)*formant[3].process(x);
             const float tongue = .103f*transient*texture*unit(seconds*430);
-            sample = .25f * (attack * shade(pipe, breath) * (1 + .046f * wave) + tongue);
+            const float balance = (.24f + .037f*bottom - .034f*vent) * (1.f - .12f*bite*bite);
+            sample = balance * (attack * shade(pipe, breath) * (1 + .046f * wave) + tongue);
         }
         else
         {
-            if (seconds >= contact)
+            const bool shortNote = kind == pizzicato || kind == spiccato;
+            if (shortNote && seconds >= contact)
             {
                 amplitude *= stringLoss;
                 edge *= edgeLoss;
             }
             // A short gesture has no automatic vibrato. The player's wheel
             // can still shade it while the string rings.
-            const float inflection = kind == pizzicato || kind == spiccato
+            const float inflection = shortNote
                 ? (kind == pizzicato ? .004f : .002f) * transient + .009f * depth * cycle
                 : (kind == violin ? .0116f : .0076f) * wave - .004f * transient;
             const float step = pitch * (1 + .009f * wander + inflection);
             const float phase = advance(players[0], step);
             float string;
             if (kind == pizzicato)
-                string = plucked(phase, step, energy) + .43f * transient * texture;
+            {
+                // The slower second polarization emerges after the hard
+                // fingertip contact. Both bend with the speaking string.
+                const float second = sine(advance(players[1], step * 1.0027f));
+                string = plucked(phase, step, energy) + .18f*(1.f-edge)*second
+                    + (.31f + .19f*level) * transient * texture;
+            }
             else if (kind == section)
-                string = ensemble(phase, step, seconds, motion, swell) + (.04f + .10f * transient) * texture;
+                string = ensemble(phase, step, pitch, seconds, motion, swell)
+                    + (.034f + .032f*force + .11f*transient)*texture;
             else
             {
                 // Before the string settles the bow can slip twice in a
                 // period. A moving contact point also changes the harmonic
                 // balance through a slur without introducing another note.
                 const float unsettled = transient*(.58f + .3f*(1-level));
-                const float position = contactPoint - .046f*tone + .009f*motion
-                    + .027f*wander + .005f*cycle;
-                const float slip = wrap(phase + position);
-                const float scrape = (.043f + .032f*force + .47f*transient) * texture;
-                string = ramp(phase, step) - (.26f + .25f*energy) * ramp(slip, step)
+                const float bottom = 1.f - smooth(unit((hz-220.f) / 190.f));
+                const float position = contactPoint - .046f*tone - .009f*force + .009f*bottom
+                    + .012f*motion + .027f*wander + .008f*cycle;
+                const float slip = ramp(wrap(phase + std::fmax(.025f, position)), step);
+                const float scrape = (.029f + .071f*force + (.27f+.23f*level)*transient)
+                                   * (1.f+.33f*slip) * texture;
+                string = ramp(phase, step) - (.26f + .25f*energy + .025f*motion) * slip
                     + unsettled * ramp(wrap(phase+.48f),step) + scrape;
+                if (kind == spiccato)
+                {
+                    // As the bow lifts, the driven saw gives way to a brief
+                    // freely ringing string. The detached attack stays sharp.
+                    const float lift = smooth(unit((seconds-contact+.012f) * 38.f));
+                    const float ring = -.64f*sine(phase) - .24f*harmonic(phase, step, 2);
+                    string += .85f * lift * (ring - string);
+                }
+                else
+                    // The right hand shapes the sustained stroke independently
+                    // of the left hand's pitch vibrato.
+                    string *= 1.f + .064f*bottom + .055f*motion + .044f*wave + .24f*wander;
             }
-            float body = .53f * string + .48f * formant[0].process(string)
-                + .61f * formant[1].process(string) + .49f * formant[2].process(string)
-                + (.32f + .90f * energy * edge) * formant[3].process(string);
+            const float box = .48f * formant[0].process(string)
+                + .61f * formant[1].process(string) + .49f * formant[2].process(string);
+            float body = (kind == section ? .61f * string + .68f * box : .53f * string + box)
+                       + (.32f + .90f * energy * edge) * formant[3].process(string);
             if (kind == violin || kind == spiccato)
             {
                 // The moving harmonics pass through different peaks and
@@ -213,7 +261,17 @@ struct Voice
         }
         if (transient > .000001f) transient *= transientLoss;
         const float value = gain * (1 + .19f * force) *
-            (sample*(1-contactPulse*changeDepth) + contactPulse*friction*texture*.21f*attack);
+            (sample*(1-contactDip) + contactNoise*texture*.21f*attack);
+        // A trill may interrupt a slur at the deepest part of the change.
+        // Ramp from the current dip and key noise, even on the first sample.
+        if (changePhase < 1.f || contactDip > 0.f)
+        {
+            const float pulse = 4.f*changePhase*(1.f-changePhase);
+            contactDip += transitionPole * (pulse*changeDepth - contactDip);
+            contactNoise += transitionPole * (pulse*friction - contactNoise);
+            changePhase = unit(changePhase + changeStep);
+            if (changePhase == 1.f && contactDip < 1.e-7f) contactDip = contactNoise = 0.f;
+        }
         // Linear below the knee. Round occasional aligned section peaks.
         const float excess = std::abs(value) - .41f;
         return excess <= 0 ? value : std::copysign(.41f + excess / (1 + 6.25f * excess), value);
@@ -275,6 +333,22 @@ private:
         const float gain = unit((.48f - step * n) * 12.5f);
         return gain * sine(wrap(phase * n - std::floor(phase * n)));
     }
+    // All six components share the same phase clock. Use a recurrence and
+    // roll each out at the Nyquist boundary, including during pitch bends.
+    static float airJet(float phase, float step, float jet, float bottom, float top) noexcept
+    {
+        const float s = sine(phase), c = 2.f * sine(wrap(phase + .25f));
+        const float h2 = c * s, h3 = c * h2 - s, h4 = c * h3 - h2;
+        const float h5 = c * h4 - h3, h6 = c * h5 - h4;
+        const float power = jet * (.54f + .46f * jet);
+        const float focus = power * (1.f - .66f*top);
+        const float edge = focus * jet * (.54f + .46f * bottom);
+        const auto weight = [step](int n) { return unit((.48f - step * n) * 12.5f); };
+        return (1.f - (.16f + .14f * jet) * bottom) * s
+            + (.04f + (.56f + .32f*bottom) * focus) * weight(2) * h2
+            - (.02f + (.41f + .32f*bottom) * focus) * weight(3) * h3
+            + edge * (.31f * weight(4) * h4 - .18f * weight(5) * h5 - .08f * weight(6) * h6);
+    }
     // Two-sample polynomial correction at the oscillator discontinuity.
     static float ramp(float phase, float step) noexcept
     {
@@ -295,7 +369,7 @@ private:
     {
         const float fundamental = sine(phase);
         const float twiceCos = 2 * sine(wrap(phase + .25f));
-        const float decay = (.73f + .24f * energy) * edge;
+        const float decay = (.57f + .41f * energy) * (.20f + .80f*edge);
         float strength = 1, previous = 0, partial = fundamental, sum = fundamental;
         for (int i = 1; i < 9; ++i)
         {
@@ -307,17 +381,20 @@ private:
         }
         return sum;
     }
-    float ensemble(float phase, float step, float seconds, float motion, float swell) noexcept
+    float ensemble(float phase, float step, float pitch, float seconds, float motion, float swell) noexcept
     {
-        // Separate phase trajectories and contact times keep held notes moving.
+        // Keep a central player. Each desk around it has a separate bow
+        // position, entry and vibrato clock rather than pitching as one.
         constexpr float detune[] = { -.0064f, .0053f, -.0025f, .0029f };
-        float sum = .52f * ramp(phase, step);
+        float sum = .78f * ramp(phase, step);
         for (unsigned i = 0; i < 4; ++i)
         {
             const float wobble = sine(advance(vibratos[i], (4.9f + .42f * i + .23f * motion) * inverseRate));
-            const float delta = step * (1 + detune[i] + .006f * swell * wobble);
-            const float join = smooth(unit((seconds - .006f * i) * 30));
-            sum += .39f * join * ramp(advance(players[i + 1], delta), delta);
+            const float delta = pitch * (1 + detune[i] + (.007f*swell + .012f*depth)*wobble);
+            const float join = smooth(unit((seconds - .010f * i) * 22));
+            const float p = advance(players[i + 1], delta);
+            const float bow = ramp(p, delta) - .34f * ramp(wrap(p + .055f + .024f*i), delta);
+            sum += .30f * join * bow;
         }
         return sum;
     }
@@ -326,6 +403,7 @@ private:
     unsigned randomState = 1, age = 0;
     float inverseRate = 1.0f / 48000, level = 0, gain = 0;
     float targetLevel = 0, slurRate = 1, changePhase = 1, changeStep = 0, changeDepth = 0, friction = 0;
+    float contactDip = 0, contactNoise = 0, transitionPole = 1, noiseScale = 1, driftScale = 1;
     float players[5] {}, vibratos[4] { .12f, .53f, .88f, .29f }, pluck[9] {};
     float speed = 0, lfo = 0, drift = 0, wander = 0, hiss = 0, low = 0;
     float transient = 1, transientLoss = 1, amplitude = 1, stringLoss = 1, edge = 1, edgeLoss = 1, contact = 0;

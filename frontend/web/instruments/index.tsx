@@ -19,6 +19,7 @@ import { Player } from './player'
 import { PatchEditor } from './PatchEditor'
 import { useStudioInput } from './studioLive'
 import { StudioPlay } from './StudioPlay'
+import type { FretTechnique } from './stringInput'
 import { StudioControls } from './StudioControls'
 import { Performance, Roll } from './Surfaces'
 import './instruments.css'
@@ -107,7 +108,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
   const [patch, showPatch] = useState(false)
   const [midi, showMidi] = useState<boolean|'take'|'frets'>(false)
   const [perform,openPlay]=useState(false)
-  const [fromPlay,setFromPlay]=useState<{octave:number;velocity:number}>()
+  const [fromPlay,setFromPlay]=useState<{octave:number;velocity:number;technique:FretTechnique}>()
   const [snap,setSnap]=useState(true)
   const [browse,openBrowse]=useState(false)
   const [saving, save] = useState(false)
@@ -459,7 +460,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
     </fieldset>
     {perform&&studio&&<StudioPlay sound={studio} pattern={pattern} player={player}
       change={name=>choose(starters[name].voice,name)} close={()=>openPlay(false)}
-      record={(frets,octave,velocity)=>{openPlay(false);setFromPlay({octave,velocity});showMidi(frets?'frets':'take')}}/>}
+      record={(frets,octave,velocity,technique)=>{openPlay(false);setFromPlay({octave,velocity,technique});showMidi(frets?'frets':'take')}}/>}
     {patch && studio && <StudioControls starter={studio.name} pattern={pattern} pitch={selected?.pitch ?? (drums?36:base)}
       player={player} close={()=>showPatch(false)} apply={settings=>{
         if (edit('Apply '+device,{studio:settings},chosen)) showPatch(false)
@@ -490,7 +491,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
           name===pattern.starter ? pattern.studio : undefined)
       }}/>}
     <MidiExchange context={context} complete={onClose} open={!!midi} direct={midi==='take'||midi==='frets'} startFrets={midi==='frets'} snap={snap} pattern={pattern} save={saveFile} replace={importPattern} close={()=>{showMidi(false);setFromPlay(undefined)}}
-      player={player} monitor={surface} octave={fromPlay?.octave??base} startVelocity={fromPlay?.velocity} preview={audition} connected={midiActive}
+      player={player} monitor={surface} octave={fromPlay?.octave??base} startVelocity={fromPlay?.velocity} startTechnique={fromPlay?.technique} preview={audition} connected={midiActive}
       applyMpe={notes=>{
         if(edit('Edit per-note expression',{notes},chosen)) showMidi(false)
       }}

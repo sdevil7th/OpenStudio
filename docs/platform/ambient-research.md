@@ -51,6 +51,8 @@ The shared voice outputs mono. Stereo placement and ambience remain mix choices.
 
 ## Isolated verification
 
+### Original voicing
+
 `pass` for the standalone C++17 voice in an optimised build and one using
 AddressSanitizer and UndefinedBehaviorSanitizer. The probe exercised six
 sample rates from 8 to 768 kHz, four starting frequencies from 32.703 to
@@ -81,3 +83,46 @@ the local QA folder `instruments-3bdc3602/atmosphere`.
 `not_asserted` for subjective quality, physical-device performance and
 audio quality under dialogue. Listen to the same performance dry and in
 the intended mix at matched levels before drawing those conclusions.
+
+### Key lift and moving layers
+
+An early key lift used to leave Rise running under the volume fade. A tap on
+Distant tide could grow into a full swell more than a second later. Release
+now holds the current Rise position while the bank fades the note. Hold the
+sustain pedal to let the swell finish. The brighter layers recede on their
+own clocks after release. They leave a quieter pitched tail. This follows the
+approach of keeping separate filter and level envelopes in
+[Omnisphere](https://support.spectrasonics.net/manual/Omnisphere2/25/en/topic/layer-page-envelopes-page05).
+A [Sequential player’s example](https://forum.sequential.com/index.php?topic=5966.0)
+suggested checking what happens when short notes interrupt a long attack.
+
+Velvet horizon moves the upper bow and detuned saws in opposite directions.
+The filter follows part of the played pitch so the upper register retains some
+bow texture. A stronger strike on Glass aurora brings out briefer highlights on
+the fifth and sixth modes. On Distant tide the wash opens as friction rises.
+Its lower octave recedes above 130 Hz and after key lift to leave room for the
+next chord.
+
+`pass` for [the release and control checks](../../tools/tests/studio_atmosphere.cpp)
+in optimized C++17 and AddressSanitizer/UndefinedBehaviorSanitizer builds.
+They check the response to an 80 ms tap, pedal holds, complete tails and
+render-block splits at 8, 44.1, 48 and 96 kHz. A separate case exercises
+an eight-second Rise and ten-second Release at 8 kHz. Moving controls and
+release boundaries were checked at nine rates up to 768 kHz. The early-release
+case failed against the prior bank. The revised voice occupies 136 of 160 bytes
+on the test Mac.
+
+`diagnostic_only` for these comparisons with the initial voicing. The first
+two columns give RMS relative to a continuously held note, measured from one
+to two seconds after key lift. Each comparison uses MIDI 60 at velocity 112
+and 48 kHz, an 80 ms tap and the factory settings. The last two columns use
+the original sustained-note analysis above, independent of that tap.
+
+| Voice | Previous tap | Revised tap | Previous centroid | Revised centroid |
+| --- | ---: | ---: | ---: | ---: |
+| Velvet horizon | −7.2 dB | −35.7 dB | 1.25 × | 1.26 × |
+| Glass aurora | −5.8 dB | −28.5 dB | 1.49 × | 1.59 × |
+| Distant tide | −4.9 dB | −38.1 dB | 0.93 × | 0.97 × |
+
+Local reports live under `instruments-219c4894/atmosphere`. Musical preference,
+speech intelligibility in a mix and hardware playback remain `not_asserted`.
