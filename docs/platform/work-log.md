@@ -478,3 +478,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - Two permission and controller tests failed first. Bounded Web MIDI grants and released learned and step inputs on pagehide without waiting for a visibility event. Six focused browser passes. The larger run reported 143 passes and one WebKit simulated microphone skip. Staff approved the teardown and shared read deadline.
 - 63 NAM, rack and native preflight checks passed. Staff reviewed this evidence separately from the 18 instrument and six AmpliTube recall/reopen checks and the offline Mac mix and backup probes. [Test scope](pr44-e30f1f50.md#check-31) excludes physical MIDI and live monitoring.
+
+### 2027-01-01 · 60–61 · Local stem recovery and suspension
+
+- Reproduced stale storage admission for SW and S after a simulated clock jump. Reused the bounded read helper while retaining the stricter estimate requirement for saved pauses. Staff review approved.
+- [All three private model checks](pr44-e30f1f50.md#check-60) passed through saved-window recovery and editable insertion in Chromium. Tested only with generated sweeps on the Mac. No weights in Git, account access or physical audio. Performance is diagnostic_only and subjective quality is not_asserted.

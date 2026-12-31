@@ -1,3 +1,4 @@
+import { readWithDeadline } from '../readWithDeadline'
 import { heatBridge, coolingDelay } from './thermal'
 import { keepAwake } from '../live/input'
 import type { Snapshot } from '../library'
@@ -83,23 +84,13 @@ export async function checkSpace(signal:AbortSignal,bytes:number,requireEstimate
     if(requireEstimate)throw Error(unavailable)
     return
   }
-  let timer:ReturnType<typeof setTimeout>|undefined,abort:(()=>void)|undefined
-  try{
-    const quota=await new Promise<StorageEstimate>((resolve,reject)=>{
-      const fail=()=>reject(Error('Could not check storage. Retry before separating.'))
-      timer=setTimeout(fail,8000)
-      abort=()=>reject(signal.reason)
-      signal.addEventListener('abort',abort,{once:true})
-      navigator.storage.estimate().then(resolve,fail)
-    })
-    signal.throwIfAborted()
-    if(requireEstimate&&(quota?.usage===undefined||quota.quota===undefined))throw Error(unavailable)
-    // Uncommitted blobs may be excluded from quota usage.
-    if(!outputFits(quota,bytes)) throw Error('Free device space or shorten the selection before separating.')
-  }finally{
-    clearTimeout(timer)
-    if(abort)signal.removeEventListener('abort',abort)
-  }
+  const unavailableSpace=()=>Error('Could not check storage. Retry before separating.')
+  const quota=await readWithDeadline(()=>navigator.storage.estimate().catch(()=>{throw unavailableSpace()}),
+    8000,unavailableSpace,signal)
+  signal.throwIfAborted()
+  if(requireEstimate&&(quota?.usage===undefined||quota.quota===undefined))throw Error(unavailable)
+  // Uncommitted blobs may be excluded from quota usage.
+  if(!outputFits(quota,bytes)) throw Error('Free device space or shorten the selection before separating.')
 }
 
 // This worker has no source clip, project reference, inference, or storage

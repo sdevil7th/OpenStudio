@@ -309,3 +309,19 @@ it.each([bs,deformer])('pauses $model at an accepted overlap, including while ch
   expect(released).toHaveBeenCalledTimes(3)
   expect(doc.tracks).toHaveLength(1)
 })
+
+it.each([bs,deformer])('rejects suspended storage admission before allocating $model',async model=>{
+  const {current,clip,file,choice}=windowFixture(model)
+  const allocated=vi.fn(function(){throw Error('Stale allocation')})
+  vi.useFakeTimers()
+  vi.stubGlobal('Worker',allocated)
+  vi.stubGlobal('navigator',{storage:{estimate:async()=>{
+    vi.setSystemTime(Date.now()+9000)
+    return {usage:0,quota:1024**3}
+  }}})
+  try {
+    await expect(deviceStems(current,clip,file,choice,new AbortController().signal,vi.fn())).rejects.toThrow(/check storage/)
+    expect(allocated).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {vi.useRealTimers()}
+})
