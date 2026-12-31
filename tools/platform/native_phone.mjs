@@ -3,14 +3,14 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { readFile, writeFile } from 'node:fs/promises'
-import { verify, readBundle } from './static_release.mjs'
+import { verifyTestBundle } from './qa_bundle.mjs'
 import { serve } from './static_browser.mjs'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 
 const { chromium } = createRequire(new URL('../../frontend/package.json', import.meta.url))('playwright')
 const root = resolve(process.argv[2])
-const bundle = verify(readBundle('frontend/dist-web'))
+const bundle = verifyTestBundle()
 const { execFileSync } = await import("node:child_process")
 const signal = Buffer.alloc(44 + 96000 * 4)
 signal.write('RIFF')
