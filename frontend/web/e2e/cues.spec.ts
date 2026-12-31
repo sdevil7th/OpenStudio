@@ -201,10 +201,10 @@ test('alternate audio transfer requires renewed consent and leaves the approved 
     if(action==='close-focus')await button('Close').focus()
     if(action==='cancel')await cancel.click()
     else await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')))
-    await page.evaluate(()=>window.dispatchEvent(new Event('release-hash')))
     await expect(page.getByText('Export cancelled. No recordings were shared.')).toBeVisible()
     await expect(submit).toBeEnabled()
     await expect(action==='close-focus'?button('Close'):submit).toBeFocused()
+    await page.evaluate(()=>window.dispatchEvent(new Event('release-hash')))
     expect(downloads).toBe(0)
   }
   const pending=page.waitForEvent('download')

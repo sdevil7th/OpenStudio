@@ -4,6 +4,7 @@ import {deliverySource,deliveryPhrases,deliveryKey,readMarks,serializeMarks,repl
 import {clock,end,FRAME_LIMIT,RATE,type Clip,type Media,type Sound,type Session} from '../session'
 import {checkSpan,rangeSeconds,type Span} from '../stream/range'
 import {desktopDialogue} from '../archive'
+import {awaitRoute} from '../live/output'
 import {inputName} from '../live/input'
 import {guidedPlan,type GuidedCue} from './guidedCue'
 import type {Rights} from './approvedDialogue'
@@ -260,7 +261,9 @@ export function CuePanel({doc,media,frame,span,commit,jump,save,splitStereo,guid
         prepare(true)
         let file:Blob
         try{
-          file=await desktopDialogue(doc,media,rights,evidence,ctrl.signal,alternates)
+          // A file read or digest may still be pending after cancellation.
+          // Detach preparation only. Never retire an active system chooser.
+          file=await awaitRoute(desktopDialogue(doc,media,rights,evidence,ctrl.signal,alternates),ctrl.signal)
           ctrl.signal.throwIfAborted()
         }catch(e){
           if(ctrl.signal.aborted)throw Error('Export cancelled. No recordings were shared.')
