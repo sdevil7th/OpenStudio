@@ -29,7 +29,7 @@ Choose **New session** to use the default or **New local session** to make an ex
 
 ## If two devices fill the project at the same time
 
-Two devices can each save a different mix into the last available slot. Studio can still list and open both versions if the files pass verification and stay within the recovery limits. Choosing a mix also takes space because Studio saves the choice as a new version.
+Two devices can each save a different mix into the last available slot. Studio can still list and open both versions if the files pass verification and stay within the recovery limits. Choosing a mix also takes space because Studio saves the choice as a new version. At the limit, Studio offers comparison and private export instead. To recover concurrent saves, Studio can inspect up to twice the normal object, byte, version and metadata limits. This extra room applies only to reading. Each version, file and account still has to pass its normal checks. A restricted project no longer hides other accessible projects in the same account.
 
 1. Keep both local projects and the original project or library recovery code. On each device with unsynced edits, choose **Project library → Export private copy**. Store the new **Recovery code** separately before choosing **Save encrypted file**.
 2. Verify each export with **Open private copy** in an empty browser profile or an empty workspace on another device. Check that your latest edits and audio are there. Keep the originals if verification fails.

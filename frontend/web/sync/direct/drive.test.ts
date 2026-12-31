@@ -97,8 +97,9 @@ function fixture() {
         ? !r.trashed && r.parents?.[0] === folder && !flags.hideFile && (!name || name === r.name)
         : q.includes('mimeType') && q.includes('working-v1') && r.mimeType === FOLDER)
       const index = Number(params.get('pageToken') ?? 0)
-      const nextPageToken = flags.loop ? '1' : index+1 < filtered.length ? String(index+1) : undefined
-      return json({files:filtered.slice(index,index+1),nextPageToken,incompleteSearch:flags.truncated})
+      const end=index+(filtered.length>128?512:1)
+      const nextPageToken = flags.loop ? '1' : end < filtered.length ? String(end) : undefined
+      return json({files:filtered.slice(index,end),nextPageToken,incompleteSearch:flags.truncated})
     }
     const object = pathname.split('/').at(-1)!
     if (!rows.has(object)) return json({},404)
@@ -154,6 +155,32 @@ describe('direct Google Drive working projects',()=>{
     expect(after.some(u=>u.pathname.endsWith('/gen_0'))).toBe(true)
     expect(after.filter(u=>u.searchParams.get('alt')==='media')).toHaveLength(1)
   })
+  it.each([true,false])('keeps writable projects visible beside a restricted folder (restricted first %s)',async first=>{
+    const {api,rows}=fixture()
+    const a=await api.create(), b=await api.create()
+    const [bad,good]=first?[a,b]:[b,a]
+    rows.get(bad.id)!.capabilities.canAddChildren=false
+    await expect(api.discover()).resolves.toEqual([good])
+    await expect(api.open(bad).list()).rejects.toThrow(Pause)
+    rows.get(good.id)!.capabilities.canAddChildren=false
+    await expect(api.discover()).rejects.toThrow(Pause)
+  })
+
+  it('allows readback but no more uploads when concurrent Drive files exceed the byte budget',async()=>{
+    const {api,rows,created}=fixture()
+    const target=await api.create()
+    const remote=api.open(target)
+    await remote.create(marker,encrypted('check'))
+    const row=rows.get(created[0])!
+    // Metadata only. No gigabyte-scale audio fixture is allocated.
+    for(let i=0;i<288;i++)rows.set('page_'+i,{...row,id:'page_'+i,name:crypto.randomUUID()+'.oschunk',size:'4194304'})
+    const catalog=await remote.list()
+    expect(catalog.size).toBe(289)
+    expect((await remote.read(marker,catalog.get(marker)!)).size).toBe(Number(row.size))
+    await expect(remote.create(chunk,encrypted('extra'))).rejects.toThrow(Pause)
+    expect(created).toHaveLength(1)
+  })
+
   it('resumes the exact reserved working folder after a restart and rejects a different account',async()=>{
     const {api,http,user}=fixture()
     const reserved=await api.reserve!()

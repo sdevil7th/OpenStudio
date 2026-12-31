@@ -19,7 +19,7 @@ function setup() {
     repoType:'bucket',private:true,disabled:false,cdnRegions:[] as string[],totalFiles:0,size:0}
   const files:Record<string,unknown>[] = []
   const requests:{url:string;method:string;access:string|null;credentials?:string;redirect?:string}[] = []
-  const state = {user,metadata,files,requests,status:0,headers:{'retry-after':'93'} as Record<string,string>,renew:false,cas,error:false,fail:false,body:new Uint8Array(0)}
+  const state = {user,metadata,discover:[metadata],files,requests,status:0,headers:{'retry-after':'93'} as Record<string,string>,renew:false,cas,error:false,fail:false,body:new Uint8Array(0)}
   const token = vi.fn(async (renew?:boolean)=>renew?'renewed-test-access':first)
   const server = vi.fn(async (input:RequestInfo|URL,init:RequestInit={})=>{
     const url = String(input)
@@ -33,7 +33,7 @@ function setup() {
       return new Response(null,{status:401})
     }
     if (path==='/api/whoami-v2') return Response.json(user)
-    if (path==='/api/buckets/Artist') return Response.json([metadata])
+    if (path==='/api/buckets/Artist') return Response.json(state.discover)
     if (path.endsWith('/tree')) return Response.json(files)
     if (path.endsWith('/xet-write-token')) return Response.json({casUrl:state.cas,exp:Math.floor(Date.now()/1000)+3600,accessToken:xet})
     if (path.startsWith('/v1/chunks/')) return new Response(null,{status:404})
@@ -116,6 +116,35 @@ describe('personal Hugging Face bucket adapter',()=>{
     await expect(api.create(reserved)).rejects.toThrow(Pause)
     expect(state.requests.filter(q=>q.method==='POST')).toHaveLength(1)
   })
+  it.each([true,false])('isolates restricted projects during discovery (restricted first %s)',async first=>{
+    const {api,state}=setup()
+    const good=await api.create()
+    const bad={...state.metadata,id:'Artist/openstudio-'+crypto.randomUUID(),_id:'bc'.repeat(12),cdnRegions:['us']}
+    state.discover=first?[bad,state.metadata]:[state.metadata,bad]
+    await expect(api.discover()).resolves.toEqual([good])
+    state.discover=[bad]
+    await expect(api.discover()).rejects.toThrow(Pause)
+    state.discover=[state.metadata,state.metadata]
+    await expect(api.discover()).rejects.toThrow(Pause)
+  })
+
+  it('lists and reads a racing personal bucket without staging another upload',async()=>{
+    const {api,state}=setup()
+    const target=await api.create()
+    const remote=api.open(target)
+    const data=await sample()
+    await remote.create(name,data)
+    const item=state.files[0]
+    for(let i=0;i<288;i++)state.files.push({...item,path:String(item.path).replace(name,entry()),size:4194304})
+    state.metadata.size+=1152*1048576
+    state.metadata.totalFiles+=288
+    await expect(api.discover()).resolves.toEqual([target])
+    const catalog=await remote.list()
+    expect((await remote.read(name,catalog.get(name)!)).size).toBe(data.size)
+    await expect(remote.create(entry(),data)).rejects.toThrow(Pause)
+    expect(state.requests.filter(r=>r.url.endsWith('/xet-write-token'))).toHaveLength(1)
+  })
+
   it('requires confirmed nonpaying users before creating any bucket',async()=>{
     for (const update of [{isPro:true},{canPay:true},{canPay:undefined},{billingMode:'postpaid'},{type:'org'}]) {
       const {state,api}=setup()
@@ -126,7 +155,7 @@ describe('personal Hugging Face bucket adapter',()=>{
   })
   it('rejects a re-created, public, disabled, prewarmed or over-limit bucket and a changed identity',async()=>{
     for (const update of [{_id:'de'.repeat(12)},{private:false},{author:'elsewhere'},{disabled:true},{cdnRegions:['us']},
-      {size:1152*1048576+1},{totalFiles:8193}]) {
+      {size:2*1152*1048576+1},{totalFiles:16385}]) {
       const {state,api}=setup()
       const remote=api.open(await api.create())
       Object.assign(state.metadata,update)

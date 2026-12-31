@@ -19,8 +19,8 @@ import '../companion.css'
 
 type Review={link:Link;index:MirrorIndex;key:CryptoKey;recoveryKind?:RecoveryKind}
 
-function StorageLimits({index,provider,connected}:{index:MirrorIndex;provider:Provider;connected:boolean}) {
-  const {items,warning,history}=capacity(index,provider)
+function StorageLimits({index,limits,connected}:{index:MirrorIndex;limits:ReturnType<typeof capacity>;connected:boolean}) {
+  const {items,warning,history}=limits
   return <section aria-label="Project storage limits" className="grid min-w-0 gap-2 break-words cloud-intro">
     <strong>Versions · {index.rows.length} available</strong>
     {warning&&<p role="status" className="cloud-warning">{warning}</p>}
@@ -104,6 +104,7 @@ export default function CloudPanel({backups,current,open,run,back,readVersion}:{
   const readLinked=<T,>(link:Link, read:()=>Promise<T>)=>connected
     ? backups.readDirect(link,read) : libraryRead(link.auth,read,refreshWait)
   const base=connected?.mirror.base
+  const limits=index && capacity(index,provider)
   const heads=index?.rows.filter(r=>r.head).map(r=>r.id) ?? []
   const needsAccess=retryLogin || (!!currentLink && (connected?.reconnect || setup?.reconnect || otherAccount || auth?.id!==currentLink))
 
@@ -342,13 +343,15 @@ export default function CloudPanel({backups,current,open,run,back,readVersion}:{
       <p>{limitText}. Available account storage is unknown.</p>
       <p>If sync pauses, keep your local project and use Project library → Export private copy.</p>
     </details>}
-    {index && !ticket && !needsAccess && <>
+    {index && limits && !ticket && !needsAccess && <>
       {index.cleanup && (index.cleanupDeferred
         ? <p className="cloud-warning" role="status">{index.cleanupDeferred}</p>
         : <p className="cloud-intro">Automatic Drive history management is on.</p>)}
-      <StorageLimits index={index} provider={provider} connected={!!connected}/>
-      {heads.length>1 && <p className="cloud-warning">Compare the branches before opening one. Choosing a mix keeps the branches separate.</p>}
-      {connected && base && heads.length>1 && heads.includes(base) && !connected.pending &&
+      <StorageLimits index={index} limits={limits} connected={!!connected}/>
+      {heads.length>1 && <p className="cloud-warning">{limits.full
+        ? 'Choosing a mix needs another version. Compare the branches and export a private copy of each mix you want to keep.'
+        : 'Compare the branches before opening one. Choosing a mix keeps the branches separate.'}</p>}
+      {!limits.full && connected && base && heads.length>1 && heads.includes(base) && !connected.pending &&
         <button className="action secondary" disabled={!!retryMs} onClick={()=>{
           if (!confirm('Use the current mix on this project? Other branches remain in history. Their audio will not be combined.')) return
           void run(()=>backups.resolveBranches(index.space,base,()=>request({mode:'resolve',link:connected.link,

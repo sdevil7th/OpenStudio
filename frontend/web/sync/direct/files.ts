@@ -1,4 +1,5 @@
-import { mirrorLimits, type ProviderDirectory } from '../mirror'
+import type {ProviderDirectory} from '../mirror'
+import {mirrorLimits,recoveryLimits} from '../limits'
 import { local, type Authorization } from './auth'
 import { CleanupDeferred, emptyHistory, readHistory, sameDriveBytes, type ManagedDirectory } from './retention'
 import { cachedMetadata, sweepCachedVersions } from './manifestCache'
@@ -37,9 +38,7 @@ const marker = 'OpenStudio.osmirror'
 const limit = (name:string)=>name===marker ? 4095 : name.endsWith('.oschunk')?4194340:262144
 function equal(a:Entry|undefined,b:Entry) { return a?.size===b.size && a.version===b.version }
 function validate(entries:Map<string,Entry>,mode:'list'|'create') {
-  // Two devices may both use the final revision slot before either sees
-  // its sibling. Match inventory's bounded read budget for recovery only.
-  const factor=mode==='list'?2:1
+  const budget=mode==='list'?recoveryLimits:mirrorLimits
   let size=0,count=0,metadata=0
   for (const [name,item] of entries) {
     if ((name!==marker && !file.test(name)) || !item.version || item.version.length>2048 ||
@@ -49,9 +48,11 @@ function validate(entries:Map<string,Entry>,mode:'list'|'create') {
     if (name.endsWith('.osrevision') || name.endsWith('.oscompact')) metadata+=item.size
     size+=item.size
   }
-  if (entries.size>mirrorLimits.objects || size>mirrorLimits.bytes+4096 ||
-      count>factor*mirrorLimits.versions || metadata>factor*mirrorLimits.metadata)
+  if (entries.size>budget.objects || size>budget.bytes+4096 ||
+      count>budget.versions || metadata>budget.metadata)
     throw new Pause('Cloud project at its limit. Keep the originals and export a private copy.')
+  return {recoveryOnly:entries.size>mirrorLimits.objects || size>mirrorLimits.bytes ||
+    count>mirrorLimits.versions || metadata>mirrorLimits.metadata}
 }
 
 // Keep version pins with the workspace transaction. The independent cache
@@ -77,7 +78,8 @@ export class CloudFiles implements ProviderDirectory {
         // against the earlier listing if another client wrote during that wait.
         await remote.inspect()
         const latest=await remote.list()
-        validate(latest,'list')
+        // Recovery beyond the publication limits must not authorize trash.
+        if(validate(latest,'list').recoveryOnly)throw new CleanupDeferred()
         if(latest.size!==this.catalog.size)throw new CleanupDeferred()
         for(const [name,row] of latest)if(!equal(this.catalog.get(name),row))throw new CleanupDeferred()
       },

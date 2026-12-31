@@ -102,6 +102,24 @@ describe('managed Drive history',()=>{
     await expect(directory.refresh()).rejects.toThrow(/limit/)
   })
 
+  it.each(['objects','bytes'] as const)('restores the saved mix beyond the %s write limit without publishing',async dimension=>{
+    const p=await project(false,1)
+    const rows=await p.storage.list()
+    const entrySize=dimension==='objects'?64:4*1048576
+    const fill=(n:number)=>{for(let i=0;i<n;i++)rows.set(crypto.randomUUID()+'.oschunk',{size:entrySize,version:'page'})}
+    const limit=dimension==='objects'?mirrorLimits.objects:mirrorLimits.bytes/entrySize
+    fill(dimension==='objects'?limit+1-rows.size:limit)
+    vi.spyOn(p.storage,'list').mockResolvedValue(rows)
+    const writes=vi.spyOn(p.storage,'create')
+    const recovery=p.session(connect())
+    expect((await restoreMirror(recovery,p.mirror.space,p.ids[0])).doc.name).toBe('Version 1')
+    await expect(p.save('Do not publish')).rejects.toBeInstanceOf(MirrorFull)
+    expect(writes).not.toHaveBeenCalled()
+    // One more page crosses even the separate 4 KiB marker allowance.
+    fill(limit+1)
+    await expect(listMirror(recovery)).rejects.toThrow(/limit/)
+  })
+
   it('recovers both racing tips beyond the write limit without orphaning resolution pages',async()=>{
     const p=await project(true,2)
     const {space}=p.mirror
@@ -261,6 +279,25 @@ describe('managed Drive history',()=>{
       expect(p.storage.trashBin.size).toBe(8)
       expect([...p.storage.files.keys()].filter(n=>n.endsWith('.oscompact'))).toHaveLength(1)
     })
+  it('defers an interrupted retirement while the listing needs recovery space',async()=>{
+    const p=await project()
+    p.storage.fail='before trash'
+    await expect(p.clean()).rejects.toThrow('Interrupted')
+    const rows=await p.storage.list()
+    while(rows.size<=mirrorLimits.objects)rows.set(crypto.randomUUID()+'.oschunk',{size:64,version:'page'})
+    const listing=vi.spyOn(p.storage,'list').mockResolvedValue(rows)
+    const trash=vi.spyOn(p.storage,'trash')
+    const writes=vi.spyOn(p.storage,'create')
+    expect((await p.clean()).cleanupDeferred).toBeTruthy()
+    expect(trash).not.toHaveBeenCalled()
+    expect(writes).not.toHaveBeenCalled()
+    expect((await restoreMirror(p.session(connect()),p.mirror.space,p.mirror.base!)).doc.name).toBe('Version 29')
+    // Disappearing pages without receipts are still a pin violation.
+    listing.mockRestore()
+    await expect(p.clean()).rejects.toThrow(/disappeared/)
+    expect(trash).not.toHaveBeenCalled()
+  })
+
   it('leaves restored Drive objects alone and refuses missing pins without a matching receipt',async()=>{
     const p=await project()
     await p.clean()

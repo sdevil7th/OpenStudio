@@ -1,3 +1,5 @@
+import {mirrorLimits,recoveryLimits} from './limits'
+export {mirrorLimits} from './limits'
 import { archiveAsync, unpack } from '../archive'
 import type { Snapshot } from '../library'
 import { uid } from '../session'
@@ -10,13 +12,10 @@ import { CleanupDeferred, managedFormat, pendingTrash, planRetirement, type Mana
 const MiB = 1048576
 const PAGE = 4 * MiB
 const MAX_PARTS = 1400
-export const MIRROR_CAP = 1152 * MiB
+export const MIRROR_CAP = mirrorLimits.bytes
 const MARKER = 'OpenStudio.osmirror'
 const MAX_INDEX = 256 * 1024
-const MAX_MANIFESTS = 512
-const MAX_ENTRIES = 8192
-const MAX_METADATA = 16 * MiB
-export const mirrorLimits={bytes:MIRROR_CAP,objects:MAX_ENTRIES,metadata:MAX_METADATA,versions:MAX_MANIFESTS} as const
+const {versions:MAX_MANIFESTS,objects:MAX_ENTRIES,metadata:MAX_METADATA}=mirrorLimits
 const NONCE = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 const headName = (id: string) => id + '.osrevision'
 const pageName = (id: string) => id + '.oschunk'
@@ -142,7 +141,7 @@ async function inventory(where: Access): Promise<Inventory> {
   for await (const name of (where.directory as Directory|ProviderDirectory).keys()) {
     // Keep recovery available if two machines publish near a write
     // limit before they see each other. Enumeration still has a hard cap.
-    valid(++count <= 2 * MAX_ENTRIES, 'Too many entries in this folder. Choose only the dedicated Studio directory.')
+    valid(++count <= recoveryLimits.objects, 'Too many entries in this folder. Choose only the dedicated Studio directory.')
     if (name === MARKER) continue
     const [id, extension, extra] = name.split('.')
     if (extension==='osrevision') revisions++
@@ -166,7 +165,7 @@ async function inventory(where: Access): Promise<Inventory> {
     sizes.set(name,file.size)
     if (extension !== 'osrevision') continue
     metadata += file.size
-    valid(metadata <= 2 * MAX_METADATA && all.size + incomplete < 2 * MAX_MANIFESTS, 'Revision inventory exceeds the folder limit.')
+    valid(metadata <= recoveryLimits.metadata && all.size + incomplete < recoveryLimits.versions, 'Revision inventory exceeds the folder limit.')
     try { all.set(id,parseManifest(await json(file,where.key),identity,id)) }
     catch (error) {
       if ('read' in where.directory) throw error

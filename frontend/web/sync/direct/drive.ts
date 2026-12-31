@@ -1,3 +1,4 @@
+import {mirrorLimits,recoveryLimits} from '../limits'
 import {retryDelay} from './retry'
 import { CleanupDeferred, sameDriveBytes } from './retention'
 import { Pause, Reconnect, Retry, type Destination, type Entry, type ProviderAPI, type Remote, type Token } from './transport'
@@ -11,8 +12,6 @@ const FOLDER = 'application/vnd.google-apps.folder'
 const MEDIA = 'application/octet-stream'
 const FIELDS = 'id,name,mimeType,ownedByMe,shared,trashed,parents,driveId,isAppAuthorized,' +
   'capabilities(canAddChildren,canDownload,canEdit,canTrash),appProperties,version,size,sha256Checksum'
-const MAX_BYTES = 1152 * 1048576
-const CAP = 8193
 const CHANGED = 'Drive changed during transfer. Checking again.'
 const FULL = 'Drive is full. Free storage in your account and retry.'
 const ACCESS = 'Google Drive access changed. Reconnect the original account.'
@@ -342,7 +341,7 @@ class WorkingProject implements Remote {
       check(!records.has(name) && !ids.has(file) && (!only || name === only),
         'Drive contains duplicate project files. All copies were kept.')
       total += entry.size
-      check(records.size < CAP && total <= MAX_BYTES,'Drive project is over the Studio limit.')
+      check(records.size < recoveryLimits.objects && total <= recoveryLimits.bytes,'Drive project is over the Studio limit.')
       ids.add(file)
       records.set(name,entry)
     })
@@ -462,7 +461,7 @@ class WorkingProject implements Remote {
     const entries = this.entries ?? await this.list()
     let used = bytes.size
     for (const entry of entries.values()) used += entry.size
-    check(entries.size < CAP && used <= MAX_BYTES,'Drive project is at the Studio limit.')
+    check(entries.size < mirrorLimits.objects && used <= mirrorLimits.bytes,'Drive project is at the Studio limit.')
     this.session.requireSpace(bytes.size)
     await this.checkFolder()
     if (entries.has(name) || (await this.files(name)).size) throw new Retry(CHANGED)
@@ -519,16 +518,27 @@ export function drive(token:Token, signal?:AbortSignal, journal:Journal = rememb
     identity:()=>session.account(),
     async discover() {
       const owner = await session.account()
-      const folders = new Map<string,Destination>()
+      const folders:Destination[]=[]
+      const seen=new Set<string>()
+      let restricted=false
       const query = "trashed = false and 'me' in owners and mimeType = '"+FOLDER+
         "' and appProperties has { key='studioFormat' and value='working-v1' }"
       await session.each(query,item=>{
         if (!record(item) || item.shared !== false || item.ownedByMe !== true || item.trashed !== false || item.driveId) return
         const folder = id(item.id)
-        check(!folders.has(folder) && folders.size < 512,'Too many Drive project folders. Refresh the project list.')
-        folders.set(folder,destination(item,owner,folder))
+        check(!seen.has(folder) && seen.size < 512,'Too many Drive project folders. Refresh the project list.')
+        seen.add(folder)
+        // An old read-only folder must not block a different writable one.
+        // Keep pagination, duplicates, malformed data and account errors fatal.
+        if(item.isAppAuthorized===false || (record(item.capabilities) &&
+            (item.capabilities.canEdit===false || item.capabilities.canAddChildren===false))) {
+          restricted=true
+          return
+        }
+        folders.push(destination(item,owner,folder))
       })
-      return Array.from(folders.values())
+      if(!folders.length && restricted)throw new Pause(PRIVATE)
+      return folders
     },
     async reserve() {
       const owner = await session.account()

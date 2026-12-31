@@ -1,3 +1,4 @@
+import {mirrorLimits,recoveryLimits} from '../limits'
 import {retryDelay} from './retry'
 import { uploadFiles } from '@huggingface/hub'
 import { Pause, Reconnect, Retry, type Destination, type Entry, type ProviderAPI, type Remote, type Token } from './transport'
@@ -14,7 +15,6 @@ const USER = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/
 const BUCKET = /^openstudio-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 const OBJECT = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.(?:oschunk|osrevision)$/
 const SHA = /^[a-f0-9]{64}$/
-const MAX_FILES = 8192, MAX_BYTES = 1152 * 1048576
 const FORMAT = 'Unexpected Hugging Face response. Sync paused.'
 const ELIGIBLE = 'Hugging Face must confirm a free personal account without payment capability.'
 const PRIVATE = 'Use a private OpenStudio bucket in the original personal account without CDN prewarming.'
@@ -73,15 +73,15 @@ function verify(response:Response) {
   if (status >= 500 || [408,409,412,425].includes(status)) throw new Retry(RACE,retryDelay(response.headers.get('retry-after')))
   check(response.ok)
 }
-function bucket(meta:unknown,user:User):Destination {
+function bucket(meta:unknown,user:User,budget:typeof mirrorLimits|typeof recoveryLimits=mirrorLimits):Destination {
   check(object(meta) && typeof meta._id==='string' && ID.test(meta._id) && typeof meta.id==='string' &&
     meta.id.startsWith(user.name+'/') && meta.author===user.name && meta.repoType==='bucket' &&
     meta.private===true && !meta.disabled && Array.isArray(meta.cdnRegions) && meta.cdnRegions.length===0,PRIVATE)
   const label = meta.id.slice(user.name.length+1)
   check(BUCKET.test(label),PRIVATE)
-  check(typeof meta.size==='number' && Number.isSafeInteger(meta.size) && meta.size>=0 && meta.size<=MAX_BYTES &&
+  check(typeof meta.size==='number' && Number.isSafeInteger(meta.size) && meta.size>=0 && meta.size<=budget.bytes &&
     typeof meta.totalFiles==='number' && Number.isSafeInteger(meta.totalFiles) &&
-    meta.totalFiles>=0 && meta.totalFiles<=MAX_FILES,FULL)
+    meta.totalFiles>=0 && meta.totalFiles<=budget.objects,FULL)
   return {owner:user.id,id:meta.id+':'+meta._id,label}
 }
 
@@ -164,11 +164,22 @@ export function huggingface(token:Token, signal?:AbortSignal):ProviderAPI {
     const items = await json(await hub('/api/buckets/'+account.name+'?search=openstudio-'))
     check(Array.isArray(items) && items.length<=1024)
     const choices:Destination[] = []
+    const seen=new Set<string>()
+    let restricted:Pause|undefined
     for (const item of items) {
       if (!object(item) || item.private!==true || item.disabled || typeof item.id!=='string' ||
           !BUCKET.test(item.id.slice(account.name.length+1))) continue
-      choices.push(bucket(item,account))
+      check(!seen.has(item.id))
+      seen.add(item.id)
+      // The account and response envelope have already passed. Only
+      // isolate the synchronous validation of this one candidate.
+      try { choices.push(bucket(item,account,recoveryLimits)) }
+      catch(error) {
+        if(!(error instanceof Pause) || error instanceof Reconnect)throw error
+        restricted=error
+      }
     }
+    if(!choices.length && restricted)throw restricted
     return choices
   }
   async function reserve() {
@@ -219,7 +230,7 @@ export function huggingface(token:Token, signal?:AbortSignal):ProviderAPI {
       if (reading && !reader) {reader=account; checkedAt=now}
       check(account.id===owner && account.name===artist,'Reconnect the original Hugging Face account.')
       const meta=await json(await hub(path))
-      check(object(meta) && bucket(meta,account).id===id,PRIVATE)
+      check(object(meta) && bucket(meta,account,recoveryLimits).id===id,PRIVATE)
       if (files!==undefined && (meta.totalFiles!==files || meta.size!==bytes)) throw new Retry(RACE)
     }
     async function list() {
@@ -240,7 +251,7 @@ export function huggingface(token:Token, signal?:AbortSignal):ProviderAPI {
           check(item.path===PREFIX+name+'.'+digest && SHA.test(digest))
           check(!entries.has(name),'Conflicting Hugging Face copies found. Both are retained.')
           total += item.size
-          check(entries.size<MAX_FILES && total<=MAX_BYTES,FULL)
+          check(entries.size<recoveryLimits.objects && total<=recoveryLimits.bytes,FULL)
           entries.set(name,{size:item.size,version:digest+':'+item.xetHash})
           cursor = item.path
         }
@@ -276,7 +287,7 @@ export function huggingface(token:Token, signal?:AbortSignal):ProviderAPI {
       else await inspect(catalog.size,used)
       check(catalog)
       if (catalog.has(name)) throw new Retry(RACE)
-      check(catalog.size<MAX_FILES && used+bytes.size<=MAX_BYTES,FULL)
+      check(catalog.size<mirrorLimits.objects && used+bytes.size<=mirrorLimits.bytes,FULL)
       // Hub batch is mutable. Content-address each immutable name so even
       // concurrent, different ciphertexts never share an object path. A late
       // conflicting object is surfaced by list() rather than picking a winner.

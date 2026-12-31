@@ -37,5 +37,5 @@ export function capacity(index:MirrorIndex,provider:Provider) {
   const history=provider==='huggingface'?'Studio never deletes older files from this private bucket.':
     index.cleanup?'Studio protects the newest 20 versions. Cleanup waits during conflicts. Eligible older files from this device may move to Drive trash. Space recovery is uncertain and can take time.':
     'Automatic Drive cleanup is off. Studio keeps earlier versions.'
-  return {items,warning,history}
+  return {items,warning,history,full:items.some(item=>item.full)}
 }

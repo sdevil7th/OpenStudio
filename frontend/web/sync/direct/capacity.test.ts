@@ -43,11 +43,14 @@ it('uses separate object, byte, metadata and version limits, including files pen
     const usage={bytes:32000000,objects:600,versions:42,metadata:1024,[key]:mirrorLimits[key]}
     const full=capacity({...index,used:usage.bytes-200,usage},'huggingface')
     expect(full.warning).toMatch(/limit reached/)
+    expect(full.full).toBe(true)
+    expect(capacity({...index,used:usage.bytes-200,usage:{...usage,[key]:usage[key]+1}},'google').full).toBe(true)
     expect(full.items.filter(item=>item.full)).toHaveLength(1)
     expect(full.items.find(item=>item.full)?.left).toMatch(/^0/)
     const nearly={...usage,[key]:mirrorLimits[key]-1}
     const near=capacity({...index,used:nearly.bytes-200,usage:nearly},'google')
     expect(near.warning).toMatch(/90%/)
+    expect(near.full).toBe(false)
     expect(near.items.find(item=>item.near)?.left).toMatch(/^1( B)?$/)
   }
 })
