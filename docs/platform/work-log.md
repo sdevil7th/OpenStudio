@@ -384,3 +384,5 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 - [Priority 3d · audition and export](pr44-0ae6ca34.md#check-53) · Staff found both stalled reads, stale progress and a detached reply risk, then reviewed the fixes. Both stalled reads reproduced before the changes. 19 unit and 20 Chromium checks passed (green3d, verify3d). Java build tracked separately.
 
 - [Priority 3e · hardware and interchange](pr44-0ae6ca34.md#check-31) · Staff flagged clock reassignment and stalled discovery, then reviewed the fixes. 37 browser hardware and interchange cases, 22 dedicated Chromium hardware checks and 306 instrument and hardware unit checks passed. TypeScript passed. No physical routes were opened.
+
+- PR 44 follow-up · Added a host regression for a detached WebView, cancellation and a fresh save. All 25 Android host checks passed. Documented clock identity review and the microphone release deadline. Staff reviewed the writer harness and Follow changes.

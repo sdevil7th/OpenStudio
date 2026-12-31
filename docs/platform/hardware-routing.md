@@ -48,6 +48,8 @@ Set **Playback speed** before applying. **Preserve pitch** is the default. It va
 
 External Stop ends the transport. Missing pulses, an unstable rate or another Start while running can stop the session. Press Play or Record again to rearm. To send clock, choose **Off · internal clock** and apply first.
 
+If the sequencer changes, use **Find sync inputs** again. Studio checks the device name as well as its ID. Confirm the new device with **Use** and its name, then apply the routing. If discovery times out after 12 seconds, the pending take releases its microphone. Check MIDI permissions and reconnect before retrying. Two devices with identical IDs and names may be indistinguishable after reconnecting.
+
 ### Record a take or punch in Follow mode
 
 1. Select the microphone or interface input and check its latency correction. A saved correction of 0–500 ms applies to that device and input mode. Keep Studio in the foreground. Set the cursor for a take or select a range for a punch.
