@@ -30,7 +30,13 @@ input[type=file]{display:block;width:100%;margin:8px 0 12px}
 #status{color:#8fdac4;min-height:24px;margin:0}
 #tip{min-height:40px;color:#cfd8e5}
 details{padding:12px 6px}
-small{color:#9aafc5}
+small{color:#9aafc5;display:block}
+#other,#clear{margin-bottom:12px}
+#about{font-size:14px}
+#fold[aria-pressed=true]{color:#0f2633;background:#8fdac4}
+#round .row{display:grid;grid-template-columns:1fr 1fr}
+#reveal{grid-column:1/-1}
+#stop,#fold{white-space:nowrap}
 </style>
 <header>OPENSTUDIO <span>OFFLINE</span></header>
 <h1>Listening room</h1>
@@ -46,12 +52,15 @@ small{color:#9aafc5}
 <div class="row">
 <button id="play" class="primary">▶ Play</button>
 <button id="stop">■ Stop</button>
+<button id="fold" aria-pressed="false" hidden>Mono</button>
 </div>
 </section>
 <p id="status" role="status">Start with a comfortable listening level.</p>
 <details id="compare">
-<summary>Blind comparison with your own recording</summary>
-<p>Choose a short recording of the same note and gesture. The browser decodes it locally. The order stays hidden until you reveal it.</p>
+<summary>Blind comparison</summary>
+<button id="other" hidden>Compare versions</button>
+<p id="about"></p>
+<p>Or choose your own recording of the same note and gesture. The browser decodes it locally. The order stays hidden until you reveal it.</p>
 <label>Local WAV up to 20 seconds and 12 MB<input id="reference" type="file" accept=".wav,audio/wav"></label>
 <div id="round" hidden>
 <div class="row">
@@ -59,6 +68,7 @@ small{color:#9aafc5}
 <button id="reveal">Reveal</button>
 </div>
 <p id="result" aria-live="polite"></p>
+<button id="clear">End comparison</button>
 <small>The louder example is turned down using active-window RMS. This only approximates equal loudness. Compare the attack, held tone and release. Stop returns to silence.</small>
 </div>
 </details>
@@ -68,6 +78,7 @@ small{color:#9aafc5}
 'use strict'
 const byId = id => document.getElementById(id)
 const bank = JSON.parse(byId('bank').textContent)
+byId('bank').remove()
 byId('counts').textContent=bank.length+' instruments · '+bank.reduce((n,v)=>n+v.clips.length,0)+' isolated examples · No added effects'
 const voices = byId('instrument'), gestures = byId('gesture'), statusLine = byId('status')
 let context, source, ticket=0, generation=0, current, order, samples
@@ -79,6 +90,7 @@ function stop(){
 }
 function blind(active){
   byId('play').disabled=active
+  byId('fold').disabled=active
   byId('shape').hidden=active
   byId('info').hidden=active
 }
@@ -91,27 +103,49 @@ function clearPair(){
   byId('reveal').textContent='Reveal'
   blind(false)
 }
+function unpack(encoded){
+  let bytes
+  if(Uint8Array.fromBase64) bytes=Uint8Array.fromBase64(encoded)
+  else {
+    const binary=atob(encoded)
+    bytes=new Uint8Array(binary.length)
+    for(let i=0;i<binary.length;i++) bytes[i]=binary.charCodeAt(i)
+  }
+  const channels=new DataView(bytes.buffer).getUint16(22,true)
+  const pcm=new DataView(bytes.buffer,44)
+  const frames=pcm.byteLength/(channels*2)
+  return Array.from({length:channels},(_,ch)=>{
+    const plane=new Float32Array(frames)
+    for(let i=0;i<frames;i++)plane[i]=pcm.getInt16((i*channels+ch)*2,true)/32768
+    return plane
+  })
+}
 function select(){
   clearPair()
   byId('reference').value=''
   const voice=bank[voices.selectedIndex]
   current=voice.clips[gestures.selectedIndex]
-  const bytes=Uint8Array.from(atob(current.wav), c=>c.charCodeAt(0))
-  const pcm=new DataView(bytes.buffer,44)
-  samples=new Float32Array(pcm.byteLength/2)
-  for(let i=0;i<samples.length;i++) samples[i]=pcm.getInt16(i*2,true)/32768
+  samples=unpack(current.wav)
+  byId('fold').hidden=samples.length===1
+  byId('fold').setAttribute('aria-pressed','false')
+  byId('other').hidden=!current.other
+  byId('other').textContent=current.control?'Compare without controls':'Compare earlier build'
+  byId('about').textContent=!current.other?'Choose a recording to compare this example.':current.control
+    ?'Compare the same strike with and without the added controller movements.'
+    :'Compare this voice with the same input through the earlier mono engine (219c4894).'
   const canvas=byId('shape'), pen=canvas.getContext('2d')
   pen.clearRect(0,0,1200,180)
   pen.fillStyle='#74bdf6'
-  const stride=samples.length/400
+  const stride=samples[0].length/400
   for(let i=0;i<400;i++){
     let peak=0
-    for(let j=Math.floor(i*stride);j<Math.floor((i+1)*stride);j++) peak=Math.max(peak,Math.abs(samples[j]))
+    for(const plane of samples)
+      for(let j=Math.floor(i*stride);j<Math.floor((i+1)*stride);j++) peak=Math.max(peak,Math.abs(plane[j]))
     const h=Math.min(89,peak*260)
     pen.fillRect(i*3,90-h,2,Math.max(1,h*2))
   }
   byId('tip').textContent=voice.tip
-  byId('info').textContent='MIDI '+current.pitch+'  ·  '+(samples.length/48000).toFixed(1)+' s  ·  48 kHz  ·  Mono'
+  byId('info').textContent='MIDI '+current.pitch+'  ·  '+(samples[0].length/48000).toFixed(1)+' s  ·  48 kHz  ·  '+(samples.length===2?'Stereo':'Mono')
   statusLine.textContent=''
 }
 function change(){
@@ -119,10 +153,20 @@ function change(){
   for(const clip of bank[voices.selectedIndex].clips) gestures.add(new Option(clip.label))
   select()
 }
-function ownBuffer(){
-  const buffer=context.createBuffer(1,samples.length,48000)
-  buffer.copyToChannel(samples,0)
+function ownBuffer(planes=samples,fold=false){
+  const mono=fold && planes.length===2
+  const buffer=context.createBuffer(mono?1:planes.length,planes[0].length,48000)
+  if(mono){
+    const output=buffer.getChannelData(0)
+    for(let i=0;i<output.length;i++)output[i]=(planes[0][i]+planes[1][i])/2
+  }else planes.forEach((data,ch)=>buffer.copyToChannel(data,ch))
   return buffer
+}
+byId('fold').onclick=()=>{
+  const button=byId('fold'), mono=button.getAttribute('aria-pressed')!=='true'
+  stop()
+  button.setAttribute('aria-pressed',String(mono))
+  statusLine.textContent=mono?'Mono playback. Press Play to check both channels together.':'Stereo playback.'
 }
 // Refuse compressed or oversized sources before giving bytes to a decoder.
 // Allow one PCM/float format chunk and one aligned data chunk.
@@ -181,6 +225,27 @@ function shuffle(){
   blind(true)
   statusLine.textContent='Blind comparison ready.'
 }
+function compare(other,label){
+  const local=ownBuffer(),x=measure(local),y=measure(other),level=Math.min(x.limit,y.limit)
+  order=[{local:true,label:'current voice',buffer:local,gain:level/x.rms},{local:false,label,buffer:other,gain:level/y.rms}]
+  byId('round').hidden=false
+  byId('fold').setAttribute('aria-pressed','false')
+  shuffle()
+}
+byId('clear').onclick=()=>{
+  clearPair()
+  byId('reference').value=''
+  statusLine.textContent='Comparison cleared.'
+}
+byId('other').onclick=()=>{
+  clearPair()
+  byId('reference').value=''
+  if(!current.other)return
+  try{
+    context??=new AudioContext()
+    compare(ownBuffer(unpack(current.other)),current.control?'without controller movement':'earlier voice')
+  }catch{statusLine.textContent='Unable to prepare comparison.'}
+}
 byId('reference').onchange=async e=>{
   clearPair()
   const file=e.target.files[0], id=generation
@@ -194,10 +259,7 @@ byId('reference').onchange=async e=>{
     const other=await context.decodeAudioData(bytes)
     if(id!==generation) return
     if(other.duration>20||other.numberOfChannels>2) throw Error('Duration or channel limit')
-    const local=ownBuffer(), x=measure(local), y=measure(other), level=Math.min(x.limit,y.limit)
-    order=[{local:true,buffer:local,gain:level/x.rms},{local:false,buffer:other,gain:level/y.rms}]
-    byId('round').hidden=false
-    shuffle()
+    compare(other,'your recording')
   }catch{
     if(id===generation) statusLine.textContent='Choose an audible 16/24/32-bit PCM or float32 mono or stereo WAV up to 20 seconds and 12 MB.'
   }
@@ -209,7 +271,7 @@ async function listen(button,index){
     context??=new AudioContext()
     await context.resume()
     if(id!==ticket) return
-    const selection=index===undefined ? {buffer:ownBuffer(),gain:1} : order[index]
+    const selection=index===undefined ? {buffer:ownBuffer(samples,byId('fold').getAttribute('aria-pressed')==='true'),gain:1} : order[index]
     const gain=context.createGain()
     gain.gain.value=selection.gain
     source=context.createBufferSource()
@@ -224,7 +286,7 @@ async function listen(button,index){
 byId('reveal').onclick=()=>{
   if(byId('result').textContent){ shuffle();return }
   stop()
-  byId('result').textContent=order[0].local?'A is OpenStudio. B is your recording.':'A is your recording. B is OpenStudio.'
+  byId('result').textContent='OpenStudio comparison · A — '+order[0].label+' · B — '+order[1].label
   byId('reveal').textContent='Shuffle'
   blind(false)
   statusLine.textContent=''
@@ -240,5 +302,6 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden) byId('stop
 voices.onchange=change
 gestures.onchange=select
 change()
+statusLine.textContent='Start with a comfortable listening level.'
 </script>
 </html>

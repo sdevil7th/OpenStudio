@@ -18,6 +18,43 @@ The first firm Middle C audition had a very even held tone. The revision separat
 
 `not_asserted` for the revised sound's realism. Compare the attack, the change through the first half second and the quieter tail at matched levels.
 
+### Sympathetic strings
+
+Hold middle C very softly, tap the C above firmly, then let go of the upper
+key. Compare the tail with a tap one semitone higher. This adapts a
+[Pianoteq player’s listening test](https://forum.modartt.com/viewtopic.php?id=6239).
+OpenStudio keeps a quiet attack at velocity 1. A key retained with sustain or
+sostenuto can respond too.
+
+[Zambon, Lehtonen and Bank](https://dafx.de/paper-archive/2008/papers/dafx08_37.pdf)
+describe coupling through the bridge and how it varies with register.
+Our approximation compares eight partials of a new hammer strike with the
+first four stretched partials of each already open key on its MIDI channel.
+Nearby frequencies transfer more energy. An 11–17 ms rise time constant
+lets the receiving partials build without a new attack. They keep their
+phase, tuning, damping and stereo position. Repeated strikes share a cap for
+each receiving mode. Matching runs at the strike only, after resolving its
+initial pitch gesture. It skips same-sample chords, keys still gliding and
+closed or retired strings. It models previously played keys only. It adds
+neither room acoustics nor a second set of voices for the full harp.
+
+`pass` for [the coupling checks](../../tools/tests/studio_sympathetic.cpp)
+in optimized and sanitizer builds. These exercise soft onset, register and
+pitch matching, repeated excitation, key and pedal holds, channel isolation,
+substitution before the first audio block, initial pitch gestures, key reuse,
+voice stealing and panic. A separate comparison of 15,731,700 isolated piano
+samples at 8–768 kHz found no change. The revised key voice occupies 840 bytes
+on the test Mac including the earlier stereo work.
+
+`diagnostic_only` for the following results. At 48 kHz a C5 strike at velocity
+115 added an RMS of 0.00218 to a retained C4 at velocity 1 over 50–200 ms,
+before output gain. Raising C5 by one semitone produced zero additional
+signal. The 32-voice native stereo stress test averaged 407 µs of CPU time per
+128 frames, compared with 400 µs before coupling and controller changes.
+Both versions had occasional wall-clock overruns during concurrent work.
+Local evidence lives under `instruments-219c4894/sympathetic`.
+Hardware deadlines and perceived realism remain `not_asserted`.
+
 ## Acoustic kit
 
 Compare a quiet snare ghost note with an accent, then strike adjacent toms. Several membrane modes relax together after impact, each with its own decay. A separate filtered stick impulse and a longer layer for the snare wires change with velocity. The low kick modes fall in pitch more quickly and further than the toms. See [Scott and Morrison on jazz kit acoustics](https://acousticstoday.org/wp-content/uploads/2022/11/The-Acoustics-of-the-Modern-Jazz-Drum-Kit-E.-K.-Ellington-Scott-and-Andrew-Morrison.pdf) and [Sound On Sound on the snare head and wires](https://www.soundonsound.com/techniques/engineering-drums-live-part-one).
