@@ -65183,6 +65183,20 @@ static std::atomic<float>* freeSignalPath(juce::AudioProcessor* processor)
     return nullptr;
 }
 
+struct StudioControls
+{
+    StudioInstrument* voice = nullptr;
+    std::atomic<float>* gain = nullptr;
+};
+static StudioControls studioControls(juce::AudioProcessor* processor)
+{
+    if (auto* p = dynamic_cast<OpenStudioBasicSynthInstrument*>(processor)) return {&p->studio,&p->outputGain};
+    if (auto* p = dynamic_cast<OpenStudioPianoInstrument*>(processor)) return {&p->studio,&p->outputGain};
+    if (auto* p = dynamic_cast<OpenStudioCleanGuitarInstrument*>(processor)) return {&p->studio,&p->outputGain};
+    if (auto* p = dynamic_cast<OpenStudioDrumInstrument*>(processor)) return {&p->studio,&p->outputGain};
+    return {};
+}
+
 static juce::var describeBuiltInProcessorUnchecked(juce::AudioProcessor* processor,
                                                    const juce::String& chainType,
                                                    int fxIndex)
@@ -65190,6 +65204,32 @@ static juce::var describeBuiltInProcessorUnchecked(juce::AudioProcessor* process
     juce::Array<juce::var> params;
     if (processor == nullptr)
         return makeBuiltInSchemaObject({}, {}, chainType, fxIndex, params);
+
+    if (const auto studio = studioControls(processor); studio.voice && studio.voice->model.load())
+    {
+        const auto& bank = *studio.voice;
+        const int model = bank.model.load();
+        juce::Array<juce::var> labels = makeEnumOptions({"Original"});
+        for (const auto& voice : OpenStudioInstrumentFactoryPresets::voices)
+            if (voice.studio)
+            {
+                auto* option = new juce::DynamicObject();
+                option->setProperty("value",voice.controls[0]);
+                option->setProperty("label",juce::String(voice.name).fromFirstOccurrenceOf("Starter ",false,false));
+                labels.add(juce::var(option));
+            }
+        addEnumParam(params,"studioModel","Instrument",model,model,labels,"configuration");
+        params.getLast().getDynamicObject()->setProperty("automatable", false);
+        addContinuousParam(params,"studioColour","Colour",bank.colour.load(),0,1,.5f,{},"performance",false);
+        if (model != 14)
+        {
+            addContinuousParam(params,"studioVibrato","Vibrato",bank.vibrato.load(),0,1,0,{},"performance",false);
+            addContinuousParam(params,"studioGlide","Glide",bank.glide.load(),0,400,0,"ms","performance",false);
+            addContinuousParam(params,"studioRelease","Release",bank.releaseMs.load(),20,1800,150,"ms","performance",false);
+        }
+        addContinuousParam(params,"outputGain","Output",studio.gain->load(),-36,0,-6,"dB","output");
+        return makeBuiltInSchemaObject(processor->getName(),"Instrument",chainType,fxIndex,params);
+    }
 
     if (auto* utility = dynamic_cast<OpenStudioUtilityEffect*>(processor))
     {
@@ -66522,6 +66562,19 @@ static bool setBuiltInProcessorParam(juce::AudioProcessor* processor, const juce
     if (! std::isfinite(value))
         return false;
 
+    if (paramId.startsWith("studio"))
+    {
+        const auto studio = studioControls(processor);
+        if (!studio.voice || !studio.voice->model.load()) return false;
+        auto& bank = *studio.voice;
+        if (paramId == "studioColour") return storeClamped(bank.colour,value,0,1);
+        if (bank.model.load() == 14) return false;
+        if (paramId == "studioVibrato") return storeClamped(bank.vibrato,value,0,1);
+        if (paramId == "studioGlide") return storeClamped(bank.glide,value,0,400);
+        if (paramId == "studioRelease") return storeClamped(bank.releaseMs,value,20,1800);
+        return false;
+    }
+
     if (auto* synth = dynamic_cast<OpenStudioBasicSynthInstrument*>(processor))
     {
         if (paramId == "attackMs") return storeClamped(synth->attackMs, value, 0.5f, 2000.0f);
@@ -67429,7 +67482,8 @@ bool setOpenStudioBuiltInParameterValue(
     return setBuiltInProcessorParam(processor, parameterId, value);
 }
 
-bool AudioEngine::addTrackBuiltInFX(const juce::String& trackId, const juce::String& effectName, bool isInputFX)
+bool AudioEngine::addTrackBuiltInFX(const juce::String& trackId, const juce::String& effectName, bool isInputFX,
+                                    const juce::String& initialInstrumentPreset)
 {
     auto plugin = createBuiltInEffect(effectName);
     if (auto* rack = dynamic_cast<OpenStudioFXRack*>(plugin.get())) {
@@ -67440,6 +67494,16 @@ bool AudioEngine::addTrackBuiltInFX(const juce::String& trackId, const juce::Str
     {
         juce::Logger::writeToLog("AudioEngine: Unknown built-in effect: " + effectName);
         return false;
+    }
+
+    // Only fresh UI insertions opt in. Prepare the exact factory snapshot before
+    // graph publication so no notes can reach a temporary voice or a stale slot.
+    if (initialInstrumentPreset.isNotEmpty())
+    {
+        juce::MemoryBlock state;
+        if (isInputFX || !OpenStudioInstrumentFactoryPresets::buildState(effectName, initialInstrumentPreset, state))
+            return false;
+        plugin->setStateInformation(state.getData(), static_cast<int>(state.getSize()));
     }
 
     if (auto* rack = dynamic_cast<OpenStudioNAMRack*>(plugin.get()))
@@ -69384,7 +69448,8 @@ static juce::var describeBuiltInProcessor(juce::AudioProcessor* processor,
                                          int fxIndex)
 {
     auto schema = describeBuiltInProcessorUnchecked(processor, chainType, fxIndex);
-    if (auto* signal = freeSignalPath(processor))
+    const auto studio = studioControls(processor);
+    if (auto* signal = freeSignalPath(processor); signal && !(studio.voice && studio.voice->model.load()))
         if (auto* parameters = schema["parameters"].getArray())
         {
             for (int i = parameters->size(); --i >= 0;)

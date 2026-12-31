@@ -1,3 +1,4 @@
+import { studioVoices } from "./studioVoices";
 import type { MIDIEvent, Track } from "../store/useDAWStore";
 
 /** Original CC0-1.0 MIDI and starting-sound descriptions. No external assets. */
@@ -23,6 +24,9 @@ const soundDefinitions: readonly Omit<StockSound, "preset">[] = [
   { id: "wide-chorus", name: "Wide chorus", plugin: "OpenStudio Clean Guitar", category: "Guitar", role: "guitar", description: "Clean plucked strings with stereo delay chorus" },
   { id: "studio-kit", name: "Studio kit", plugin: "OpenStudio Drums", category: "Drums", role: "drums", description: "GM notes, stereo Main output and a short room" },
   { id: "electronic-kit", name: "Electronic kit", plugin: "OpenStudio Drums", category: "Drums", role: "drums", description: "Electronic kit with tight hats and little ambience" },
+  ...studioVoices.map(({ name, family, category, role, description }) => ({
+    id: name.toLowerCase().replace(/ /g, "-"), name, plugin: "OpenStudio " + family, category, role, description,
+  })),
 ];
 export const STOCK_SOUNDS: readonly StockSound[] = soundDefinitions.map(sound => ({ ...sound, preset: `Factory - Starter ${sound.name}` }));
 

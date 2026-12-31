@@ -17,6 +17,7 @@
 #include "BuiltInReverbPeakMeter.h"
 #include "BuiltInDelayDiffusion.h"
 #include "BuiltInInstrumentPerformance.h"
+#include "StudioInstrument.h"
 #include "BuiltInGuitarPerformance.h"
 
 #include <JuceHeader.h>
@@ -3083,6 +3084,7 @@ public:
     // and releasing voices without adding a scan to the realtime callback.
     int getRenderingVoiceCountForRegression() const noexcept
     {
+        if (studio.model.load()) return studio.active();
         int count = 0;
         for (size_t ch = 0; ch < active.size(); ++ch)
             for (size_t slot = 0; slot < active[ch].size(); ++slot)
@@ -3091,6 +3093,7 @@ public:
     }
     std::atomic<float> signalPath {1}; // 0 archived sound, 1 corrected signal processing
 
+    StudioInstrument studio;
     BuiltInInstrumentPerformance performanceTelemetry;
     OpenStudioBasicSynthInstrument();
     ~OpenStudioBasicSynthInstrument() override = default;
@@ -3292,6 +3295,7 @@ public:
     // Processing-thread / suspended-only observation; not UI-thread telemetry.
     int getRenderingVoiceCountForRegression() const noexcept
     {
+        if (studio.model.load()) return studio.active();
         int count = 0;
         for (size_t ch = 0; ch < active.size(); ++ch)
             for (size_t slot = 0; slot < active[ch].size(); ++slot)
@@ -3300,6 +3304,7 @@ public:
     }
     std::atomic<float> signalPath {1}; // 0 archived sound, 1 corrected signal processing
 
+    StudioInstrument studio;
     BuiltInInstrumentPerformance performanceTelemetry;
     OpenStudioPianoInstrument();
     ~OpenStudioPianoInstrument() override = default;
@@ -3396,6 +3401,7 @@ public:
     // Processing-thread / suspended-only observation; not UI-thread telemetry.
     int getRenderingVoiceCountForRegression() const noexcept
     {
+        if (studio.model.load()) return studio.active();
         int count = 0;
         for (size_t ch = 0; ch < active.size(); ++ch)
             for (size_t slot = 0; slot < active[ch].size(); ++slot)
@@ -3404,6 +3410,7 @@ public:
     }
     std::atomic<float> signalPath {1}; // 0 archived sound, 1 corrected signal processing
 
+    StudioInstrument studio;
     BuiltInInstrumentPerformance performanceTelemetry;
     BuiltInGuitarPerformance guitarPerformance;
     OpenStudioCleanGuitarInstrument();
@@ -3527,12 +3534,14 @@ public:
     // Processing-thread / suspended-only observation; not UI-thread telemetry.
     int getRenderingVoiceCountForRegression() const noexcept
     {
+        if (studio.model.load()) return studio.active();
         int count = 0;
         for (const auto& channel : active) for (bool voice : channel) if (voice) ++count;
         return count;
     }
     std::atomic<float> signalPath {1}; // 0 archived sound, 1 corrected signal processing
 
+    StudioInstrument studio;
     BuiltInInstrumentPerformance performanceTelemetry;
     OpenStudioDrumInstrument();
     ~OpenStudioDrumInstrument() override = default;

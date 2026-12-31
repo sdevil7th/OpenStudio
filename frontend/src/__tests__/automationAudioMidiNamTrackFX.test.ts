@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fxChainPanelSource from "../components/FXChainPanel.tsx?raw";
 import { nativeBridge } from "../services/NativeBridge";
+import { STOCK_SOUNDS } from "../data/starterContent";
 import { commandManager } from "../store/commands";
 import { advanceProjectEpoch } from "../utils/projectLifetime";
 import {
@@ -140,6 +141,50 @@ describe("audio and MIDI track automation flows", () => {
       expect(useDAWStore.getState().tracks[0].automationLanes[0].points).toEqual(track.automationLanes[0].points);
       expect(commandManager.getUndoStack()).toHaveLength(0);
     }
+  });
+});
+
+describe("fresh built-in track instrument insertion", () => {
+  it.each([
+    ["OpenStudio Basic Synth", "Analogue poly"],
+    ["OpenStudio Piano", "Concert grand"],
+    ["OpenStudio Clean Guitar", "Steel acoustic"],
+    ["OpenStudio Drums", "Acoustic kit"],
+  ])("inserts %s with %s in one mutation and repeats the choice on Redo", async (plugin, sound) => {
+    const preset = STOCK_SOUNDS.find(entry => entry.plugin === plugin && entry.name === sound)?.preset;
+    expect(preset).toBeTruthy();
+    resetStore([makeTrack("keys", "midi")]);
+    let mounted = false;
+    vi.spyOn(nativeBridge, "getTrackFX").mockImplementation(async () =>
+      mounted ? [{ index: 0, name: plugin, pluginPath: plugin, type: "builtin" }] : []);
+    const add = vi.spyOn(nativeBridge, "addTrackBuiltInFX").mockImplementation(async () => {
+      mounted = true;
+      return true;
+    });
+    vi.spyOn(nativeBridge, "removeTrackFX").mockImplementation(async () => {
+      mounted = false;
+      return true;
+    });
+    expect(await useDAWStore.getState().addTrackBuiltInFXWithUndo("keys", plugin, "track")).toBe(true);
+    expect(add.mock.calls).toEqual([["keys", plugin, false, preset]]);
+    useDAWStore.getState().undo();
+    await vi.waitFor(() => {
+      expect(mounted).toBe(false);
+      expect(useDAWStore.getState().automationRecoveryBusy).toBe(false);
+    });
+    useDAWStore.getState().redo();
+    await vi.waitFor(() => {
+      expect(add).toHaveBeenCalledTimes(2);
+      expect(add).toHaveBeenLastCalledWith("keys", plugin, false, preset);
+      expect(useDAWStore.getState().automationRecoveryBusy).toBe(false);
+    });
+  });
+
+  it("keeps the existing insertion contract for input FX and processors", async () => {
+    const add = vi.spyOn(nativeBridge, "addTrackBuiltInFX").mockResolvedValue(true);
+    await nativeBridge.addNewTrackBuiltInFX("track", "OpenStudio Piano", true);
+    await nativeBridge.addNewTrackBuiltInFX("track", "OpenStudio EQ", false);
+    expect(add.mock.calls).toEqual([["track", "OpenStudio Piano", true], ["track", "OpenStudio EQ", false]]);
   });
 });
 

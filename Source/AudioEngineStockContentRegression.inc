@@ -54,6 +54,39 @@ juce::var AudioEngine::runStockContentRegression()
         }
         check(prefix + "finite_nonsilent_output", finite && energy > 1.0e-9);
         processor->releaseResources();
+        if (voice.studio)
+        {
+            // Exercise the actual JUCE adapter at block boundaries. The onset,
+            // bend and panic belong to channel 2. A panic on channel 1 must
+            // neither kill this attack nor leak into the next rate change.
+            for (const int rate : {44100,48000,96000,384000})
+            {
+                const int key = voice.controls[0] == 14 ? 38 : 60;
+                processor->prepareToPlay(rate,128);
+                bool ok = true;
+                double signal = 0;
+                for (int block = 0; block < 16; ++block)
+                {
+                    buffer.clear();
+                    juce::MidiBuffer midi;
+                    if (block == 0) midi.addEvent(juce::MidiMessage::noteOn(2,key,juce::uint8(115)),83);
+                    if (block == 1) midi.addEvent(juce::MidiMessage::allSoundOff(1),0);
+                    if (block == 3) midi.addEvent(juce::MidiMessage::pitchWheel(2,16383),16);
+                    if (block == 5) midi.addEvent(juce::MidiMessage::controllerEvent(2,74,120),64);
+                    if (block == 13) midi.addEvent(juce::MidiMessage::allSoundOff(2),101);
+                    processor->processBlock(buffer,midi);
+                    for (int i=0;i<128;++i)
+                    {
+                        const auto sample = buffer.getSample(0,i);
+                        ok = ok && std::isfinite(sample) && std::abs(sample)<=1 && sample==buffer.getSample(1,i);
+                        if ((block==0 && i<83) || block>13 || (block==13 && i>=101)) ok = ok && sample==0;
+                        if (block>=1 && block<13) signal += double(sample)*sample;
+                    }
+                }
+                check(prefix+"studio_midi_at_"+juce::String(rate),ok && signal > 1.e-12);
+                processor->releaseResources();
+            }
+        }
         const auto copyName = "Stock content fixture " + juce::String(index);
         check(prefix + "copy_full_state", copyBuiltInFXPreset(voice.plugin, voice.name, copyName)
             && getBuiltInFXPresetData(voice.plugin, copyName) == encoded);
@@ -62,6 +95,15 @@ juce::var AudioEngine::runStockContentRegression()
         check(prefix + "delete_copy", deleteBuiltInFXPreset(voice.plugin, copyName));
         const auto track = addTrack("stock-content-" + juce::String(index), "midi");
         const bool mounted = addTrackBuiltInFX(track, voice.plugin, false);
+        if (voice.studio)
+        {
+            const auto originalState = getPluginState(track, 0, false);
+            const bool inserted = mounted && addTrackBuiltInFX(track, voice.plugin, false, voice.name);
+            check(prefix + "initial_voice", inserted && getPluginState(track, 1, false) == encoded);
+            check(prefix + "programmable_default", inserted && originalState.isNotEmpty() && originalState != encoded
+                && setBuiltInPluginState(track, "track", 1, "{\"factoryDefault\":true}")
+                && getPluginState(track, 1, false) == originalState);
+        }
         const bool loaded = mounted && loadBuiltInFXPreset(track, "track", 0, voice.name);
         check(prefix + "native_editor_recall", loaded && getPluginState(track, 0, false) == encoded);
         const auto savedName = copyName + " saved";

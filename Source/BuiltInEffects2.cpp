@@ -2,6 +2,7 @@
 #include "ReverbSampleSafety.h"
 #include "RuntimeLocation.h"
 #include "BuiltInEffects2.h"
+#include "StudioInstrument.inc"
 #include "BuiltInInstrumentTail.h"
 #include "CrashDiagnostics.h"
 #include "NAMModelSafety.h"
@@ -30696,6 +30697,7 @@ float OpenStudioBasicSynthInstrument::releaseModulationBound() const noexcept
 
 double OpenStudioBasicSynthInstrument::getTailLengthSeconds() const
 {
+    if (studio.model.load()) return studio.releaseMs.load() * .001 + .025;
     // Route smoothing can retain the former destination for 20 ms. Count that
     // interval in full before the current release bound; filter history is
     // multiplied by the amplitude envelope and cannot outlive the voice.
@@ -30712,6 +30714,7 @@ double OpenStudioBasicSynthInstrument::getMaximumTailLengthSeconds() const noexc
 
 void OpenStudioBasicSynthInstrument::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
+    studio.prepare(sampleRate > 0 ? sampleRate : 44100.);
     ratePole.prepare(sampleRate);
     juce::ignoreUnused(samplesPerBlock);
     cachedSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
@@ -30732,6 +30735,7 @@ void OpenStudioBasicSynthInstrument::releaseResources()
 
 void OpenStudioBasicSynthInstrument::clearVoices(bool resetMPE)
 {
+    studio.reset();
     performanceTelemetry.reset();
     if(resetMPE)channelMix.reset(cachedSampleRate);
     ccMacros.reset();
@@ -30880,6 +30884,11 @@ void OpenStudioBasicSynthInstrument::handleMidi(const juce::MidiMessage& message
 
 void OpenStudioBasicSynthInstrument::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
+    if (studio.model.load())
+    {
+        juce::ScopedNoDenormals guard;
+        if (studio.process(buffer,midi,getMainBusNumOutputChannels(),outputGain.load(),performanceTelemetry)) return;
+    }
     juce::ScopedNoDenormals noDenormals;
     const int numSamples = buffer.getNumSamples();
     const int numChannels = buffer.getNumChannels();
@@ -31140,6 +31149,7 @@ void OpenStudioBasicSynthInstrument::getStateInformation(juce::MemoryBlock& dest
         { "macro3CC",macro3CC.load() }, { "macro3Channel",macro3Channel.load() },
         { "macro4CC",macro4CC.load() }, { "macro4Channel",macro4Channel.load() }
     });
+    studio.save(destData);
 }
 
 void OpenStudioBasicSynthInstrument::setStateInformation(const void* data, int sizeInBytes)
@@ -31148,6 +31158,7 @@ void OpenStudioBasicSynthInstrument::setStateInformation(const void* data, int s
     auto tree = loadParamsFromMemory(data, sizeInBytes, "OpenStudioBasicSynthInstrument");
     if (!tree.isValid())
         return;
+    if (studio.load(tree,1,6,13,15)) clearVoices();
     signalPath.store(static_cast<float>(tree.getProperty("signalPath", 0.0f)) >= .5f ? 1.0f : 0.0f);
 
     decayMs = juce::jlimit(1.0f, 5000.0f, static_cast<float>(tree.getProperty("decayMs", 250.0f)));
@@ -31207,6 +31218,7 @@ OpenStudioPianoInstrument::OpenStudioPianoInstrument()
 
 double OpenStudioPianoInstrument::getTailLengthSeconds() const
 {
+    if (studio.model.load()) return studio.releaseMs.load() * .001 + .025;
     // Expressive voices latch their performance mode at note-on. Even if the
     // current mode is Legacy, a sounding expressive voice may have a .25 release
     // speed from note-off velocity. The bound assumes both pedals are released.
@@ -31224,6 +31236,7 @@ double OpenStudioPianoInstrument::getMaximumTailLengthSeconds() const noexcept
 
 void OpenStudioPianoInstrument::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
+    studio.prepare(sampleRate > 0 ? sampleRate : 44100.);
     juce::ignoreUnused(samplesPerBlock);
     cachedSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
     tailSampleRate.store(cachedSampleRate, std::memory_order_relaxed);
@@ -31240,6 +31253,7 @@ void OpenStudioPianoInstrument::releaseResources()
 
 void OpenStudioPianoInstrument::clearVoices()
 {
+    studio.reset();
     performanceTelemetry.reset();
     channelMix.reset(cachedSampleRate);
     coupledNetwork.reset(); coupledAmount.setCurrentAndTargetValue(juce::jlimit(0.0f,1.0f,coupledBody.load()));
@@ -31360,6 +31374,11 @@ void OpenStudioPianoInstrument::handleMidi(const juce::MidiMessage& message)
 
 void OpenStudioPianoInstrument::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
+    if (studio.model.load())
+    {
+        juce::ScopedNoDenormals guard;
+        if (studio.process(buffer,midi,getMainBusNumOutputChannels(),outputGain.load(),performanceTelemetry)) return;
+    }
     juce::ScopedNoDenormals noDenormals;
     const int numSamples = buffer.getNumSamples();
     const int numChannels = buffer.getNumChannels();
@@ -31560,6 +31579,7 @@ void OpenStudioPianoInstrument::getStateInformation(juce::MemoryBlock& destData)
         { "damperCurve", damperCurve.load() },
         { "softPedalDepth", softPedalDepth.load() }
     });
+    studio.save(destData);
 }
 
 void OpenStudioPianoInstrument::setStateInformation(const void* data, int sizeInBytes)
@@ -31568,6 +31588,7 @@ void OpenStudioPianoInstrument::setStateInformation(const void* data, int sizeIn
     auto tree = loadParamsFromMemory(data, sizeInBytes, "OpenStudioPianoInstrument");
     if (!tree.isValid())
         return;
+    if (studio.load(tree,12,12)) clearVoices();
     signalPath.store(static_cast<float>(tree.getProperty("signalPath", 0.0f)) >= .5f ? 1.0f : 0.0f);
     for (const auto& control : coupledBodyControls) { const float value=static_cast<float>(tree.getProperty(control.id,control.initial)); setPerformanceControl(control.id,std::isfinite(value)?value:control.initial); }
     for (const auto& control : performanceControls)
@@ -31631,6 +31652,7 @@ OpenStudioCleanGuitarInstrument::OpenStudioCleanGuitarInstrument()
 
 double OpenStudioCleanGuitarInstrument::getTailLengthSeconds() const
 {
+    if (studio.model.load()) return studio.releaseMs.load() * .001 + .025;
     // Both primary engines are amplitude-enveloped. The coupled body follows
     // them in series; the delay chorus can retain another 18 ms plus smoothing.
     return BuiltInInstrumentTail::linearRelease(tailSampleRate.load(std::memory_order_relaxed),
@@ -31647,6 +31669,7 @@ double OpenStudioCleanGuitarInstrument::getMaximumTailLengthSeconds() const noex
 
 void OpenStudioCleanGuitarInstrument::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
+    studio.prepare(sampleRate > 0 ? sampleRate : 44100.);
     ratePole.prepare(sampleRate);
     juce::ignoreUnused(samplesPerBlock);
     cachedSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
@@ -31665,6 +31688,7 @@ void OpenStudioCleanGuitarInstrument::releaseResources()
 
 void OpenStudioCleanGuitarInstrument::clearVoices()
 {
+    studio.reset();
     performanceTelemetry.reset();
     channelMix.reset(cachedSampleRate);
     coupledNetwork.reset(); coupledAmount.setCurrentAndTargetValue(juce::jlimit(0.0f,1.0f,coupledBody.load()));
@@ -31880,6 +31904,11 @@ void OpenStudioCleanGuitarInstrument::handleMidi(const juce::MidiMessage& messag
 
 void OpenStudioCleanGuitarInstrument::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
+    if (studio.model.load())
+    {
+        juce::ScopedNoDenormals guard;
+        if (studio.process(buffer,midi,getMainBusNumOutputChannels(),outputGain.load(),performanceTelemetry)) return;
+    }
     juce::ScopedNoDenormals noDenormals;
     const int numSamples = buffer.getNumSamples();
     const int numChannels = buffer.getNumChannels();
@@ -32079,6 +32108,7 @@ void OpenStudioCleanGuitarInstrument::getStateInformation(juce::MemoryBlock& des
         { "chorusDepth", chorusDepth.load() },
         {"articulation",articulation.load()},{"articulationKeys",articulationKeys.load()},{"slideTime",slideTime.load()},{"harmonicNode",harmonicNode.load()}
     });
+    studio.save(destData);
 }
 
 void OpenStudioCleanGuitarInstrument::setStateInformation(const void* data, int sizeInBytes)
@@ -32087,6 +32117,7 @@ void OpenStudioCleanGuitarInstrument::setStateInformation(const void* data, int 
     auto tree = loadParamsFromMemory(data, sizeInBytes, "OpenStudioCleanGuitarInstrument");
     if (!tree.isValid())
         return;
+    if (studio.load(tree,7,11)) clearVoices();
     signalPath.store(static_cast<float>(tree.getProperty("signalPath", 0.0f)) >= .5f ? 1.0f : 0.0f);
     for (const auto& control : coupledBodyControls) { const float value=static_cast<float>(tree.getProperty(control.id,control.initial)); setStringControl(control.id,std::isfinite(value)?value:control.initial); }
     for (const auto& control : stringControls)
@@ -32155,6 +32186,7 @@ OpenStudioDrumInstrument::OpenStudioDrumInstrument()
 
 void OpenStudioDrumInstrument::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
+    studio.prepare(sampleRate > 0 ? sampleRate : 44100.);
     juce::ignoreUnused(samplesPerBlock);
     cachedSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
     for (size_t i = 0; i < 8; ++i) { pieceTuneSmoothers[i].reset(cachedSampleRate, .02); piecePanSmoothers[i].reset(cachedSampleRate, .02); pieceDecaySmoothers[i].reset(cachedSampleRate,.02); }
@@ -32168,6 +32200,7 @@ void OpenStudioDrumInstrument::releaseResources()
 
 void OpenStudioDrumInstrument::clearVoices()
 {
+    studio.reset();
     performanceTelemetry.reset();
     channelMix.reset(cachedSampleRate);
     voicePool.reset();
@@ -32300,6 +32333,11 @@ void OpenStudioDrumInstrument::handleMidi(const juce::MidiMessage& message)
 
 void OpenStudioDrumInstrument::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
+    if (studio.model.load())
+    {
+        juce::ScopedNoDenormals guard;
+        if (studio.process(buffer,midi,getMainBusNumOutputChannels(),outputGain.load(),performanceTelemetry)) return;
+    }
     juce::ScopedNoDenormals noDenormals;
     const int numSamples = buffer.getNumSamples();
     const int numChannels = buffer.getNumChannels();
@@ -32511,7 +32549,8 @@ void OpenStudioDrumInstrument::getStateInformation(juce::MemoryBlock& destData)
         state.setProperty("pieceOutput"+juce::String(static_cast<int>(i)),pieceOutput[i].load(),nullptr);
     }
     for(size_t i=0;i<noteMap.size();++i)state.setProperty("noteMap"+juce::String(static_cast<int>(i)),noteMap[i].load(),nullptr);
-    juce::MemoryOutputStream stream(destData, false); state.writeToStream(stream);
+    { juce::MemoryOutputStream stream(destData, false); state.writeToStream(stream); }
+    studio.save(destData);
 }
 
 void OpenStudioDrumInstrument::setStateInformation(const void* data, int sizeInBytes)
@@ -32520,6 +32559,7 @@ void OpenStudioDrumInstrument::setStateInformation(const void* data, int sizeInB
     auto tree = loadParamsFromMemory(data, sizeInBytes, "OpenStudioDrumInstrument");
     if (!tree.isValid())
         return;
+    if (studio.load(tree,14,14)) clearVoices();
     signalPath.store(static_cast<float>(tree.getProperty("signalPath", 0.0f)) >= .5f ? 1.0f : 0.0f);
 
     for (size_t i = 0; i < pieceGain.size(); ++i) pieceGain[i].store(juce::jlimit(-60.0f, 12.0f, static_cast<float>(tree.getProperty("pieceGain" + juce::String(static_cast<int>(i)), 0.0f))));

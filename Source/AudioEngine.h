@@ -266,7 +266,8 @@ public:
     bool addTrackFX(const juce::String& trackId, const juce::String& pluginPath, bool openEditor = true);
 
     // Built-in Effects (Phase 4.3)
-    bool addTrackBuiltInFX(const juce::String& trackId, const juce::String& effectName, bool isInputFX = false);
+    bool addTrackBuiltInFX(const juce::String& trackId, const juce::String& effectName, bool isInputFX = false,
+                           const juce::String& initialInstrumentPreset = {});
     bool addMasterBuiltInFX(const juce::String& effectName);
     juce::var getAvailableBuiltInFX();
 

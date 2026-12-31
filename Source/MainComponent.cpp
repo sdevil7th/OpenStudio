@@ -14208,12 +14208,13 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                     }))
                     // ========== Phase 4.3: Built-in Effects ==========
                     .withNativeFunction ("addTrackBuiltInFX", deferNativeMutation("addTrackBuiltInFX", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
-                        // Args: [trackId, effectName, isInputFX?]
-                        if (args.size() >= 2 && args[0].isString() && args[1].isString()) {
+                        // Args: [trackId, effectName, isInputFX?, initialInstrumentPreset?]
+                        if (args.size() >= 2 && args[0].isString() && args[1].isString() && (args.size() < 4 || args[3].isString())) {
                             bool isInputFX = args.size() >= 3 && (bool)args[2];
                             const juce::ScopedLock processMutationLock(namModelMutationStateLock);
                             invalidateNAMRackTopology();
-                            bool ok = audioEngine.addTrackBuiltInFX(args[0].toString(), args[1].toString(), isInputFX);
+                            bool ok = audioEngine.addTrackBuiltInFX(args[0].toString(), args[1].toString(), isInputFX,
+                                                                   args.size() >= 4 ? args[3].toString() : juce::String{});
                             completion(juce::var(ok));
                         } else {
                             completion(juce::var(false));

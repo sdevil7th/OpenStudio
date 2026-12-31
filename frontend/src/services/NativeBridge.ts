@@ -3142,7 +3142,7 @@ declare global {
         setTrackFreezePlayback?: (trackId: string, postInsert: boolean) => Promise<boolean>;
 
         // Phase 4.3: Built-in Effects
-        addTrackBuiltInFX?: (trackId: string, effectName: string, isInputFX?: boolean) => Promise<boolean>;
+        addTrackBuiltInFX?: (trackId: string, effectName: string, isInputFX?: boolean, initialInstrumentPreset?: string) => Promise<boolean>;
         addMasterBuiltInFX?: (effectName: string) => Promise<boolean>;
         getAvailableBuiltInFX?: () => Promise<Array<{ name: string; category: string; isInstrument?: boolean; instrumentMode?: number }>>;
         resolveBuiltInPluginRoute?: (trackId: string, chain: string, index: number, identity: string) => Promise<number>;
@@ -3375,6 +3375,13 @@ export interface StretchResult {
   duration?: number;
   sampleRate?: number;
 }
+
+const newInstrumentPresets = new Map([
+  ["OpenStudio Basic Synth", "Factory - Starter Analogue poly"],
+  ["OpenStudio Piano", "Factory - Starter Concert grand"],
+  ["OpenStudio Clean Guitar", "Factory - Starter Steel acoustic"],
+  ["OpenStudio Drums", "Factory - Starter Acoustic kit"],
+]);
 
 class NativeBridge {
   // The native reader owns one bounded snapshot per WebView. Keep its lifetime
@@ -8051,9 +8058,20 @@ class NativeBridge {
   }
 
   // Phase 4.3: Built-in Effects
-  async addTrackBuiltInFX(trackId: string, effectName: string, isInputFX?: boolean): Promise<boolean> {
-    if (this.isNative && window.__JUCE__?.backend.addTrackBuiltInFX)
-      return await window.__JUCE__.backend.addTrackBuiltInFX(trackId, effectName, isInputFX);
+  // Use only for new user insertions and their Redo. Restore, duplication and
+  // explicit preset loading own the initial state and call addTrackBuiltInFX.
+  addNewTrackBuiltInFX(trackId: string, effectName: string, isInputFX: boolean): Promise<boolean> {
+    const preset = isInputFX ? undefined : newInstrumentPresets.get(effectName);
+    return preset ? this.addTrackBuiltInFX(trackId, effectName, false, preset)
+      : this.addTrackBuiltInFX(trackId, effectName, isInputFX);
+  }
+
+  async addTrackBuiltInFX(trackId: string, effectName: string, isInputFX?: boolean, initialInstrumentPreset?: string): Promise<boolean> {
+    if (this.isNative && window.__JUCE__?.backend.addTrackBuiltInFX) {
+      return initialInstrumentPreset
+        ? window.__JUCE__.backend.addTrackBuiltInFX(trackId, effectName, isInputFX, initialInstrumentPreset)
+        : window.__JUCE__.backend.addTrackBuiltInFX(trackId, effectName, isInputFX);
+    }
     console.log("[NativeBridge] Mock addTrackBuiltInFX:", trackId, effectName, isInputFX);
     return true;
   }
