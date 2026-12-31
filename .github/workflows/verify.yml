@@ -75,6 +75,13 @@ jobs:
       - name: Check UI coverage inventory
         run: python3 tools/check-ui-coverage-inventory.py
 
+      # Uses the runner's JDK and clang. No Android SDK, hardware or credentials.
+      - name: Check Android host adapters
+        timeout-minutes: 4
+        env:
+          CXX: clang++
+        run: python3 -m unittest discover -s apps/android/tests -p 'test_*.py'
+
       - name: Run Python tooling unit tests
         run: >-
           python3 -m unittest
@@ -348,6 +355,15 @@ jobs:
           }
           NODE
 
+      # Reuse the one shard that typechecked the portable editor and its
+      # already-installed browser. The spec intercepts the packaged origin.
+      - name: Check Android render review and Undo
+        if: matrix.os == 'ubuntu-24.04' && matrix.shard == '1/4'
+        timeout-minutes: 4
+        run: |
+          npx --no-install vite build --config web/vite.config.ts
+          npm run test:web:e2e -- --project=chromium web/e2e/android-render.spec.ts
+
       - name: Run shortcut and input-profile browser tests
         run: npm run test:e2e -- --shard=${{ matrix.shard }}
 
@@ -370,6 +386,7 @@ jobs:
           name: control-ui-${{ matrix.artifact }}
           path: |
             output/playwright/test-results
+            output/platform-web/results
             output/linux-control-ui
           if-no-files-found: ignore
 
