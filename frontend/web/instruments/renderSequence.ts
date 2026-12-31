@@ -3,7 +3,7 @@ import type { Pattern } from './pattern'
 
 function renderOne(worker: Worker, pattern: Pattern, signal: AbortSignal) {
   signal.throwIfAborted()
-  return new Promise<Float32Array>((resolve,reject) => {
+  return new Promise<Float32Array[]>((resolve,reject) => {
     const abort = () => fail(signal.reason)
     const timer = setTimeout(() => fail(Error('Instrument render timed out. Try fewer parts.')),30000)
     function cleanup() {
@@ -16,10 +16,10 @@ function renderOne(worker: Worker, pattern: Pattern, signal: AbortSignal) {
     worker.onerror = worker.onmessageerror = () => fail(Error('Instrument render failed. No track added.'))
     worker.onmessage = ({data}) => {
       cleanup()
-      if (data instanceof Float32Array) resolve(data)
-      else reject(Error(String(data)))
+      if (Array.isArray(data)) resolve(data)
+      else reject(Error(typeof data==='string' ? data : 'Incomplete instrument audio.'))
     }
-    try { worker.postMessage(pattern) }
+    try { worker.postMessage({pattern,channels:true}) }
     catch (error) { fail(error) }
   })
 }

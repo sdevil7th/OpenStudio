@@ -3,6 +3,7 @@ import {expect,it} from 'vitest'
 import {archiveAsync,unpack} from '../archive'
 import {blank,readFrames} from '../session'
 import {materializeSequence} from './arrange'
+import {stereoPattern} from './pattern'
 import {VoiceBank} from './render'
 import {planStarter,starterEntries} from './sessionStarters'
 import {starters as stock} from './starters'
@@ -15,7 +16,7 @@ it('matches all stock sound labels and three sessions',()=>{
 })
 it.each(starterEntries)('renders, saves and reopens $name with the same notes and no original project changes',async entry=>{
   const plan=planStarter(context,entry)
-  const {snapshot}=await materializeSequence(context,plan,async p=>bank.renderPattern(p),new AbortController().signal,()=>{})
+  const {snapshot}=await materializeSequence(context,plan,async p=>bank.renderChannels(p),new AbortController().signal,()=>{})
   const {doc,media}=await unpack(await archiveAsync(snapshot.doc,snapshot.media))
   expect(doc.tempo).toBe(entry.tempo)
   expect(doc.tracks).toHaveLength(entry.sounds.length)
@@ -26,10 +27,14 @@ it.each(starterEntries)('renders, saves and reopens $name with the same notes an
     expect(clip.pattern!.starter).toBe(track.name)
     expect(clip.start).toBe(0)
     expect(track.volume).toBeCloseTo(10**(-5/20))
-    const [pcm]=await readFrames(media.get(clip.asset)!,0,clip.length)
-    const [before]=await readFrames(snapshot.media.get(clip.asset)!,0,clip.length)
-    expect(pcm.some(Boolean)&&pcm.every(Number.isFinite)).toBe(true)
-    expect(Buffer.from(pcm.buffer).equals(Buffer.from(before.buffer))).toBe(true)
+    const pcm=await readFrames(media.get(clip.asset)!,0,clip.length)
+    const before=await readFrames(snapshot.media.get(clip.asset)!,0,clip.length)
+    expect(pcm).toHaveLength(stereoPattern(clip.pattern!)?2:1)
+    for(const [channel,plane] of pcm.entries()){
+      expect(plane.some(Boolean)&&plane.every(Number.isFinite)).toBe(true)
+      expect(Buffer.from(plane.buffer).equals(Buffer.from(before[channel].buffer))).toBe(true)
+    }
+    if(pcm.length===2)expect(pcm[0].some((x,i)=>x!==pcm[1][i])).toBe(true)
   }
   expect(context.state.doc.tracks).toEqual([])
   expect(context.state.media.size).toBe(0)

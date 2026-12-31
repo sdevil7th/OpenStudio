@@ -1,6 +1,7 @@
+import {usesMembers} from './mpe'
 import {cc} from './controllerLanes'
 import {performed} from './drumTiming'
-import { kitDecayMs, localStep, patternFrames, sampleRate, validatePattern, type Pattern, type Voice } from './pattern'
+import { stereoModel, kitDecayMs, localStep, patternFrames, sampleRate, validatePattern, type Pattern, type Voice } from './pattern'
 import { performanceRuns, sourceLength, mixPerformance } from './expression'
 import { factoryStudio,shapeStarter,starters } from './starters'
 import { ids, readSynth, type Synth } from './synth'
@@ -126,35 +127,44 @@ export class VoiceBank {
     return new Float32Array(this.memory.buffer,address,frames)
   }
 
-  private studio(starter:string,settings:Pattern['studio'],events:StudioEvent[],frames:number) {
+  private studio(starter:string,settings:Pattern['studio'],events:StudioEvent[],frames:number,wide=false) {
     const {colour,vibrato,glide,release,gain,attack=0}=settings??factoryStudio(starter)
     const ptr=this.studioData(events.length)
     if(!ptr)throw Error('Too many expression events.')
     const data=new Float32Array(this.memory.buffer,ptr,events.length*6)
     events.forEach((e,i)=>data.set(e,i*6))
-    const address=this.studioRender(starters[starter].studio!.model,colour,vibrato,glide,release,gain,frames,events.length,attack)
+    const model=starters[starter].studio!.model
+    const stereo=wide && stereoModel(model)
+    const address=this.studioRender(model,colour,vibrato,glide,release,gain,frames,events.length,attack,Number(stereo))
     if(!address)throw Error('Invalid Studio voice settings.')
-    return new Float32Array(this.memory.buffer,address,frames).slice()
+    // Copy both planes before the next voice can re-use or grow this arena.
+    const planes=[new Float32Array(this.memory.buffer,address,frames).slice()]
+    if (stereo) planes.push(new Float32Array(this.memory.buffer,address+frames*4,frames).slice())
+    return planes
+  }
+
+  studioPreview(starter:string,pitch:number,velocity:number,studio?:Pattern['studio'],short=false,wide=true) {
+    const voice=starters[starter].voice
+    const settings=studio??factoryStudio(starter)
+    const rise=settings.attack
+    // Unsupported live hosts get a bounded feedback hit. Keep the
+    // saved envelope and full browser/Tone previews independent.
+    if (short && rise)
+      return this.studio(starter,{...settings,attack:Math.min(rise,200),release:Math.min(settings.release,300)},
+        [[0,4,pitch,velocity,0,0],[21600,0,pitch,0,0,0]],38400,wide)
+    // Tone and Browse hear the preset through the end of its envelope.
+    // A drum one-shot ignores finger-up and owns its entire decay.
+    const gate=rise?Math.round(sampleRate*(1.4+rise/1000)):21600
+    const duration=voice==='drums'?Math.round(sampleRate*kitDecayMs(pitch)/1000):
+      gate+Math.ceil(sampleRate*settings.release/1000)
+    const frames=short?Math.min(duration,38400):duration
+    return this.studio(starter,studio,voice==='drums'?[[0,4,pitch,velocity,0,0]]:
+      [[0,4,pitch,velocity,0,0],[gate,0,pitch,0,0,0]],frames,wide)
   }
 
   audition(voice: Voice, pitch: number, velocity: number, starter?:string, synth?:Synth, kit?:Kit, acoustic?:Acoustic, studio?:Pattern['studio'], short=false) {
-    if (starter && starters[starter]?.studio) {
-      const settings=studio??factoryStudio(starter)
-      const rise=settings.attack
-      // Unsupported live hosts get a bounded feedback hit. Keep the
-      // saved envelope and full browser/Tone previews independent.
-      if (short && rise)
-        return this.studio(starter,{...settings,attack:Math.min(rise,200),release:Math.min(settings.release,300)},
-          [[0,4,pitch,velocity,0,0],[21600,0,pitch,0,0,0]],38400)
-      // Tone and Browse hear the preset through the end of its envelope.
-      // A drum one-shot ignores finger-up and owns its entire decay.
-      const gate=rise?Math.round(sampleRate*(1.4+rise/1000)):21600
-      const duration=voice==='drums'?Math.round(sampleRate*kitDecayMs(pitch)/1000):
-        gate+Math.ceil(sampleRate*settings.release/1000)
-      const frames=short?Math.min(duration,38400):duration
-      return this.studio(starter,studio,voice==='drums'?[[0,4,pitch,velocity,0,0]]:
-        [[0,4,pitch,velocity,0,0],[gate,0,pitch,0,0,0]],frames)
-    }
+    if (starter && starters[starter]?.studio)
+      return this.studioPreview(starter,pitch,velocity,studio,short,false)[0]
     if (kit || (voice==='drums' && articulation(pitch)))
       return limit(this.hit(kit?readKit(kit):defaultKit,pitch,velocity,sampleRate)).slice()
     if (synth || acoustic) {
@@ -168,6 +178,10 @@ export class VoiceBank {
   }
 
   renderPattern(input: Pattern) {
+    return this.renderChannels(input,false)[0]
+  }
+
+  renderChannels(input:Pattern,wide=true) {
     const pattern = validatePattern(input)
     if (!pattern.notes.length) throw Error('Place at least one note to play this pattern.')
     if(pattern.starter && starters[pattern.starter].studio) {
@@ -175,9 +189,9 @@ export class VoiceBank {
       // patterns. Use one voice per key in the single-channel print bank,
       // so a second finger never becomes a glide target for the first.
       const settings=pattern.studio??factoryStudio(pattern.starter)
-      const independent=settings.glide>0 && pattern.notes.some(n=>n.mpe?.length)
+      const independent=settings.glide>0 && pattern.notes.some(usesMembers)
       return this.studio(pattern.starter,independent?{...settings,glide:0}:settings,
-        studioEvents(pattern),patternFrames(pattern))
+        studioEvents(pattern),patternFrames(pattern),wide)
     }
     const samples = new Float32Array(patternFrames(pattern))
     const {voice}=pattern
@@ -266,7 +280,7 @@ export class VoiceBank {
         else for (let j = 0; j < source.length; j++) samples[start + j] += source[j]
       }finally{if(gestures) this.perNote(0)}
     }
-    return limit(samples)
+    return [limit(samples)]
   }
 }
 

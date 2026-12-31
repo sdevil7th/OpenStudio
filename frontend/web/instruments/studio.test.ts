@@ -1,7 +1,7 @@
 import {readFileSync} from 'node:fs'
 import {expect,it} from 'vitest'
 import {studioVoices} from '../../src/data/studioVoices'
-import {emptyPattern,validatePattern} from './pattern'
+import {emptyPattern,stereoModel,validatePattern} from './pattern'
 import {factoryStudio,starters} from './starters'
 import {VoiceBank} from './render'
 import {readBank} from './patchLibrary'
@@ -13,7 +13,7 @@ interface Kernel extends WebAssembly.Exports {
   memory: WebAssembly.Memory
   _initialize():void
   studioLiveStart(...input:number[]):number
-  studioBlock(frames:number):number
+  studioBlock(frames:number,stereo?:number):number
   studioMidi(status:number,a:number,b:number,range:number):void
   studioRender(...input:number[]):number
   studioData(count:number):number
@@ -51,6 +51,38 @@ it.each(studioVoices)('matches $name held notes, releases, bend and expression b
   expect(maxDelta).toBeLessThan(1e-6)
   expect(k.memory.buffer).toBe(memory)
 })
+it.each(studioVoices.filter(p=>stereoModel(p.model)))('reproduces both $name print channels in live blocks and folds to mono',profile=>{
+  const {name,model,colour,vibrato,glide,release,gain}=profile
+  const voice=starters[name].voice
+  const pitch=voice==='drums'?49:64
+  const pattern={...emptyPattern(),voice,starter:name,notes:[{...note,pitch,length:voice==='drums'?1:4}]}
+  const [left,right]=bank.renderChannels(pattern)
+  const mono=bank.renderPattern(pattern)
+  expect(left.length).toBe(mono.length)
+  expect(right.length).toBe(mono.length)
+  expect(right.buffer).not.toBe(left.buffer)
+  const k=instance()
+  expect(k.studioLiveStart(48000,model,colour,vibrato,glide,release,gain,'attack' in profile?profile.attack:0)).toBe(1)
+  const memory=k.memory.buffer
+  k.studioMidi(0x90,pitch,110,2)
+  let side=0,delta=0,fold=0
+  for(let i=0;i<mono.length;i+=120){
+    if(i===24000) k.studioMidi(0x80,pitch,0,2)
+    const count=Math.min(120,mono.length-i)
+    const live=new Float32Array(memory,k.studioBlock(count,1),4096)
+    for(let j=0;j<count;j++){
+      const frame=i+j,ramp=Math.min(1,(mono.length-frame-1)/96)
+      side=Math.max(side,Math.abs(right[frame]-left[frame]))
+      delta=Math.max(delta,Math.abs(live[j]*ramp-left[frame]),Math.abs(live[j+2048]*ramp-right[frame]))
+      fold=Math.max(fold,Math.abs(mono[frame]-(left[frame]+right[frame])/2))
+    }
+  }
+  expect(side).toBeGreaterThan(.0001)
+  expect(delta).toBeLessThan(1e-6)
+  expect(fold).toBeLessThan(1e-6)
+  expect(k.memory.buffer).toBe(memory)
+})
+
 it('isolates the fixed live buffer, guards malformed events and never grows on large or invalid MIDI',()=>{
   const k=instance()
   expect(k.studioData(1793)).toBe(0)
@@ -140,4 +172,18 @@ it('previews into the late crash and through each selected release',()=>{
   expect(piano.length).toBe(48000*2.25)
   expect(piano.subarray(48000).some(x=>Math.abs(x)>.0001)).toBe(true)
   expect(Math.abs(piano.at(-1)!)).toBe(0)
+})
+
+it('ordinary key pressure shapes a slurred violin without switching the whole phrase to polyphony',()=>{
+  const starter='Solo violin'
+  const profile=starters[starter]
+  const touch={at:2,pressure:99,bend:0,slide:64,keyPressure:true as const}
+  const first={...note,mpe:[touch]},second={...note,step:2,pitch:65}
+  const take={...emptyPattern(),voice:profile.voice,starter,notes:[first,second]}
+  const pcm=bank.renderPattern(take)
+  const dry=bank.renderPattern({...take,notes:[note,second]})
+  const independent=bank.renderPattern({...take,notes:[{...first,mpe:[{at:2,pressure:99,bend:0,slide:64}]},second]})
+  expect(pcm.slice(0,3000)).toEqual(dry.slice(0,3000))
+  expect(pcm.subarray(3200,11000).some((v,i)=>Math.abs(v-dry[3200+i])>.0001)).toBe(true)
+  expect(pcm.subarray(15000,23000).some((v,i)=>Math.abs(v-independent[15000+i])>.0001)).toBe(true)
 })

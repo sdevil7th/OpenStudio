@@ -1,5 +1,4 @@
 import {loadVoices} from './render'
-import {starters} from './starters'
 import type {StudioSettings} from './pattern'
 
 // A full Rise and Release preview can exceed 900,000 frames.
@@ -7,14 +6,14 @@ import type {StudioSettings} from './pattern'
 type Strike={starter:string;pitch:number;velocity:number;studio?:StudioSettings}
 const worker=self as unknown as {
   onmessage:(event:MessageEvent<Strike>)=>void
-  postMessage(data:Float32Array|string,transfer?:Transferable[]):void
+  postMessage(data:Float32Array[]|string,transfer?:Transferable[]):void
 }
 let bank:ReturnType<typeof loadVoices>|undefined
 worker.onmessage=async({data:{starter,pitch,velocity,studio}})=>{
   try {
     const voices=await (bank??=loadVoices())
-    const samples=voices.audition(starters[starter].voice,pitch,velocity,starter,undefined,undefined,undefined,studio)
-    worker.postMessage(samples,[samples.buffer])
+    const planes=voices.studioPreview(starter,pitch,velocity,studio)
+    worker.postMessage(planes,planes.map(p=>p.buffer))
   } catch {
     bank=undefined
     worker.postMessage('Could not audition this instrument.')

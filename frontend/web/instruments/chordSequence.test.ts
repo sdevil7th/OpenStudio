@@ -72,12 +72,27 @@ it('limits a long preview from the first attack and does not publish late work a
   const plan=chordSequence(context,track,'Bass line')
   const job=new AbortController()
   const loopAudio=vi.fn()
-  const player={prepareInput:vi.fn(),loopAudio,render:async(p:Pattern)=>new Float32Array(patternFrames(p))} as unknown as Player
+  const player={prepareInput:vi.fn(),loopAudio,renderChannels:async(p:Pattern)=>[new Float32Array(patternFrames(p))]} as unknown as Player
   await previewChords(player,plan,job.signal)
   expect(loopAudio.mock.calls[0][0]).toHaveLength(previewSeconds*RATE)
   job.abort()
   await expect(previewChords(player,plan,job.signal)).rejects.toMatchObject({name:'AbortError'})
   expect(loopAudio).toHaveBeenCalledTimes(1)
+})
+
+it('preserves stereo cue offsets between mono segments and starts at the first chord',async()=>{
+  const {track,context}=fixture()
+  const plan=chordSequence(context,track,'Block chords')
+  const part=plan.lanes[0].segments.find(s=>s.pattern.notes.length)!
+  plan.lanes[0].segments=[0,1,2].map(i=>({...part,start:4*i,length:4,offset:2}))
+  plan.first=1
+  plan.clock!.frames=11
+  const left=Float32Array.of(0,0,1,2,3,4)
+  const right=Float32Array.of(0,0,5,6,7,8)
+  const renderChannels=vi.fn().mockResolvedValueOnce([left]).mockResolvedValueOnce([left,right]).mockResolvedValueOnce([left])
+  const loopAudio=vi.fn()
+  await previewChords({prepareInput:vi.fn(),renderChannels,loopAudio} as unknown as Player,plan,new AbortController().signal)
+  expect(loopAudio.mock.calls[0][0]).toEqual([Float32Array.of(2,3,4,1,2,3,4,1,2,3),Float32Array.of(2,3,4,5,6,7,8,1,2,3)])
 })
 
 it('keeps the 95 percent key-up through portable settings, MIDI, and long split holds',async()=>{

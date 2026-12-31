@@ -46,9 +46,9 @@ export class Backing {
       }
     }
     if(pattern.notes.length){
-      const previous=await this.player.render(pattern)
+      const [left,right=left]=await this.player.renderChannels(pattern)
       this.check()
-      for(let i=0;i<frames;i++){l[i]+=previous[i];r[i]+=previous[i]}
+      for(let i=0;i<frames;i++){l[i]+=left[i];r[i]+=right[i]}
     }
     for(let i=0;i<frames;i++){l[i]*=.4;r[i]*=.4}
     if(doc?.click)mixClicks(prepareClick(doc.tempo,doc.metronome,doc.tempoMarkers,doc.meterMarkers),frame,frames,l,r)

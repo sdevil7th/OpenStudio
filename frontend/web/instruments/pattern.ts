@@ -11,10 +11,16 @@ export const voices = { keys: 'Keys', pluck: 'Pluck', bass: 'Bass', drums: 'Drum
   organ: 'Organ', pad: 'Pad', lead: 'Lead', bell: 'Bells' }
 export type Voice = keyof typeof voices
 // at is measured from note-on in 64th notes. Pitch is signed 14-bit MPE.
-export interface Gesture {at:number;bend:number;pressure:number;slide:number}
+export interface Gesture {at:number;bend:number;pressure:number;slide:number;keyPressure?:true}
 export interface Note { releaseTrim?:number; delay?:number; hit?:{chance:number;gate:number}; pitch: number; step: number; length: number; velocity: number; mpe?:Gesture[] }
 export type {Lane} from './controllerLanes'
 export interface Control { lane: Lane; step: number; value: number }
+export function stereoModel(model:number){
+  return [2,12,13,14,16,17,18].includes(model)
+}
+export function stereoPattern(pattern:Pattern){
+  return stereoModel(pattern.starter ? starters[pattern.starter]?.studio?.model??0 : 0)
+}
 export function noteLimit(bars: number) { return bars === 8 ? 256 : 128 }
 export const patternSizes = [1,2,4,8] as const
 export const studioFields={
@@ -132,9 +138,13 @@ export function validatePattern(input: unknown): Pattern {
           (points+=note.mpe.length)>1024) throw Error('Invalid or excessive MPE data. Use up to 1,024 points per pattern.')
       let last=-1
       event.mpe=note.mpe.map(item=>{
-        const p=object(item,4),at=integer(p.at,last+1,length*4-1)
+        const touch=!!item && Object.prototype.hasOwnProperty.call(item,'keyPressure')
+        const p=object(item,touch?5:4),at=integer(p.at,last+1,length*4-1)
+        if(touch && (p.keyPressure!==true || p.bend!==0 || p.slide!==64))
+          throw Error('Polyphonic key pressure cannot bend or slide a note.')
         last=at
-        return {at,bend:integer(p.bend,-8192,8191),pressure:integer(p.pressure,0,127),slide:integer(p.slide,0,127)}
+        return {at,bend:integer(p.bend,-8192,8191),pressure:integer(p.pressure,0,127),slide:integer(p.slide,0,127),
+          ...(touch && {keyPressure:true as const})}
       })
     }
     return event

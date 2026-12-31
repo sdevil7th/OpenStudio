@@ -11,7 +11,7 @@ interface Kernel extends WebAssembly.Exports {
   studioMidi(status:number,a:number,b:number,range:number):void
   studioBend(channel:number,memberDelta:number,managerDelta:number):void
   studioGesture(channel:number,key:number,bendDelta:number,pressure:number,slide:number):void
-  studioBlock(length:number):number
+  studioBlock(length:number,stereo?:number):number
 }
 
 // Each listening session owns its WASM state. The module is compiled on
@@ -31,6 +31,10 @@ class StudioLive extends AudioWorkletProcessor {
   private slides=new Uint8Array(16).fill(64)
   private master=0
   private expression=127
+  private zonePressure=0
+  private zoneSlide=64
+  private zoneWheel=0
+  private zoneSoft=0
   constructor({processorOptions}: {processorOptions:Options}) {
     super()
     const {wasm,model,colour,vibrato,glide,release,gain,manager,attack=0}=processorOptions
@@ -43,7 +47,7 @@ class StudioLive extends AudioWorkletProcessor {
       throw Error('Cannot prepare the Studio voice.')
     const address=kernel.studioBlock(1)
     if (!address) throw Error('Cannot prepare the voice output.')
-    this.samples=new Float32Array(kernel.memory.buffer,address,2048)
+    this.samples=new Float32Array(kernel.memory.buffer,address,4096)
     this.port.onmessage=({data})=>{
       if (data===-1) {
         this.active=false
@@ -78,6 +82,10 @@ class StudioLive extends AudioWorkletProcessor {
       this.clearGesture(ch)
       if (this.master) this.kernel.studioBend(ch,0,this.master)
       if (this.expression!==127) this.kernel.studioMidi(176|ch,11,this.expression,2)
+      if (this.zonePressure) this.kernel.studioMidi(208|ch,this.zonePressure,0,2)
+      if (this.zoneSlide!==64) this.kernel.studioMidi(176|ch,74,this.zoneSlide,2)
+      if (this.zoneWheel) this.kernel.studioMidi(176|ch,1,this.zoneWheel,2)
+      if (this.zoneSoft) this.kernel.studioMidi(176|ch,67,this.zoneSoft,2)
     }
   }
   private midi(status:number,a:number,b:number) {
@@ -117,9 +125,22 @@ class StudioLive extends AudioWorkletProcessor {
         for (let i=0;i<16;i++) if (i!==ch) this.kernel.studioBend(i,0,this.master)
         return
       }
-      if (kind===11 && a===121) { this.master=0; this.expression=127 }
+      if (kind===11 && a===121) {
+        this.master=this.zonePressure=this.zoneWheel=this.zoneSoft=0
+        this.expression=127
+        this.zoneSlide=64
+      }
+      if (kind===13) this.zonePressure=a
+      if (kind===11 && a===74) this.zoneSlide=b
+      if (kind===11 && a===1) this.zoneWheel=b
+      if (kind===11 && a===67) this.zoneSoft=b
       if (kind===11 && a===11) this.expression=b
       for (let i=0;i<16;i++) if (i!==ch) this.route(i,kind,a,b)
+      return
+    }
+    if (kind===10 && this.keys[ch]===a) {
+      this.pressures[ch]=b
+      this.gesture(ch)
       return
     }
     if (kind===14 || kind===13 || kind===11 && a===74) {
@@ -141,8 +162,11 @@ class StudioLive extends AudioWorkletProcessor {
   process(_inputs:Float32Array[][],outputs:Float32Array[][]) {
     if (!this.active) return false
     const out=outputs[0][0]
-    if (this.kernel.studioBlock(out.length)!==this.samples.byteOffset) throw this.invalidBlock
+    const right=outputs[0][1]
+    if (this.kernel.studioBlock(out.length,right?1:0)!==this.samples.byteOffset) throw this.invalidBlock
     for (let i=0;i<out.length;i++) out[i]=this.samples[i]
+    // Two fixed 2048-frame planes live outside the offline sample arena.
+    if(right)for(let i=0;i<right.length;i++)right[i]=this.samples[2048+i]
     return true
   }
 }

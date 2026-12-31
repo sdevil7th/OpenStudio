@@ -93,3 +93,24 @@ it('limits the fallback pad strike without shortening the saved envelope',()=>{
   expect(strike(false).length).toBe(48*(9400+settings.release))
   expect(settings.attack).toBe(8000)
 })
+
+it('keeps stereo worklet output consistent with a mono device after pedal and pressure changes',()=>{
+  const processorOptions={...factoryStudio('Concert grand'),wasm,capture:true,manager:-1,model:12}
+  const wide=new Worklet({processorOptions}),narrow=new Worklet({processorOptions})
+  const left=new Float32Array(128),right=new Float32Array(128),mono=new Float32Array(128)
+  let diff=0,side=0
+  for (const [status,a,b] of [[145,41,86],[176,64,127],[129,41,0],[145,77,107],[208,92,0],[176,74,104],
+      [176,1,60],[129,77,0],[176,64,40],[176,121,0]]) {
+    for(const worklet of [wide,narrow]) worklet.port.onmessage({data:status|(a<<8)|(b<<16)})
+    for(let block=0;block<32;block++) {
+      expect(wide.process([],[[left,right]])).toBe(true)
+      expect(narrow.process([],[[mono]])).toBe(true)
+      for(let i=0;i<128;i++) {
+        diff=Math.max(diff,Math.abs(mono[i]-(left[i]+right[i])/2))
+        side=Math.max(side,Math.abs(left[i]-right[i]))
+      }
+    }
+  }
+  expect(side).toBeGreaterThan(.001)
+  expect(diff).toBeLessThan(1e-6)
+})

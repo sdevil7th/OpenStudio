@@ -5,7 +5,7 @@ import {compare,initial,lanes} from '../instruments/expression'
 import {localStep,patternFrames,validatePattern,type Control,type Pattern} from '../instruments/pattern'
 import {factoryStudio,starters} from '../instruments/starters'
 import type {Snapshot} from '../library'
-import {channelsOf,diskCopy,framesOf,isDisk,uid,validate,type Clip,type Source} from '../session'
+import {diskCopy,framesOf,isDisk,matchesPatternSource,uid,validate,type Clip,type Source} from '../session'
 import {locked,lockMessage} from './clipPolicy'
 
 // Validate and normalize the instrument settings before comparing them. Two
@@ -69,7 +69,7 @@ function combine(parts:Pattern[]){
 }
 
 // Preflight is side-effect free. Delay allocating blobs until the user
-// commits. The editor stores each pattern beside a mono print. Concatenating
+// commits. The editor stores each pattern beside its audio print. Concatenating
 // those exact samples avoids changing envelopes, tails or limiter decisions
 // simply because the user joined the clips. Future note edits render afresh.
 export function planPatternJoin({doc,media}:Snapshot,selected:ReadonlySet<string>){
@@ -89,7 +89,7 @@ export function planPatternJoin({doc,media}:Snapshot,selected:ReadonlySet<string
   const parts=clips.map(c=>{
     if(!c.pattern||c.processing||c.warpSource)throw Error('Select only editable, unprocessed MIDI patterns.')
     const src=media.get(c.asset)
-    if(!src||channelsOf(src)!==1)throw Error('A pattern recording is missing.')
+    if(!src||!matchesPatternSource(c.pattern,src))throw Error('A pattern recording is missing or incomplete.')
     if(c.offset||c.length!==framesOf(src)||c.length!==patternFrames(c.pattern))
       throw Error('Choose whole patterns. Use Join split to right on matching slices first.')
     if(c.start!==frame)throw Error('Choose adjacent patterns without gaps or overlaps.')
@@ -104,23 +104,27 @@ export function planPatternJoin({doc,media}:Snapshot,selected:ReadonlySet<string
   const pattern=combine(parts)
   const length=frame-first.start
   function finish(){
-    const cache=new Map<Source,Blob>()
+    const cache=new Map<Source,Blob[]>()
     const chunks=clips.map(c=>{
       const src=media.get(c.asset)!
       let part=cache.get(src)
       if(!part){
-        part=(isDisk(src)?src:diskCopy(src)).planes[0]
+        part=(isDisk(src)?src:diskCopy(src)).planes
         cache.set(src,part)
       }
       return part
     })
+    // Older prints are mono. Mirror only those sections into the right
+    // plane, exactly as the mixer did when they were separate clips.
+    const planes=[new Blob(chunks.map(part=>part[0]))]
+    if(chunks.some(part=>part.length===2))planes.push(new Blob(chunks.map(part=>part[1]??part[0])))
     const asset=uid()
     const clip:Clip={...first,asset,length,pattern,
       ...(first.level&&{level:{...first.level,span:length,skip:0}})}
     const rest=track.clips.filter(c=>!selected.has(c.id))
     const row={...track,clips:[...rest,clip].sort((a,b)=>a.start-b.start)}
     const next=retain({...doc,tracks:doc.tracks.map(t=>t===track?row:t)},
-      new Map(media).set(asset,{kind:'pcm-f32',frames:length,planes:[new Blob(chunks)]}))
+      new Map(media).set(asset,{kind:'pcm-f32',frames:length,planes}))
     validate(next.doc,next.media)
     return {next,id:clip.id}
   }

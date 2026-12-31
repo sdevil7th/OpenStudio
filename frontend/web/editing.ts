@@ -1,4 +1,4 @@
-import { type Clip, type Track, type Session, type Sound, colors, addTake, uid, findClip, framesOf, readFrames, bounded } from './session'
+import { type Clip, type Track, type Session, type Sound, colors, addTake, uid, findClip, framesOf, readFrames, bounded, matchesPatternSource } from './session'
 import { independent, locked, lockMessage } from './shell/clipPolicy'
 import { resizeLevel, sliceClip } from './clipLevel'
 import type { Snapshot } from './library'
@@ -16,6 +16,7 @@ export async function region({ media }: Snapshot, c: Clip): Promise<Sound> {
 // Replace one instance only. Other slices or repetitions still reference the same old PCM.
 export function materialize(state: Snapshot, frame: number, name: string, audio: Sound, pattern?: Pattern, replaceId?: string) {
   const { doc, media } = state
+  if (pattern && !matchesPatternSource(pattern,audio)) throw Error('Incomplete instrument audio.')
   const asset = uid(), next = new Map(media).set(asset, bounded(audio, media))
   if (!replaceId) {
     const result = addTake(doc, asset, name, frame, audio[0].length)

@@ -1,10 +1,10 @@
-import { end, FRAME_LIMIT, TRACK_LIMIT, RATE, storageBytes, validate, uid, colors, bounded, type Track, type Session } from '../session'
+import { end, FRAME_LIMIT, TRACK_LIMIT, PROJECT_LIMIT, RATE, storageBytes, validate, uid, colors, bounded, type Track, type Session, type Sound } from '../session'
 import type { Snapshot } from '../library'
 import { defaults, setMeter } from '../metronome/preferences'
 import { canAdoptClock, songClock, songSlice, type SongClock, type Window } from './songClock'
 import {controlsFor,expressionSlice} from './zoneImport'
 import { sliceControls } from './expression'
-import { noteLimit, type Control, atStep, patternFrames, lanes, pitchName, validatePattern, voices, type Note, type Pattern, type Voice } from './pattern'
+import { noteLimit, type Control, atStep, patternFrames, stereoPattern, lanes, pitchName, validatePattern, voices, type Note, type Pattern, type Voice } from './pattern'
 import { noteEnd, type MidiSong, type Part } from './midi'
 import type { TimedSong } from './passage'
 export { sessionMidi, hasSessionMidi } from './sessionMidi'
@@ -66,7 +66,7 @@ function append(plan: Sequence, lane: Lane, step: number, voice: Voice, bars: Pa
   const key = JSON.stringify(pattern)
   if (!plan.sources.has(key)) {
     plan.sources.set(key, pattern)
-    plan.bytes += patternFrames(pattern) * 4
+    plan.bytes += patternFrames(pattern) * Float32Array.BYTES_PER_ELEMENT * (stereoPattern(pattern) ? 2 : 1)
   }
   lane.segments.push({ start:slice?.start ?? atStep(plan.tempo, step), pattern, key,
     offset:slice?.offset ?? 0, length:slice?.length ?? patternFrames(pattern) })
@@ -76,7 +76,7 @@ function append(plan: Sequence, lane: Lane, step: number, voice: Voice, bars: Pa
 function capacity(plan: Sequence, { state, budget }: ArrangementContext) {
   const used = state.doc.tracks.reduce((count,t) => count + t.clips.length, 0)
   check(plan.clips + used <= 512, 'The project would exceed 512 clips. Select fewer parts.')
-  check(plan.bytes + storageBytes(state.media) <= budget, 'Insufficient project audio space. Select fewer parts.')
+  check(plan.bytes + storageBytes(state.media) <= Math.min(budget,PROJECT_LIMIT), 'Insufficient project audio space. Select fewer parts.')
 }
 
 // Build an entire starter as one insertion, sharing the same capacity and
@@ -88,7 +88,7 @@ export function patternGroup(context:ArrangementContext,patterns:Pattern[]) {
   for(const p of patterns){
     check(p.starter && p.bars===first.bars && p.tempo===first.tempo && p.notes.length,'Incomplete starter arrangement.')
     const lane:Lane={name:p.starter,segments:[],volume:10**(-5/20)}
-    append(plan,lane,0,p.voice,p.bars,p.notes,p)
+    append(plan,lane,0,p.voice,p.bars,p.notes,p,p.controls)
     plan.lanes.push(lane)
   }
   capacity(plan,context)
@@ -282,7 +282,7 @@ export function arrangeSong(context: ArrangementContext, song: TimedSong, choice
 }
 
 export async function materializeSequence(
-  context: ArrangementContext, plan: Sequence, render: (pattern:Pattern) => Promise<Float32Array>,
+  context: ArrangementContext, plan: Sequence, render: (pattern:Pattern) => Promise<Float32Array | Sound>,
   signal: AbortSignal, progress: (done:number, total:number) => void,
 ) {
   capacity(plan,context)
@@ -292,11 +292,19 @@ export async function materializeSequence(
   const assets = new Map<string,string>()
   for (const [key,pattern] of plan.sources) {
     signal.throwIfAborted()
-    const samples = pattern.notes.length ? await render(pattern) : new Float32Array(patternFrames(pattern))
+    const frames = patternFrames(pattern), channels = stereoPattern(pattern) ? 2 : 1
+    const samples = pattern.notes.length ? await render(pattern) :
+      Array.from({length:channels}, () => new Float32Array(frames))
     signal.throwIfAborted()
-    check(samples instanceof Float32Array && samples.length === patternFrames(pattern), 'Incomplete instrument audio.')
+    // Older standalone renderers return a single plane. The worker returns
+    // a channel array and must always supply the full requested width.
+    const legacy = samples instanceof Float32Array
+    const sound = legacy ? [samples] : samples
+    check(Array.isArray(sound) && (legacy || sound.length === channels), 'Incomplete instrument audio.')
+    for (const plane of sound)
+      check(plane instanceof Float32Array && plane.length === frames, 'Incomplete instrument audio.')
     const id = uid()
-    media.set(id, bounded([samples],media))
+    media.set(id, bounded(sound,media))
     assets.set(key,id)
     progress(assets.size,plan.sources.size)
   }

@@ -3,6 +3,12 @@ import { sampleRate, type Pattern, type Voice } from './pattern'
 import { loadVoices } from './render'
 import { starters } from './starters'
 
+type Planes=Float32Array[]
+function validOutput(value:unknown):value is Planes{
+  return Array.isArray(value) && (value.length===1 || value.length===2) &&
+    value.every(p=>p instanceof Float32Array && p.length>0 && p.length===value[0].length)
+}
+
 type Sound=Pick<Pattern,'voice'|'starter'|'synth'|'kit'|'acoustic'|'studio'>
 
 // Created on first interaction, owned only by the instrument dialog.
@@ -11,7 +17,7 @@ export class Player {
   private bank?: ReturnType<typeof loadVoices>
   private pending?: { worker: Worker; reject: (error: Error) => void }
   private ambient?:Worker
-  private previews:{resolve(samples:Float32Array|undefined):void;reject(error:Error):void}[]=[]
+  private previews:{resolve(samples:Planes|undefined):void;reject(error:Error):void}[]=[]
   private fallback=0
   private sources = new Set<AudioBufferSourceNode>()
   private frame = 0
@@ -24,10 +30,12 @@ export class Player {
     return ctx
   }
 
-  private play(context: AudioContext, samples: Float32Array, loop: boolean, limit=8) {
+  private play(context: AudioContext, samples: Float32Array|Planes, loop: boolean, limit=8) {
     if(context.state!=='running' || !currentOutput(context)) throw Error('Check your playback output before auditioning again.')
-    const buffer = context.createBuffer(1, samples.length, sampleRate)
-    buffer.getChannelData(0).set(samples)
+    const planes=samples instanceof Float32Array?[samples]:samples
+    if(!validOutput(planes))throw Error('The instrument returned incomplete audio.')
+    const buffer=context.createBuffer(planes.length,planes[0].length,sampleRate)
+    planes.forEach((p,i)=>buffer.getChannelData(i).set(p))
     const source = context.createBufferSource()
     source.buffer = buffer
     source.loop = loop
@@ -76,7 +84,7 @@ export class Player {
         worker.onmessage=({data})=>{
           if (this.ambient!==worker) return
           const next=this.previews.shift()
-          if (data instanceof Float32Array) next?.resolve(data)
+          if (validOutput(data)) next?.resolve(data)
           else next?.reject(Error(String(data)))
         }
         worker.onerror=worker.onmessageerror=()=>{
@@ -84,7 +92,7 @@ export class Player {
         }
       }
       const worker=this.ambient
-      return new Promise<Float32Array|undefined>((resolve,reject)=>{
+      return new Promise<Planes|undefined>((resolve,reject)=>{
         worker.postMessage({starter,pitch,velocity,studio})
         this.previews.push({resolve,reject})
       })
@@ -92,8 +100,9 @@ export class Player {
     const generation=this.generation
     const bank=await (this.bank??=loadVoices().catch(error=>{this.bank=undefined;throw error}))
     if (generation!==this.generation) return
-    return bank.audition(voice,pitch,velocity,starter,synth,kit,acoustic,studio,
-      this.fallback>0 || typeof Worker==='undefined')
+    if(starter && starters[starter]?.studio)
+      return bank.studioPreview(starter,pitch,velocity,studio,true)
+    return [bank.audition(voice,pitch,velocity,starter,synth,kit,acoustic,studio)]
   }
 
   async audition(voice: Voice, pitch: number, velocity: number, starter?:string, synth?:Pattern['synth'], kit?:Pattern['kit'], acoustic?:Pattern['acoustic'], studio?:Pattern['studio']) {
@@ -116,21 +125,26 @@ export class Player {
     // Studio voices include gain and protection in the shared DSP. Match
     // grid strikes exactly when listening to original vs edited settings.
     if (!pattern.starter || !starters[pattern.starter]?.studio)
-      for (let i=0;i<hit.length;i++) hit[i]=Math.max(-.94,Math.min(.94,hit[i]))/voices
+      for(const p of hit)for (let i=0;i<p.length;i++) p[i]=Math.max(-.94,Math.min(.94,p[i]))/voices
     this.play(ctx,hit,false,voices)
   }
 
-  render(pattern: Pattern): Promise<Float32Array> {
+  async render(pattern:Pattern) {
+    return (await this.renderChannels(pattern,false))[0]
+  }
+
+  renderChannels(pattern: Pattern,wide=true): Promise<Planes> {
     this.stop()
     const worker = new Worker(new URL('./render.worker.ts', import.meta.url), { type: 'module' })
-    return new Promise<Float32Array>((resolve, reject) => {
+    return new Promise<Planes>((resolve, reject) => {
       this.pending = { worker, reject }
-      worker.onerror = () => reject(Error('Could not render this pattern. Your notes are still here.'))
+      worker.onerror = worker.onmessageerror = () => reject(Error('Could not render this pattern. Your notes are still here.'))
       worker.onmessage = ({ data }) => {
-        if (data instanceof Float32Array) resolve(data)
-        else reject(Error(String(data)))
+        if (!wide && data instanceof Float32Array) resolve([data])
+        else if (validOutput(data)) resolve(data)
+        else reject(Error(typeof data==='string'?data:'Incomplete instrument audio.'))
       }
-      worker.postMessage(pattern)
+      worker.postMessage(wide?{pattern,channels:true}:pattern)
     }).finally(() => {
       if (this.pending?.worker === worker) this.pending = undefined
       worker.terminate()
@@ -139,27 +153,27 @@ export class Player {
 
   async loop(pattern: Pattern, step: (step: number) => void, range?:{offset:number;length:number}) {
     const ready = this.ready()
-    const audio = this.render(pattern)
+    const audio = this.renderChannels(pattern)
     const generation = this.generation
     const [ctx, samples] = await Promise.all([ready, audio])
     if (generation !== this.generation) return
     const offset = range?.offset ?? 0
-    const part = range ? samples.subarray(offset,offset+range.length) : samples
+    const part = range ? samples.map(p=>p.subarray(offset,offset+range.length)) : samples
     this.play(ctx, part, true)
     const start = ctx.currentTime
     let previous = -1
     const tick = () => {
       if(generation!==this.generation) return
       if(ctx.state!=='running' || !currentOutput(ctx)) { this.stop();step(-1);return }
-      const time = offset + ((ctx.currentTime - start) * sampleRate) % part.length
-      const next = Math.floor(time * 16 * pattern.bars / samples.length)
+      const time = offset + ((ctx.currentTime - start) * sampleRate) % part[0].length
+      const next = Math.floor(time * 16 * pattern.bars / samples[0].length)
       if (next !== previous) step(previous = next)
       this.frame = requestAnimationFrame(tick)
     }
     tick()
   }
 
-  async loopAudio(samples: Float32Array, signal: AbortSignal, stopped?:()=>void) {
+  async loopAudio(samples: Float32Array|Planes, signal: AbortSignal, stopped?:()=>void) {
     const context = await this.ready()
     signal.throwIfAborted()
     this.play(context, samples, true)

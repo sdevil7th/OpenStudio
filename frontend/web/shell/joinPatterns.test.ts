@@ -32,6 +32,23 @@ function fixture(tempo=120){
   return {doc,media,left,right,track,ids,plan:()=>planPatternJoin({doc,media},ids)}
 }
 
+it.each([[2,2],[1,2],[2,1],[1,1]])('joins %i and %i channel prints without changing either side of the seam',async(a,b)=>{
+  const {plan,doc,media,left,right}=fixture(117.3)
+  left.pattern!.starter=right.pattern!.starter='Concert grand'
+  if(a===2)media.set('a',[new Float32Array(left.length).fill(.125),new Float32Array(left.length).fill(-.25)])
+  if(b===2)media.set('b',diskCopy([new Float32Array(right.length).fill(.75),new Float32Array(right.length).fill(-.5)]))
+  validate(doc,media)
+  const {next}=plan().finish()
+  const reopened=await unpack(await archiveAsync(next.doc,next.media))
+  const clip=reopened.doc.tracks[0].clips[0]
+  const planes=await readFrames(reopened.media.get(clip.asset)!,left.length-1,2)
+  expect(planes).toHaveLength(Math.max(a,b))
+  expect([...planes[0]]).toEqual([.125,.75])
+  if(planes[1])expect([...planes[1]]).toEqual([a===1 ? .125 : -.25,b===1 ? .75 : -.5])
+  expect(clip.pattern?.starter).toBe('Concert grand')
+  validate(doc,media)
+})
+
 it('keeps printed samples, fractional source phase, MPE and CC resets without touching originals',async()=>{
   const {plan,doc,media,left,right,track}=fixture(117.3)
   left.level={...levelFor(left),gain:.7}

@@ -3,6 +3,12 @@ import type {Gesture,Note} from './pattern'
 export type Zone='lower'|'upper'
 export const neutral={bend:0,pressure:0,slide:64}
 
+// Ordinary polyphonic aftertouch shares the pitch-local clock but does
+// not require a zone or disable legato in the Studio bank.
+export function usesMembers(note:Note) {
+  return note.mpe?.some(p=>!p.keyPressure)??false
+}
+
 export function memberMessages(ch:number,p=neutral){
   const v=p.bend+8192
   return [[224|ch,v&127,v>>7],[208|ch,p.pressure],[176|ch,74,p.slide]]

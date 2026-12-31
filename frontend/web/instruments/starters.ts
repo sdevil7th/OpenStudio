@@ -1,5 +1,5 @@
 // CC0 controls from Source/BuiltInInstrumentFactoryPresets.h. The parity test
-// checks every value. The portable voice implementation is intentionally mono.
+// checks every value. Studio models share the desktop bank and stereo image.
 import type { Voice, StudioSettings } from './pattern'
 import {studioVoices,type StudioVoice} from '../../src/data/studioVoices'
 

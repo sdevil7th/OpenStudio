@@ -1,6 +1,6 @@
 import { useLayoutEffect, useState } from 'react'
 import { currentOutput } from '../live/output'
-import type { Pattern } from './pattern'
+import { stereoModel, type Pattern } from './pattern'
 import type { Player } from './player'
 import type { MidiTake } from './take'
 import { starters } from './starters'
@@ -163,13 +163,13 @@ export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,man
       } else if (kind===11) {
         // Channel controls and MPE finger gestures are captured separately.
         if (a!==64 && a!==66 && a!==120 && a!==121 && a!==123 && a!==1 && a!==67 &&
-            !(a===11 && !member) && !(a===74 && ch!==manager)) return false
+            !(a===11 && !member) && a!==74) return false
         if (a===120 || a===123) {
           if (ch===manager) memberKeys.fill(-1)
           else memberKeys[ch]=-1
           for (let i=0;i<owners.length;i++) if (ch===manager || owners[i]===ch) owners[i]=-1
         }
-      } else if (kind!==14 && !(kind===13 && ch!==manager) &&
+      } else if (kind!==14 && kind!==13 &&
           !(kind===10 && ch!==manager && (member?memberKeys[ch]===a:owners[a]===ch))) return false
       return submit(status,a,b)
     }}
@@ -183,7 +183,7 @@ export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,man
       check()
       if (ended) return
       const live=node=new AudioWorkletNode(ctx,'studio-live',{
-        numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[1],
+        numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[stereoModel(model??0)?2:1],
         processorOptions:{wasm,model,colour,vibrato,glide,release,gain,manager,attack,capture:!!captureSession},
       })
       live.onprocessorerror=stop

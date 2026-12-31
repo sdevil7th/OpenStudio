@@ -102,7 +102,7 @@ export function Harmony({doc,clip,context,commit}:{doc:Session;context:Arrangeme
         return
       }
       save(true)
-      const sound=[await player.render(pattern)]
+      const sound=await player.renderChannels(pattern)
       await commit(chords,{name:idea==='new'?shape:clip!.name,replace:idea==='new'?undefined:clip!.id,sound,pattern})
     }catch(e){
       if(e instanceof DOMException&&e.name==='AbortError') return

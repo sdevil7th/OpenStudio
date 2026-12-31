@@ -22,7 +22,7 @@ import { processingMetadata, type Processing } from './process/preset'
 import { checkTempoMarkers, type TempoMarker } from './metronome/tempoMap'
 import { validTempo } from './metronome/tempo'
 import { readClick, type ClickSettings } from './metronome/preferences'
-import { patternFrames, validatePattern, type Pattern } from './instruments/pattern'
+import { patternFrames, stereoPattern, validatePattern, type Pattern } from './instruments/pattern'
 
 export interface Point { frame: number; gain: number }
 export const TRACK_LIMIT = 32
@@ -40,6 +40,16 @@ export type Media = Map<string, Source>
 export const isDisk = (src: Source): src is DiskSound => !Array.isArray(src) && src.kind === 'pcm-f32'
 export const framesOf = (src: Source) => isDisk(src) ? src.frames : src[0]?.length
 export const channelsOf = (src: Source) => isDisk(src) ? src.planes.length : src.length
+// A previous version could print any voice in mono. Keep those original
+// samples, including the dry side of a printed rack, until an explicit edit.
+export function matchesPatternSource(pattern: Pattern, src: Source) {
+  const p = validatePattern(pattern)
+  const frames = patternFrames(p), channels = channelsOf(src)
+  if (channels !== 1 && !(channels === 2 && stereoPattern(p))) return false
+  if (isDisk(src)) return src.frames === frames && src.planes.every(b => b.size === frames * 4)
+  for (const plane of src) if (!(plane instanceof Float32Array) || plane.length !== frames) return false
+  return true
+}
 export function sourceBytes(src: Source) {
   return isDisk(src) ? src.planes.reduce((n, b) => n + b.size, 0) :
     src.reduce((n, a) => n + a.byteLength, 0)
@@ -214,10 +224,10 @@ export function validate(doc: Session, media: Media) {
           p.offset + clip.offset + clip.length > framesOf(dry) ||
           (p.pitch !== undefined && p.pitch.frames !== framesOf(sound)) ||
           (doc.desktop && (track.id === doc.desktop.trackId || p.dry === doc.tracks[0].clips[0].asset)) ||
-          (pattern !== undefined && (channelsOf(dry) !== 1 || patternFrames(validatePattern(pattern)) !== framesOf(dry))))
+          (pattern !== undefined && !matchesPatternSource(pattern, dry)))
           throw Error('Invalid or missing original audio for a printed rack.')
       }
-      if (clip.pattern !== undefined && (channelsOf(sound) !== 1 || patternFrames(validatePattern(clip.pattern)) !== framesOf(sound)))
+      if (clip.pattern !== undefined && !matchesPatternSource(clip.pattern, sound))
         throw Error('Instrument pattern does not match the source.')
       ids.add(clip.id)
     }

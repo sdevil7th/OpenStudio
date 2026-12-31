@@ -307,8 +307,8 @@ export default function Instruments({ starter='Concert grand',context, meter=com
     save(true)
     report('')
     try {
-      const samples = await player.render(pattern)
-      await add(pattern.starter ?? voices[voice], [samples], pattern)
+      const channels = await player.renderChannels(pattern)
+      await add(pattern.starter ?? voices[voice], channels, pattern)
       onClose()
     } catch (reason) { fail(reason); save(false) }
   }

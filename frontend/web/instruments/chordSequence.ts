@@ -40,15 +40,20 @@ export async function previewChords(player:Player,plan:Sequence & {first:number}
   const lane=plan.lanes[0].segments
   const start=plan.first
   const stop=Math.min(start+previewSeconds*RATE,plan.clock!.frames)
-  const preview=new Float32Array(stop-start)
+  const preview=[new Float32Array(stop-start)]
   for (const segment of lane) {
     if (segment.start>=stop) break
     if (!segment.pattern.notes.length || segment.start+segment.length<=start) continue
-    const rendered=await player.render(segment.pattern)
+    const rendered=await player.renderChannels(segment.pattern)
     signal.throwIfAborted()
     const skip=Math.max(0,start-segment.start)
     const count=Math.min(segment.length,stop-segment.start)
-    preview.set(rendered.subarray(segment.offset+skip,segment.offset+count),segment.start+skip-start)
+    // Preserve mono material on both sides when a wider segment arrives.
+    if(rendered.length===2&&preview.length===1)preview.push(preview[0].slice())
+    for(let ch=0;ch<preview.length;ch++){
+      const plane=rendered[ch]??rendered[0]
+      preview[ch].set(plane.subarray(segment.offset+skip,segment.offset+count),segment.start+skip-start)
+    }
   }
-  await player.loopAudio(preview,signal,stopped)
+  await player.loopAudio(preview.length===1?preview[0]:preview,signal,stopped)
 }
