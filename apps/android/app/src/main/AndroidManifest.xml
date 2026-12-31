@@ -12,6 +12,9 @@
     <!-- Android WebView requires both audio permissions to enumerate a capture route. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <queries>
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+    </queries>
     <application
         android:allowBackup="false"
         android:fullBackupContent="false"

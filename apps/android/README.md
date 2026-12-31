@@ -6,6 +6,8 @@ The test APK opens the [shared Studio](../../frontend/web/README.md) on Android 
 
 For [local AI separation](../../docs/platform/on-device-stems.md) the APK uses the same dedicated worker as the web editor. Choose a permitted file in the Android picker. BS-RoFormer requires WebAssembly SIMD. DeFormer S and M need a hardware WebGPU adapter inside the WebView worker. The Android 16 emulator separated a short synthetic clip with BS and reported no suitable DeFormer adapter. Measure both on target hardware before promising compatibility.
 
+Open **Session options → On-device & desktop renders** for installed Android voices and optional ARM64 ACE-Step instrumental rendering. See [model files, local speech, the engine build and device evidence](../../docs/platform/android-rendering.md). The base APK supports speech without the optional music engine.
+
 ## Test on a phone or tablet
 
 1. Install the signed debug APK and launch **OpenStudio**. Use airplane mode and a disposable session. Grant microphone access only when ready. Dismissing the prompt should still allow editing and import.

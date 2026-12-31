@@ -61,6 +61,8 @@ final class AcePack {
     static void check() throws InterruptedIOException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
     }
+    // Reserve from truly available bytes. Do not request Android to reclaim
+    // caches from other apps to accommodate optional music models.
     private int verify(InputStream in, FileOutputStream copy, long maximum) throws Exception {
         if (in == null) throw new IOException();
         MessageDigest sha = MessageDigest.getInstance("SHA-256");

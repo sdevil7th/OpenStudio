@@ -2,7 +2,7 @@ import {useEffect,useMemo,useRef,useState} from 'react'
 import {aceModel,languages,modelName,type Language,openRequest,requestJob,reviewReply,verifySource,bindSource,linkedLanguageIssue,type Brief,type JobKind} from './textJob'
 import {translationCue} from './translationCue'
 import {validate} from './textJob'
-import {deviceModel,nativeJob,renderPort,type Pack} from './deviceRender'
+import {deviceModel,nativeJob,renderPort,type DeviceVoice,type Pack} from './deviceRender'
 import {keepAwake} from './live/input'
 import {VoicePreview} from './shell/VoicePreview'
 import {JobHistory} from './JobHistoryPanel'
@@ -35,6 +35,11 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
   const [source,from]=useState<Language>('en')
   const [target,to]=useState<Language>('es')
   const [voice,speak]=useState<Language|''>('')
+  const [voices,setVoices]=useState<DeviceVoice[]>()
+  const [voiceName,selectVoice]=useState('')
+  const [speed,setSpeed]=useState(1)
+  const selectedVoice=voices?.find(v=>v.name===voiceName)
+  useEffect(()=>{setVoices(undefined);selectVoice('')},[mode,voice])
   const [checked,check]=useState(false)
   const pair=mode==='translation'?{source,target}:mode==='speech'&&voice?{source:voice}:{}
   const options=Object.entries(languages).map(([key,name])=><option key={key} value={key}>{name}</option>)
@@ -162,22 +167,42 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
     return original??{kind:mode,project:doc.id,start:begin,text:text.trim(),seconds,tempo,...pair,
       ...(mode==='music' && seed!=='' && {seed:Number(seed)})}
   }
+  function resetLocalReview(){
+    stop()
+    warn('')
+    if(reply?.local){check(false);trim(undefined);review(undefined)}
+  }
+  async function loadVoices(){
+    if(!port)return
+    resetLocalReview()
+    selectVoice('')
+    setVoices(undefined)
+    status('Looking for installed Android voices…')
+    const {voices}=await nativeJob(port,'voices',{language:voice},readSignal())
+    setVoices(voices)
+    if(voices?.length===1)selectVoice(voices[0].name)
+  }
   async function renderHere(){
-    if(!port||issue||mode!=='music')return
+    if(!port||issue||linkedIssue||mode==='translation')return
+    if(mode==='speech'&&!selectedVoice)return
     const signal=readSignal()
     const brief={...await bindSource(draftBrief(),doc)}
-    if(brief.seed===undefined)brief.seed=crypto.getRandomValues(new Uint32Array(1))[0]>>>1
+    if(mode==='music'&&brief.seed===undefined)brief.seed=crypto.getRandomValues(new Uint32Array(1))[0]>>>1
     validate(brief)
     signal.throwIfAborted()
     keepAwake(signal)
-    status('Generating on this device. Keep Studio visible. This can take several minutes.')
-    const {audio}=await nativeJob(port,'music',{text:brief.text,seconds:brief.seconds,tempo:brief.tempo,seed:brief.seed},signal)
+    const speech=mode==='speech'?selectedVoice:undefined
+    status(speech?'Rendering speech with Android. Keep Studio visible.':
+      'Generating on this device. Keep Studio visible. This can take several minutes.')
+    const {audio}=speech
+      ?await nativeJob(port,'speech',{...speech,text:brief.text,language:voice,speed},signal)
+      :await nativeJob(port,'music',{text:brief.text,seconds:brief.seconds,tempo:brief.tempo,seed:brief.seed},signal)
     if(!audio)throw Error('No audio was returned.')
     const result=await jobAudio(audio,signal)
     signal.throwIfAborted()
     clear()
     restoreFields(brief)
-    review({brief,...result,local:deviceModel})
+    review({brief,...result,local:speech?`Android · ${speech.tag} · ${speech.name} · ${speed}×`:deviceModel})
   }
   async function send(){
     if(issue)throw Error(issue)
@@ -274,15 +299,15 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
   return <><fieldset className="grid min-w-0 grid-cols-1 gap-3 text-sm [&>*]:min-w-0" data-saving={busy} disabled={busy}>
     {!port&&<p>Optional offline desktop handoff. The encrypted request includes text, project ID, start time, job settings and the selected cue ID and end time if linked. Named lines include a speaker and language fingerprint for review. Use the current desktop helper for these lines. No upload. Use your own trusted computer.</p>}
     <select className={field} aria-label={port?"Render task":"Desktop task"} value={mode} onChange={e=>{clear();place(undefined);kind(e.target.value as JobKind)}}>
-      <option value="speech">Speech · Mac system voice</option>
+      <option value="speech">{port?'Speech · Android or Mac':'Speech · Mac system voice'}</option>
       <option value="translation">Translation · offline models</option>
       <option value="music">{port?'Instrumental · ACE-Step':'Instrumental · desktop ACE-Step'}</option>
     </select>
     {mode==='speech'&&<label>Voice language
       <select className={field} value={voice} onChange={e=>{const lang=e.target.value as Language|'';language(lang?{source:lang}:{});speak(lang)}}>
-        <option value="">Mac system default</option>{options}
+        <option value="">{port?'All Android voices · Mac default':'Mac system default'}</option>{options}
       </select>
-      <span className="text-xs">Only a matching installed Mac voice can render a selected language.</span>
+      {!port&&<span className="text-xs">Only a matching installed Mac voice can render a selected language.</span>}
     </label>}
     {mode==='translation'&&<>
       <label>Source language
@@ -345,7 +370,7 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
     <p className="text-xs text-neutral-300">Instrumental only. This helper receives no lyrics, audio, key, chords or time signature. The request carries the description and fixed settings.</p>
     <p className="text-xs text-neutral-300">{aceModel} runs only on your chosen desktop with the local model and runtime installed. A seed helps repeat settings. Output can still vary by device and runtime. Stop with Ctrl+C on the desktop.</p>
     </>}
-    <label>{mode==='music'?'Original instrumental description':'Text for desktop'}
+    <label>{mode==='music'?'Original instrumental description':port&&mode==='speech'?'Text to speak':'Text for desktop'}
       <textarea maxLength={600} className={field+' py-2'} value={text} onChange={e=>{clear();write(e.target.value)}}/>
     </label>
     {mode!=='music'&&available.length>1&&<label>Cue at playhead
@@ -366,7 +391,28 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
       write(cue.text)
       restore({kind:mode,project:doc.id,start:cue.from,cue:{id:cue.id,to:cue.to},text:cue.text,seconds,tempo,...pair})
     }}>Use cue at playhead</button>}
-    {mode!=='music' && <VoicePreview key={mode} busy={busy || playing} translated={mode==='translation' && !!reply?.text && revision===undefined}
+    {port&&mode==='speech'&&<>
+      <p>Your Android speech engine receives this text. Use an engine you trust. Only installed voices marked for offline use appear here.</p>
+      <button className="action secondary" onClick={()=>void run(loadVoices)}>{voices?'Reload Android voices':'Load Android voices'}</button>
+      {voices?.length===0&&<p role="status">No offline voices found for this selection. Try another language or install voice data in Android text-to-speech settings.</p>}
+      {voices&&voices.length>0&&<>
+        <label>Device voice
+          <select className={field+' truncate'} value={voiceName} onChange={e=>{resetLocalReview();selectVoice(e.target.value)}}>
+            <option value="">Choose a voice</option>
+            {voices.map(v=><option value={v.name} key={v.name}>{v.tag} · {v.name}</option>)}
+          </select>
+        </label>
+        {selectedVoice&&<p className="text-xs [overflow-wrap:anywhere]">{selectedVoice.tag} · {selectedVoice.name}<br/>Default engine · {selectedVoice.engine}</p>}
+        <label>Speech speed
+          <select className={field} value={speed} onChange={e=>{resetLocalReview();setSpeed(Number(e.target.value))}}>
+            {[.5,.75,.9,1,1.1,1.25,1.5,2].map(n=><option key={n} value={n}>{n}×{n===1?' · Normal':''}</option>)}
+          </select>
+        </label>
+        <button className="action primary" disabled={!selectedVoice||!text.trim()||!!linkedIssue}
+          onClick={()=>void run(renderHere)}>Render speech on device</button>
+      </>}
+    </>}
+    {mode!=='music' && !(port&&mode==='speech') && <VoicePreview key={mode} busy={busy || playing} translated={mode==='translation' && !!reply?.text && revision===undefined}
       text={mode==='translation' && reply?.text ? translation?.cue?.text??'' : text}
       language={mode==='speech'?voice||undefined:reply?.text?target:source}/>}
     {port&&mode==='music'&&<>
@@ -386,9 +432,9 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
         setPack(result.pack)
       })}>Remove model files</button>}
     </>}
-    {original && !reply?.local && <p role="status">{original.cue?'Linked cue':'Saved request'} · {clock(original.start)} · {original.tempo} BPM. {original.cue?'Changing the language keeps this link. Editing the source text detaches it.':original.kind==='music'?'Editing settings keeps the saved start until you choose another position.':'Editing settings starts a new request at the playhead.'}</p>}
+    {original && !reply?.local && <p role="status">{original.cue?'Linked cue':current?'Saved request':'Current settings'} · {clock(original.start)} · {original.tempo} BPM. {original.cue?'Changing the language keeps this link. Editing the source text detaches it.':original.kind==='music'?'Editing settings keeps the saved start until you choose another position.':'Editing settings starts a new request at the playhead.'}</p>}
     {linkedIssue&&<p role="alert" className="text-amber-300">{linkedIssue}</p>}
-    {port&&<p>Optional desktop handoff includes your text, project ID, timing and any linked cue. No automatic upload.</p>}
+    {port&&<p>Optional desktop handoff includes your text, project ID, timing and any linked cue. No automatic upload.{mode==='speech'&&' Android voice and speed stay on this device.'}</p>}
     <button className="action primary" disabled={!text.trim()||!!issue||!!linkedIssue||(mode==='translation'&&source===target)} onClick={()=>void run(send)}>Save encrypted request</button>
     <p>Save the code separately before closing. It is never stored here. Transfer the file and code separately. On Mac Debug, use Project Manager → Local jobs to review the request and save the encrypted reply. Import it here with the same code. The terminal helper is also available.</p>
     <code className="min-w-0 [overflow-wrap:anywhere] select-text">node tools/platform/render-text.mjs {mode} studio-{mode}.osjob reply.osjob</code>
@@ -459,7 +505,7 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
       {reply.sound&&<button className="action secondary" onClick={()=>playing?stop():void listen(reply.sound!,reply.previewGain!)}>
         {playing?'Stop preview':trimmed?'Preview trimmed clip':'Preview returned audio'}</button>}
       {reply.brief.kind!=='music'&&<>
-        <p>{modelName(reply.brief)} · {clock(reply.brief.start)}{reply.brief.cue&&<> to {clock(reply.brief.cue.to)}</>}</p>
+        <p className="[overflow-wrap:anywhere]">{reply.local??modelName(reply.brief)} · {clock(reply.brief.start)}{reply.brief.cue&&<> to {clock(reply.brief.cue.to)}</>}</p>
         {reply.sound&&<p>Audio · {(reply.sound[0].length/RATE).toFixed(2)} s
           {trimmed?' · Trimmed to the linked cue for preview and insertion.':' · Insert the full recording.'}</p>}
         <label className="flex min-h-11 items-center gap-2">

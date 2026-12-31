@@ -71,6 +71,68 @@ test('a cancelled local render does not mutate an imported random seed and a ret
   await button('Generate on this device').click()
   await expect(page.getByText(/Local render ready/)).toBeInViewport()
   await expect(page.getByText(/Seed 0/)).toBeVisible()
+  await button('Generate on this device').click()
+  await button('Cancel local render').click()
+  await expect(page.getByText(/Local render ready/)).toBeVisible()
+  await expect(page.getByRole('dialog').evaluate(el=>el.scrollWidth-el.clientWidth)).resolves.toBeLessThanOrEqual(1)
+  await button('Insert on new track').click()
+  await expect(page.locator('.audio-clip')).toHaveCount(2)
+  await button('Undo').click()
+  await expect(page.locator('.audio-clip')).toHaveCount(1)
+})
+
+test('Android narration rechecks voice identity and speed, requires review and inserts reversibly',async({page,baseURL})=>{
+  const origin='https://appassets.androidplatform.net'
+  await page.route(origin+'/**',async route=>{
+    const response=await route.fetch({url:route.request().url().replace(origin,baseURL!)})
+    await route.fulfill({response})
+  })
+  await page.setViewportSize({width:320,height:640})
+  await page.addInitScript(audio=>{
+    const v={name:'en-local-1',tag:'en-GB',engine:'test.engine'}
+    const port={
+      onmessage:null as null|((message:{data:string})=>void),
+      postMessage(raw:string){
+        const {id,op,language,...input}=JSON.parse(raw)
+        const send=(body:object)=>queueMicrotask(()=>port.onmessage?.({data:JSON.stringify({...body,id})}))
+        if(op==='voices'&&Object.keys(input).length===0)send({voices:language==='en'?[v,{...v,name:'en-local-2'}]:[]})
+        if(op==='speech'){
+          const valid=language==='en'&&input.engine===v.engine&&input.tag===v.tag&&input.name===v.name&&
+            input.speed===1.25&&input.text==='Test one'&&Object.keys(input).length===5
+          send(valid?{last:audio}:{error:'voice'})
+        }
+      },
+    }
+    Object.assign(window,{OpenStudioRender:port})
+  },Buffer.from(wav([new Float32Array(4800).fill(.03)])).toString('base64'))
+  await page.goto(origin+'/')
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await page.getByLabel('Import audio file').setInputFiles({name:'fixture.wav',mimeType:'audio/wav',
+    buffer:Buffer.from(wav([new Float32Array(4800).fill(.01)]))})
+  await expect(page.locator('.audio-clip')).toHaveCount(1)
+  await button('Session options').click()
+  await button('On-device & desktop renders').click()
+  await page.getByLabel('Text to speak').fill('Test one')
+  await button('Load Android voices').click()
+  await expect(page.getByText(/No offline voices found/)).toBeVisible()
+  await page.getByLabel('Voice language').selectOption('en')
+  await button('Load Android voices').click()
+  await expect(button('Render speech on device')).toBeDisabled()
+  await page.getByLabel('Device voice').selectOption('en-local-1')
+  await page.getByLabel('Speech speed').selectOption('1.25')
+  await button('Render speech on device').click()
+  await expect(page.getByText(/Local render ready/)).toBeInViewport()
+  await expect(page.getByText(/Android · en-GB · en-local-1 · 1.25×/)).toBeVisible()
+  await expect(button('Insert on new track')).toBeDisabled()
+  await page.getByLabel('I reviewed the language and timing').check()
+  await page.getByLabel('Speech speed').selectOption('1')
+  await expect(button('Insert on new track')).toHaveCount(0)
+  await button('Render speech on device').click()
+  await expect(page.getByRole('alert')).toContainText('Reload voices')
+  await page.getByLabel('Speech speed').selectOption('1.25')
+  await button('Render speech on device').click()
+  await expect(button('Insert on new track')).toBeDisabled()
+  await page.getByLabel('I reviewed the language and timing').check()
   await expect(page.getByRole('dialog').evaluate(el=>el.scrollWidth-el.clientWidth)).resolves.toBeLessThanOrEqual(1)
   await button('Insert on new track').click()
   await expect(page.locator('.audio-clip')).toHaveCount(2)

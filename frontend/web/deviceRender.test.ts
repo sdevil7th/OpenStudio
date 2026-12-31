@@ -50,3 +50,22 @@ it('times out a missing native status reply and refuses an already retired page'
     expect(sent).toHaveLength(2)
   }finally{vi.useRealTimers()}
 })
+
+it('admits only a bounded and unambiguous list of installed voices and fails closed on an engine change',async()=>{
+  const entry={name:'en-GB-local',tag:'en-GB',engine:'offline'}
+  for(const voices of [null,[entry,entry],[{...entry,engine:null}],Array(513).fill(entry),[{...entry,name:'a'.repeat(161)}]]){
+    const {port,reply}=fake()
+    const list=nativeJob(port,'voices',{language:'en'},new AbortController().signal)
+    reply({voices})
+    await expect(list).rejects.toThrow('speech is unavailable')
+    expect(port.onmessage).toBeNull()
+  }
+  const {port,reply,sent}=fake()
+  const list=nativeJob(port,'voices',{language:'en'},new AbortController().signal)
+  expect(sent[0]).toEqual({id:expect.any(String),op:'voices',language:'en'})
+  reply({voices:[entry]})
+  await expect(list).resolves.toEqual({voices:[entry]})
+  const audio=nativeJob(port,'speech',entry,new AbortController().signal)
+  reply({id:sent[1].id,error:'voice'})
+  await expect(audio).rejects.toThrow('Reload voices')
+})

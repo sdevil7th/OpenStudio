@@ -7,6 +7,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Base64;
 import androidx.webkit.JavaScriptReplyProxy;
+import androidx.webkit.WebViewFeature;
 import org.json.JSONObject;
 
 import java.io.File;
@@ -25,7 +26,8 @@ import java.util.function.BooleanSupplier;
  * Both WebView retirement and backgrounding invalidate pending replies. */
 final class DeviceRender {
     static final int IMPORT=913;
-    private static final int CHUNK=96*1024, MAX=32*1024*1024;
+    private static final int CHUNK=96*1024;
+    static final int MAX=32*1024*1024;
     private final Activity activity;
     private final BooleanSupplier visible;
     private final AcePack pack;
@@ -45,6 +47,7 @@ final class DeviceRender {
         int sent;
         Job(String id,JavaScriptReplyProxy reply) { this.id=id; this.reply=reply; }
         void send(String name,Object value) {
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return;
             try { reply.postMessage(new JSONObject().put("id",id).put(name,value).toString()); }
             catch (Exception ignored) { /* The page was retired. */ }
         }
@@ -109,7 +112,8 @@ final class DeviceRender {
                 } catch (RuntimeException error) { picking=false; cancel("picker"); }
                 return;
             }
-            if (!"music".equals(op)) { job.send("error","unsupported"); return; }
+            if ("voices".equals(op)) { start(job,request,null); return; }
+            if (!"music".equals(op) && !"speech".equals(op)) { job.send("error","unsupported"); return; }
             String text=request.getString("text");
             if (text.trim().isEmpty() || text.length()>600 || text.indexOf(0)>=0) {
                 job.send("error","text"); return;
@@ -160,8 +164,20 @@ final class DeviceRender {
                 if (items!=null) {
                     pack.install(items,work,job.cancellation);
                     main.post(()->complete(job,"installed",true));
+                } else if ("voices".equals(request.getString("op"))) {
+                    try (DeviceSpeech speech=new DeviceSpeech(activity)) {
+                        org.json.JSONArray entries=speech.list(request.optString("language"));
+                        main.post(()->complete(job,"voices",entries));
+                    }
                 } else {
-                    byte[] data=read(pack.generate(request,work));
+                    byte[] data;
+                    if ("speech".equals(request.getString("op"))) {
+                        try (DeviceSpeech speech=new DeviceSpeech(activity)) {
+                            data=read(speech.synthesize(request,work));
+                        }
+                    } else {
+                        data=read(pack.generate(request,work));
+                    }
                     main.post(()->{
                         if (active!=job) return;
                         job.result=data;
@@ -170,7 +186,7 @@ final class DeviceRender {
                 }
             } catch (Exception error) {
                 String reason=items!=null?"installation":"render";
-                if (Arrays.asList("models","extra","file","digest","engine","memory","timeout","heat").contains(error.getMessage()))
+                if (Arrays.asList("models","extra","file","digest","engine","memory","timeout","heat","voice","voices","text","storage").contains(error.getMessage()))
                     reason=error.getMessage();
                 final String key=reason;
                 main.post(()->complete(job,"error",key));

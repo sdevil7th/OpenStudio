@@ -37,6 +37,8 @@ The [ONNX web providers](https://onnxruntime.ai/docs/get-started/with-javascript
 
 **Weight provenance remains open.** OpenStudio [resolves the download through manifests](../../tools/install_ai_tools.py). The [upstream catalog](https://github.com/nomadkaraoke/python-audio-separator/blob/main/audio_separator/models.json) identifies the SW model. The [browser export card](https://huggingface.co/elicwhite/bs-roformer-sw-6stem-onnx) distinguishes MIT code from weights with no stated license. A [checkpoint mirror](https://huggingface.co/enerjazzer/BS-ROFO-SW-Fixed) lists the license as unknown. Keep the provider and workflow in scope. Establish rights for the exact bytes before redistributing or running a public model service. A mirror's code license or a free download cannot establish that permission. If unresolved, launch with permitted installations via pairing where appropriate and a separately cleared separator for general use, clearly named.
 
+The Android app now offers [an optional ACE-Step Turbo Q4 engine and native speech](android-rendering.md). The browser XL trial described below remains independent.
+
 ## DeFormer · twelve stems
 
 [Meta's release](https://github.com/facebookresearch/DeFormer) separates drums, bass, vocals, piano, acoustic guitar, electric guitar, wind, pitched percussion, keys, sitar, effects and strings. Its categories differ from BS-RoFormer. There is no equivalent catch-all “other” output. Keep both choices and display their actual lists.

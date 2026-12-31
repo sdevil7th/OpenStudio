@@ -113,11 +113,11 @@ The [execution and licensing plan](ai-and-stems.md) is part of this table. Job a
 | Workflow | BandLab | Current OpenStudio | Web | Apple PWA | Android |
 |---|---|---|---|---|---|
 | Six-stem separation | Splitter, plan-dependent counts | **BS-RoFormer SW**, six outputs, dev preview/history/replace | Core · test local ONNX | Core · test WebGPU or pair | Core · test native |
-| Twelve-stem separation | No 12-stem equivalent verified | **DeFormer-M** local development adapter | Test · S first | Test · S first | Test · S first |
+| Twelve-stem separation | No 12-stem equivalent verified | **DeFormer-M** local development adapter | Test · S first | Test · S first | Test · [S on V2309](android-rendering.md#device-evidence), M pending |
 | Audio to MIDI | Studio conversion and Splitter options | Basic Pitch ONNX in enabled desktop builds | Core · job | Core · job | Core · job |
 | Ideas and loop combinations | SongStarter and Palette | Starter patterns, composition and generation tools | New · editable ideas | New | New |
 | MIDI suggestions | Generate/layer, extend, recompose | MIDI transforms and harmony, no matching AI service | New · rule-based first | New | New |
-| Song generation | Idea generation | ACE-Step XL Turbo, lyrics, key and tempo | Test · Diffusers.js | Job · paired option | Job · paired option |
+| Song generation | Idea generation | ACE-Step XL Turbo, lyrics, key and tempo | Test · Diffusers.js | Job · paired option | Test · [local Turbo Q4](android-rendering.md) or desktop handoff |
 | Other generation | — | Stable Audio 3, MiniMax Music 3, ACE Music Flash, local YuE2 work | Job · host | Job · host | Job · host |
 | Source edits | Various AI helpers | Variation, inpaint and continuation on specific engines | Job · host | Job · host | Job · host |
 | Candidates and history | Saved projects and tool histories | Dev scoped AI requests, seed, A/B, recovery, alternative takes | Core · reuse | Core | Core |
@@ -125,7 +125,7 @@ The [execution and licensing plan](ai-and-stems.md) is part of this table. Job a
 | Voice conversion/harmony | Voice Changer, AI Harmonizer | Pitch and speech tools serve different purposes | Later · local trial | Later · local trial | Later · local trial |
 | Automated mix and FX | AutoMix, generate/refine FX | Meters and FX controls, no matching automatic service | New · reviewable draft | New | New |
 | Mastering | Presets, intensity, EQ, reference | Limiting, loudness tools, normalization and render | New · stock presets | New | New |
-| Speech and translation | No comparable dubbing suite verified | Dev stock speech, Qwen, IndicF5, BanglaBox, ASR, translation | Port · job | Port · job | Port · job |
+| Speech and translation | No comparable dubbing suite verified | Dev stock speech, Qwen, IndicF5, BanglaBox, ASR, translation | Port · job | Port · job | Test · [Android speech](android-rendering.md#speech-on-android), desktop translation |
 | Project assistance | — | Dev restricted local organizer, local Qwen4 drafts | Job · host | Job · host | Job · host |
 | Lyrics and captions | Shared notes/lyrics, lyric overlay | Lyrics, SRT/LRC, dialogue and cue review | Core · text | Core · tracking overlay | Core · tracking overlay |
 | Picture | Video Mix on phones, separate Android AI video | Dev linked picture edits, thumbnails, preview, movie export | Port · preview | New · camera performance | New · camera performance |
