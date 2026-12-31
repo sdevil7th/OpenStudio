@@ -7,6 +7,7 @@
   -webkit-touch-callout: none;
 }
 .os-fret-tools {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -26,6 +27,30 @@
 }
 .os-fret-tools > span { min-width: 72px; text-align: center; }
 .os-fret-tools small { margin-left: auto; text-align: right; color: #b4cde2; font-size: 12px; }
+.os-fret-tools:has(.os-fret-bend:not(:empty)) small { visibility: hidden; }
+.os-fret-bend {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #94dcff;
+  font-weight: 600;
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.os-fret-bend:empty { display: none; }
+/* Short landscape Play puts the paging buttons in a narrow rail. Leave
+   them exactly in place, including while bending with multiple fingers. */
+@media (min-width: 550px) and (max-height: 500px) and (orientation: landscape) {
+  .os-play-deck .os-fret-bend {
+    inset: auto 0 calc(100% + 8px);
+    transform: none;
+    white-space: pre-line;
+    text-align: center;
+  }
+}
 .os-fret-neck {
   overflow: hidden;
   border-radius: 8px;
@@ -58,6 +83,9 @@
   font-size: 12px;
   background: linear-gradient(90deg, transparent calc(100% - 4px), #191412 0, #b7ada3 calc(100% - 2px), #574a42);
   touch-action: none;
+}
+@media (min-width: 700px) and (min-height: 850px) {
+  .os-play-deck .os-frets .os-fret-string button { height: clamp(54px,6vh,60px); }
 }
 .os-fret-string button::before {
   content: '';

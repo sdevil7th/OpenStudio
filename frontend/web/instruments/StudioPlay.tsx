@@ -34,7 +34,7 @@ export function StudioPlay({sound,pattern,player,change,record,close}:{
   const frets=fretted && mode==='frets'
   const playing=frets?fretPattern(pattern,technique):pattern
   const chosen=playing.studio??sound
-  const status=kit?'12 pads':frets&&technique==='bend'?'String bends':
+  const status=kit?'12 pads':frets&&technique==='bend'?'↔ Pitch · ↕ Bend':
     !chosen.glide?'Polyphonic':fretted&&chosen.glide<=25?'Mono · Hammer / pull':'Mono · '+chosen.glide+' ms glide'
   useEffect(()=>{
     const el=ref.current!

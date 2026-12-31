@@ -269,6 +269,46 @@ test('holding Space while moving along a fret links hammer-ons and pull-offs wit
   expect(await messages(page)).toEqual([[144,64,88],[144,65,88],[128,64,0],[144,64,88],[128,65,0],[128,64,0]])
 })
 
+for(const [width,height,bass] of [[320,640,false],[640,320,false],[768,1024,true],[1440,900,true]] as const){
+  test(`signed bend follows the fret without moving the neck at ${width} × ${height}`,async({page},info)=>{
+    await start(page,width,height)
+    const panel=await openPlay(page,bass?'Fingerstyle bass':'Driven electric')
+    const board=group(panel,bass?'Bass fretboard':'Guitar fretboard')
+    const meter=board.getByLabel('String bend in cents')
+    const note=bass?'D♯2':'C♯4',fret=bass?1:2
+    const first=button(board,note+', string 2, fret '+fret)
+    const next=button(board,(bass?'E2':'D4')+', string 2, fret '+(fret+1))
+    const point=await centre(first),to=await centre(next)
+    const neck=board.locator('.os-fret-neck'),pager=button(board,'Higher frets')
+    const before=[await neck.boundingBox(),await pager.boundingBox()]
+    await page.mouse.move(point.x,point.y)
+    await page.mouse.down()
+    await page.mouse.move(point.x,point.y-3)
+    await expect(meter).toBeHidden()
+    await page.mouse.move(point.x,point.y-44)
+    await expect(meter).toHaveText(note+' +200¢')
+    await expect(meter).toBeInViewport({ratio:.99})
+    await expect(board.locator('.os-fret-tools small')).toBeHidden()
+    const badge=(await meter.boundingBox())!,nav=(await pager.boundingBox())!
+    expect(badge.x>=nav.x+nav.width || badge.y+badge.height<=nav.y).toBe(true)
+    expect(await meter.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true)
+    await snapshot(page,info,'bend-'+width)
+    await page.mouse.move(to.x,point.y-44)
+    await expect(meter).toHaveText((bass?'E2':'D4')+' +200¢')
+    await page.mouse.move(to.x,point.y+44)
+    await expect(meter).toHaveText((bass?'E2':'D4')+' −200¢')
+    expect([await neck.boundingBox(),await pager.boundingBox()]).toEqual(before)
+    await page.mouse.move(to.x,point.y)
+    await expect(meter).toHaveText((bass?'E2':'D4')+' 0¢')
+    await page.mouse.up()
+    await expect(meter).toBeHidden()
+    for(const mode of ['Slide','Hammer / pull']){
+      await button(panel,mode).click()
+      await expect(meter).toHaveCount(0)
+    }
+  })
+}
+
 test('an on-screen fret take keeps its fixed velocity and survives an unrelated MIDI disconnect',async({page})=>{
   await page.addInitScript(()=>{
     const port=Object.assign(new EventTarget(),{id:'local',name:'Test keys',state:'connected',open:async()=>{},close:async()=>{}})
@@ -359,10 +399,12 @@ test('a fret slide and vertical bend are one editable MPE note, including after 
   const slid = await step()
   await expect.poll(step).toBeGreaterThan(slid)
   await page.mouse.move(to.x, from.y - 44)
+  await expect(board.getByLabel('String bend in cents')).toHaveText('G4 +200¢')
   const bent = await step()
   await expect.poll(step).toBeGreaterThan(bent)
   await snapshot(page, info, 'record-slide-and-bend')
   await page.mouse.up()
+  await expect(board.getByLabel('String bend in cents')).toBeHidden()
   await button(take, 'Stop take').click()
   // ±48 semitones per MPE member. The two-fret slide and whole-tone
   // bend must stay on channel 2, with no repick at the destination.

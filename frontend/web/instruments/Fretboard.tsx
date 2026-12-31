@@ -54,12 +54,16 @@ type Contact = {
   first: number
   width: number
   column: number
+  cents?: number
+  changed: number
 }
 
 export function Fretboard({ bass, technique, ...sound }: Sound & { bass: boolean; technique?: FretTechnique }) {
   const solo = technique === 'slide' || technique === 'hammer'
   const tuning = bass ? bassGuitar : guitar
   const neck = useRef<HTMLDivElement>(null)
+  const readout = useRef<HTMLOutputElement>(null)
+  const sequence = useRef(0)
   const [count, setCount] = useState(4)
   const [start, setStart] = useState(1)
   const [cursor, setCursor] = useState([0, 0])
@@ -72,6 +76,20 @@ export function Fretboard({ bass, technique, ...sound }: Sound & { bass: boolean
   function light(row: HTMLElement, column: number, active: boolean) {
     row.children[column]?.setAttribute('data-active', String(active))
   }
+  // Show the vertical offset from the current fret. At most six held
+  // contacts, no re-render of the neck for each incoming pointer event.
+  function showBend() {
+    const meter = readout.current
+    if (!meter) return
+    let latest: Contact | undefined
+    for (const contact of contacts.current.values()) {
+      if (contact.cents !== undefined && (!latest || contact.changed > latest.changed)) latest = contact
+    }
+    const cents = latest?.cents ?? 0
+    const text = latest ? pitchName(latest.press.pitch, false) + '\n' +
+      (cents > 0 ? '+' : cents < 0 ? '−' : '') + Math.abs(cents) + '¢' : ''
+    if (meter.textContent !== text) meter.textContent = text
+  }
   function lift(id: number | 'keyboard') {
     const contact = contacts.current.get(id)
     if (!contact) return
@@ -79,6 +97,7 @@ export function Fretboard({ bass, technique, ...sound }: Sound & { bass: boolean
     light(contact.row, contact.column, false)
     contact.row.style.removeProperty('--lift')
     contact.press.lift()
+    if (contact.cents !== undefined) showBend()
   }
   function clear() {
     for (const id of contacts.current.keys()) lift(id)
@@ -92,7 +111,7 @@ export function Fretboard({ bass, technique, ...sound }: Sound & { bass: boolean
     const line = cell.parentElement!
     const bounds = line.children[1].getBoundingClientRect()
     const press = new StringPress(sound, channel, pitchAt(row, column))
-    contacts.current.set(id, { press, row: line, top, first: bounds.left, width: bounds.width, column })
+    contacts.current.set(id, { press, row: line, top, first: bounds.left, width: bounds.width, column, changed: 0 })
     light(line, column, true)
   }
   function drag(e: React.PointerEvent) {
@@ -109,7 +128,14 @@ export function Fretboard({ bass, technique, ...sound }: Sound & { bass: boolean
       }
     }
     const wheel = held.press.drag(pitchAt(held.press.channel - 1, held.column), solo ? 0 : held.top - e.clientY)
-    if (wheel !== undefined) held.row.style.setProperty('--lift', -wheel / 1024 + 'px')
+    if (wheel !== undefined) {
+      held.row.style.setProperty('--lift', -wheel / 1024 + 'px')
+      held.cents = Math.round(200 * wheel / (wheel < 0 ? 8192 : 8191))
+    }
+    if (held.cents !== undefined && (wheel !== undefined || old !== held.column)) {
+      held.changed = ++sequence.current
+      showBend()
+    }
   }
   useLayoutEffect(() => {
     // Size a newly opened neck before the first key press. A delayed
@@ -150,7 +176,8 @@ export function Fretboard({ bass, technique, ...sound }: Sound & { bass: boolean
       <button type="button" aria-label="Higher frets" disabled={last === 24} onClick={() => shift(step)}>
         <ChevronRight size={18} aria-hidden/>
       </button>
-      <small>{solo ? (technique === 'hammer' ? '↔ Hammer / pull' : '↔ Slide · Mono') : '↔ Slide · ↕ Bend'}</small>
+      <small>{solo ? (technique === 'hammer' ? '↔ Hammer / pull' : '↔ Slide · Mono') : '↔ Pitch · ↕ Bend'}</small>
+      {!solo && <output ref={readout} aria-label="String bend in cents" aria-live="off" className="os-fret-bend"/>}
     </div>
     <div ref={neck} className="os-fret-neck" style={{ '--frets': count } as CSSProperties}>
       <div className="os-fret-index" aria-hidden>
