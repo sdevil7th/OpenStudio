@@ -13,6 +13,15 @@ class StudioPerformanceTest(unittest.TestCase):
     def test_grand_excitation_and_decay(self):
         self.run_probe("studio_grand.cpp")
 
+    def test_fretted_articulations(self):
+        self.run_probe("studio_frets.cpp")
+
+    def test_drum_articulations(self):
+        self.run_probe("studio_drums.cpp")
+
+    def test_desktop_midi_routing(self):
+        self.run_probe("studio_midi_routing.cpp")
+
     def run_probe(self, name):
         source = Path(__file__).resolve().with_name(name)
         compiler = os.environ.get("CXX", "cl" if os.name == "nt" else "c++")

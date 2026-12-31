@@ -51,7 +51,7 @@ struct Slot
     int channel = 0, note = -1;
     std::uint64_t serial = 0;
     unsigned life = 0;
-    bool down = false, latched = false;
+    bool down = false, latched = false, firstFrame = false, fretted = false;
     // Double precision keeps cents-per-frame steps accurate on long, slow
     // slides at high sample rates. Each voice advances its own glide clock.
     double hz = 0, target = 0, increment = 1;
@@ -62,6 +62,11 @@ struct Slot
 
     void releaseIn(int frames) noexcept
     {
+        if (fretted)
+        {
+            strings.stopSlide();
+            slideFrames = 0;
+        }
         frames = std::max(1,frames);
         if (!fade || fade > frames)
         {
@@ -92,6 +97,7 @@ struct Slot
     }
     void strike(int model, float sr, float velocity, unsigned seed, float attack) noexcept
     {
+        fretted = model >= 7 && model <= 11;
         if (model <= 6) winds.start(model-1,sr,hz,velocity,seed);
         else if (model <= 11) strings.start(model-7,sr,hz,velocity,seed);
         else if (model <= 15) keys.start(model-12,sr,hz,velocity,seed);
@@ -197,9 +203,9 @@ class VoiceBank
         const bool fretted = preset.model >= 7 && preset.model <= 11;
         if (previous && (sustained() || fretted))
         {
-            const int travel = ms(preset.glide);
+            int travel = ms(preset.glide);
             if (fretted)
-                previous->strings.slide(float(previous->hz),pitch,held.velocity/127.f * (c.soft ? .68f : 1.f),travel);
+                travel = previous->strings.slide(float(previous->hz),pitch,held.velocity/127.f * (c.soft ? .68f : 1.f),travel);
             else if (preset.model <= 6)
                 previous->winds.connect(held.velocity/127.f * (c.soft ? .68f : 1.f),key-previous->note,travel);
             previous->glideTo(key,pitch,travel);
@@ -217,6 +223,7 @@ class VoiceBank
         if (previous) previous->releaseIn(ms(8));
         auto& s = allocate();
         s.channel = channel; s.note = key; s.serial = held.serial;
+        s.firstFrame = previous == nullptr;
         s.down = true; s.latched = false; s.fade = s.release = s.slideFrames = 0;
         s.hz = pitch; s.last = 0; s.fadeBase = 1;
         s.life = kit() ? unsigned(ms(float(drumDuration(key)-20))) : 0;
@@ -291,14 +298,29 @@ public:
         held.velocity = static_cast<std::uint8_t>(velocity);
         held.bend = held.pressure = held.slide = 0;
         Slot* previous = nullptr;
+        // A roll excites a plate that is still ringing. Retain at most
+        // two preceding strokes per cymbal. Only the latest owns a gate.
+        const bool cymbal = kit() && (key==49 || key==51 || key==52 || key==53 || key==55 || key==57 || key==59);
+        int ringing = 0;
+        Slot* oldest = nullptr;
         for (auto& s : slots)
         {
             if (s.note < 0 || s.channel != channel) continue;
             if (kit() && (s.note == 46 || s.note == 26) && (key == 42 || key == 44 || key == 22))
                 s.releaseIn(ms(15));
-            if (s.note == key) s.releaseIn(ms(6));
+            if (s.note == key && cymbal)
+            {
+                s.down = false;
+                if (!s.fade)
+                {
+                    ++ringing;
+                    if (!oldest || s.serial < oldest->serial) oldest = &s;
+                }
+            }
+            else if (s.note == key) s.releaseIn(ms(6));
             else if (mono() && s.down) previous = &s;
         }
+        if (ringing >= 3 && oldest) oldest->releaseIn(ms(20));
         play(channel,key,previous);
     }
     void noteOff(int channel, int key, bool gate=false) noexcept
@@ -371,13 +393,19 @@ public:
                     if (!c.sustain && !s.latched && !s.down && !s.fade) lift(s);
                 }
                 break;
-            case 120: case 123:
+            case 120: case 123: case 124: case 125: case 126: case 127:
                 c.sostenuto = c.sustain = false;
                 for (auto& held : c.held) held.presses = 0;
                 for (auto& s : slots) if (s.note >= 0 && s.channel == ch)
                 {
                     if (cc == 120) { s.note = -1; s.down = false; }
-                    else s.releaseIn(ms(12));
+                    else
+                    {
+                        // Offline export and Freeze end their source with
+                        // All Notes Off. Keep one-shots and existing tails.
+                        s.down = s.latched = false;
+                        if (!kit() && !s.fade) lift(s);
+                    }
                 }
                 if (cc == 120) c.stolen = 0;
                 break;
@@ -423,6 +451,14 @@ public:
             const float tone = std::clamp(preset.colour+c.slide+s.noteSlide,0.f,1.f);
             const float depth = std::min(1.f,preset.vibrato+c.wheel);
             const float volume = amplitude(c);
+            // A member's initial gesture can arrive in the same sample as
+            // note-on. There is no previous signal to slew from yet.
+            if (s.firstFrame)
+            {
+                s.bend = pitch; s.pressure = press; s.colour = tone;
+                s.vibrato = depth; s.level = volume;
+                s.firstFrame = false;
+            }
             for (int i=0;i<frames;++i)
             {
                 if (s.slideFrames) s.hz = --s.slideFrames ? s.hz*s.increment : s.target;

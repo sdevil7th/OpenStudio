@@ -2,8 +2,6 @@
 #include "BuiltInInstrumentPerformance.h"
 #include <memory>
 
-namespace StudioPerformance { class Bank; }
-
 // Optional factory bank. Its DSP is allocated in prepareToPlay, never during a
 // preset change in a live graph. An absent model keeps the original path.
 class StudioInstrument
@@ -21,6 +19,7 @@ public:
     bool process(juce::AudioBuffer<float>&, const juce::MidiBuffer&, int channels,
                  float outputGain, BuiltInInstrumentPerformance&) noexcept;
 private:
-    std::unique_ptr<StudioPerformance::Bank> bank;
+    struct State;
+    std::unique_ptr<State> state;
     float rate = 48000;
 };

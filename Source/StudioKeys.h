@@ -94,7 +94,8 @@ class Voice
     float pitchPhase = 0, driftPhase = 0;
     float impact = 0, wash = 0, washLevel = 0, washPole = 0;
     float roll = 0, rollPhase = 0, rollDepth = 0;
-    bool metal = false;
+    enum class Contact : unsigned char { stick, wires, plate };
+    Contact contact = Contact::stick;
     float oscillatorA = 0, oscillatorB = 0, oscillatorSub = 0;
     float detune = 0, brightness = 1, filterHz = 0;
 
@@ -200,65 +201,152 @@ class Voice
         return gain*(1.f-contact)*(strings + wood + bridge);
     }
 
-    // Membrane and cavity modes share a short tension drop, but have individual
-    // damping. A second, longer layer of filtered impulses excites the wires.
-    void skin(float hz, float tail, float strength, float v, bool wires) noexcept
+    // The normalized band-pass has white-noise power gain qInv*b. Match the
+    // 48 kHz excitation at other rates. Once tuned, qInv is the output trim
+    // only, so this leaves the filter poles alone and costs nothing per sample.
+    void drumBand(Filter& filter, float hz, float inverseQ) noexcept
     {
-        const float centre = hz*(1.f + noise()*.006f);
-        const float edge = .82f + .18f*noise();
-        sweepDepth = hz < 72.f ? .78f + .64f*v : .07f + .12f*v;
-        sweepPole = pole(hz < 72.f ? .013f : .019f);
-        add(centre,         strength,           tail,      -.14f, .75f);
-        add(centre*1.538f,  strength*.38f*edge, tail*.57f, .24f, .77f);
-        add(centre*1.982f,  strength*.26f*edge, tail*.40f, .36f, .65f);
-        add(centre*2.31f,   strength*.19f,      tail*.31f, .48f, .41f);
-        add(centre*2.68f,   strength*.11f*edge, tail*.28f, .55f, .52f);
-        add(centre*3.604f,  strength*.08f,      tail*.19f, .64f, .32f);
-        if (wires)
+        Filter reference;
+        reference.tune(hz/48000.f,inverseQ);
+        filter.tune(hz*invRate,inverseQ);
+        filter.qInv *= std::sqrt(reference.b/filter.b);
+    }
+
+    // Membrane and cavity modes share a short tension drop, but have individual
+    // damping. A small change in impact position redistributes the energy
+    // between modes without retuning the shell or moving the note onset.
+    enum class Shell { kick, tom, snare, tightSnare, hand };
+    void skin(Shell shell, float hz, float tail, float strength, float v) noexcept
+    {
+        const bool bass = shell == Shell::kick;
+        const float centre = hz*(1.f + noise()*.002f);
+        const float position = noise();
+        const float edge = .83f + (shell == Shell::tom ? .55f : .32f)*position;
+        const float hard = v*v;
+        const float overtones = strength*(.59f + .51f*v);
+        sweepDepth = bass ? .68f + .72f*v : .046f + .143f*hard;
+        sweepPole = pole((bass ? .013f : .018f)*(1.f + .095f*position));
+        tail *= (.88f + .14f*v + .03f*noise());
+        add(centre,        strength,                      tail,      -.14f,.75f);
+        add(centre*1.538f, overtones*.38f*edge,           tail*.57f, .24f,.77f);
+        add(centre*1.982f, overtones*(.22f-.07f*position),tail*.40f, .36f,.65f);
+        add(centre*2.31f,  overtones*.19f,                tail*.31f, .48f,.41f+.08f*position);
+        add(centre*2.68f,  overtones*.11f*edge,           tail*.28f, .55f,.52f);
+        add(centre*3.604f, overtones*.08f,                tail*.19f, .64f,.32f-.08f*position);
+        if (shell == Shell::tom)
         {
-            add(centre*4.24f, .07f*v, .028f, .54f, .62f);
-            add(centre*5.81f, .042f*v, .032f, .63f, .37f);
-            washLevel = .36f + .18f*v;
-            washPole = pole(.075f + .024f*v);
+            // Off-centre hits favour the upper ring over the low coupled mode.
+            // The stick sound follows head size and hardness independently.
+            add(centre*1.59f,overtones*.24f*edge,tail*.48f,.25f,.45f+.16f*position);
+            add(centre*4.18f,overtones*.18f*edge,tail*.23f,.54f,.64f-.11f*position);
+            impact = (.19f+.245f*v)*(1.f+.14f*position);
+            burstPole = pole(.0082f-.0023f*v);
+            drumBand(body,540.f+hz*3.7f+315.f*v,.69f);
+            drumBand(air,2350.f+1810.f*v+350.f*position,.80f);
         }
+        else if (shell == Shell::snare || shell == Shell::tightSnare)
+        {
+            contact = Contact::wires;
+            // A ghost stroke still engages the wires, but excites much less
+            // rim and has a shorter buzz. Keep the transition continuous.
+            const float tight = shell == Shell::tightSnare ? .66f : 1.f;
+            add(centre*4.24f, .074f*v*edge, .028f, .54f, .62f);
+            add(centre*5.81f, .044f*v, .032f, .63f, .37f);
+            add(1528.f, .092f*hard*edge, .016f, .64f, .81f);
+            add(2981.f, .071f*hard, .008f, .73f, .26f+.12f*position);
+            washLevel = .445f + .20f*v;
+            washPole = pole((.047f+.056f*v)*tight*(1.f+.055f*position));
+            impact = (.17f+.32f*hard)*(1.f-.14f*position);
+            burstPole = pole(.0044f-.0016f*v);
+            drumBand(body,1380.f+1050.f*v+120.f*position,.78f);
+            drumBand(air,3490.f+2460.f*v,1.02f);
+        }
+    }
+
+    void crossStick(float v) noexcept
+    {
+        // Wood against the rim, with a damped head under the resting hand.
+        const float offset = noise();
+        const float wood = 1.f+.18f*offset;
+        add(376.f,.079f,.016f,-.2f,.73f);
+        add(1032.f,.17f*wood,.021f,.1f,.78f);
+        add(1633.f,.158f*(1.f-.22f*offset),.033f,.19f,.70f+.12f*offset);
+        add(2470.f,.129f*v*wood,.017f,.43f,.43f-.07f*offset);
+        add(3884.f,.09f*v,.010f,.55f,.73f);
+        add(5310.f,.063f*v*v,.006f,.68f,.25f);
+        impact = .17f+.28f*v;
+        burstPole = pole(.0028f+.0005f*offset);
+        drumBand(body,1290.f+410.f*v,.57f);
+        drumBand(air,4680.f+280.f*offset,.78f);
     }
 
     void plate(int note, float v) noexcept
     {
-        metal = true;
-        const bool hat = note == 42 || note == 44 || note == 46;
+        contact = Contact::plate;
+        const bool edge = note == 22 || note == 26;
+        const bool open = note == 26 || note == 46;
+        const bool pedal = note == 44;
+        const bool hat = edge || open || pedal || note == 42;
         const bool ride = note == 51 || note == 53 || note == 59;
         const bool bell = note == 53;
         const bool splash = note == 55;
+        const bool china = note == 52;
         const float band = hat ? 3600.f : (ride ? 1700.f : 1120.f);
-        const float size = note == 57 ? .84f : (note == 52 ? .75f : (splash ? 1.5f : (note == 59 ? .89f : 1.f)));
-        const float life = hat ? (note == 46 ? .285f : (note == 44 ? .044f : .034f))
-                              : (ride ? .75f : (splash ? .39f : .68f));
-        const float strike = .96f + .04f*noise();
-        // A plate keeps its eigenfrequencies between hits. The point of impact
-        // changes which ones sound, and the higher modes die away first.
-        constexpr float ratios[] = { .49f,.707f,.912f,1.016f,1.152f,1.331f,1.457f,1.714f,
-            1.815f,2.06f,2.293f,2.512f,2.949f,3.082f,3.367f,3.882f,4.181f,4.792f,5.231f,5.915f };
-        for (const float ratio : ratios)
+        const float size = note == 57 ? .84f : (china ? .75f : (splash ? 1.5f : (note == 59 ? .89f : 1.f)));
+        const float position = noise();
+        const float hard = v*v;
+        const float time = hat ? (open ? .288f : (pedal ? .038f : .033f))
+                               : (ride ? .73f : splash ? .39f : china ? .52f : .68f);
+        const float life = time*(.88f+.14f*v+.042f*position)*(edge ? 1.19f : 1.f);
+        // Neighbouring split modes beat at different rates. The plate keeps
+        // its resonances across strikes, while the impact site changes their
+        // relative strength. A hard strike spreads energy further up the band.
+        struct Pair { float ratio, splitHz; };
+        constexpr Pair bands[] = {
+            {.49f,0}, {.707f,6.1f}, {.912f,0}, {1.016f,0},
+            {1.152f,-10.7f}, {1.331f,0}, {1.457f,0}, {1.714f,17.2f},
+            {1.815f,0}, {2.06f,-27.4f}, {2.293f,0}, {2.512f,0},
+            {2.949f,0}, {3.367f,0}, {4.181f,0}, {5.231f,0}
+        };
+        const float strength = (hat ? .025f : .03f)*(bell ? .43f : 1.f);
+        for (const auto& pair : bands)
         {
-            const float frequency = band*ratio*size;
-            const float level = (hat ? .026f : .031f) * (.84f+.35f*noise()) * (bell ? .47f : 1.f);
-            add(frequency, level, life/(.81f + frequency*.000098f), .55f, .5f + .49f*noise());
+            const float frequency = band*pair.ratio*size;
+            const float upper = unit(frequency*.00016f);
+            const float level = strength*(.9f+.43f*noise())*(1.f+upper*(.84f*v-.61f));
+            const float tail = life/(.84f + frequency*.000103f);
+            add(frequency,level,tail,upper*.79f,.5f+.49f*noise());
+            if (pair.splitHz != 0.f)
+            {
+                const float neighbour = level*(.7f+.24f*noise());
+                add(frequency+pair.splitHz*size,neighbour,tail*.86f,.42f,.5f+.49f*noise());
+            }
         }
+        // The near-field stick sound and the broad wash are separate. A foot
+        // close has no wooden attack. An edge hit is less point-like than a tip.
         if (ride)
         {
-            add(942.f*size, bell ? .171f : .085f, life*.81f, -.22f, .82f);
-            add(1917.f*size, bell ? .12f : .052f, life*.65f, .20f, .62f);
-            add(3091.f*size, .06f, .11f, .44f, .77f);
+            const float ping = (bell ? .149f : .074f)*(1.f+.15f*position);
+            add(942.f*size, ping, life*.84f, -.22f, .82f-.06f*position);
+            add(949.6f*size, ping*.39f, life*.66f, .12f, .53f+.19f*position);
+            add(1917.f*size, (bell ? .126f : .056f)*(.72f+.34f*v), life*.65f, .20f, .62f);
+            add(3091.f*size, .058f*(1.f-.22f*position), .102f, .44f, .77f);
         }
-        impact = (ride ? .27f : .19f) * strike;
-        washLevel = (hat ? .40f : ride ? (bell ? .108f : .23f) : .51f) * (.78f + .22f*v);
-        if (note == 44) washLevel *= .72f;
+        else if (hat && !edge && !pedal)
+            add(5870.f,.062f*(.58f+.52f*v),.006f,.59f,.76f);
+        const float stick = pedal ? 0.f : edge ? .19f : ride ? .38f : hat ? .29f : .24f;
+        impact = stick*(.61f+.52f*v)*(1.f-.115f*position);
+        const float washScale = hat ? (pedal ? .42f : edge ? .57f : .46f)
+                                   : ride ? (bell ? .124f : .287f) : .604f;
+        washLevel = washScale*(.54f+.52f*v);
         washPole = pole(life*.75f);
         burstPole = pole(hat ? .0045f : .008f);
-        attackPole = pole(hat || ride ? .00033f : .0021f);
-        body.tune((hat ? 4950.f : 2720.f)*size*invRate, .72f);
-        air.tune((hat ? 9900.f : 6800.f)*size*invRate, .88f);
+        attackPole = pole(pedal ? .00091f : (hat || ride ? .00032f : .0016f));
+        sweepPole = pole(life*(.16f+.18f*hard));
+        const float bow = hat ? (pedal ? 3140.f : edge ? 3850.f : 5020.f) : 2720.f;
+        const float airHz = hat ? (edge ? 8650.f : 9900.f) : china ? 8950.f : 6800.f;
+        drumBand(body,bow*size*(.78f+.25f*v+.035f*position),china ? 1.13f : .72f);
+        drumBand(air,airHz*size*(.74f+.30f*hard),.88f);
     }
 
     void percussion(int n, float v) noexcept
@@ -273,17 +361,19 @@ class Voice
             washLevel = .62f;
             washPole = pole(time);
             attackPole = pole(n == 70 ? .012f : .002f);
-            body.tune((n == 58 ? 1410.f : 3150.f)*invRate,.6f);
-            air.tune((scraped ? 5200.f : 7900.f)*invRate,1.2f);
+            drumBand(body,n == 58 ? 1410.f : 3150.f,.6f);
+            drumBand(air,scraped ? 5200.f : 7900.f,1.2f);
             if (n == 54)
                 for (int i = 0; i < 6; ++i)
                     add(2950.f + float(i)*636.f, .044f, time, .5f, .5f+.45f*noise());
             return;
         }
+        drumBand(body,1170.f+960.f*v,.84f);
+        drumBand(air,3150.f+1700.f*v,1.13f);
         if (n >= 60 && n <= 66)
         {
             constexpr float pitch[] = {453,352,277,218,169,301,239};
-            skin(pitch[n-60], n == 62 ? .033f : .119f, .28f, v, false);
+            skin(Shell::hand,pitch[n-60],n == 62 ? .033f : .119f,.28f,v);
             if (n >= 65) add(n == 65 ? 882.f : 712.f, .13f, .16f, .4f, .29f);
             return;
         }
@@ -314,30 +404,29 @@ class Voice
 
     void strikeDrum(int n, float v) noexcept
     {
-        if (n == 22) n = 42;
-        if (n == 26) n = 46;
         gain = v*(.67f+.33f*v);
         attackPole = pole(.00021f);
         burstPole = pole(.0058f);
         sweepPole = pole(.011f);
         washPole = pole(.05f);
         impact = .15f + .24f*v;
-        body.tune((1170.f+960.f*v)*invRate, .84f);
-        air.tune((3150.f+1700.f*v)*invRate, 1.13f);
         if (n == 35 || n == 36)
         {
-            skin(n == 35 ? 49.f : 56.f, n == 35 ? .175f : .127f, .395f, v, false);
-            burstPole = pole(.0038f);
-            impact = .128f + .145f*v;
+            const bool felt = n == 35;
+            skin(Shell::kick,felt ? 49.f : 56.f,felt ? .175f : .127f,.395f,v);
+            burstPole = pole(felt ? .0048f : .0036f);
+            impact = (felt ? .096f+.115f*v : .124f+.214f*v)*(1.f+.11f*noise());
+            drumBand(body,felt ? 810.f+520.f*v : 1340.f+950.f*v,.82f);
+            drumBand(air,felt ? 2130.f+930.f*v : 2950.f+1720.f*v,1.1f);
         }
+        else if (n == 37)
+            crossStick(v);
         else if (n == 38 || n == 40)
         {
-            skin(n == 38 ? 184.f : 217.f, .102f, .286f, v, true);
+            skin(n == 38 ? Shell::snare : Shell::tightSnare,
+                 n == 38 ? 184.f : 217.f, .072f+.031f*v, .235f+.056f*v, v);
             if (n == 40)
-            {
                 add(754.f,.088f,.054f,.58f,.62f);
-                washPole = pole(.062f);
-            }
         }
         else if (n == 39)
         {
@@ -346,16 +435,16 @@ class Voice
             rollDepth = .97f;
             washLevel = .89f;
             washPole = pole(.084f);
-            body.tune(1110.f*invRate, .84f);
-            air.tune(2400.f*invRate, 1.2f);
+            drumBand(body,1110.f,.84f);
+            drumBand(air,2400.f,1.2f);
         }
         else if (n == 41 || n == 43 || n == 45 || n == 47 || n == 48 || n == 50)
         {
             const float tom = n == 41 ? 81.f : n == 43 ? 99.f : n == 45 ? 116.f :
                               n == 47 ? 137.f : n == 48 ? 162.f : 194.f;
-            skin(tom, .228f, .338f, v, false);
+            skin(Shell::tom,tom,.228f,.327f,v);
         }
-        else if (n == 42 || n == 44 || n == 46 || n == 49 || n == 51 || n == 52 ||
+        else if (n == 22 || n == 26 || n == 42 || n == 44 || n == 46 || n == 49 || n == 51 || n == 52 ||
                  n == 53 || n == 55 || n == 57 || n == 59)
             plate(n,v);
         else
@@ -365,23 +454,38 @@ class Voice
 
     float drum(float hz) noexcept
     {
-        const float tension = 1.f + sweepDepth*decay(sweep,sweepPole);
+        const float charge = decay(sweep,sweepPole);
+        const float tension = 1.f + sweepDepth*charge;
         const float modes = ring(hz/noteHz*invRate*tension,colour-.5f);
-        const float source = noise();
-        const float thud = body.band(source);
-        const float fizz = air.band(source);
-        const float tip = decay(burst,burstPole)*impact;
+        const float level = gain*(1.f-decay(attack,attackPole));
+        const float strike = decay(burst,burstPole);
         const float rattle = decay(wash,washPole);
+        // Both excitation envelopes stay at zero until the next strike resets
+        // all state. A ringing tom needs no more noise or filter updates.
+        if (strike == 0.f && rattle == 0.f) return level*modes;
+        const float thud = body.band(noise());
+        const float fizz = air.band(noise());
         float pulse = 1.f;
-        if (roll > 0.f)
+        const float brightnessGain = .46f + colour*.84f + .21f*pressure;
+        float texture = .87f*thud + brightnessGain*fizz;
+        if (contact == Contact::plate)
+        {
+            // High-frequency wash becomes less prominent as the plate settles.
+            texture = .67f*thud + brightnessGain*fizz*(.49f+.60f*charge);
+        }
+        else if (contact == Contact::wires)
+        {
+            // The lower head starts moving just after the stick hits. Its
+            // changing displacement shapes the buzz until the head settles.
+            pulse = (1.f-.86f*strike)*(1.f+clip(modes*1.45f,-.56f,.56f));
+        }
+        else if (roll > 0.f)
         {
             const float train = .5f + .5f*cosine(advance(rollPhase, roll*invRate));
             pulse -= rollDepth*(1.f - train*train);
         }
-        const float brightnessGain = .46f + colour*.84f + .21f*pressure;
-        const float wires = (metal ? .58f : .87f)*thud + brightnessGain*fizz;
-        const float signal = modes + tip*(thud+.56f*brightnessGain*fizz) + rattle*wires*pulse;
-        return gain*(1.f-decay(attack,attackPole))*signal;
+        const float signal = modes + strike*impact*(thud+.56f*brightnessGain*fizz) + rattle*texture*pulse;
+        return level*signal;
     }
 
     // A band-limited edge at each saw reset. Subtracting two such ramps

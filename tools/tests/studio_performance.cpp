@@ -253,7 +253,9 @@ void retriggerAndSteal()
     bank.noteOn(0, 64, 100);
     render(bank, 1000);
     bank.control(0, 123, 0);
-    render(bank, 576);
+    render(bank, 7199);
+    require(bank.active() == 1, "All Notes Off cut the preset release");
+    render(bank, 1);
     require(!bank.active(), "All Notes Off did not finish under sustain");
 }
 
@@ -286,6 +288,70 @@ void sostenuto()
         bank.control(0, cc, 0);
         render(bank, rate / 2);
         require(!bank.active(), "Channel mode message left a sostenuto key sounding");
+    }
+}
+
+void exportTail()
+{
+    for (int model : {1,8,12,14,16,17,18})
+    {
+        Bank printed, held;
+        Settings preset{model};
+        preset.release = model >= 16 ? 4400 : 700;
+        const int note = model == drumKit ? 49 : 57;
+        for (auto* bank : {&printed,&held})
+        {
+            bank->configure(rate,preset);
+            bank->noteOn(0,note,112);
+            render(*bank,9600);
+            bank->noteOff(0,note);
+            render(*bank,1600);
+        }
+        printed.control(0,64,0);
+        printed.control(0,66,0);
+        printed.control(0,123,0);
+        auto tail = render(printed,rate/4);
+        require(rms(tail) > .00001 && tail == render(held,rate/4), "Export boundary changed release");
+        printed.control(0,120,0);
+        require(!printed.active() && !rms(render(printed,128)), "Hard panic leaked a release");
+    }
+}
+
+void cymbalWash()
+{
+    for (int key : {49,51,52,53,55,57,59})
+    {
+        Bank bank;
+        bank.configure(rate,Settings{drumKit});
+        for (int hit = 1; hit <= 6; ++hit)
+        {
+            bank.noteOn(0, key, 100);
+            render(bank, rate / 10);
+            require(bank.active() == std::min(hit,3), "Cymbal wash must preserve two earlier strokes");
+        }
+        bank.noteOff(0,key,true);
+        render(bank,rate/10);
+        require(bank.active() == 2, "A gate should apply only to the latest cymbal stroke");
+        render(bank,rate*4);
+        require(!bank.active(), "A repeated cymbal did not decay to silence");
+    }
+}
+
+void preBend()
+{
+    // The first note's sound must not slew up from an unbent pitch if
+    // member expression is already known when it starts.
+    for (int id : {1,4,5,7,9,12,15,17})
+    {
+        Bank before, after;
+        for (auto* bank : {&before,&after}) bank->configure(rate,Settings{id});
+        before.bend(1,12);
+        before.pressure(1,.5f);
+        before.control(1,74,96);
+        before.noteOn(1,60,90);
+        after.noteOn(1,60,90);
+        after.gesture(1,60,12,.5f,.25f);
+        require(render(before,2048,128)==render(after,2048,256), "Initial member expression was applied late");
     }
 }
 
@@ -324,5 +390,8 @@ int main()
     glide();
     retriggerAndSteal();
     sostenuto();
+    preBend();
+    cymbalWash();
+    exportTail();
     hats();
 }

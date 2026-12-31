@@ -1,4 +1,11 @@
 #include "StudioPerformance.h"
+#include "StudioMidiRouting.h"
+
+struct StudioInstrument::State
+{
+    StudioPerformance::Bank bank;
+    StudioMidiRouting<StudioPerformance::Bank> midi {bank};
+};
 
 StudioInstrument::StudioInstrument() = default;
 StudioInstrument::~StudioInstrument() = default;
@@ -6,11 +13,14 @@ StudioInstrument::~StudioInstrument() = default;
 void StudioInstrument::prepare(double sr)
 {
     rate = static_cast<float>(juce::jlimit(8000.,768000.,sr));
-    if (!bank) bank = std::make_unique<StudioPerformance::Bank>();
+    if (!state) state = std::make_unique<State>();
     reset();
 }
-void StudioInstrument::reset() noexcept { if (bank) bank->reset(); }
-int StudioInstrument::active() const noexcept { return bank ? bank->active() : 0; }
+void StudioInstrument::reset() noexcept
+{
+    if (state) { state->bank.reset(); state->midi.reset(); }
+}
+int StudioInstrument::active() const noexcept { return state ? state->bank.active() : 0; }
 
 void StudioInstrument::save(juce::MemoryBlock& bytes) const
 {
@@ -50,34 +60,30 @@ bool StudioInstrument::process(juce::AudioBuffer<float>& audio,const juce::MidiB
     const int mode = model.load();
     if (!mode) return false;
     audio.clear();
-    if (!bank || channels <= 0 || audio.getNumChannels() == 0) return true;
-    bank->configure(rate,{mode,colour.load(),vibrato.load(),glide.load(),releaseMs.load(),
-                           std::isfinite(outputGain) ? juce::jlimit(-36.f,0.f,outputGain) : -6.f,attackMs.load()});
+    if (!state || channels <= 0 || audio.getNumChannels() == 0) return true;
+    auto& bank = state->bank;
+    bank.configure(rate,{mode,colour.load(),vibrato.load(),glide.load(),releaseMs.load(),
+                         std::isfinite(outputGain) ? juce::jlimit(-36.f,0.f,outputGain) : -6.f,attackMs.load()});
     auto* samples = audio.getWritePointer(0);
     int cursor = 0;
     for (const auto meta : midi)
     {
         // Long SysEx messages would allocate in MidiMessage's copy constructor.
-        if (meta.numBytes < 2 || meta.numBytes > 3 || meta.data[0] >= 0xf0) continue;
+        if (meta.numBytes < 2 || meta.numBytes > 3) continue;
+        const int status = meta.data[0], type = status >> 4;
+        if (type < 8 || type == 12 || type == 15 || meta.numBytes != (type == 13 ? 2 : 3)) continue;
+        const int a = meta.data[1], b = meta.numBytes == 3 ? meta.data[2] : 0;
+        if (a > 127 || b > 127) continue;
         const int frame = juce::jlimit(cursor,audio.getNumSamples(),meta.samplePosition);
-        bank->render(samples+cursor,frame-cursor);
+        bank.render(samples+cursor,frame-cursor);
         cursor = frame;
-        const auto message = meta.getMessage();
-        const int channel = message.getChannel()-1;
-        if (channel < 0 || channel >= 16) continue;
-        telemetry.observe(message);
-        if (message.isNoteOn()) bank->noteOn(channel,message.getNoteNumber(),message.getVelocity());
-        else if (message.isNoteOff()) bank->noteOff(channel,message.getNoteNumber());
-        else if (message.isController()) bank->control(channel,message.getControllerNumber(),message.getControllerValue());
-        else if (message.isPitchWheel())
-        {
-            const int delta = message.getPitchWheelValue()-8192;
-            bank->bend(channel,2.f*delta/(delta<0?8192.f:8191.f));
-        }
-        else if (message.isAftertouch()) bank->touch(channel,message.getNoteNumber(),message.getAfterTouchValue()/127.f);
-        else if (message.isChannelPressure()) bank->pressure(channel,message.getChannelPressureValue()/127.f);
+        const unsigned cleared = state->midi.message(status,a,b);
+        if (cleared)
+            for (int ch=0; ch<16; ++ch)
+                if (cleared & (1u << ch)) telemetry.observe(juce::MidiMessage::allSoundOff(ch+1));
+        telemetry.observe(meta.getMessage());
     }
-    bank->render(samples+cursor,audio.getNumSamples()-cursor);
+    bank.render(samples+cursor,audio.getNumSamples()-cursor);
     if (channels > 1 && audio.getNumChannels() > 1) audio.copyFrom(1,0,audio,0,0,audio.getNumSamples());
     return true;
 }

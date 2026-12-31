@@ -116,7 +116,9 @@ export function StudioVoiceEditor(props: ApprovedEffectEditorProps) {
   const ambient = schema.parameters.some(parameter => parameter.id === "studioAttack");
   // Keep the open E strings in reach for both tunings, E1 (28) and E2 (40).
   const baseNote = voice?.role === "bass" ? 24 : voice?.family === "Clean Guitar" ? 36 : 48;
-  const glide = instrumentValue(schema, "studioGlide") > 0;
+  const travel = instrumentValue(schema, "studioGlide");
+  const glide = travel > 0;
+  const fretted = voice?.family === "Clean Guitar";
   const mode = drums ? "General MIDI" : glide ? "Mono per channel" : "Polyphonic";
   const guide = tab === "Playing guide";
   const overview = tab === "Overview";
@@ -141,7 +143,9 @@ export function StudioVoiceEditor(props: ApprovedEffectEditorProps) {
       <PlayingInput drums={drums} />
       <p className="studio-voice-mode" role="status">
         {drums ? "Use the pads to audition the kit. Select Default in Preset for individual drum controls and routing."
+          : fretted && glide && travel <= 25 ? "Overlap notes to hammer on going up or pull off going down. Raise Glide above 25 ms for slides."
           : glide ? "Overlap notes to glide. Leave a gap for a new attack. Set Glide to zero for chords."
+          : fretted ? "Play chords freely. Use 1–25 ms for hammer-ons and pull-offs or raise Glide above 25 ms to slide."
           : "Play chords freely. Raise Glide for single-note slides on each MIDI channel."}
       </p>
       {voice && !overview && <InstrumentHelp>{voice.tip}</InstrumentHelp>}
@@ -156,6 +160,7 @@ export function StudioVoiceEditor(props: ApprovedEffectEditorProps) {
           <dt>Velocity</dt><dd>Strike harder for a stronger attack.</dd>
         </> : <>
           <dt>Pitch bend</dt><dd>Up or down two semitones</dd>
+          {fretted && <><dt>Legato</dt><dd>Glide at 1–25 ms plays hammer-ons and pull-offs. Use 26 ms or more to slide.</dd></>}
           <dt>Mod wheel</dt><dd>{ambient ? "CC1 adds motion" : "CC1 adds vibrato"}</dd>
           {ambient && <><dt>Rise</dt><dd>Turn up for a slower swell. Hold notes to hear the full chord.</dd></>}
           <dt>Expression</dt><dd>CC11 shapes the level of held notes</dd>

@@ -32,7 +32,9 @@ struct Voice
         const float stiffness = (steel ? .000061f : bass ? .000115f : .000036f)
                               * std::clamp(.67f + hz * .003f, .8f, 2.2f);
         const float cutoff = (bass ? 920.f : steel ? 4450.f : 2750.f) * (.51f + .64f * v);
-        const float loss = (muted ? 16.4f : bass ? .63f : steel ? .87f : .72f)
+        // Short, soft palm-muted strokes lose more energy at the bridge.
+        // A hard accent retains the original tight damping and attack.
+        const float loss = (muted ? 16.4f + 6.8f * (1.f - v) : bass ? .63f : steel ? .87f : .72f)
                          + std::min(2.f, hz * .0011f);
 
         // A triangular initial displacement gives a sin(n*pi*x)/n spectrum
@@ -58,7 +60,7 @@ struct Voice
                                   / (n * (1.f + rel * rel + roll * roll));
             const float angle = (steel ? .06f : .48f) + noise() * (.018f + .009f * n);
             const float damping = loss + (n - 1.f) * (steel ? .102f + n * .007f
-                                : (muted ? 1.7f : bass ? .32f : .14f) + n * .012f)
+                                : (muted ? 1.7f + .65f * (1.f - v) : bass ? .32f : .14f) + n * .012f)
                                 + std::min(180.f, 2.8f * roll * roll);
             modesBank[count++] = {angle < 0.f ? angle + 2.f : angle, ratio, amplitude, std::exp(-damping / sampleRate)};
             power += amplitude * amplitude;
@@ -86,8 +88,12 @@ struct Voice
         // when a long hold has retired the high partials. Keep their signs.
         for (unsigned i = 0; i < fingerModes; ++i)
             shape[i] = modesBank[i].gain / std::max(1.e-7f, strength);
-        travel = 0;
-        fret = rasp = 0.f;
+        hand = {};
+        hand.rate = sampleRate;
+        driveTouch = v;
+        // Smooth both edges of a fret impact. A new stroke can interrupt the
+        // last one at any sample without a step in the contact envelope.
+        contactPole = coefficient(bass ? 310.f : 710.f, sampleRate);
         fretPole = std::exp(-1.f / (sampleRate * (bass ? .0045f : .0024f)));
         attack = 1.f;
         attackPole = std::exp(-1.f / (sampleRate * (bass ? .0031f : .00095f) * (1.4f - .68f * v)));
@@ -126,33 +132,82 @@ struct Voice
         }
     }
 
-    // A slide changes the speaking length of an already vibrating string.
-    // Keep its phases, attack, body and amp histories. Do not reset a bend.
-    void slide(float from, float to, float velocity, int frames) noexcept
+    // Return the pitch travel in samples for the bank's exponential ramp.
+    // Short Glide settings stop the string at a fret. Long ones move along it.
+    // Keep the string phases, pick, body, pickup and amp histories intact.
+    int slide(float from, float to, float velocity, int frames) noexcept
     {
-        if (frequencyScale <= 0.f || !(from > 0.f && to > 0.f)) return;
-        const float rate = 2.f / frequencyScale;
-        const float distance = std::abs(12.f * std::log2(to / from));
+        const float rate = hand.rate;
+        if (!rate || !(from > 0.f && to > 0.f) || from == to || frames < 1)
+        {
+            stopSlide();
+            return 1;
+        }
+        // Match the bank's millisecond rounding, including at 44.1 kHz.
+        const bool stop = frames <= int(25.f * .001f * rate + .5f);
+        const bool rising = to > from, bass = kind == FingerBass;
         const float v = std::clamp(velocity, 0.f, 1.f);
-        travel = std::max(frames, int(rate * .006f));
-        stepSize = 1.f / float(travel);
-        const float speed = std::min(1.f, (distance * stepSize * rate) / 128.f);
-        const bool bass = kind == FingerBass;
-        const float winding = bass ? 1.f : std::clamp(320.f / std::max(from,to), .24f, 1.f);
-        // Faster travel excites a louder, higher-pitched winding sound.
-        scrape = (kind == Steel ? .024f : bass ? .018f : driven() ? .0032f : .011f)
-               * (.35f + .65f * v) * winding * speed;
-        raspStep = std::min(.38f, (bass ? 1050.f : 2300.f) * speed * frequencyScale);
-        fretStep = std::min(distance * stepSize, 230.f / rate);
-        crossing = .5f;
+        const float contact = (kind == Steel ? .047f : bass ? .042f : driven() ? .007f : .023f)
+                            * (.20f + .80f * v);
+        hand.active = true;
+        hand.touch = v;
+        if (stop)
+        {
+            // A hammer meets the fret abruptly. A pull-off takes a little
+            // longer as the fingertip drags the string sideways then lets go.
+            const float onset = (rate * .0007f + frames * .106f)
+                              * (rising ? 1.f : 1.38f) * (bass ? 1.25f : 1.f);
+            hand.travel = std::clamp(int(onset + .5f), 1, frames);
+            hand.tap = std::max(hand.tap, contact * (rising ? 1.f : .43f));
+            hand.fretStep = hand.offset = hand.scrape = 0.f;
+        }
+        else
+        {
+            const float semitones = 12.f * std::log2(to / from);
+            hand.travel = frames;
+            const float speed = std::min(1.f, std::abs(semitones) * rate / (128.f * frames));
+            const float winding = bass ? 1.f : std::clamp(320.f / std::max(from,to), .24f, 1.f);
+            hand.scrape = .52f * contact * winding * speed;
+            hand.raspTarget = std::min(.38f, (bass ? 1050.f : 2300.f) * speed * frequencyScale);
+            // Signed fractional position survives a reversal between frets.
+            hand.fretStep = semitones / frames;
+        }
+        hand.step = 1.f / hand.travel;
         count = std::max(count, fingerModes);
-        // Finger pressure supplies a small energy floor during the motion,
-        // never a fresh pick. A pull-off is a little weaker than a hammer-on.
-        const float strength = v * (.5f + .5f * v) * (to < from ? .34f : .43f)
-                             * (kind == Muted ? .44f : 1.f);
-        supply = 1.f - std::exp(-1.f / std::min(.007f * rate, .24f * travel));
+
+        // Combine the energy left in each partial with one bounded impulse
+        // from the fretting hand. A long slide can sustain a quiet string,
+        // but must not repeat that impulse at every crossed fret.
+        const float force = v * (.55f + .45f * v) * (kind == Muted ? .55f : 1.f);
+        const float flick = !rising ? 1.f - to / from : 0.f;
+        hand.transfer = stop ? int(rate * (bass ? .010f : .006f) + .5f) : frames;
+        hand.supply = 1.f - std::exp(-1.f / std::min(.008f * rate, .21f * hand.transfer));
         for (unsigned i = 0; i < fingerModes; ++i)
-            targets[i] = shape[i] * strength / (1.f + .036f * i * i);
+        {
+            const float n = modesBank[i].ratio - 1.f;
+            const float g = modesBank[i].gain;
+            if (stop)
+            {
+                const float kept = g * (rising ? .81f : .86f) / (1.f + .012f * n * n);
+                // A hammer excites more upper modes. On a pull-off the
+                // released portion of string grows with the fret interval.
+                const float tilt = rising ? .011f : .025f + .27f * flick * flick;
+                const float added = shape[i] * force * (rising ? .59f : .50f) / (1.f + tilt * n * n);
+                const float magnitude = std::min(std::abs(shape[i]), std::sqrt(kept * kept + added * added));
+                targets[i] = std::copysign(magnitude, shape[i]);
+            }
+            else
+                targets[i] = shape[i] * force * (rising ? .43f : .34f) / (1.f + .097f * n * n);
+        }
+        return hand.travel;
+    }
+
+    bool stopSlide() noexcept
+    {
+        const bool moving = hand.travel != 0;
+        hand.transfer = hand.travel = 0;
+        hand.offset = 0;
+        return moving;
     }
 
     float next(float hz, float pressure, float colour, float vibrato) noexcept
@@ -168,28 +223,6 @@ struct Voice
         const float step = std::clamp(hz * frequencyScale * (1.f + tension + lift), 0.f, .89f);
         tension = decay(tension, tensionPole);
 
-        float friction = 0;
-        if (travel)
-        {
-            for (unsigned i = 0; i < fingerModes; ++i)
-            {
-                auto& g = modesBank[i].gain;
-                if (std::abs(g) < std::abs(targets[i])) g += supply * (targets[i] - g);
-            }
-            const float remaining = std::min(1.f, float(travel) * stepSize);
-            const float window = 4.f * remaining * (1.f - remaining);
-            rasp += raspStep * (.65f + .35f * window);
-            if (rasp >= 2.f) rasp -= 2.f;
-            friction = scrape * window;
-            crossing += fretStep;
-            if (crossing >= 1.f)
-            {
-                crossing -= 1.f;
-                fret = scrape * (.86f + .26f * noise());
-            }
-            --travel;
-        }
-
         float vibration = 0;
         for (unsigned i = 0; i < count; ++i)
         {
@@ -203,20 +236,23 @@ struct Voice
             if (mode.phase >= 2.f) mode.phase -= 2.f;
             mode.gain *= mode.pole;
         }
-        while (!travel && count && std::abs(modesBank[count - 1].gain) * level < 1.e-8f) --count;
+        // Only the fretting hand's modes can be re-energized. Let the rest
+        // retire even through an uninterrupted series of overlapping notes.
+        const unsigned keep = hand.active ? fingerModes : 0;
+        while (count > keep && std::abs(modesBank[count - 1].gain) * level < 1.e-8f) --count;
 
         // The winding and the brief tap of each passing fret share the
         // contact filter with the pick, but never restart its envelope.
         float contact = 0;
-        if (transient > 0 || friction > 0 || fret > 0)
+        if (transient > 0 || hand.rub > 0 || hand.impact > 0)
         {
             pickHigh += pickHighPole * (noise() - pickHigh);
             pickLow += pickLowPole * (pickHigh - pickLow);
-            contact = (transient + friction + fret) * (pickHigh - pickLow);
-            if (friction > 0) contact += friction * (.18f * cosine(rasp)
-                                                   + .08f * cosine(rasp + rasp - (rasp >= 1.f ? 2.f : 0.f)));
+            contact = (transient + hand.rub + hand.impact) * (pickHigh - pickLow);
+            if (hand.rub > 0)
+                contact += hand.rub * (.18f * cosine(hand.rasp)
+                              + .08f * cosine(2.f * hand.rasp - (hand.rasp >= 1.f ? 2.f : 0.f)));
             transient = decay(transient, transientPole);
-            fret = decay(fret, fretPole);
         }
         attack = decay(attack, attackPole);
         const float raw = (1.f - attack) * (vibration * level + contact);
@@ -236,7 +272,9 @@ struct Voice
             // Divide the difference of sqrt(1+x^2) by the input interval.
             // Rationalizing gives an antialiased soft clip without either
             // a zero-difference branch or cancellation at equal samples.
-            const float drive = (10.f + 4.f * push + 4.f * brightness)
+            // Back the preamp off on soft notes so a light stroke can clean
+            // up. Firm accents still reach the original breakup region.
+            const float drive = (10.f + 4.f * push + 4.f * brightness) * (.46f + .54f * driveTouch)
                               * std::clamp(1.08f - 1.55f * step, .1f, 1.f);
             const float x = signal * drive;
             const float root = std::sqrt(1.f + x * x);
@@ -255,6 +293,7 @@ struct Voice
             const float pickup = string + (kind == FingerBass ? .18f : .33f) * body[0].band(string);
             out = body[1].low(pickup);
         }
+        if (hand.active) moveFinger();
         // Preserve quiet harmonics. Round only the occasional coincident peak.
         const float excess = std::max(0.f, std::abs(out) - .35f);
         return out - std::copysign(excess * (4.8f * excess / (1.f + 4.8f * excess)), out);
@@ -262,6 +301,63 @@ struct Voice
 
 private:
     static constexpr float pi = 3.14159265358979323846f;
+    static constexpr unsigned fingerModes = 12;
+    struct Hand
+    {
+        int travel = 0, transfer = 0;
+        bool active = false;
+        float rate = 0, touch = 0, step = 0, supply = 0, offset = 0, fretStep = 0;
+        float tap = 0, impact = 0, scrape = 0, rub = 0;
+        float rasp = 0, raspStep = 0, raspTarget = 0;
+    };
+
+    // Apply motion after sampling the current state. A retarget, reversal
+    // or release cannot replace a live oscillator or cut a noise tail.
+    void moveFinger() noexcept
+    {
+        if (hand.transfer)
+        {
+            if (driven()) driveTouch += hand.supply * (hand.touch - driveTouch);
+            for (unsigned i = 0; i < fingerModes; ++i)
+            {
+                auto& g = modesBank[i].gain;
+                if (hand.fretStep == 0.f || std::abs(g) < std::abs(targets[i]))
+                    g += hand.supply * (targets[i] - g);
+            }
+            --hand.transfer;
+        }
+        float friction = 0;
+        if (hand.travel)
+        {
+            if (hand.fretStep != 0.f)
+            {
+                const float remaining = std::min(1.f, hand.travel * hand.step);
+                const float window = 4.f * remaining * (1.f - remaining);
+                friction = hand.scrape * window;
+                hand.raspStep += contactPole * (hand.raspTarget * (.65f + .35f * window) - hand.raspStep);
+                hand.offset += hand.fretStep;
+                if (std::abs(hand.offset) >= .5f)
+                {
+                    hand.offset -= std::copysign(1.f, hand.offset);
+                    // Repeated taps share a bounded excitation envelope.
+                    hand.tap = std::max(hand.tap, hand.scrape * (.86f + .26f * noise()));
+                }
+            }
+            if (!--hand.travel) hand.offset = 0;
+        }
+        hand.rub += contactPole * (friction - hand.rub);
+        hand.impact += contactPole * (hand.tap - hand.impact);
+        hand.tap = decay(hand.tap, fretPole);
+        if (hand.rub < 1.e-9f) hand.rub = 0;
+        if (hand.impact < 1.e-9f) hand.impact = 0;
+        if (hand.rub)
+        {
+            hand.rasp += hand.raspStep;
+            if (hand.rasp >= 2.f) hand.rasp -= 2.f;
+        }
+        hand.active = hand.travel || hand.transfer || hand.rub || hand.impact || hand.tap;
+    }
+
     struct Mode { float phase, ratio, gain, pole; };
     struct Resonance
     {
@@ -313,11 +409,9 @@ private:
     bool driven() const noexcept { return kind == Driven || kind == Muted; }
 
     Model kind = Steel;
-    static constexpr unsigned fingerModes = 9;
+    Hand hand;
     std::array<float, fingerModes> shape {}, targets {};
-    int travel = 0;
-    float stepSize = 0, supply = 0, crossing = 0, fretStep = 0;
-    float fret = 0, fretPole = 0, scrape = 0, rasp = 0, raspStep = 0;
+    float contactPole = 0, fretPole = 0, driveTouch = 0;
     std::array<Mode, 33> modesBank {};
     std::array<Resonance, 4> body {};
     unsigned count = 0;
