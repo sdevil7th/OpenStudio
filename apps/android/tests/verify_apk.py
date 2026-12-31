@@ -46,6 +46,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('apk', nargs='?', type=Path, default=android / "app/build/outputs/apk/debug/app-debug.apk")
     parser.add_argument('--drive', action='store_true', help='require the registered debug certificate and Drive resources')
+    parser.add_argument('--ace', action='store_true', help='require the arm64 ACE-Step pack')
     options = parser.parse_args()
     apk = options.apk
     tools = Path(os.environ["ANDROID_HOME"]) / "build-tools/36.0.0"
@@ -104,6 +105,16 @@ def main():
                 check(name in names, name)
                 if abi in ("arm64-v8a", "x86_64"):
                     verify_elf(bundle.read(name), name)
+        engine = "lib/arm64-v8a/libstudio_ace.so"
+        if options.ace:
+            check(engine in names, "missing requested ACE-Step engine")
+        if engine in names:
+            verify_elf(bundle.read(engine), engine)
+            fast = "lib/arm64-v8a/libstudio_acedot.so"
+            check(fast in names, "missing optimized ACE-Step engine")
+            verify_elf(bundle.read(fast), fast)
+            check(bundle.read("assets/ACE-NOTICES.txt"), "missing ACE-Step license")
+        check(not any(n.lower().endswith((".gguf", ".pt", ".ckpt")) for n in names), "unexpected model weights")
         dist = project / "frontend/dist-web"
         check((dist / "index.html").is_file(), "missing editor build")
         files = {f"assets/{p.relative_to(dist).as_posix()}": p for p in dist.rglob("*")

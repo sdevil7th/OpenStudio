@@ -24,6 +24,17 @@ android {
         }
     }
 
+    // Package the optional pinned CLI as a read-only installed executable.
+    // Never launch code from writable model storage or a user-selected file.
+    providers.gradleProperty("studioAcePack").orNull?.let { path ->
+        val pack = file(path)
+        require(pack.resolve("jni/arm64-v8a/libstudio_ace.so").isFile &&
+            pack.resolve("jni/arm64-v8a/libstudio_acedot.so").isFile &&
+            pack.resolve("assets/ACE-NOTICES.txt").isFile) { "Incomplete Android ACE-Step engine pack" }
+        sourceSets["main"].jniLibs.srcDir(pack.resolve("jni"))
+        sourceSets["main"].assets.srcDir(pack.resolve("assets"))
+        packaging.jniLibs.useLegacyPackaging = true
+    }
     buildFeatures { prefab = true }
     externalNativeBuild {
         cmake {

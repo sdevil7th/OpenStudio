@@ -16,7 +16,7 @@ export function modelName(brief:Brief){
   const {source='en',target='es'}=brief
   return (source==='en'&&target==='es'?'OPUS en → es':'M2M100 418M · '+source+' → '+target)
 }
-function validate(input:unknown):asserts input is Brief{
+export function validate(input:unknown):asserts input is Brief{
   const b=input as Brief
   if(!b||typeof b!=='object'||Object.keys(b).length!==6+Number(b.source!==undefined)+Number(b.target!==undefined)+Number(b.cue!==undefined)+Number(b.seed!==undefined)||!['speech','translation','music'].includes(b.kind)||
      typeof b.text!=='string'||!b.text.trim()||b.text.length>600||/[\x00-\x09\x0b-\x1f]|\[\[/.test(b.text)||

@@ -1,6 +1,9 @@
 import {useEffect,useMemo,useRef,useState} from 'react'
 import {aceModel,languages,modelName,type Language,openRequest,requestJob,reviewReply,verifySource,bindSource,linkedLanguageIssue,type Brief,type JobKind} from './textJob'
 import {translationCue} from './translationCue'
+import {validate} from './textJob'
+import {deviceModel,nativeJob,renderPort,type Pack} from './deviceRender'
+import {keepAwake} from './live/input'
 import {VoicePreview} from './shell/VoicePreview'
 import {JobHistory} from './JobHistoryPanel'
 import {assertReviewCurrent,reviseHistory,type Entry,type Envelope} from './jobHistory'
@@ -13,11 +16,18 @@ import {clock,RATE,uid,type Session,type Sound} from './session'
 const durations=[10,15,30,45,60]
 const gap=(frames:number)=>frames<RATE/1000?frames+' fr':clock(frames)
 const size=(bytes:number)=>Math.ceil(bytes/1024).toLocaleString()+' KiB'
-type Result={brief:Brief;text?:string;sound?:Sound;trimEnd?:number}
+type Result={brief:Brief;local?:string;text?:string;sound?:Sound;trimEnd?:number}
 export function TextJobs({doc,frame,range,save,insert,done}:{
   range?:TimelineRange
   doc:Session;frame:number;save:(file:Blob,name:string)=>void|Promise<void>;insert:(result:Result)=>Promise<string>;done:(warning?:string)=>void
 }){
+  const [busy,working]=useState(false)
+  const port=renderPort()
+  const [pack,setPack]=useState<Pack>()
+  const [local,status]=useState('')
+  const picking=useRef(false)
+  const feedback=useRef<HTMLParagraphElement>(null)
+  const failure=useRef<HTMLParagraphElement>(null)
   const [mode,kind]=useState<JobKind>('speech')
   const [text,write]=useState('')
   const [original,restore]=useState<Brief>()
@@ -34,6 +44,12 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
   const [error,warn]=useState('')
   const [current,change]=useState<Envelope>()
   const [reply,review]=useState<Result&{previewGain?:number}>()
+  useEffect(()=>{
+    if(!port||busy)return
+    const el=error?failure.current:reply?.local?feedback.current:null
+    el?.focus({preventScroll:true})
+    el?.scrollIntoView({block:'start'})
+  },[busy,error,port,reply])
   const [reading,readingReply]=useState(false)
   // Each run owns this guard before JobHistory starts its IndexedDB read.
   // A pagehide followed by a quick resume must still retire the old read.
@@ -46,7 +62,6 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
     try{return {cue:translationCue(doc,reply.brief,wording??'',previewId).cue}}
     catch(error){return {issue:error instanceof Error?error.message:'Check the translated cue.'}}
   },[doc,reply,wording,previewId])
-  const [busy,working]=useState(false)
   const [playing,play]=useState(false)
   const preview=useRef<PreviewOutput|undefined>(undefined)
   const [cueId,pickCue]=useState('')
@@ -91,7 +106,14 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
   }
   function stop(){release();play(false)}
   useEffect(()=>{
-    const leave=()=>{reader.current?.abort();show(false);stop()}
+    if(!port||mode!=='music')return
+    const controller=new AbortController()
+    nativeJob(port,'status',{},controller.signal).then(data=>setPack(data.pack))
+      .catch(()=>{if(!controller.signal.aborted)setPack('unsupported')})
+    return ()=>controller.abort()
+  },[port,mode])
+  useEffect(()=>{
+    const leave=()=>{if(!picking.current)reader.current?.abort();show(false);stop()}
     const hide=()=>{if(document.hidden)leave()}
     document.addEventListener('visibilitychange',hide)
     window.addEventListener('pagehide',leave)
@@ -109,7 +131,7 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
     reader.current=new AbortController()
     try{await task()}
     catch(e){warn(e instanceof Error&&!(e instanceof DOMException)?e.message:'Check the file and one-time code.')}
-    finally{reader.current=undefined;working(false)}
+    finally{reader.current?.abort();reader.current=undefined;working(false);status('');picking.current=false}
   }
   function clear(){
     stop()
@@ -129,11 +151,38 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
       restore({...linked,...next})
     }
   }
+  async function install(){
+    if(!port)return
+    picking.current=true
+    status('Choose all three files. Keep Studio open while it verifies them.')
+    await nativeJob(port,'install',{},readSignal())
+    setPack('installed')
+  }
+  function draftBrief():Brief{
+    return original??{kind:mode,project:doc.id,start:begin,text:text.trim(),seconds,tempo,...pair,
+      ...(mode==='music' && seed!=='' && {seed:Number(seed)})}
+  }
+  async function renderHere(){
+    if(!port||issue||mode!=='music')return
+    const signal=readSignal()
+    const brief={...await bindSource(draftBrief(),doc)}
+    if(brief.seed===undefined)brief.seed=crypto.getRandomValues(new Uint32Array(1))[0]>>>1
+    validate(brief)
+    signal.throwIfAborted()
+    keepAwake(signal)
+    status('Generating on this device. Keep Studio visible. This can take several minutes.')
+    const {audio}=await nativeJob(port,'music',{text:brief.text,seconds:brief.seconds,tempo:brief.tempo,seed:brief.seed},signal)
+    if(!audio)throw Error('No audio was returned.')
+    const result=await jobAudio(audio,signal)
+    signal.throwIfAborted()
+    clear()
+    restoreFields(brief)
+    review({brief,...result,local:deviceModel})
+  }
   async function send(){
     if(issue)throw Error(issue)
     if(code&&!confirm('Replace this one-time code? Save it separately to open the previous reply.')) return
-    const draft=original??{kind:mode,project:doc.id,start:begin,text:text.trim(),seconds,tempo,...pair,
-      ...(mode==='music' && seed!=='' && {seed:Number(seed)})}
+    const draft=draftBrief()
     const check=()=>readSignal('Request cancelled. Keep Studio visible while preparing a file.')
     check()
     const brief=await bindSource(draft,doc)
@@ -223,11 +272,11 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
   }
   const field='mt-1 block min-h-11 w-full min-w-0 rounded border border-neutral-600 bg-neutral-950 px-2 select-text'
   return <><fieldset className="grid min-w-0 grid-cols-1 gap-3 text-sm [&>*]:min-w-0" data-saving={busy} disabled={busy}>
-    <p>Optional offline desktop handoff. The encrypted request includes text, project ID, start time, job settings and the selected cue ID and end time if linked. Named lines include a speaker and language fingerprint for review. Use the current desktop helper for these lines. No upload. Use your own trusted computer.</p>
-    <select className={field} aria-label="Desktop task" value={mode} onChange={e=>{clear();place(undefined);kind(e.target.value as JobKind)}}>
+    {!port&&<p>Optional offline desktop handoff. The encrypted request includes text, project ID, start time, job settings and the selected cue ID and end time if linked. Named lines include a speaker and language fingerprint for review. Use the current desktop helper for these lines. No upload. Use your own trusted computer.</p>}
+    <select className={field} aria-label={port?"Render task":"Desktop task"} value={mode} onChange={e=>{clear();place(undefined);kind(e.target.value as JobKind)}}>
       <option value="speech">Speech · Mac system voice</option>
       <option value="translation">Translation · offline models</option>
-      <option value="music">Instrumental · desktop ACE-Step</option>
+      <option value="music">{port?'Instrumental · ACE-Step':'Instrumental · desktop ACE-Step'}</option>
     </select>
     {mode==='speech'&&<label>Voice language
       <select className={field} value={voice} onChange={e=>{const lang=e.target.value as Language|'';language(lang?{source:lang}:{});speak(lang)}}>
@@ -320,8 +369,26 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
     {mode!=='music' && <VoicePreview key={mode} busy={busy || playing} translated={mode==='translation' && !!reply?.text && revision===undefined}
       text={mode==='translation' && reply?.text ? translation?.cue?.text??'' : text}
       language={mode==='speech'?voice||undefined:reply?.text?target:source}/>}
-    {original && <p role="status">{original.cue?'Linked cue':'Saved request'} · {clock(original.start)} · {original.tempo} BPM. {original.cue?'Changing the language keeps this link. Editing the source text detaches it.':original.kind==='music'?'Editing settings keeps the saved start until you choose another position.':'Editing settings starts a new request at the playhead.'}</p>}
+    {port&&mode==='music'&&<>
+      {pack==='unsupported'||pack==='inactive'?<p>Local music requires an Android 9+ arm64 build with the ACE-Step engine. Desktop handoff remains available.</p>:<>
+        <p>{deviceModel} · {pack==='installed'?'Model files present. Verified before every render.':'Select all three GGUF files together. Keep 3 GB free for a private copy.'}</p>
+        {pack==='installed'&&<button className="action primary" disabled={!text.trim()||!!issue} onClick={()=>void run(renderHere)}>Generate on this device</button>}
+        <details open={pack==='missing'||pack==='partial'}>
+          <summary className="min-h-11 cursor-pointer py-3">Install or replace local model files</summary>
+          <p className="break-all">Serveurperso/ACE-Step-1.5-GGUF · 2.57 GB</p>
+          <ul className="break-all py-2">{['vae-BF16.gguf','Qwen3-Embedding-0.6B-Q8_0.gguf','acestep-v15-turbo-Q4_K_M.gguf'].map(name=><li key={name}>{name}</li>)}</ul>
+          <button className="action secondary" disabled={!pack} onClick={()=>void run(install)}>Select three model files</button>
+        </details>
+      </>}
+      {pack==='partial'&&<p>Model installation is incomplete. Replace or remove the remaining files.</p>}
+      {(pack==='installed'||pack==='partial'||pack==='inactive')&&<button className="action secondary" onClick={()=>void run(async()=>{
+        const result=await nativeJob(port,'remove',{},readSignal())
+        setPack(result.pack)
+      })}>Remove model files</button>}
+    </>}
+    {original && !reply?.local && <p role="status">{original.cue?'Linked cue':'Saved request'} · {clock(original.start)} · {original.tempo} BPM. {original.cue?'Changing the language keeps this link. Editing the source text detaches it.':original.kind==='music'?'Editing settings keeps the saved start until you choose another position.':'Editing settings starts a new request at the playhead.'}</p>}
     {linkedIssue&&<p role="alert" className="text-amber-300">{linkedIssue}</p>}
+    {port&&<p>Optional desktop handoff includes your text, project ID, timing and any linked cue. No automatic upload.</p>}
     <button className="action primary" disabled={!text.trim()||!!issue||!!linkedIssue||(mode==='translation'&&source===target)} onClick={()=>void run(send)}>Save encrypted request</button>
     <p>Save the code separately before closing. It is never stored here. Transfer the file and code separately. On Mac Debug, use Project Manager → Local jobs to review the request and save the encrypted reply. Import it here with the same code. The terminal helper is also available.</p>
     <code className="min-w-0 [overflow-wrap:anywhere] select-text">node tools/platform/render-text.mjs {mode} studio-{mode}.osjob reply.osjob</code>
@@ -343,8 +410,9 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
         }}/>
     </label>
     {reply&&<>
+      {reply.local&&<p ref={feedback} role="status" tabIndex={-1}>Local render ready. Preview it and insert it before closing to keep it.</p>}
       {!reply.text&&<p className="[overflow-wrap:anywhere]">{reply.brief.kind} · {clock(reply.brief.start)} · {reply.brief.text}</p>}
-      {reply.brief.kind==='music'&&<p>{aceModel} request · {reply.brief.seconds} s · {reply.brief.tempo} BPM · Seed {reply.brief.seed??'random'}</p>}
+      {reply.brief.kind==='music'&&<p>{reply.local??aceModel} request · {reply.brief.seconds} s · {reply.brief.tempo} BPM · Seed {reply.brief.seed??'random'}</p>}
       {reply.brief.kind==='music'&&reply.sound&&<p>Returned audio · {(reply.sound[0].length/RATE).toFixed(2)} s. {trimmed?'The full source stays available in Clip properties.':'Insert uses its actual duration.'}</p>}
       {boundary!==undefined&&<>
         {reply.brief.kind==='speech'&&<p className="text-amber-200">
@@ -403,8 +471,12 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
     </>}
     <JobHistory doc={doc} ready={!!code.trim()} current={current} run={run}
       change={entry=>entry?change(entry):clear()} open={(file,entry)=>entry.stage==='request'?reopen(file,entry):load(file,entry)}/>
-    {error&&<p role="alert" className="text-amber-300">{error}</p>}
+    {error&&<p ref={failure} tabIndex={-1} role="alert" className="text-amber-300">{error}</p>}
   </fieldset>
+  {local&&<div className="sticky bottom-0 z-10 grid gap-1 bg-neutral-950 p-2 text-sm">
+    <span role="status">{local}</span>
+    <button className="action secondary" onClick={()=>reader.current?.abort()}>Cancel local render</button>
+  </div>}
   {reading&&<div className="sticky bottom-0 z-10 grid gap-1 bg-neutral-950 p-2 text-sm">
     <span role="status">Checking reply on this device…</span>
     <button className="action secondary" onClick={()=>reader.current?.abort()}>Cancel reply import</button>

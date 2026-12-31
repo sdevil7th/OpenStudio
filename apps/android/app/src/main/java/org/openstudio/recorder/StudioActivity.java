@@ -43,6 +43,7 @@ public final class StudioActivity extends Activity {
     // WebView also keeps the screen on for media. That flag cannot identify a take.
     private boolean editorCapturing;
     private EditorExport writer;
+    private DeviceRender renders;
     private DriveAuthorization drive;
     private FolderBridge folders;
     private EditorInputGuard guard;
@@ -103,6 +104,7 @@ public final class StudioActivity extends Activity {
                 if (midi != null) midi.pause();
                 pauseOutputs();
                 back.retire();
+                if (renders != null) renders.retire();
                 editorReady = false;
                 editorCapturing = false;
                 view.setKeepScreenOn(false);
@@ -125,6 +127,13 @@ public final class StudioActivity extends Activity {
         });
         web.setWebChromeClient(new Chrome());
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            renders = new DeviceRender(this, () -> foregroundEditor() && !editorCapturing && !QuickOwner.busy());
+            WebViewCompat.addWebMessageListener(web, "OpenStudioRender", Collections.singleton(ORIGIN),
+                    (view, message, origin, main, reply) -> {
+                        if (view == web && main && ORIGIN.equals(origin.toString()) && !isDestroyed()
+                                && message.getType() == androidx.webkit.WebMessageCompat.TYPE_STRING)
+                            renders.receive(message.getData(), reply);
+                    });
             if (Build.VERSION.SDK_INT >= 29) {
                 WebViewCompat.addWebMessageListener(web, "OpenStudioHeat", Collections.singleton(ORIGIN),
                         (view, message, origin, main, reply) -> {
@@ -363,6 +372,7 @@ public final class StudioActivity extends Activity {
 
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (code == DeviceRender.IMPORT && renders != null) { renders.result(result, data); return; }
         if (drive != null && drive.result(code, result, data)) return;
         if (code == RECORDER) {
             if (!recorderOpen) return;
@@ -394,6 +404,7 @@ public final class StudioActivity extends Activity {
 
     @Override protected void onPause() {
         resumed = false;
+        if (renders != null) renders.pause();
         back.retire();
         if (midi != null) midi.pause();
         pauseOutputs();
@@ -423,6 +434,7 @@ public final class StudioActivity extends Activity {
             web.onResume();
             resumed = true;
             microphone.resume(foregroundEditor() && !QuickOwner.busy() && permitted());
+            if (renders != null) renders.resume();
             if (folders != null) folders.resume();
             deliverTake();
         }
@@ -436,6 +448,7 @@ public final class StudioActivity extends Activity {
         if (midi != null) midi.pause();
         pauseOutputs();
         if (guard != null) guard.pause();
+        if (renders != null) renders.close();
         if (writer != null) writer.close();
         if (drive != null) drive.close();
         if (folders != null) folders.close();

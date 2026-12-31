@@ -1,6 +1,6 @@
 # Private desktop text jobs
 
-Open **Session options → Desktop render jobs**. Choose speech, translation or an original instrumental description. Enter your own text or select the current cue. Save the encrypted request and keep its 43-character code separately. Send the file and code separately to a trusted desktop. There is no network listener, hosted inference or automatic upload.
+Open **Session options → Desktop render jobs**. In the Android app, choose **On-device & desktop renders**. The [Android local render](../../docs/platform/android-rendering.md) uses a separate engine and needs no job code. Choose speech, translation or an original instrumental description. Enter your own text or select the current cue. Save the encrypted request and keep its 43-character code separately. Send the file and code separately to a trusted desktop. There is no network listener, hosted inference or automatic upload.
 
 The job contains the selected text, task, project ID, starting frame, tempo and duration. The response repeats those fields so they can be reviewed after closing Studio. Anyone with both the code and file can read the contents and create replies. Treat the code like a password. Use a new request for each task and trust only a reply from your own computer. Closing the sheet forgets the code.
 

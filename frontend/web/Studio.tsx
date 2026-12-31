@@ -79,6 +79,7 @@ import { planMotion,applyMotion,type PictureMotion } from './shell/pictureMotion
 import { unlinkPicture,type PictureLink } from './shell/pictureSync'
 import { verifySource } from './textJob'
 import { translationCue } from './translationCue'
+import {deviceTitle} from './deviceRender'
 import { TextJobs } from './TextJobs'
 import { reviewTrim } from './jobPlacement'
 import { CuePanel } from './shell/CuePanel'
@@ -1461,7 +1462,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
           else if(detached.open()){showInspector(false);setMix(false)}
         }}]:[]),
       { id: 'portable.inspector', name: 'Routing, automation and recording', checked: inspector, run: () => showInspector(!inspector) },
-      { id:'portable.textjobs',name:'Desktop render jobs',disabled:busy,run:()=>setSheet('text-jobs') },
+      { id:'portable.textjobs',name:deviceTitle,disabled:busy,run:()=>setSheet('text-jobs') },
       { id:'portable.cues',name:'Lyrics & captions',disabled:busy,run:()=>setSheet('cues') },
       { id: 'portable.balance',name:'Balance tracks',disabled:busy||!duration,run:()=>setSheet('balance') },
       { id:'portable.focusTracks',name:'Focus arrangement',checked:focused,disabled:!canFocus,run:()=>setFocusTracks(!focusTracks) },
@@ -1897,8 +1898,8 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
     {canDock && dock.open && !inspector && !detached.child && <MixerDock effects={openChannelEffects} live={live} dock={dock} doc={doc} channel={channel?.id}
       choose={selectTrack} update={update} busy={busy}
       snapshots={()=>setSheet('mix-snapshots')} inspect={()=>showInspector(true)}/>}
-    {sheet==='text-jobs' && <Sheet title="Desktop render jobs" close={close}>
-      <TextJobs range={editRange} doc={doc} frame={frame} save={download} done={warning=>{close();if(warning)report(warning)}} insert={async({brief,text,sound,trimEnd})=>{
+    {sheet==='text-jobs' && <Sheet title={deviceTitle} close={close}>
+      <TextJobs range={editRange} doc={doc} frame={frame} save={download} done={warning=>{close();if(warning)report(warning)}} insert={async({brief,text,sound,trimEnd,local})=>{
         await verifySource(brief,doc)
         if(activeWorkspace.current!==state || history.isBusy()) throw Error('The project changed. Review the reply again.')
         if(sound){
@@ -1910,7 +1911,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
             // right edge can be extended without running the job a second time.
             next.doc.tracks.at(-1)!.clips[0].length=trimEnd-brief.start
           }
-          await apply('add desktop render',{doc:next.doc,media:next.media},false,false,[next.selected])
+          await apply(local?'add device render':'add desktop render',{doc:next.doc,media:next.media},false,false,[next.selected])
           return next.selected
         }else if(text){
           const id=uid()
@@ -2461,7 +2462,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
       <button className="choice" onClick={()=>setSheet('pads')}><AudioLines size={18}/> Sample pads</button>
       <button className="choice" onClick={()=>setSheet('chords')}><Piano size={18}/> Chord track</button>
       <PictureSettings key={doc.id} history={pictureHistory} selectedCount={picked.length} moveGroup={shiftWithPicture} project={doc.id} frame={frame} link={picture} set={linkPicture} close={close}/>
-      <button className="choice" onClick={()=>setSheet('text-jobs')}><AudioLines size={18}/> Desktop render jobs</button>
+      <button className="choice" onClick={()=>setSheet('text-jobs')}><AudioLines size={18}/> {deviceTitle}</button>
       <button className="choice" onClick={()=>setSheet('cues')}><AudioLines size={18}/> Lyrics & captions</button>
       <button className="choice" disabled={!duration} onClick={()=>setSheet('balance')}><AudioLines size={18}/> Balance tracks</button>
       <button className="choice" onClick={()=>setSheet('screensets')}><PanelsRightBottom size={19}/> Screensets</button>

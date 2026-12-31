@@ -40,7 +40,7 @@ async function probe(host: Host, snapshot: Snapshot, offline: boolean): Promise<
     'Persistent storage': durable === undefined ? 'Unknown' : durable ? 'Granted' : 'Best effort',
     'Folder trial': yes(android ? hasAndroidFolder() : !!folderPicker()),
     'WebGPU adapter': yes(!!adapter),
-    'ACE-Step trial': !adapter ? 'No WebGPU adapter' : free == null ? 'Storage unknown' :
+    'Browser ACE-Step XL trial': !adapter ? 'No WebGPU adapter' : free == null ? 'Storage unknown' :
       free < 10800000000 ? 'Insufficient storage' : 'Unqualified · disabled',
   }
 }
@@ -68,7 +68,7 @@ export function DeviceCheck({ host, current, offline, save }: {
         <div key={key} className="flex justify-between gap-2 border-b border-zinc-700 py-2">
           <dt className="text-zinc-400">{key}</dt><dd className="text-right">{value}</dd>
         </div>)}</dl>
-      <p className="text-xs text-zinc-400">ACE-Step weights alone need about 10.8 GB. This check does not run generation or test GPU memory.</p>
+      <p className="text-xs text-zinc-400">The browser XL trial needs about 10.8 GB of weights. This check does not run generation or test GPU memory. {android&&'The optional Android Turbo engine uses a separate 2.57 GB pack.'}</p>
       <button className="choice" onClick={() => void run(async () => save(
         new Blob([JSON.stringify({ version: 1, measuredAt: new Date().toISOString(), report }, null, 2)], { type: 'application/json' }),
         'openstudio-device.json'))}><Download size={17}/> Save check results</button>

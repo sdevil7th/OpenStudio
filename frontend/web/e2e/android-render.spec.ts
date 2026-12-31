@@ -1,0 +1,79 @@
+import {test,expect} from '@playwright/test'
+import {requestJob} from '../textJob'
+import {wav} from '../wav'
+
+// Use the packaged origin with intercepted assets and a fixture message port.
+// Real-engine checks run separately on Android.
+test('a cancelled local render does not mutate an imported random seed and a retry is reversible',async({page,baseURL})=>{
+  const origin='https://appassets.androidplatform.net'
+  await page.route(origin+'/**',async route=>{
+    const response=await route.fetch({url:route.request().url().replace(origin,baseURL!)})
+    await route.fulfill({response})
+  })
+  await page.setViewportSize({width:360,height:720})
+  await page.addInitScript(audio=>{
+    const seeds:number[]=[]
+    const random=crypto.getRandomValues.bind(crypto)
+    crypto.getRandomValues=((values:ArrayBufferView)=>{
+      if(values instanceof Uint32Array&&values.length===1){
+        values[0]=seeds.length===0?100:200
+        return values
+      }
+      return random(values)
+    }) as Crypto['getRandomValues']
+    Object.assign(window,{sentSeeds:seeds})
+    const port={
+      onmessage:null as null|((message:{data:string})=>void),
+      postMessage(raw:string){
+        const {id,op,seed}=JSON.parse(raw)
+        const send=(body:object)=>queueMicrotask(()=>port.onmessage?.({data:JSON.stringify({...body,id})}))
+        if(op==='status')send({pack:'installed'})
+        if(op==='music'){
+          seeds.push(seed)
+          if(seeds.length===3)send(seed===0?{last:audio}:{error:'models'})
+        }
+      },
+    }
+    Object.assign(window,{OpenStudioRender:port})
+  },Buffer.from(wav([new Float32Array(4800).fill(.03)])).toString('base64'))
+  await page.goto(origin+'/')
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await page.getByLabel('Import audio file').setInputFiles({name:'fixture.wav',mimeType:'audio/wav',
+    buffer:Buffer.from(wav([new Float32Array(4800).fill(.01)]))})
+  await expect(page.locator('.audio-clip')).toHaveCount(1)
+  await button('Session options').click()
+  await button('On-device & desktop renders').click()
+  const project=await page.evaluate(async()=>{
+    const get=<T>(r:IDBRequest<T>)=>new Promise<T>((resolve,reject)=>{
+      r.onsuccess=()=>resolve(r.result)
+      r.onerror=()=>reject(r.error)
+    })
+    const db=await get(indexedDB.open('openstudio-workspace'))
+    try{return (await get(db.transaction('info').objectStore('info').get('head'))).doc.id}
+    finally{db.close()}
+  })
+  const request=await requestJob({project,text:'Percussion test',tempo:120,seconds:10,kind:'music',start:0})
+  await page.getByLabel('Job code').fill(request.code)
+  await page.getByLabel('Reopen saved request').setInputFiles({name:'test.osjob',mimeType:'application/octet-stream',
+    buffer:Buffer.from(await request.file.arrayBuffer())})
+  const seed=page.getByLabel('Seed · optional')
+  await expect(seed).toHaveValue('')
+  await button('Generate on this device').click()
+  await button('Cancel local render').click()
+  await expect(page.getByRole('alert')).toContainText('cancelled')
+  await expect(seed).toHaveValue('')
+  await button('Generate on this device').click()
+  await expect(button('Cancel local render')).toBeVisible()
+  await expect.poll(()=>page.evaluate(()=>Reflect.get(window,'sentSeeds'))).toEqual([50,100])
+  await button('Cancel local render').click()
+  await expect(page.getByRole('alert')).toContainText('cancelled')
+  await seed.fill('0')
+  await button('Generate on this device').click()
+  await expect(page.getByText(/Local render ready/)).toBeInViewport()
+  await expect(page.getByText(/Seed 0/)).toBeVisible()
+  await expect(page.getByRole('dialog').evaluate(el=>el.scrollWidth-el.clientWidth)).resolves.toBeLessThanOrEqual(1)
+  await button('Insert on new track').click()
+  await expect(page.locator('.audio-clip')).toHaveCount(2)
+  await button('Undo').click()
+  await expect(page.locator('.audio-clip')).toHaveCount(1)
+})
