@@ -74,4 +74,6 @@ export const studioVoices = [
     tip: "Try a low sustained note with a long Rise for a gradual entrance.",
     colour: 0.37, vibrato: 0.47, glide: 0, release: 6200, gain: -7, attack: 1450 },
 ] as const
+export const auditionVelocities = { Soft: 48, Medium: 80, Firm: 100, Accent: 127 } as const;
+
 export type StudioVoice = typeof studioVoices[number]

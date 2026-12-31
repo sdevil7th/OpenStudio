@@ -229,7 +229,7 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
       </div>
       <progress aria-label="Recording progress" max={steps} value={step}/>
       {frets&&<PerformanceStrings key={technique} technique={technique} recording bass={pattern.voice==='bass'} velocity={startVelocity||96} send={send}/>}
-      {!frets&&!zone&&<Performance drums={drums} kit={pattern.kit} fullKit={pattern.starter==='Acoustic kit'} base={lower+12} active={active}
+      {!frets&&!zone&&(!drums||startVelocity===undefined)&&<Performance drums={drums} kit={pattern.kit} fullKit={pattern.starter==='Acoustic kit'} base={lower+12} active={active}
         dynamic={startVelocity===0} pressure={pressure}
         play={(pitch,v)=>send(144,pitch,startVelocity||v||(drums?60:96))} release={pitch=>send(128,pitch,0)} second/>}
       {!frets&&!zone&&<Performance drums={drums} kit={pattern.kit} fullKit={pattern.starter==='Acoustic kit'} base={lower} active={active}

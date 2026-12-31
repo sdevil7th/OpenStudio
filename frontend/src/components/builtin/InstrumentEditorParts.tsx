@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { auditionVelocities } from "../../data/studioVoices";
 import { nativeBridge, type BuiltInPluginAddress, type BuiltInPluginSchema } from "../../services/NativeBridge";
 import { findBuiltInParameter } from "../../utils/builtInExpandedSelectors";
 import { EQToolbar } from "./EQToolbar";
@@ -112,7 +113,6 @@ export function InstrumentSlider({ props, id, label, disabled = false }: { props
       onDoubleClick={() => { props.onGestureStart(parameter.id); set(parameter.defaultValue); props.onGestureEnd(); }} /></div>;
 }
 
-const auditionVelocities = { Soft: 48, Medium: 80, Firm: 100, Accent: 127 } as const;
 
 /** An audition clone owns its model for the lifetime of the native session. */
 export function useInstrumentPreview(address: BuiltInPluginAddress, model?: number) {

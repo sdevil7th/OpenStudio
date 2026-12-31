@@ -2,7 +2,7 @@
 // Node 26: studio_auditions.mjs new-folder [path-to-219c4894-voices.wasm]
 import {mkdirSync,readFileSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
-import {studioVoices} from '../../frontend/src/data/studioVoices.ts'
+import {auditionVelocities,studioVoices} from '../../frontend/src/data/studioVoices.ts'
 
 const output=process.argv[2]
 if (!output) throw Error('Supply a new output folder for the WAV tests.')
@@ -83,8 +83,12 @@ for(const p of studioVoices){
     continue
   }
   const key=p.model===9?40:p.model===4?72:p.model===5?55:p.model>=7&&p.model<=11?52:60
-  for(const [velocity,label] of [[52,'soft'],[108,'firm']])
+  for(const [velocity,label] of [[auditionVelocities.Soft,'soft'],[auditionVelocities.Firm,'firm']])
     render(p,key,label,[[0,4,key,velocity],[1350,0,key,0]])
+  if(p.model>=7 && p.model<=11) {
+    for(const [colour,label] of [[.08,'near neck'],[.92,'near bridge']])
+      render({...p,colour},key,label,[[0,4,key,94],[1350,0,key,0]])
+  }
   if([1,2,4,5,13,15].includes(p.model)){
     const events=[[0,4,key,74]]
     for(let i=1;i<=50;i++)events.push([300+16*i,6,0,Math.round(110*i/50)])

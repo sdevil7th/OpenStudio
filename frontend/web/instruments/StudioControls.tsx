@@ -1,3 +1,4 @@
+import { auditionVelocities as velocities } from '../../src/data/studioVoices'
 import {usesMembers} from './mpe'
 import { useEffect, useRef, useState } from 'react'
 import { Play, RotateCcw, Square, X } from 'lucide-react'
@@ -8,7 +9,6 @@ import { Setting } from './Setting'
 import type { Player } from './player'
 
 const ids = Object.keys(studioFields) as (keyof typeof studioFields)[]
-const velocities = { Soft: 46, Medium: 88, Firm: 121 }
 const same = (a:StudioSettings,b:StudioSettings)=>a.attack===b.attack&&ids.every(id=>a[id]===b[id])
 
 // The draft stays local until Apply. Comparing, trying keys and restoring
@@ -23,7 +23,7 @@ export function StudioControls({ starter, pattern, pitch, player, apply, close }
   const original=pattern.studio??factory
   const [draft,setDraft]=useState(original)
   const [playing,play]=useState<'original'|'draft'>()
-  const [velocity,setVelocity]=useState(velocities.Medium)
+  const [velocity,setVelocity]=useState<number>(velocities.Medium)
   const [error,warn]=useState('')
   const drums=pattern.voice==='drums'
   const sound=starters[starter].studio!
@@ -90,7 +90,8 @@ export function StudioControls({ starter, pattern, pitch, player, apply, close }
           <button type="button" aria-label="Close tone controls" onClick={close}><X size={18}/></button>
         </div>
         <div className="os-synth-body">
-          <p className="os-studio-tip"><strong>{sound.category}</strong> {sound.tip}</p>
+          <p className="os-studio-tip"><strong>{sound.category}</strong> {sound.tip}
+            {sound.family==='Clean Guitar' && ' Lower Colour to pluck near the neck. Raise it to pluck near the bridge.'}</p>
           <div className="os-synth-settings">
             {draft.attack!==undefined&&<Setting range={atmosphereFields.attack} value={draft.attack} change={attack=>update({...draft,attack})}/>}
             {ids.filter(id=>!drums||id==='colour'||id==='gain').map(id=>
@@ -107,7 +108,7 @@ export function StudioControls({ starter, pattern, pitch, player, apply, close }
             'Polyphonic pattern · Raise Glide to slide between overlapping notes in mono.'}</p>}
           <div role="group" aria-label="Audition velocity" className="os-synth-pages">
             {Object.entries(velocities).map(([label,v])=>
-              <button type="button" key={label} aria-pressed={velocity===v}
+              <button type="button" key={label} title={'Velocity '+v} aria-pressed={velocity===v}
                 onClick={()=>setVelocity(v)}>{label}</button>)}
           </div>
           <Performance drums={drums} fullKit base={base} active={[]} play={key=>void listen('draft',key)}/>

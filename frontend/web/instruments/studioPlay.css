@@ -56,6 +56,8 @@
   background:#111316; padding:3px; min-width:0; max-width:100%; flex:1 1 auto;
 }
 .os-instrument .os-play-segment button {min-width:0;min-height:44px;flex:1;background:transparent;padding:0 6px;color:#c7cdd7}
+.os-instrument .os-play-actions .os-play-segment:not(.os-fret-techniques) button {min-width:44px}
+.os-instrument .os-play-actions .os-play-segment:not(.os-fret-techniques) button:nth-child(2) {flex:1.19}
 .os-play-actions .os-fret-techniques {flex-basis:248px}
 .os-instrument .os-fret-techniques button:nth-child(2) {flex:1.85}
 .os-instrument .os-fret-techniques button {padding-inline:3px}
@@ -137,7 +139,7 @@
    the sounding keys. All six strings stay available across a drag. */
 @media(min-width:550px) and (max-height:500px) and (orientation:landscape) {
   .os-play-deck[open] {
-    display:grid; grid-template-columns:clamp(232px,38vw,310px) minmax(0,1fr);
+    display:grid; grid-template-columns:clamp(253px,38vw,310px) minmax(0,1fr);
     grid-template-rows:auto auto auto auto auto 1fr;
     column-gap:12px;row-gap:5px;align-items:start;
     padding-top:max(4px,env(safe-area-inset-top));padding-bottom:env(safe-area-inset-bottom);

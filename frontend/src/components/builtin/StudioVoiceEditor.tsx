@@ -177,7 +177,7 @@ export function StudioVoiceEditor(props: ApprovedEffectEditorProps) {
             ? "CC64 at 1–63 eases damping. At 64 and up it holds or catches a fading note."
             : "CC64 holds notes after key release"}</dd>
           {model===12 && <><dt>Sostenuto</dt><dd>CC66 holds only the keys down when you press the pedal.</dd></>}
-          <dt>Colour</dt><dd>CC74 changes the tone</dd>
+          <dt>Colour</dt><dd>{fretted ? "Low values pluck near the neck, high values near the bridge. CC74 also shapes a ringing note." : "CC74 changes the tone"}</dd>
         </>}
       </dl>
       <InstrumentHelp>Choose a Factory - Starter voice from Preset. Select Default to return to the original controls.</InstrumentHelp>

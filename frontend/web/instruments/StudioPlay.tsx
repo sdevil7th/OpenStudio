@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react'
 import {ChevronLeft,ChevronRight,Circle,Grid3X3,Guitar,Piano,VolumeX} from 'lucide-react'
-import {studioVoices,type StudioVoice} from '../../src/data/studioVoices'
+import {auditionVelocities,studioVoices,type StudioVoice} from '../../src/data/studioVoices'
 import {Performance} from './Surfaces'
 import {FretTechniques,PerformanceStrings} from './PerformanceStrings'
 import {fretHints,fretPattern,savedTechnique,type FretTechnique} from './stringInput'
@@ -16,7 +16,7 @@ const layouts=[
   {models:[13,15],names:['Poly','Lead']},
   {models:[16,17,18],names:['Velvet','Glass','Tide']},
 ]
-const dynamics=[['Soft',46],['Medium',88],['Firm',121],['Touch',0]] as const
+const dynamics=Object.entries({...auditionVelocities,Touch:0})
 export function StudioPlay({sound,pattern,player,change,record,close}:{
   sound:StudioVoice;pattern:Pattern;player:Player;change:(name:string)=>void
   record:(frets:boolean,octave:number,velocity:number,technique:FretTechnique)=>void;close:()=>void
@@ -25,7 +25,7 @@ export function StudioPlay({sound,pattern,player,change,record,close}:{
   const [mode,setMode]=useState<'keys'|'frets'>(sound.family==='Clean Guitar'?'frets':'keys')
   const [technique,setTechnique]=useState<FretTechnique>(()=>savedTechnique(pattern))
   const [octave,move]=useState(sound.model===9?36:sound.family==='Clean Guitar'||sound.model===5?48:60)
-  const [dynamic,setDynamic]=useState(sound.family==='Clean Guitar'?88:0)
+  const [dynamic,setDynamic]=useState<number>(sound.family==='Clean Guitar'?auditionVelocities.Medium:0)
   const [session,restart]=useState(0)
   const [monitor,describe]=useState('Preparing…')
   const group=layouts.find(g=>g.models.includes(sound.model))
@@ -48,7 +48,7 @@ export function StudioPlay({sound,pattern,player,change,record,close}:{
       <div><strong>{sound.name}</strong>
         <small aria-live="polite">{monitor||status}</small></div>
       <button aria-label="Stop all notes" title="Stop all notes" onClick={()=>{player.stop();restart(x=>x+1)}}><VolumeX size={17}/></button>
-      <button className="os-arm" aria-label="Record this instrument" onClick={()=>record(frets,octave,frets?dynamic||88:dynamic,technique)}>
+      <button className="os-arm" aria-label="Record this instrument" onClick={()=>record(frets,octave,frets?dynamic||auditionVelocities.Medium:dynamic,technique)}>
         <Circle fill="currentColor" size={12}/><span>Record</span></button>
     </header>
     <div className="os-play-options">
@@ -67,7 +67,7 @@ export function StudioPlay({sound,pattern,player,change,record,close}:{
     <div className="os-play-actions">
       <div className="os-play-segment" role="group" aria-label="Playing velocity">
         {dynamics.map(([label,value])=>frets&&!value?null:
-          <button key={label} aria-pressed={(frets?dynamic||88:dynamic)===value} onClick={()=>setDynamic(value)}>{label}</button>)}
+          <button key={label} title={value?'Velocity '+value:'Set velocity by touch position'} aria-pressed={(frets?dynamic||auditionVelocities.Medium:dynamic)===value} onClick={()=>setDynamic(value)}>{label}</button>)}
       </div>
       {frets&&<FretTechniques value={technique} change={setTechnique}/>}
       {!kit&&!frets&&<div className="os-register">
@@ -143,7 +143,7 @@ function LiveDeck({pattern,player,kit,frets,technique,dynamic,octave,sound,descr
         onClick={()=>damper(40)}>Half pedal</button>}
       <button aria-pressed={pedal===127} disabled={!input} onClick={()=>damper(127)}>Sustain</button>
     </div>}
-    {frets?<PerformanceStrings technique={technique} showNotes={show} bass={sound.model===9} velocity={dynamic||88} send={send}/>:
+    {frets?<PerformanceStrings technique={technique} showNotes={show} bass={sound.model===9} velocity={dynamic||auditionVelocities.Medium} send={send}/>:
       <Performance drums={kit} fullKit dynamic={!dynamic} base={octave} active={active}
         pressure={touch?(key,value)=>send(160,key,value):undefined}
         play={(key,vel)=>send(144,key,dynamic||vel||96)} release={key=>send(128,key,0)}/>}
