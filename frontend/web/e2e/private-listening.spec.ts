@@ -167,10 +167,21 @@ test('leaving a private excerpt stops playback, masks its code and drops sharing
   expect((await code.inputValue())===first).toBe(false)
 })
 
-test('a hidden page cancels excerpt preparation before file handoff and can retry',async({page})=>{
+for(const action of ['hide','cancel']) test(action+' during excerpt preparation before file handoff and retry',async({page})=>{
   await previewPrivateCopy(page)
   const consent=page.getByRole('checkbox',{name:/permission/})
   await consent.check()
+  if(action==='cancel'){
+    await page.evaluate(()=>{
+      AudioBufferSourceNode.prototype.start=function(){
+        this.disconnect()
+        document.body.dataset.silentPreview='running'
+        this.stop=()=>{document.body.dataset.silentPreview='stopped'}
+      }
+    })
+    await button(page,'Play excerpt').click()
+    await expect(page.locator('body')).toHaveAttribute('data-silent-preview','running')
+  }
   const saved:string[]=[]
   page.on('download',item=>saved.push(item.suggestedFilename()))
   // Pause the first WAV validation read, before the destination is opened.
@@ -190,18 +201,25 @@ test('a hidden page cancels excerpt preparation before file handoff and can retr
   })
   await button(page,'Save encrypted copy').click()
   await expect(page.locator('html')).toHaveAttribute('data-waiting-for-copy','1')
-  await page.evaluate(()=>{
+  if(action==='hide') await page.evaluate(()=>{
     Object.defineProperty(document,'hidden',{configurable:true,value:true})
     document.dispatchEvent(new Event('visibilitychange'))
     Reflect.deleteProperty(document,'hidden')
-    window.dispatchEvent(new Event('resume-copy'))
   })
+  else {
+    await expect(button(page,'Cancel')).toBeEnabled()
+    await expect(page.locator('body')).toHaveAttribute('data-silent-preview','stopped')
+    await button(page,'Cancel').click()
+  }
   await expect(page.getByRole('alert')).toContainText('Cancelled')
   await expect(consent).not.toBeChecked()
   expect(saved).toEqual([])
   await consent.check()
   const file=await save(page,'Save encrypted copy')
   expect(file.name).toBe('listening-copy.osjob')
+  await page.evaluate(()=>window.dispatchEvent(new Event('resume-copy')))
+  await expect(page.getByText(/Check your saved file/)).toBeVisible()
+  await expect(button(page,'Cancel')).toHaveCount(0)
   expect(saved).toEqual(['listening-copy.osjob'])
 })
 

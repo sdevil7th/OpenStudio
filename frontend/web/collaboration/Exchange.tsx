@@ -1,4 +1,6 @@
-import { resumeOutput } from '../live/output'
+import { PreviewOutput } from '../live/previewOutput'
+import { silencePreview } from '../process/compareAudio'
+import { useOnLeave } from '../live/useOnLeave'
 import { useEffect, useRef, useState } from 'react'
 import { clock, RATE, readFrames, type Track } from '../session'
 import { voices } from '../instruments/pattern'
@@ -13,36 +15,44 @@ import { accept, compose, editablePattern, examine, readPackage, remixCredit, ty
 function Listen({take,session}:{take:Track; session:Snapshot}) {
   const [playing,play]=useState(false), [message,report]=useState('')
   const [selected,select]=useState(0)
-  const player=useRef<AudioContext|undefined>(undefined)
+  const player=useRef<PreviewOutput|undefined>(undefined)
+  const voice=useRef<AudioBufferSourceNode|undefined>(undefined)
   const clip=take.clips[selected]
   function release() {
-    if (player.current) void player.current.close().catch(()=>{})
+    if(voice.current)silencePreview(voice.current)
+    voice.current=undefined
+    player.current?.close()
     player.current=undefined
   }
+  function stop(){release();play(false)}
+  useOnLeave(stop)
   useEffect(()=>release,[])
   async function preview() {
-    if (player.current) { release(); play(false); return }
+    if (player.current) return stop()
+    if (document.hidden) return
     report('')
-    let context:AudioContext|undefined
+    let output:PreviewOutput|undefined
     try {
-      const ctx=context=player.current=new AudioContext()
+      output=player.current=new PreviewOutput(()=>{
+        if(output===player.current){stop();report('Playback interrupted. Check your output and retry.')}
+      })
       play(true)
-      await resumeOutput(ctx)
-      if (ctx!==player.current) return
+      const ctx=await output.resume()
+      if(!ctx || !output.active())return
       const sound=await readFrames(session.media.get(clip.asset)!,0,Math.min(clip.length,RATE*12))
-      if (ctx!==player.current) return
+      if(!output.active())return
       const clipBuffer=ctx.createBuffer(sound.length,sound[0].length,RATE)
       for(let channel=0;channel<sound.length;channel++) {
         const plane=clipBuffer.getChannelData(channel)
         for(let i=0;i<plane.length;i++) plane[i]=.25*Math.max(-1,Math.min(1,sound[channel][i]))
       }
-      const source=ctx.createBufferSource()
+      const source=voice.current=ctx.createBufferSource()
       source.buffer=clipBuffer
       source.connect(ctx.destination)
-      source.onended=()=>{if (ctx===player.current) {release();play(false)}}
+      source.onended=()=>{if (output===player.current) stop()}
       source.start()
     } catch {
-      if (player.current===context) {release();play(false);report('Preview unavailable.')}
+      if (player.current===output) {stop();report('Preview unavailable.')}
     }
   }
   return <div className="my-2">

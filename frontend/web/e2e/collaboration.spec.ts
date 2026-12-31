@@ -50,6 +50,24 @@ test('private invitation, reply from another profile, selected take, Undo and re
     await expect(peer.getByText('Try a dry harmony.')).toBeVisible()
     await button(peer,'Listen').click()
     await expect(button(peer,'Play preview')).toBeVisible()
+    await peer.evaluate(()=>{
+      AudioBufferSourceNode.prototype.start=function(){
+        this.disconnect()
+        const state=document.body.dataset
+        state.starts=String(Number(state.starts??0)+1)
+        this.stop=()=>{state.stops=String(Number(state.stops??0)+1)}
+        this.disconnect=()=>{state.detached=String(Number(state.detached??0)+1)}
+      }
+    })
+    for(const attempt of ['1','2']){
+      await button(peer,'Play preview').click()
+      await expect(peer.locator('body')).toHaveAttribute('data-starts',attempt)
+      if(attempt==='1') await peer.evaluate(()=>window.dispatchEvent(new Event('pagehide')))
+      else await button(peer,'Stop preview').click()
+      await expect(button(peer,'Play preview')).toBeVisible()
+      await expect(peer.locator('body')).toHaveAttribute('data-stops',attempt)
+      await expect(peer.locator('body')).toHaveAttribute('data-detached',attempt)
+    }
     expect(await peer.getByRole('dialog').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true)
     peer.once('dialog',d=>void d.accept())
     await button(peer,'Open editable copy').click()

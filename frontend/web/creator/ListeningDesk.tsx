@@ -1,7 +1,8 @@
+import { useOnLeave } from '../live/useOnLeave'
 import { awaitRoute } from '../live/output'
 import { PreviewOutput } from '../live/previewOutput'
 import { silencePreview } from '../process/compareAudio'
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Headphones } from 'lucide-react'
 import { RATE } from '../session'
 import { importCode, newCode } from '../sync/private'
@@ -23,21 +24,7 @@ type View=
 const frames=(value:string)=>value.trim()?Math.round(Number(value)*RATE):NaN
 const describe=(error:unknown)=>error instanceof Error?error.message:'Could not complete this operation.'
 
-function useOnLeave(action:()=>void) {
-  const leave=useEffectEvent(action)
-  useLayoutEffect(()=>{
-    const hide=()=>{if(document.hidden)leave()}
-    const exit=()=>leave()
-    document.addEventListener('visibilitychange',hide)
-    window.addEventListener('pagehide',exit)
-    return ()=>{
-      document.removeEventListener('visibilitychange',hide)
-      window.removeEventListener('pagehide',exit)
-    }
-  },[])
-}
-
-function Player({audio,span,mark}:{audio:Blob;span:Span;mark?:(frame:number)=>void}) {
+function Player({audio,span,mark,locked}:{locked:boolean;audio:Blob;span:Span;mark?:(frame:number)=>void}) {
   const player=useRef<PreviewOutput|undefined>(undefined)
   const voice=useRef<AudioBufferSourceNode|undefined>(undefined)
   const [position,locate]=useState(span.from)
@@ -55,6 +42,8 @@ function Player({audio,span,mark}:{audio:Blob;span:Span;mark?:(frame:number)=>vo
   useEffect(()=>release,[])
   function stop() { release(); play(false) }
   useOnLeave(stop)
+  // A locked form cannot expose Pause. Retire even an initializing player.
+  useLayoutEffect(()=>{if(locked)stop()},[locked])
 
   async function start() {
     if(player.current || document.hidden) return
@@ -119,7 +108,7 @@ export function ListeningDesk({source,lock}:{source:ListeningSource;lock:(value:
   const [error,report]=useState(''), [status,tell]=useState('')
   const [revealed,reveal]=useState(false)
   const active=useRef<{job:AbortController;interruptible:boolean}|undefined>(undefined)
-  const [work,busy]=useState('')
+  const [work,busy]=useState<{label:string;cancel?:()=>void}>()
   useEffect(()=>()=>active.current?.job.abort(),[])
   useOnLeave(()=>{
     reveal(false)
@@ -131,7 +120,12 @@ export function ListeningDesk({source,lock}:{source:ListeningSource;lock:(value:
     if(active.current || document.hidden) return
     const job=new AbortController()
     active.current={job,interruptible}
-    lock(true);busy(label);report('');tell('')
+    const cancel=()=>{
+      if(active.current?.job!==job || !active.current.interruptible) return
+      approve(false)
+      job.abort()
+    }
+    lock(true);busy({label,cancel:interruptible?cancel:undefined});report('');tell('')
     try {
       // Local reads can outlive Cancel. Each task checks its signal before
       // publishing, and the picker takes over cancellation after handoff.
@@ -141,7 +135,7 @@ export function ListeningDesk({source,lock}:{source:ListeningSource;lock:(value:
     } catch(error) {
       if(active.current?.job===job)report(job.signal.aborted?'Cancelled.':describe(error))
     } finally {
-      if(active.current?.job===job){active.current=undefined;lock(false);busy('')}
+      if(active.current?.job===job){active.current=undefined;lock(false);busy(undefined)}
     }
   }
 
@@ -193,6 +187,7 @@ export function ListeningDesk({source,lock}:{source:ListeningSource;lock:(value:
     // has been handed off, only the picker can cancel that write.
     if(document.hidden || active.current?.job.signal!==signal)throw Error('Cancelled. Check the excerpt before sharing.')
     active.current.interruptible=false
+    busy({label:'Saving file…'})
     await source.save(file,view.mode==='preview'?'listening-copy.osjob':'listening-reply.osjob')
     approve(false)
     tell('Check your saved file. Share it privately with the intended person.')
@@ -220,7 +215,7 @@ export function ListeningDesk({source,lock}:{source:ListeningSource;lock:(value:
         </section>
       </div>}
       {ref && <h3>Project time · {times(ref)}</h3>}
-      {view && view.mode!=='reply' && <Player audio={view.copy.audio} span={view.copy.ref}
+      {view && view.mode!=='reply' && <Player locked={!!work} audio={view.copy.audio} span={view.copy.ref}
         mark={view.mode==='listen'?frame=>{place(rangeSeconds(frame));finish('')}:undefined}/>}
       {view?.mode==='preview' && <>
         <p>Only this stereo excerpt, its start and end times, a random reference and a project and mix fingerprint go into the encrypted file. No stems, names or contacts. Recipients can keep and copy it.</p>
@@ -246,11 +241,11 @@ export function ListeningDesk({source,lock}:{source:ListeningSource;lock:(value:
         <label className="artist-consent"><input type="checkbox" disabled={!notes.length} checked={approval} onChange={e=>approve(e.target.checked)}/>
           Include the listed notes in my reply.</label>
       </>}
-      {view && view.mode!=='reply' && <button className="artist-primary" disabled={!approval} onClick={()=>void run('Saving file…',save)}>
+      {view && view.mode!=='reply' && <button className="artist-primary" disabled={!approval} onClick={()=>void run('Preparing encrypted file…',save)}>
         {view.mode==='preview'?'Save encrypted copy':'Save encrypted reply'}</button>}
       {view?.mode==='reply' && <>
         {view.verified?.revision===revision ? <>
-          <Player audio={view.verified.audio} span={view.response.ref}/>
+          <Player locked={!!work} audio={view.verified.audio} span={view.response.ref}/>
           <p>Original excerpt matches. Selected notes become project markers and travel with any configured backups. Undo removes this batch.</p>
         </> : <p role="alert" className="artist-error">Read only. {view.warning || 'The project changed.'}</p>}
         {view.response.notes.map(n=>{
@@ -266,8 +261,8 @@ export function ListeningDesk({source,lock}:{source:ListeningSource;lock:(value:
       </>}
       {view && <button onClick={reset}>Clear listening session</button>}
     </fieldset>
-    {work && <p role="status">{work}</p>}
-    {work && !work.startsWith('Saving') && <button onClick={()=>active.current?.job.abort()}>Cancel</button>}
+    {work && <p role="status">{work.label}</p>}
+    {work?.cancel && <button onClick={work.cancel}>Cancel</button>}
     {status && <p role="status" className="artist-notice">{status}</p>}
     {error && <p role="alert" className="artist-error">{error}</p>}
     <p className="artist-small">Closing Artist preview or leaving Listen clears unsaved notes and codes. Shared files cannot be recalled.</p>
