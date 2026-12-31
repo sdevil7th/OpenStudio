@@ -53,6 +53,8 @@ struct Slot
     int channel = 0, note = -1;
     std::uint64_t serial = 0;
     unsigned life = 0;
+    unsigned pickSeed = 0;
+    float pendingPick = 0;
     bool down = false, latched = false, firstFrame = false, fretted = false;
     // Double precision keeps cents-per-frame steps accurate on long, slow
     // slides at high sample rates. Each voice advances its own glide clock.
@@ -70,7 +72,7 @@ struct Slot
         damping = false;
         if (fretted)
         {
-            strings.stopSlide();
+            if (!pendingPick) strings.stopSlide();
             slideFrames = 0;
         }
         frames = std::max(1,frames);
@@ -129,9 +131,21 @@ struct Slot
     {
         fretted = model >= 7 && model <= 11;
         if (model <= 6) winds.start(model-1,sr,hz,velocity,seed);
-        else if (model <= 11) strings.start(model-7,sr,hz,velocity,seed);
+        else if (fretted)
+        {
+            // A finger's CC74 can follow its note-on at the same sample.
+            // Defer the one pluck until that event group is ready.
+            pickSeed = seed;
+            pendingPick = velocity;
+        }
         else if (model <= 15) keys.start(model-12,sr,hz,velocity,seed);
         else atmosphere.start(model-16,sr,hz,velocity,seed,attack);
+    }
+    void pluck(int model, float sr, float tone) noexcept
+    {
+        if (!pendingPick) return;
+        strings.start(model-7,sr,float(hz),pendingPick,pickSeed,tone);
+        pendingPick = 0;
     }
     float sample(int model, float frequency) noexcept
     {
@@ -277,7 +291,13 @@ class VoiceBank
         {
             int travel = ms(preset.glide);
             if (fretted)
+            {
+                // Two notes can arrive together. Start the original string
+                // before moving the fretting hand, never at the destination.
+                if (previous->firstFrame)
+                    previous->pluck(preset.model,rate,std::clamp(preset.colour+c.slide+previous->noteSlide,0.f,1.f));
                 travel = previous->strings.slide(float(previous->hz),pitch,held.velocity/127.f * (c.soft ? .68f : 1.f),travel);
+            }
             else if (preset.model <= 6)
                 previous->winds.connect(held.velocity/127.f * (c.soft ? .68f : 1.f),key-previous->note,travel);
             else if (preset.model == 13 || preset.model == 15)
@@ -565,6 +585,7 @@ public:
             {
                 s.bend = pitch; s.pressure = press; s.colour = tone;
                 s.vibrato = depth; s.level = volume;
+                if (s.fretted) s.pluck(preset.model,rate,tone);
                 s.firstFrame = false;
             }
             for (int i=0;i<frames;++i)

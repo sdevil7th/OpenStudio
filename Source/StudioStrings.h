@@ -14,7 +14,7 @@ struct Voice
 {
     enum Model { Steel, Driven, FingerBass, Clean, Muted };
 
-    void start(int model, float rate, float hz, float velocity, unsigned seed) noexcept
+    void start(int model, float rate, float hz, float velocity, unsigned seed, float colour = .5f) noexcept
     {
         kind = model >= Steel && model <= Muted ? Model(model) : Steel;
         const bool bass = kind == FingerBass, steel = kind == Steel, muted = kind == Muted;
@@ -26,8 +26,14 @@ struct Voice
         const float touch = noise();
         // A firmer steel stroke moves towards the bridge, shifting the
         // first pluck null up and leaving more of the upper string audible.
-        const float position = (bass ? .258f : steel ? .154f - .043f * v : kind == Clean ? .183f : .113f)
-                             + (bass ? .026f : .014f) * touch;
+        // Sample the point of contact once. Moving the wheel after the attack
+        // can colour the ringing string, but cannot move the original pluck.
+        const float edge = std::clamp(2.f * colour - 1.f, -1.f, 1.f);
+        const float centre = bass ? .258f : steel ? .154f - .043f * v : kind == Clean ? .183f : .113f;
+        const float reach = edge > 0 ? (bass ? .103f : kind == Clean ? .087f : .050f)
+                                    : (bass ? .129f : kind == Clean ? .125f : muted ? .044f : .115f);
+        const float position = centre - reach * edge + (bass ? .026f : .014f) * touch;
+        const float width = 1.f + (edge > 0 ? -.19f : -.63f) * edge;
         const float pickup = bass ? .235f : kind == Clean ? .207f : .105f;
         const float stiffness = (steel ? .000061f : bass ? .000115f : .000036f)
                               * std::clamp(.67f + hz * .003f, .8f, 2.2f);
@@ -51,7 +57,7 @@ struct Voice
         {
             const float n = float(i);
             const float ratio = n * std::sqrt(1.f + stiffness * (n * n - 1.f));
-            const float rel = n / ((bass ? 3.1f : 5.f) + v * (bass ? 3.7f : 10.f));
+            const float rel = n * width / ((bass ? 3.1f : 5.f) + v * (bass ? 3.7f : 10.f));
             const float roll = hz * ratio / cutoff;
             const float output = steel ? 1.f + (.18f + .24f * v) * (n - 1.f) / (n + 4.f)
                                : std::sin(pi * n * pickup)
@@ -99,7 +105,7 @@ struct Voice
         attackPole = std::exp(-1.f / (sampleRate * (bass ? .0031f : .00095f) * (1.4f - .68f * v)));
         tension = (bass ? .0095f : muted ? .008f : .0053f) * v * v;
         tensionPole = std::exp(-1.f / (sampleRate * (bass ? .061f : .037f)));
-        transient = strength * (bass ? .078f : steel ? .157f : .108f) * (.35f + .65f * v);
+        transient = strength * (bass ? .078f : steel ? .157f : .108f) * (.35f + .65f * v) / width;
         transientPole = std::exp(-1.f / (sampleRate * (bass ? .014f : steel ? .009f : .005f)));
         vibratoPhase = 0;
         vibratoStep = (5.35f + .36f * touch) * frequencyScale;

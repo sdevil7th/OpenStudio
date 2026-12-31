@@ -172,6 +172,33 @@ void releaseDuringSlide()
           "pitch kept sliding after release");
 }
 
+// The initial displacement changes independently of the continuous filter.
+// Compare the same velocity, seed and playback colour on all five models.
+void contactPosition(int kind)
+{
+    auto edgeEnergy = [kind](float attackColour) {
+        double energy = 0, difference = 0;
+        for (unsigned seed = 1; seed <= 6; ++seed)
+        {
+            Voice v;
+            v.start(kind, rate, 110.f, .76f, seed, attackColour);
+            float prev = 0;
+            for (int frame = 0; frame < 9600; ++frame)
+            {
+                const float x = v.next(110.f, 0, .5f, 0);
+                check(std::isfinite(x) && std::abs(x) < 1.f, "pluck peak");
+                energy += x*x;
+                difference += (x-prev)*(x-prev);
+                prev = x;
+            }
+        }
+        check(energy > 1, "missing pluck");
+        return difference / energy;
+    };
+    const double centre = edgeEnergy(.5f);
+    check(edgeEnergy(0) < centre && centre < edgeEnergy(1), "pluck position ignored");
+}
+
 void drive()
 {
     const auto strike = [](int kind, float velocity) {
@@ -248,6 +275,7 @@ int main()
 {
     for (int kind = Voice::Steel; kind <= Voice::Muted; ++kind)
     {
+        contactPosition(kind);
         timing(kind);
         interruptions(kind);
         overlap(kind);

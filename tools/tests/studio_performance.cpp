@@ -393,7 +393,7 @@ void preBend()
 {
     // The first note's sound must not slew up from an unbent pitch if
     // member expression is already known when it starts.
-    for (int id : {1,4,5,7,9,12,15,17})
+    for (int id : {1,4,5,7,8,9,10,11,12,15,17})
     {
         Bank before, after;
         for (auto* bank : {&before,&after}) bank->configure(rate,Settings{id});
@@ -404,6 +404,23 @@ void preBend()
         after.noteOn(1,60,90);
         after.gesture(1,60,12,.5f,.25f);
         require(render(before,2048,128)==render(after,2048,256), "Initial member expression was applied late");
+        if (id < 7 || id > 11) continue;
+        for (const int glide : {14, 80})
+        {
+            Bank manager, member;
+            for (auto* bank : {&manager,&member})
+                bank->configure(rate, Settings{id,.5f,0,float(glide)});
+            manager.control(1,74,96);
+            for (int pitch : {52,55})
+            {
+                manager.noteOn(1,pitch,88);
+                member.noteOn(1,pitch,88);
+                member.gesture(1,pitch,0,0,.25f);
+            }
+            const auto legato = render(manager,8192,128);
+            require(rms(legato) > .001 && legato == render(member,8192,256),
+                    "Same-frame legato lost or replaced a pending pluck");
+        }
     }
 }
 
