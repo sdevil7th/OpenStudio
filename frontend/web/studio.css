@@ -362,8 +362,10 @@ select.choice, .hardware-panel select {
   width:var(--key-size);
   height:var(--key-size);
   padding:0;
-  transition-property:background-color,border-color,color,scale;
+  transition-property:background-color,border-color,color,filter;
 }
+/* Press feedback must not shrink the transport hit target. */
+.transport .shell-button:enabled:active { scale:none; filter:brightness(1.18); }
 .transport .position { min-height:var(--key-size); flex:none; }
 .transport .click-pair { margin-inline-start:8px; }
 .transport .click-pair button { border:0; outline-offset:-2px; }

@@ -106,3 +106,31 @@ test('click pair and input shortcut stay reachable around a phone display inset'
     .map(({label,box})=>[label,box.left,box.right,box.width]))
   expect(layout).toEqual([])
 })
+
+test('compact transport keeps the entire hit target while held',async({page})=>{
+  await page.goto('/')
+  const footer=page.locator('.transport')
+  for(const [width,height] of [[320,568],[420,892],[667,375]]){
+    await page.setViewportSize({width,height})
+    for(const name of ['Toggle metronome','Play click only metronome','Recording setup']){
+      const control=footer.getByRole('button',{name,exact:true})
+      await expect(control).toBeEnabled()
+      const box=(await control.boundingBox())!
+      await page.mouse.move(box.x+box.width/2,box.y+box.height/2)
+      await page.mouse.down()
+      try{
+        await control.evaluate(async el=>{
+          // Allow a pressed transition to settle before measuring the hit box.
+          el.getBoundingClientRect()
+          await Promise.all(el.getAnimations().map(animation=>animation.finished.catch(()=>{})))
+        })
+        const held=(await control.boundingBox())!
+        expect(held.width,name+' at '+width).toBeGreaterThanOrEqual(44)
+        expect(held.height,name+' at '+width).toBeGreaterThanOrEqual(44)
+      }finally{
+        await page.mouse.move(0,0)
+        await page.mouse.up()
+      }
+    }
+  }
+})
