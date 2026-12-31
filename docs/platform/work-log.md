@@ -257,3 +257,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - Staff reviewed the routing change and evidence. Documented the loss callback contract. Two playback cases and one Thru case failed first. Then 342 unit checks, 170 browser cases with one conditional skip and 24 native recall/reopen cases passed. See `midi-red`, `thru-red`, `p3e-final`, `p3e-native`.
 - No MIDI or audio sent to connected devices. Listening and real hardware performance are not_asserted.
+
+### 31 December 2026 · Priority 4a separation and private render jobs
+
+- Staff reviewed each boundary and its evidence. The browser group passed 110 with four conditional skips. Removed the two Chromium-only filters on synthetic stem checks. The three focused cases including guided dialogue then passed 9/9 across the engines and 12/12 on two extra WebKit and Firefox runs. The 131 focused unit cases include picture and cues. All 11 private helper and renderer checks passed.
+- Actual BS-RoFormer SW, DeFormer S and M completed pause, reapproval after reload and insertion. No rights or model files shipped. The measured wall times include the automation. Subjective quality remains not_asserted. See `p4unit`, `p4a`, `inbox`, `models`, `portability` and `portability-repeat`.

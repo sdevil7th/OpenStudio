@@ -70,8 +70,7 @@ test('private checkpoints require approval, file validation and worker GPU suppo
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true)
 })
 
-test('local windows resume only when source, layout and file still match',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Synthetic worker boundary test. No real checkpoint or inference.')
+test('local windows resume only when source, layout and file still match',async({page})=>{
   await page.setViewportSize({width:360,height:740})
   await page.goto('/')
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
@@ -210,8 +209,7 @@ for(const tracks of [31,32]) test('local stem capacity is visible before process
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true)
 })
 
-test('saved pause survives reload, restores the precise input, and retires only its own completed pages',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Synthetic separation worker with real IndexedDB.')
+test('saved pause survives reload, restores the precise input, and retires only its own completed pages',async({page})=>{
   await page.setViewportSize({width:320,height:720})
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
   const approve=page.getByRole('checkbox',{name:/I have permission/})

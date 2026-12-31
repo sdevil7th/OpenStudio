@@ -91,3 +91,29 @@ Repeated 18 desktop synth, piano and drum returns with ordered effects, plus six
 Checked clock follow, transport, timecode, feedback and output loss. Playback checks every 250 ms and Thru every 200 ms without adding timer or MIDI traffic. Background throttling may delay detection.
 
 **Still needed** — Connect four real ports and verify clock loss, locate, feedback and disconnects.
+
+## Priority 4a separation and private render jobs
+
+### 60 Six stem separation
+
+BS-RoFormer SW separated 528,137 synthetic frames in Chromium. Cancel, pause after window one, reload, fresh approval, resume, six-track review, insertion, Undo, Redo and reopening passed. The local run took 194 s including test interactions. No model is packaged.
+
+**Still needed** — Sustained physical-device memory, heat, interruption, a full song and listening. Time is diagnostic_only.
+
+### 61 Twelve stem separation
+
+DeFormer S repeated that recovery sequence with 528,137 frames and twelve tracks. DeFormer M completed the same recovery with 192,037 frames and six grouped tracks. These private noncommercial runs took 239 s and 301 s respectively including test interactions. WebKit and Firefox also passed the synthetic worker and real local storage tests.
+
+**Still needed** — Check sustained separation on target devices and listen to the outputs. Timings are diagnostic_only. The M run here did not exercise twelve individual outputs.
+
+### 65 Song generation
+
+Exercised encrypted requests, seed zero, missing assets, cancellation, reply validation and reversible import. The music reply was a transport fixture. The installed ACE-Step directory has no complete compatible XL Turbo model. No weights were fetched or remote generation used.
+
+**Still needed** — Run the actual model on a compatible installed runtime with enough local storage and assess execution and output.
+
+### 73 Speech and translation
+
+All three browsers returned short phrases through the local Mac voices in 13 languages, inserted audio and undid it. Checked English to Spanish through local OPUS. Also exercised the installed helper, including English and Arabic speech.
+
+**Still needed** — More language pairs, dialogue timing against real takes, physical output changes and human listening.
