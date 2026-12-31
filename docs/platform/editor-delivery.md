@@ -8,7 +8,7 @@ The [desktop action inventory](desktop-actions.md) compares command registration
 
 ## 99-workflow checklist
 
-[1 January · Follow-up verification](pr44-e30f1f50.md) tracks local changes since the six commits pushed to PR 44 at `e30f1f50`.
+[1 January · Follow-up verification](pr44-e30f1f50.md) tracks local changes since the six commits pushed to PR 44 at `e30f1f50`. [Hosted verification](pr44-e30f1f50.md#hosted-verification) passed with 31 successful checks and one diagnostic skip. The newer local results are listed separately.
 
 [Consolidated Android checks](pr44-b1c659f2.md) and the [work log](work-log.md#31-december-2026--consolidated-android-checks-and-pr-44) follow the push of 11 commits through `b1c659f2`. The [31 passing CI checks](pr44-b1c659f2.md#hosted-verification) apply to that revision. The subsequent mixer and MIDI corrections were tested locally. Virtual Android results are tracked separately from physical device results.
 

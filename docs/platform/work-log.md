@@ -510,3 +510,9 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 - A portable dialogue ZIP with an alternate and two overlapping lines passed desktop placement, duplicate prevention, Undo, Redo and delivery selection using the desktop store and a simulated bridge. A separate native Mac Debug scene passed independent decoding and rejected all three source hash mismatches. Staff approved. [Scope and results](pr44-e30f1f50.md#check-77).
 - All 1,719 portable tests, the Node 26 runtime check and web type checks passed. Desktop tests passed 4,760 cases. The 57 selected Chromium cases passed after adding the tracked third-party notice to the partial QA copy.
 - [Additional results](pr44-e30f1f50.md#additional-checks-on-the-integrated-build) cover playback and picture timing, offline sync and the Windows certification report. No device, real provider or release action.
+
+### 2027-01-01 · PR 44 · Hosted verification at e30f1f50
+
+- GitHub reported runner capacity cancellations before any steps in the macOS input-profile job. Retried that job alone twice. [Attempt 3 passed](pr44-e30f1f50.md#hosted-verification) with 31 checks successful and one diagnostic Snap skip. The installed Snap check passed. No CI settings changed.
+- The [local desktop checks](pr44-e30f1f50.md#desktop-browser-coverage) passed 536 distinct cases including editor tests using exported Mac schemas. Three opt-in cases lacked their project or native preview input. Staff approved the local and hosted evidence separately.
+- All 20 Testing entries have a result and outstanding conditions. The additional work through `642214d9` and this report are local. The six requested commits are on the open PR to develop. No merge, release, paid service or deployment.
