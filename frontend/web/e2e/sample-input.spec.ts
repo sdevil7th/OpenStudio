@@ -1,7 +1,7 @@
 import { expect,test } from '@playwright/test'
 import { wav } from '../wav'
 
-test('sample keyboard follows live velocity layers outside its screen octave and releases held MIDI on loss',async({page})=>{
+for (const loss of ['unplug','silent replacement','silent close']) test('sample keyboard follows live velocity layers outside its screen octave and releases held MIDI on '+loss,async({page})=>{
   await page.setViewportSize({width:320,height:720})
   await page.addInitScript(()=>{
     const port=Object.assign(new EventTarget(),{id:'sample',state:'connected',name:'SyntheticPiano'.repeat(8),open:async()=>{},close:async()=>{}})
@@ -10,6 +10,11 @@ test('sample keyboard follows live velocity layers outside its screen octave and
       if(options?.sysex) throw Error('Do not request system-exclusive access')
       return access
     }})
+    window.addEventListener('lost-port',event=>{
+      if((event as CustomEvent).detail==='silent replacement')
+        access.inputs.set(port.id,Object.assign(new EventTarget(),port))
+      else Object.assign(port,{connection:'closed'})
+    })
     window.addEventListener('sample-message',e=>{
       const values=(e as CustomEvent<number[]>).detail
       if(!values.length){
@@ -59,7 +64,8 @@ test('sample keyboard follows live velocity layers outside its screen octave and
   await expect(dialog.getByText('0 / 4 voices')).toBeVisible()
   for(const key of [60,61,62,63,64]) await send(0x92,key,95)
   await expect(dialog.getByText('4 / 4 voices')).toBeVisible()
-  await send()
+  if(loss==='unplug')await send()
+  else await page.evaluate(detail=>window.dispatchEvent(new CustomEvent('lost-port',{detail})),loss)
   await expect(dialog.getByText('0 / 4 voices')).toBeVisible()
   await expect(dialog.getByText('MIDI input disconnected.')).toBeVisible()
   await button('Close keyboard').click()

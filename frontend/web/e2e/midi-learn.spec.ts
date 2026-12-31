@@ -34,15 +34,15 @@ function ports() {
     permissions.push(options)
     return access
   }})
-  Object.assign(window,{inputs,permissions,feedback,output,refresh:(replace:boolean)=>{
+  Object.assign(window,{inputs,permissions,feedback,output,refresh:(replace:boolean,notify=true)=>{
     const next=new Port(replace?'chosen':'other')
     access.inputs.set(next.id,next)
-    access.dispatchEvent(new Event('statechange'))
+    if(notify) access.dispatchEvent(new Event('statechange'))
   }})
 }
 
 interface Probe {
-  refresh(replace:boolean):void
+  refresh(replace:boolean,notify?:boolean):void
   inputs:{send(bytes:number[]):void;unplug():void;closed:number;opened:number}[]
   permissions:unknown[]
   feedback:number[][];output:{closed:number;unplug():void}
@@ -257,7 +257,7 @@ test('absolute CC feedback is opt-in, tracks undo, ignores echoes and releases t
   await expect(button('Learn control')).toBeEnabled()
 })
 
-test('absolute response follows a stable controller across discovery and requires explicit reconnect after replacement',async({page})=>{
+for(const notify of [true,false]) test('absolute response follows a stable controller across discovery and requires explicit reconnect after replacement, event='+notify,async({page})=>{
   await setup(page,320)
   const {click,input,send,connect,button}=helpers(page)
   await connect()
@@ -275,7 +275,12 @@ test('absolute response follows a stable controller across discovery and require
   await expect(volume).toHaveValue('25')
   await click('Undo')
   await expect(volume).toHaveValue('100')
-  await page.evaluate(()=>(window as unknown as Probe).refresh(true))
+  await page.evaluate(notify=>{
+    const midi=window as unknown as Probe
+    midi.refresh(true,notify)
+    for (const value of [127,80,32]) midi.inputs[1].send([0xb1,7,value])
+  },notify)
+  await expect(volume).toHaveValue('100')
   await expect(page.getByText(/MIDI input disconnected/)).toBeVisible()
   await click('Find MIDI inputs')
   await expect(input('Mixer MIDI input')).toHaveValue('chosen')

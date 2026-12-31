@@ -1,8 +1,36 @@
 import {afterEach,expect,it,vi} from 'vitest'
 import {UsbPort} from '../instruments/androidMidi'
-import {connectClock} from './clockPort'
+import {connectClock,connectController} from './clockPort'
 
 afterEach(()=>vi.useRealTimers())
+
+it('rejects a replaced controller during open and retires the active poll on loss or disconnect',async()=>{
+  vi.useFakeTimers()
+  const receive=vi.fn(),lost=vi.fn(),close=vi.fn(async()=>{})
+  const first=new UsbPort('keys','Keys',async()=>{},close,()=>{})
+  const next=new UsbPort('keys','New keys',async()=>{},close,()=>{})
+  const access=Object.assign(new EventTarget(),{inputs:new Map([[first.id,first]])})
+  const owner=new AbortController()
+  const pending=connectController(access,first,owner.signal,receive,lost)
+  access.inputs.set(first.id,next)
+  await expect(pending).rejects.toThrow(/disconnected/)
+  expect(vi.getTimerCount()).toBe(0)
+  expect(lost).not.toHaveBeenCalled()
+  await connectController(access,next,owner.signal,receive,lost)
+  access.inputs.clear()
+  await vi.advanceTimersByTimeAsync(250)
+  expect(lost).toHaveBeenCalledOnce()
+  expect(vi.getTimerCount()).toBe(0)
+  access.inputs.set(next.id,next)
+  const retry=new AbortController()
+  await connectController(access,next,retry.signal,receive,lost)
+  owner.abort()
+  next.dispatchEvent(Object.assign(new Event('midimessage'),{data:Uint8Array.of(0x90,60,80)}))
+  expect(receive).toHaveBeenCalledOnce()
+  retry.abort()
+  expect(close).toHaveBeenCalledTimes(3)
+  expect(vi.getTimerCount()).toBe(0)
+})
 
 it('keeps the clock while unrelated ports change and rejects a replacement with the same ID',async()=>{
   const closed=vi.fn(async()=>{})

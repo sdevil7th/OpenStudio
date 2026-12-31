@@ -1,12 +1,14 @@
 import type { LearnProps } from './MidiLearn'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { watchInputs, inputFailure, requestInputs, type ControllerPort } from '../instruments/controllerInput'
+import type { PortList } from '../instruments/androidMidi'
 import { Connected } from './Connected'
 
 export function InputPanel(props:LearnProps) {
   const [ports,list]=useState<ControllerPort[]>()
   const [port,choose]=useState<ControllerPort>()
   const [connected,start]=useState<ControllerPort>()
+  const [devices,setDevices]=useState<PortList>()
   const [busy,wait]=useState(false)
   const [error,report]=useState('')
   const activePort=useRef<ControllerPort|undefined>(undefined)
@@ -20,6 +22,7 @@ export function InputPanel(props:LearnProps) {
     list(undefined)
     choose(undefined)
     start(undefined)
+    setDevices(undefined)
     report(message)
   }
   useLayoutEffect(()=>{
@@ -37,6 +40,7 @@ export function InputPanel(props:LearnProps) {
     try {
       const midi=await requestInputs(signal)
       if(signal.aborted) return
+      setDevices(midi)
       watchInputs(midi,signal,()=>activePort.current,available=>{
         list(available)
         choose(current=>current && available.includes(current) ? current :
@@ -68,7 +72,7 @@ export function InputPanel(props:LearnProps) {
         <button className="action secondary grow" onClick={()=>disconnect()}>
           {connected?'Disconnect mixer':'Cancel'}</button>
       </div>
-      {port && connected===port && <Connected {...props} port={port} disconnect={disconnect}/>}
+      {devices && port && connected===port && <Connected {...props} access={devices} port={port} disconnect={disconnect}/>}
     </>}
   </>
 }

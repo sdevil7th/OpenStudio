@@ -1,5 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { inputFailure, connectInput, type ControllerPort } from '../instruments/controllerInput'
+import { connectController } from '../hardware/clockPort'
+import type { PortList } from '../instruments/androidMidi'
+import { inputFailure, type ControllerPort } from '../instruments/controllerInput'
 import type { LearnProps } from './MidiLearn'
 import { curves, type Curve, bindingName, createProfile, type Binding, type Message } from './mapping'
 import { destinations } from './targets'
@@ -9,8 +11,8 @@ import { MixerInput } from './MixerInput'
 import { stepLabel } from './encoder'
 import { LearnControl } from './LearnControl'
 
-export function Connected(props:LearnProps & {port:ControllerPort;disconnect(message:string):void}) {
-  const {port,doc,live,transport}=props
+export function Connected(props:LearnProps & {port:ControllerPort;access:PortList;disconnect(message:string):void}) {
+  const {port,access,doc,live,transport}=props
   const [channel,choose]=useState(0)
   const [group,setGroup]=useState('')
   const [target,setTarget]=useState('')
@@ -70,9 +72,9 @@ export function Connected(props:LearnProps & {port:ControllerPort;disconnect(mes
     window.addEventListener('pointerdown',pointer,{capture:true,signal})
     window.addEventListener('pointerup',pointer,{capture:true,signal})
     window.addEventListener('pointercancel',pointer,{capture:true,signal})
-    void connectInput(port,signal,(data,time)=>{
+    void connectController(access,port,signal,(data,time)=>{
       if(!surface.current?.echo(data,performance.now())) mixer.receive(data,time)
-    }).then(()=>{
+    },()=>latest.current.disconnect('MIDI input disconnected. Reconnect to continue.')).then(()=>{
       if(!signal.aborted) ready(true)
     }).catch(reason=>{
       if(!signal.aborted) latest.current.disconnect(inputFailure(reason))
@@ -82,7 +84,7 @@ export function Connected(props:LearnProps & {port:ControllerPort;disconnect(mes
       mixer.close()
       engine.current=undefined
     }
-  },[port])
+  },[port,access])
   function copyLayout(){
     if(!source || !learnEnabled || learning || surface.current || !engine.current?.copy(source)){
       warn('Could not copy. Reconnect to refresh the saved layouts and check device storage.')

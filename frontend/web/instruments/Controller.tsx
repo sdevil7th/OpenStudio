@@ -3,7 +3,9 @@ import { flushSync } from 'react-dom'
 import { Cable } from 'lucide-react'
 import { triggerMessage, type Kit } from './kit'
 import { type Voice } from './pattern'
-import { watchInputs, inputFailure, connectInput, noteOn, NoteLimit, requestInputs, inputSupported, type ControllerPort } from './controllerInput'
+import { connectController } from '../hardware/clockPort'
+import type { PortList } from './androidMidi'
+import { watchInputs, inputFailure, noteOn, NoteLimit, requestInputs, inputSupported, type ControllerPort } from './controllerInput'
 import './Controller.css'
 
 interface Props {
@@ -29,6 +31,7 @@ export function Controller(props: Props) {
   const latest = useRef(props)
   const session = useRef<AbortController | null>(null)
   const supported = inputSupported()
+  const devices=useRef<PortList|undefined>(undefined)
   const activePort=useRef<ControllerPort|undefined>(undefined)
   const lastId=useRef('')
 
@@ -36,6 +39,7 @@ export function Controller(props: Props) {
     session.current?.abort()
     session.current = null
     activePort.current=undefined
+    devices.current=undefined
     latest.current.onActive(false)
     list(undefined)
     select(undefined)
@@ -65,6 +69,7 @@ export function Controller(props: Props) {
     try {
       const access = await requestInputs(signal)
       if (signal.aborted) return
+      devices.current=access
       watchInputs(access,signal,()=>activePort.current,current=>{
         list(current)
         select(value=>value && current.includes(value)?value:current.find(p=>p.id===lastId.current)??current[0])
@@ -77,7 +82,8 @@ export function Controller(props: Props) {
 
   async function connect() {
     const signal = session.current?.signal
-    if (!signal || !port || busy) return
+    const access=devices.current
+    if (!signal || !port || busy || !access) return
     wait(true)
     activePort.current=port
     lastId.current=port.id
@@ -92,7 +98,7 @@ export function Controller(props: Props) {
       await props.prepare(signal)
       preparing=false
       signal.throwIfAborted()
-      await connectInput(port, signal, (data,time) => {
+      await connectController(access,port, signal, (data,time) => {
         const current = latest.current
         // Device-wide. Even a paused or channel-filtered input can have
         // sustained sampler voices or an unfinished take.
@@ -119,7 +125,7 @@ export function Controller(props: Props) {
         const play = () => current.note(event.pitch, event.velocity)
         if (current.enter) flushSync(play)
         else play()
-      })
+      },()=>disconnect('MIDI input disconnected.'))
       if (signal.aborted) return
       wait(false)
       show(true)
