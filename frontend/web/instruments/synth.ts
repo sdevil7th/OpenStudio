@@ -37,7 +37,7 @@ export const parameters={
 export type ControlId=keyof typeof parameters
 export type Synth=Record<ControlId,number> & {matrix?:Matrix}
 export const ids=Object.keys(parameters) as ControlId[]
-export const synthPresets=Object.keys(starters).filter(key=>starters[key].family==='Basic Synth')
+export const synthPresets=Object.keys(starters).filter(key=>!starters[key].studio && starters[key].family==='Basic Synth')
 
 export function factorySynth(name:string):Synth {
   if (!synthPresets.includes(name)) throw Error('Choose a Basic Synth preset.')

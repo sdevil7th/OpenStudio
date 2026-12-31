@@ -7,14 +7,14 @@ const digits=pads.map((_,i)=>'Digit'+(i+1))
 const expanded=[...digits,'Digit9','Digit0','Minus','Equal']
 const padShortcuts='1234567890-='
 
-export function Performance({ drums, kit, base, play, active, release, second }: {
-  second?:boolean; kit?:Pattern['kit']; drums: boolean; base: number; play(pitch: number): void; active: number[]; release?(pitch:number):void
+export function Performance({ drums, kit, fullKit=false, base, play, active, release, second }: {
+  second?:boolean; fullKit?:boolean; kit?:Pattern['kit']; drums: boolean; base: number; play(pitch: number): void; active: number[]; release?(pitch:number):void
 }) {
   // Map each press to its original pitch. A second finger or a physical
   // key sharing a note must not release another player's held take early.
   const presses=useRef(new Map<string|number,number>())
   const [held,update]=useState<number[]>([])
-  const full=drums&&kit?.pieces.length===lanes.length
+  const full=drums&&(fullKit||kit?.pieces.length===lanes.length)
   const pieces=full?lanes:pads
   const bindings=drums?(full?expanded:digits):keys
   function start(id:string|number,pitch:number) {
@@ -50,7 +50,10 @@ export function Performance({ drums, kit, base, play, active, release, second }:
     tabIndex:0,
     title:full?'Focus here and use 1–9, 0, − and =':drums?'Focus here and use 1–8':'Focus here and use A W S E D F T G Y H U J',
     onBlur(e:React.FocusEvent<HTMLDivElement>){
-      if(!e.currentTarget.contains(e.relatedTarget))reset()
+      // A second finger can move focus to the other octave or a wheel.
+      // Captured pointers still own their notes until up, cancel or capture loss.
+      if(!e.currentTarget.contains(e.relatedTarget))
+        for(const id of presses.current.keys()) if(typeof id==='string')lift(id)
     },
     onKeyDown(e:React.KeyboardEvent<HTMLDivElement>){
       const index=bindings.indexOf(e.code)

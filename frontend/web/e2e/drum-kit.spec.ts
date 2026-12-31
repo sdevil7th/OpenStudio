@@ -17,6 +17,7 @@ test('tablet and phone edit the kit, save and recall one hit, print separate tra
   }
   await button('Instruments & drums').click()
   await button('Drums').click()
+  await page.getByLabel('Starter sound',{exact:true}).selectOption('')
   await button('Kick step 1').click()
   await button('Snare step 5').click()
   await button('Open step 1').click()
@@ -146,6 +147,7 @@ test('extra drum lanes fit a narrow sequencer, open the parent kit and survive U
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
   await button('Instruments & drums').click()
   await button('Drums').click()
+  await page.getByLabel('Starter sound',{exact:true}).selectOption('')
   for(const lane of ['Stick','Pedal','High tom','Bell']) await button(lane+' step 1').click()
   await button('Undo pattern change').click()
   await button('Redo pattern change').click()

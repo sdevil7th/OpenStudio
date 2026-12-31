@@ -12,7 +12,7 @@ const articulations = new Map([
 ])
 export const lanes=[...pads,...articulations.keys()]
 export const articulation=(pitch:number)=>articulations.get(pitch)
-export const kitPresets=Object.keys(starters).filter(key=>starters[key].family==='Drums')
+export const kitPresets=Object.keys(starters).filter(key=>!starters[key].studio && starters[key].family==='Drums')
 export const kitParameters={
   tuning:control('Tuning',-12,12,.1,'st'),
   ambience:control('Room'),

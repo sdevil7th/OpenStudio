@@ -1,7 +1,7 @@
 import {performed} from './drumTiming'
 import { localStep, patternFrames, sampleRate, validatePattern, type Pattern, type Voice } from './pattern'
 import { performanceRuns, sourceLength, mixPerformance } from './expression'
-import { shapeStarter } from './starters'
+import { factoryStudio,shapeStarter,starters } from './starters'
 import { ids, readSynth, type Synth } from './synth'
 import { matrixFloats, releaseFrames, writeMatrix } from './matrix'
 import { articulation, factoryKit, lanes, pads, readKit, type Kit } from './kit'
@@ -11,8 +11,32 @@ import engine from './voices.wasm?url'
 const defaultKit=factoryKit('Studio kit')
 const voiceId: Record<Voice, number> = { keys: 0, pluck: 1, bass: 2, drums: 3, organ: 4, pad: 5, lead: 6, bell: 7 }
 
+// Events sharing a frame are applied in order: release, controllers,
+// attack, then per-note gestures. All timing stays on the output clock.
+type StudioEvent=[frame:number,type:number,pitch:number,value:number,pressure:number,slide:number]
+const semitones=(bend:number,range:number)=>range*bend/(bend<0?8192:8191)
+function studioEvents(pattern:Pattern) {
+  const events:StudioEvent[]=[]
+  for(const {step,lane,value} of pattern.controls??[]){
+    events.push([localStep(pattern,step),lane==='bend'?2:3,0,lane==='bend'?semitones(value,2):value,0,0])
+  }
+  for(const note of performed(pattern)){
+    const {step,length,pitch,velocity}=note
+    const stop=localStep(pattern,step+length)
+    events.push([localStep(pattern,step),4,pitch,velocity,0,0])
+    if(pattern.voice!=='drums'||note.hit?.gate)events.push([stop,note.hit?.gate?1:0,pitch,0,0,0])
+    for(const point of note.mpe??[]){
+      const frame=localStep(pattern,step+point.at/4)
+      if(frame<stop)events.push([frame,5,pitch,semitones(point.bend,48),point.pressure/127,(point.slide-64)/128])
+    }
+  }
+  return events.sort((a,b)=>a[0]-b[0]||a[1]-b[1])
+}
+
 export class VoiceBank {
   private memory: WebAssembly.Memory
+  private studioData:(count:number)=>number
+  private studioRender:(...args:number[])=>number
   private perNote:(length:number)=>number
   private render: (voice: number, pitch: number, frames: number, velocity: number) => number
 
@@ -28,6 +52,8 @@ export class VoiceBank {
     const initialize = exports._initialize as () => void
     initialize()
     this.memory = exports.memory as WebAssembly.Memory
+    this.studioData=exports.studioData as typeof this.studioData
+    this.studioRender=exports.studioRender as typeof this.studioRender
     this.perNote=exports.perNote as typeof this.perNote
     this.render = exports.render as typeof this.render
     this.kitHit = exports.kitHit as typeof this.kitHit
@@ -95,7 +121,20 @@ export class VoiceBank {
     return new Float32Array(this.memory.buffer,address,frames)
   }
 
-  audition(voice: Voice, pitch: number, velocity: number, starter?:string, synth?:Synth, kit?:Kit, acoustic?:Acoustic) {
+  private studio(starter:string,settings:Pattern['studio'],events:StudioEvent[],frames:number) {
+    const {colour,vibrato,glide,release,gain}=settings??factoryStudio(starter)
+    const ptr=this.studioData(events.length)
+    if(!ptr)throw Error('Too many expression events.')
+    const data=new Float32Array(this.memory.buffer,ptr,events.length*6)
+    events.forEach((e,i)=>data.set(e,i*6))
+    const address=this.studioRender(starters[starter].studio!.model,colour,vibrato,glide,release,gain,frames,events.length)
+    if(!address)throw Error('Invalid Studio voice settings.')
+    return new Float32Array(this.memory.buffer,address,frames).slice()
+  }
+
+  audition(voice: Voice, pitch: number, velocity: number, starter?:string, synth?:Synth, kit?:Kit, acoustic?:Acoustic, studio?:Pattern['studio']) {
+    if (starter && starters[starter]?.studio)
+      return this.studio(starter,studio,[[0,4,pitch,velocity,0,0],[21600,0,pitch,0,0,0]],voice==='drums'?60000:38400)
     if (kit || (voice==='drums' && articulation(pitch)))
       return limit(this.hit(kit?readKit(kit):defaultKit,pitch,velocity,sampleRate)).slice()
     if (synth || acoustic) {
@@ -111,6 +150,8 @@ export class VoiceBank {
   renderPattern(input: Pattern) {
     const pattern = validatePattern(input)
     if (!pattern.notes.length) throw Error('Place at least one note to play this pattern.')
+    if(pattern.starter && starters[pattern.starter].studio)
+      return this.studio(pattern.starter,pattern.studio,studioEvents(pattern),patternFrames(pattern))
     const samples = new Float32Array(patternFrames(pattern))
     const {voice}=pattern
     const notes=performed(pattern)

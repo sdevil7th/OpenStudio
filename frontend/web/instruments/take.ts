@@ -39,6 +39,21 @@ export class MidiTake {
       this.values.delete(old.channel)
     }
   }
+  // The manager applies pedal and channel-mode messages to every member.
+  // The pedal owns the sounding duration, not the member's finger gestures:
+  // key-up frees that member immediately for a new note or pre-note bend.
+  private control(ch:number,cc:number,value:number,edge:number) {
+    if (cc===64 && value>=64) { this.pedals.add(ch);return }
+    this.pedals.delete(ch)
+    const panic=cc===120 || cc===123
+    if (panic || cc===121) this.values.delete(ch)
+    if (cc===121) {
+      const voice=this.members.get(ch)
+      if (voice) stamp(voice,{...neutral,at:Math.max(0,Math.round((this.position(this.last)-voice.step)*4))})
+    }
+    for (const [key,item] of this.voices)
+      if (item.channel===ch && (item.released || panic)) this.release(key,edge)
+  }
   receive(data: Uint8Array|null,time:number) {
     if (!this.armed || (this.first!==undefined&&time<this.first) || !Number.isFinite(time) || time<0 || !data ||
         !(data.length===3 || (data.length===2 && data[0]>>4===13)) ||
@@ -82,17 +97,20 @@ export class MidiTake {
     if (kind===8 || kind===9 && !value) {
       const old=this.voices.get(pitch)
       if (old?.channel===channel) {
-        if (this.pedals.has(channel)) old.released=true
+        if (this.pedals.has(channel)) {
+          old.released=true
+          if (this.members.get(channel)===old.note) {
+            this.members.delete(channel)
+            this.values.delete(channel)
+          }
+        }
         else this.release(pitch,edge)
       }
     }
     if (kind===11 && [64,120,121,123].includes(pitch)) {
-      if (pitch===64 && value>=64) this.pedals.add(channel)
-      else {
-        this.pedals.delete(channel)
-        for (const [key,item] of this.voices)
-          if (item.channel===channel && (item.released || pitch===120 || pitch===123)) this.release(key,edge)
-      }
+      if (this.zone && !member) {
+        for (let ch=0;ch<16;ch++) if (ch!==channel) this.control(ch,pitch,value,edge)
+      } else this.control(channel,pitch,value,edge)
     }
     if(member) return
     if (kind===14 || kind===11 && pitch===121)

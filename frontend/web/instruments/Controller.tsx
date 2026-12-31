@@ -4,6 +4,7 @@ import { flushSync } from 'react-dom'
 import { Cable } from 'lucide-react'
 import { triggerMessage, type Kit } from './kit'
 import { type Voice } from './pattern'
+import type { StudioInput } from './studioLive'
 import { connectController } from '../hardware/clockPort'
 import type { PortList } from './androidMidi'
 import { watchInputs, inputFailure, noteOn, NoteLimit, requestInputs, inputSupported, type ControllerPort } from './controllerInput'
@@ -17,7 +18,8 @@ interface Props {
   allMembers?:boolean
   sampler?:boolean
   capture?(data:Uint8Array|null,time:number):void
-  note(pitch: number, velocity: number): void
+  monitor?: StudioInput
+  note(pitch: number, velocity: number, monitored?:boolean): void
   onActive(connected: boolean): void
   prepare(signal:AbortSignal): Promise<void>
 }
@@ -115,9 +117,11 @@ export function Controller(props: Props) {
           current.capture(data,time)
           return
         }
+        const monitored=!!data && (!channel || (data[0]&15)+1===channel) &&
+          current.monitor?.send(data,time,!!event)
         if (!event) return
         // Commit the cursor and undo snapshot before another note can arrive.
-        const play = () => current.note(event.pitch, event.velocity)
+        const play = () => current.note(event.pitch, event.velocity,monitored)
         if (current.enter) flushSync(play)
         else play()
       },()=>disconnect('MIDI input disconnected.'))

@@ -4,6 +4,7 @@ import {levelFor} from '../clipLevel'
 import {factoryKit} from '../instruments/kit'
 import {emptyBank} from '../instruments/padSchema'
 import {emptyPattern,patternFrames,type Pattern} from '../instruments/pattern'
+import {factoryStudio} from '../instruments/starters'
 import {addTake,blank,diskCopy,readFrames,validate,type Clip,type Source} from '../session'
 import {reviewTake} from './cues'
 import {planPatternJoin} from './joinPatterns'
@@ -79,6 +80,31 @@ it('preserves deterministic drum gate and kit details but refuses chance-depende
   expect(joined.notes[1]).toEqual({...drum.notes[0],step:19})
   right.pattern.notes[0].hit!.chance=70
   expect(plan).toThrow(/Chance/)
+})
+
+it('rejects different Studio tones before creating a join and preserves matching edits after reload',async()=>{
+  const {left,right,plan,doc}=fixture()
+  const starter='Concert grand'
+  const studio={...factoryStudio(starter),release:700,colour:.68,gain:-9}
+  left.pattern={...left.pattern!,starter,studio}
+  right.pattern={...right.pattern!,starter,studio:{...studio,colour:.69}}
+  const before=JSON.stringify(doc)
+  expect(plan).toThrow(/preset/)
+  expect(JSON.stringify(doc)).toBe(before)
+  delete right.pattern.studio
+  expect(plan).toThrow(/preset/)
+  right.pattern.studio={...studio}
+  const {next}=plan().finish()
+  const restored=await unpack(await archiveAsync(next.doc,next.media))
+  expect(restored.doc.tracks[0].clips[0].pattern).toMatchObject({starter,studio,bars:2})
+})
+
+it('joins a reset Studio voice with the same explicit factory settings',()=>{
+  const {left,right,plan}=fixture()
+  const starter='Concert grand'
+  left.pattern={...left.pattern!,starter}
+  right.pattern={...right.pattern!,starter,studio:factoryStudio(starter)}
+  expect(plan().finish().next.doc.tracks[0].clips[0].pattern?.starter).toBe(starter)
 })
 
 it('rejects a mismatched fractional origin even if total frame count matches',()=>{

@@ -76,6 +76,7 @@ test('twelve drum pads follow the audition, step editor and both recording veloc
   const group=(name:string)=>page.getByRole('group',{name,exact:true})
   await click('Instruments & drums')
   await click('Drums')
+  await page.getByLabel('Starter sound',{exact:true}).selectOption('')
   await expect(group('Drum pads').getByRole('button')).toHaveCount(8)
   await click('Drum kit')
   await page.getByText('Independent drum pieces').click()

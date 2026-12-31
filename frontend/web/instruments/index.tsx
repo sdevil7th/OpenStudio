@@ -17,6 +17,8 @@ import { BrowseSounds } from './BrowseSounds'
 import { MidiExchange } from './MidiExchange'
 import { Player } from './player'
 import { PatchEditor } from './PatchEditor'
+import { useStudioInput } from './studioLive'
+import { StudioControls } from './StudioControls'
 import { Performance, Roll } from './Surfaces'
 import './instruments.css'
 
@@ -39,6 +41,12 @@ const icons: Record<Voice, LucideIcon> = {
   lead: AudioWaveform, pad: AudioWaveform, bell: Drum,
 }
 const wide = '(min-width: 730px)'
+const sounds = Object.entries(starters)
+const quickSounds: Partial<Record<Voice,string>> = {
+  keys:'Concert grand', pluck:'Steel acoustic', drums:'Acoustic kit',
+  bass:'Fingerstyle bass', pad:'Analogue poly', lead:'Analogue lead',
+}
+const studioSounds = sounds.filter(([,sound])=>sound.studio)
 
 function Tempo({ value, change }: { value: number; change(value: number): void }) {
   const [draft, setDraft] = useState(String(value))
@@ -71,11 +79,11 @@ function Velocity({ value, mixed, change }: { value: number; mixed:boolean; chan
   </label>
 }
 
-export default function Instruments({ starter,context, meter=commonTime, initial, asNew, add, onClose, save: saveFile }: Props) {
+export default function Instruments({ starter='Concert grand',context, meter=commonTime, initial, asNew, add, onClose, save: saveFile }: Props) {
   const [startTempo]=useState(()=>context?tempoAtPosition(context.state.doc,context.frame):120)
   const [pattern, setPattern] = useState(() => initial ? validatePattern(initial) :
     validatePattern({ ...emptyPattern(), tempo:Math.max(tempoRange.min,startTempo),
-      ...(starter&&{starter,voice:starters[starter].voice}) }))
+      starter,voice:starters[starter].voice }))
   const original = useRef(pattern)
   const [manager] = useState(() => new CommandManager(64))
   useSyncExternalStore(fn => manager.subscribe(fn), () => manager.getRevision())
@@ -103,7 +111,9 @@ export default function Instruments({ starter,context, meter=commonTime, initial
   const { voice, bars, notes } = pattern
   const drums = voice === 'drums'
   const acoustic=pattern.starter && acousticPresets.includes(pattern.starter)
-  const device=drums?'Drum kit':acoustic?starters[pattern.starter!].family+' controls':'Basic Synth'
+  const studio=pattern.starter ? starters[pattern.starter].studio : undefined
+  const {input:surface}=useStudioInput(player,pattern,!midi&&!saving&&!browse&&!patch&&!tools&&!prompt,-1,midiActive)
+  const device=studio ? studio.name+' controls' : drums?'Drum kit':acoustic?starters[pattern.starter!].family+' controls':'Basic Synth'
   const chosen = notes.filter(n=>selection.has(noteKey(n)))
   const selected = chosen[0]
   const mixedLength=chosen.some(n=>n.length!==selected.length||n.releaseTrim!==selected.releaseTrim)
@@ -135,13 +145,13 @@ export default function Instruments({ starter,context, meter=commonTime, initial
   }, [player])
 
   useEffect(() => {
-    const item = dialog.current?.querySelector<HTMLElement>('.os-voices [aria-pressed="true"]')
+    const item = dialog.current?.querySelector<HTMLElement>('.os-voices [data-studio="true"], .os-voices [aria-pressed="true"]')
     const row = item?.parentElement
     if (!item || !row) return
     const left = item.getBoundingClientRect().left - row.getBoundingClientRect().left
     if (left < 0 || left+item.offsetWidth > row.clientWidth)
       row.scrollLeft += left - (row.clientWidth-item.offsetWidth)/2
-  }, [voice])
+  }, [voice,studio])
 
   function publish(next: Pattern, keys=new Set<string>(), selecting=false) {
     stop()
@@ -160,6 +170,7 @@ export default function Instruments({ starter,context, meter=commonTime, initial
       if (candidate.synth === undefined) delete candidate.synth
       if (candidate.kit === undefined) delete candidate.kit
       if (candidate.acoustic === undefined) delete candidate.acoustic
+      if (candidate.studio === undefined) delete candidate.studio
       if (candidate.starter === undefined) delete candidate.starter
       if (candidate.controls === undefined) delete candidate.controls
       const next = validatePattern(candidate)
@@ -189,7 +200,7 @@ export default function Instruments({ starter,context, meter=commonTime, initial
     if (next === voice && pattern.starter === starter) return
     const swap = drums !== (next === 'drums')
     const apply = () => {
-      edit('Change instrument', { voice: next, starter, synth:undefined, kit:undefined, acoustic:undefined, notes: swap ? [] : notes, controls: swap ? undefined : pattern.controls })
+      edit('Change instrument', { voice: next, starter, synth:undefined, kit:undefined, acoustic:undefined, studio:undefined, notes: swap ? [] : notes, controls: swap ? undefined : pattern.controls })
       if (swap) seek(0)
       if (swap || !notes.length) setBase(next === 'bass' ? 36 : 60)
     }
@@ -210,7 +221,7 @@ export default function Instruments({ starter,context, meter=commonTime, initial
     edit('Change bar count', { bars: value })
   }
   function audition(pitch: number, gain = velocity) {
-    void player.audition(voice, pitch, gain, pattern.starter, pattern.synth, pattern.kit, pattern.acoustic).catch(fail)
+    void player.audition(voice, pitch, gain, pattern.starter, pattern.synth, pattern.kit, pattern.acoustic, pattern.studio).catch(fail)
   }
   function selectAll() {
     setMulti(true)
@@ -220,7 +231,7 @@ export default function Instruments({ starter,context, meter=commonTime, initial
   function remove() {
     if (selected) edit(chosen.length>1?'Remove notes':'Remove note', {notes:notes.filter(n=>!selection.has(noteKey(n)))})
   }
-  function place(pitch: number, step: number, note?: Note, extend=false, gain = velocity, delay=0) {
+  function place(pitch: number, step: number, note?: Note, extend=false, gain = velocity, delay=0,monitored=false) {
     if (extend && !note && !multi) { seek(step); return }
     if (multi || extend) {
       setMulti(true)
@@ -244,13 +255,13 @@ export default function Instruments({ starter,context, meter=commonTime, initial
     const added = { step, pitch, ...(delay&&{delay}), velocity: gain, length: drums ? 1 : Math.min(length, steps - step) }
     if (edit('Place note', { notes: [...notes, added] },[added])) {
       seek(step)
-      audition(pitch, gain)
+      if (!monitored) audition(pitch, gain)
       return added
     }
   }
-  function input(pitch: number, gain = velocity) {
-    if (!enter) { audition(pitch, gain); return }
-    const inserted = place(pitch, cursor, undefined, false, gain)
+  function input(pitch: number, gain = velocity,monitored=false) {
+    if (!enter) { if (!monitored) audition(pitch, gain); return }
+    const inserted = place(pitch, cursor, undefined, false, gain,0,monitored)
     if (inserted) {
       if (!drums) setBase(Math.floor(pitch / 12) * 12)
       seek((cursor + inserted.length) % steps)
@@ -315,9 +326,9 @@ export default function Instruments({ starter,context, meter=commonTime, initial
     <fieldset disabled={saving || !!prompt}>
       <div className="os-title">
         <Piano size={18}/><h2>Instruments</h2>
-        <button className="os-synth-button" aria-label={device} data-patched={!!(pattern.synth || pattern.kit || pattern.acoustic)}
+        <button className="os-synth-button" aria-label={device} data-patched={!!(pattern.synth || pattern.kit || pattern.acoustic || pattern.studio)}
           aria-haspopup="dialog" title={device}
-          onClick={() => { stop(); report(''); showPatch(true) }}>{drums?'Kit':acoustic?'Tone':'Synth'}</button>
+          onClick={() => { stop(); report(''); showPatch(true) }}>{studio||acoustic?'Tone':drums?'Kit':'Synth'}</button>
         <button className="os-midi-button" data-active={midiActive} aria-haspopup="dialog"
           title={midiActive ? 'MIDI controller connected' : 'MIDI files and controller'}
           onClick={() => { stop(); report(''); showMidi(true) }}>MIDI</button>
@@ -331,21 +342,25 @@ export default function Instruments({ starter,context, meter=commonTime, initial
       </div>
       <div className="os-options">
         <div className="os-voices" role="group" aria-label="Instrument sound">
-          <select className="shrink-0 max-w-36" aria-label="Starter sound" value={pattern.starter ?? ''}
+          <select className="shrink-0 max-w-36" aria-label="Starter sound" value={pattern.starter ?? ''} data-studio={!!studio}
             onChange={e => {
               const key = e.currentTarget.value
               if (key) choose(starters[key].voice,key)
               else choose(voice)
             }}>
-            <option value="">Starter sounds</option>
+            <option value="">{drums?'Drum kit designer':'Basic Synth designer'}</option>
+            <optgroup label="Studio voices">
+              {studioSounds.map(([name])=><option key={name}>{name}</option>)}
+            </optgroup>
             {['Basic Synth','Piano','Clean Guitar','Drums'].map(family => <optgroup key={family} label={family}>
-              {Object.entries(starters).filter(([,entry]) => entry.family===family)
+              {sounds.filter(([,entry]) => !entry.studio && entry.family===family)
                 .map(([name]) => <option key={name}>{name}</option>)}
             </optgroup>)}
           </select>
           {(Object.keys(voices) as Voice[]).map(id => {
             const Icon = icons[id]
-            return <button key={id} aria-pressed={voice === id} onClick={() => choose(id)}>
+            return <button key={id} aria-pressed={voice===id && (!studio || quickSounds[id]===pattern.starter)}
+              onClick={() => choose(id,quickSounds[id])}>
               <Icon size={16}/>{voices[id]}
             </button>
           })}
@@ -409,7 +424,9 @@ export default function Instruments({ starter,context, meter=commonTime, initial
           setEnter(!enter)
         }}>Step input</button>
       </div>
-      <Performance drums={drums} kit={pattern.kit} base={base} play={input} active={active}/>
+      <Performance drums={drums} kit={pattern.kit} fullKit={!!studio} base={base} active={active}
+        play={pitch=>input(pitch,velocity,surface?.send(Uint8Array.of(144,pitch,velocity),performance.now(),true))}
+        release={pitch=>surface?.send(Uint8Array.of(128,pitch,0),performance.now(),false)}/>
       <div className="os-commit">
         <button aria-label={playing >= 0 ? 'Stop pattern' : 'Play pattern'} disabled={!notes.length}
           onClick={() => void toggle()}>
@@ -424,7 +441,11 @@ export default function Instruments({ starter,context, meter=commonTime, initial
         </button>
       </div>
     </fieldset>
-    {patch && <PatchEditor pattern={pattern} pitch={selected?.pitch ?? (drums?36:base)} player={player}
+    {patch && studio && <StudioControls starter={studio.name} pattern={pattern} pitch={selected?.pitch ?? (drums?36:base)}
+      player={player} close={()=>showPatch(false)} apply={settings=>{
+        if (edit('Apply '+device,{studio:settings},chosen)) showPatch(false)
+      }}/>}
+    {patch && !studio && <PatchEditor pattern={pattern} pitch={selected?.pitch ?? (drums?36:base)} player={player}
       save={saveFile} close={()=>showPatch(false)} apply={next=>{
         const unchanged=pattern.starter===next.starter &&
           JSON.stringify(pattern.synth ?? pattern.kit ?? pattern.acoustic)===JSON.stringify(next.synth ?? next.kit ?? next.acoustic)
@@ -445,10 +466,12 @@ export default function Instruments({ starter,context, meter=commonTime, initial
       close={()=>{stop();openBrowse(false)}} preview={name=>{
         const sound=starters[name]
         stop()
-        return player.audition(sound.voice,sound.voice==='drums'||sound.voice==='bass'?36:60,88,name)
+        const pitch=sound.voice==='drums'||sound.voice==='bass'?36:sound.studio?.role==='guitar'?52:60
+        return player.audition(sound.voice,pitch,88,name,undefined,undefined,undefined,
+          name===pattern.starter ? pattern.studio : undefined)
       }}/>}
     <MidiExchange context={context} complete={onClose} open={!!midi} direct={midi==='take'} snap={snap} pattern={pattern} save={saveFile} replace={importPattern} close={() => showMidi(false)}
-      octave={base} preview={audition} connected={midiActive}
+      player={player} monitor={surface} octave={base} preview={audition} connected={midiActive}
       applyMpe={notes=>{
         if(edit('Edit per-note expression',{notes},chosen)) showMidi(false)
       }}

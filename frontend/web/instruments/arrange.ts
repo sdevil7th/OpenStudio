@@ -56,11 +56,13 @@ function phase(tempo: number, step: number) {
 }
 
 function append(plan: Sequence, lane: Lane, step: number, voice: Voice, bars: Pattern['bars'], notes: Note[],
-  patch?:Pick<Pattern,'starter'|'synth'|'kit'|'acoustic'|'rhythm'>, controls?:Control[], slice?:ReturnType<typeof songSlice>) {
-  const {starter,synth,kit,acoustic,rhythm}=patch ?? {}
+  patch?:Pick<Pattern,'starter'|'synth'|'kit'|'acoustic'|'studio'|'rhythm'>, controls?:Control[], slice?:ReturnType<typeof songSlice>) {
+  const {starter,synth,kit,acoustic,studio,rhythm}=patch ?? {}
   check(plan.clips < 512, 'Too many clips. Import fewer parts or use a shorter file.')
   const origin = slice?.origin ?? phase(plan.tempo, step)
-  const pattern = validatePattern({ version:1, voice, bars, notes, tempo:slice?.tempo ?? plan.tempo, ...(starter && {starter}), ...(synth && {synth}), ...(kit && {kit}), ...(acoustic && {acoustic}), ...(rhythm && {rhythm}), ...(controls?.length && {controls}), ...(origin ? { origin } : {}) })
+  const pattern = validatePattern({ version:1, voice, bars, notes, tempo:slice?.tempo ?? plan.tempo,
+    ...(starter && {starter}), ...(synth && {synth}), ...(kit && {kit}), ...(acoustic && {acoustic}),
+    ...(studio && {studio}), ...(rhythm && {rhythm}), ...(controls?.length && {controls}), ...(origin ? { origin } : {}) })
   const key = JSON.stringify(pattern)
   if (!plan.sources.has(key)) {
     plan.sources.set(key, pattern)

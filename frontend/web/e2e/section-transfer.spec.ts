@@ -17,6 +17,7 @@ test('a layered synth and changing accents travel together from a compact screen
   await page.setViewportSize({width:390,height:844})
   await page.goto('/')
   await click(page,'Instruments & drums')
+  await page.getByLabel('Starter sound',{exact:true}).selectOption('')
   await input(page,'Note length').selectOption('16')
   await click(page,'C4 step 1')
   await click(page,'Basic Synth')

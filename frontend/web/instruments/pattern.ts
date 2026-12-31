@@ -1,6 +1,7 @@
 import { releaseFrames } from './matrix'
 import { validTempo } from '../metronome/tempo'
-import { starters } from './starters'
+import { factoryStudio,starters } from './starters'
+import {control,readValues} from './parameters'
 import { readAcoustic, type Acoustic } from './acoustic'
 import { articulation, kitPresets, lanes, pads, readKit, type Kit } from './kit'
 import { readSynth, synthPresets, type Synth } from './synth'
@@ -15,7 +16,12 @@ export type Lane = 'bend' | 'expression'
 export interface Control { lane: Lane; step: number; value: number }
 export function noteLimit(bars: number) { return bars === 8 ? 256 : 128 }
 export const patternSizes = [1,2,4,8] as const
-export interface Pattern { version: 1; rhythm?:{swing:number;seed:number}; starter?:string; synth?:Synth; kit?:Kit; acoustic?:Acoustic; origin?: number; voice: Voice; tempo: number; bars: typeof patternSizes[number]; notes: Note[]; controls?: Control[] }
+export const studioFields={
+  colour:control('Colour'), vibrato:control('Vibrato'), glide:control('Glide',0,400,1,'ms'),
+  release:control('Release',20,1800,1,'ms'), gain:control('Gain',-36,0,.1,'dB'),
+}
+export type StudioSettings=Record<keyof typeof studioFields,number>
+export interface Pattern { version: 1; studio?:StudioSettings; rhythm?:{swing:number;seed:number}; starter?:string; synth?:Synth; kit?:Kit; acoustic?:Acoustic; origin?: number; voice: Voice; tempo: number; bars: typeof patternSizes[number]; notes: Note[]; controls?: Control[] }
 
 export { lanes, pads }
 const pieces = ['Kick', 'Snare', 'Closed', 'Open', 'Low tom', 'Tom', 'Crash', 'Ride']
@@ -48,11 +54,14 @@ function integer(x: unknown, min: number, max: number) {
   return x
 }
 
+// Upper bounds in ms for the portable subset of StudioPerformance::drumDuration.
+const kitLifetime:Record<number,number>={36:1050,37:350,38:850,41:1450,42:350,44:350,45:1450,46:1650,50:1450}
+
 export function validatePattern(input: unknown): Pattern {
   const has=(key:string)=>!!input && typeof input==='object' && Object.prototype.hasOwnProperty.call(input,key)
   const [phased,preset,automated,patched,configured,acousticVoice]=
     ['origin','starter','controls','synth','kit','acoustic'].map(has)
-  const count = [has('rhythm'),phased,preset,automated,patched,configured,acousticVoice].filter(Boolean).length
+  const count = [has('studio'),has('rhythm'),phased,preset,automated,patched,configured,acousticVoice].filter(Boolean).length
   const { version, voice, tempo, bars, notes, origin, starter, controls, synth, kit, acoustic } = object(input,5+count)
   const profile = acousticVoice ? readAcoustic(preset && starter,acoustic) : undefined
   if (configured && (!preset || typeof starter!=='string' || !kitPresets.includes(starter)))
@@ -66,6 +75,11 @@ export function validatePattern(input: unknown): Pattern {
       !validTempo(tempo) || (bars !== 1 && bars !== 2 && bars !== 4 && bars !== 8) || !Array.isArray(notes))
     throw Error('Unsupported instrument pattern.')
   if (notes.length > noteLimit(bars)) throw Error('This pattern holds up to '+noteLimit(bars)+' notes.')
+  const defaults=typeof starter==='string' && starters[starter].studio ? factoryStudio(starter) : undefined
+  if(has('studio')&&!defaults)throw Error('Choose a Studio voice before editing its controls.')
+  const studio=has('studio')?readValues('Studio',studioFields,(input as Pattern).studio):undefined
+  if(studio && defaults && voice==='drums' && (studio.release!==defaults.release || studio.glide!==0 || studio.vibrato!==0))
+    throw Error('Use Colour and Gain with the acoustic kit.')
   const automation: Control[] = []
   if (automated) {
     if (voice==='drums' || !Array.isArray(controls) || !controls.length || controls.length>bars*32)
@@ -128,12 +142,25 @@ export function validatePattern(input: unknown): Pattern {
   }
   // Keep offline work close to the former worst case (128 notes of one bar at 50 BPM).
   const workload = events.reduce((sum,n)=>sum+n.length,0)
-  // A release may continue past a key-up but never beyond the pattern.
-  // Count even potentially truncated tails against the existing worker cap.
   const pitched=patch ?? profile
-  const tails = pitched ? releaseFrames(pitched)*events.length : 0
-  if (atStep(tempo,workload)+tails>32*1024*1024) throw Error('Split these sustained notes into fewer voices or shorter patterns.')
+  const settings=studio??defaults
+  let cost=atStep(tempo,workload)+(pitched?releaseFrames(pitched)*events.length:0)
+  if(settings){
+    const duration=atStep(tempo,bars*16)+1 // fractional origin may add one frame
+    // StudioPerformance plays drums as one-shots. Charging cymbal tails for
+    // every closed hat rejects ordinary eight-bar patterns on slower songs.
+    if(voice==='drums'){
+      cost=events.reduce((sum,n)=>{
+        const ms=kitLifetime[n.pitch]??3800
+        return sum+Math.min(duration-atStep(tempo,n.step)+1,Math.ceil(ms*sampleRate/1000)+1)
+      },0)
+    }else cost+=Math.ceil(sampleRate*settings.release/1000+1)*events.length
+    // No Studio voice renders past the clip or outside the 32-slot pool.
+    cost=Math.min(cost,32*duration)
+  }
+  if (cost>32*1024*1024) throw Error('Split these sustained notes into fewer voices or shorter patterns.')
   return { version, voice:voice as Voice, tempo, bars, notes: events,...(rhythm&&{rhythm}),
+    ...(studio && {studio}),
     ...(patch && {synth:patch}),
     ...(profile && {acoustic:profile}),
     ...(configured && {kit:readKit(kit)}),

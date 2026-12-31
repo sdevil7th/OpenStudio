@@ -19,6 +19,7 @@ test('phone edits Basic Synth, reopens a preset and preserves the patch through 
     return readFile(await (await pending).path())
   }
   await button('Instruments & drums').click()
+  await page.getByLabel('Starter sound',{exact:true}).selectOption('')
   await overflow('.os-instrument')
   await button('C4 step 1').click()
   await button('Basic Synth').click()

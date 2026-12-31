@@ -9,7 +9,7 @@ import {starters as stock} from './starters'
 
 const bank=new VoiceBank(new WebAssembly.Module(readFileSync(new URL('./voices.wasm',import.meta.url))))
 const context={state:{doc:blank(),media:new Map()},budget:67108864,frame:0,commit:async()=>{}}
-it('matches all twelve original sound labels and three sessions',()=>{
+it('matches all stock sound labels and three sessions',()=>{
   expect(starterEntries.filter(e=>e.kind==='session')).toHaveLength(3)
   expect(starterEntries.filter(e=>e.kind==='sound').map(e=>e.name)).toEqual(Object.keys(stock))
 })

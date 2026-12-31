@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { it, expect } from 'vitest'
 import { archiveAsync, unpack } from '../archive'
-import { blank, end, FRAME_LIMIT, PROJECT_LIMIT, TRACK_LIMIT } from '../session'
+import { blank, end, FRAME_LIMIT, PROJECT_LIMIT, readFrames, TRACK_LIMIT } from '../session'
 import { readMidi, type MidiSong } from './midi'
 import { atStep, emptyPattern, patternFrames, localStep, type Pattern } from './pattern'
 import { VoiceBank } from './render'
+import { factoryStudio } from './starters'
 import {
   arrangeSong, hasSessionMidi, materializeSequence, repeatPattern, sessionMidi,
   type ArrangementContext, type Choice, type Sequence,
@@ -71,6 +72,39 @@ it('rounds hundreds of repeats against absolute frames, preserving phase in edit
   expect(end(doc)).toBe(c.frame+atStep(137,48))
   const restored = await unpack(await archiveAsync(doc,media))
   expect(restored.doc.tracks[0].clips[2].pattern?.origin).toBe(32)
+})
+
+it('repeats the edited Studio tone in the print and the editable archive',async()=>{
+  const c=context()
+  const starter='Solo violin'
+  const studio={...factoryStudio(starter),colour:.19,vibrato:.41,glide:173,release:725,gain:-17}
+  const original:Pattern={...pattern,voice:'lead',starter,studio,
+    notes:[{pitch:60,step:0,length:4,velocity:92},{pitch:67,step:3,length:4,velocity:106}],
+    controls:[{lane:'bend',step:2,value:1920}]}
+  const {snapshot:{doc,media}}=await create(c,repeatPattern(c,original,3))
+  expect(media.size).toBe(1)
+  const first=doc.tracks[0].clips[0]
+  const [printed]=await readFrames(media.get(first.asset)!,0,first.length)
+  const expected=bank.renderPattern(original)
+  expect(expected.some(x=>Math.abs(x)>.001)).toBe(true)
+  expect(printed.every((x,i)=>x===expected[i])).toBe(true)
+  const restored=await unpack(await archiveAsync(doc,media))
+  expect(restored.doc.tracks[0].clips.map(clip=>clip.pattern)).toEqual([original,original,original])
+})
+
+it('preserves custom acoustic kit controls and open-hat choking across split and repeat',async()=>{
+  const c=context()
+  const starter='Acoustic kit'
+  const studio={...factoryStudio(starter),colour:.24,gain:-11}
+  const notes=[36,46,42].map((pitch,step)=>({pitch,step,length:1,velocity:104}))
+  const kit:Pattern={...emptyPattern(),voice:'drums',starter,studio,notes}
+  const {snapshot:{doc,media}}=await create(c,repeatPattern(c,kit,2,true))
+  const restored=await unpack(await archiveAsync(doc,media))
+  expect(restored.doc.tracks).toHaveLength(2)
+  for(const [i,lane] of restored.doc.tracks.entries()){
+    const expected={...kit,notes:i===0?notes.slice(0,1):notes.slice(1)}
+    expect(lane.clips.map(clip=>clip.pattern)).toEqual([expected,expected])
+  }
 })
 
 it('renders each identical loop once and exports a time-correct trimmed view of muted clips', async () => {

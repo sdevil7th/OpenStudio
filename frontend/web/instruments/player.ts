@@ -1,6 +1,7 @@
 import { currentOutput, resumeOutput } from '../live/output'
 import { sampleRate, type Pattern, type Voice } from './pattern'
 import { loadVoices } from './render'
+import { starters } from './starters'
 
 // Created on first interaction, owned only by the instrument dialog.
 export class Player {
@@ -38,11 +39,16 @@ export class Player {
 
   async prepareInput() { await this.ready() }
 
-  async audition(voice: Voice, pitch: number, velocity: number, starter?:string, synth?:Pattern['synth'], kit?:Pattern['kit'], acoustic?:Pattern['acoustic']) {
+  // Live MIDI shares the verified output and context. The monitor owns its
+  // node separately so publishing a step edit can stop loops without
+  // silencing the key that just entered the step.
+  monitorOutput() { return this.ready() }
+
+  async audition(voice: Voice, pitch: number, velocity: number, starter?:string, synth?:Pattern['synth'], kit?:Pattern['kit'], acoustic?:Pattern['acoustic'], studio?:Pattern['studio']) {
     const generation = this.generation
     const ctx = await this.ready()
     const bank = await (this.bank ??= loadVoices().catch(error => { this.bank = undefined; throw error }))
-    if (generation === this.generation) this.play(ctx, bank.audition(voice, pitch, velocity, starter, synth, kit, acoustic), false)
+    if (generation === this.generation) this.play(ctx, bank.audition(voice, pitch, velocity, starter, synth, kit, acoustic, studio), false)
   }
 
   // Reserve the same headroom on every strike to retain velocity differences.
@@ -52,10 +58,13 @@ export class Player {
     const ctx=await this.ready()
     const bank=await (this.bank ??= loadVoices().catch(error=>{this.bank=undefined;throw error}))
     if (generation!==this.generation) return
-    const {voice,starter,synth,kit,acoustic}=pattern
-    const hit=bank.audition(voice,pitch,velocity,starter,synth,kit,acoustic)
+    const {voice,starter,synth,kit,acoustic,studio}=pattern
+    const hit=bank.audition(voice,pitch,velocity,starter,synth,kit,acoustic,studio)
     const voices=4
-    for (let i=0;i<hit.length;i++) hit[i]=Math.max(-.94,Math.min(.94,hit[i]))/voices
+    // Studio voices include gain and protection in the shared DSP. Match
+    // grid strikes exactly when listening to original vs edited settings.
+    if (!starter || !starters[starter]?.studio)
+      for (let i=0;i<hit.length;i++) hit[i]=Math.max(-.94,Math.min(.94,hit[i]))/voices
     this.play(ctx,hit,false,voices)
   }
 

@@ -21,7 +21,7 @@ export function named(bank:Bank,name:string) {
 function checked(family:string,patch:InstrumentPatch):InstrumentPatch {
   const {starter}=patch
   if (Object.keys(patch).length===2 && typeof starter==='string' && Object.hasOwn(starters,starter) &&
-      starters[starter].family===family) {
+      !starters[starter].studio && starters[starter].family===family) {
     if (family==='Basic Synth' && 'synth' in patch) return {starter,synth:readSynth(patch.synth)}
     if (family==='Drums' && 'kit' in patch) return {starter,kit:readKit(patch.kit)}
     if ('acoustic' in patch) return {starter,acoustic:readAcoustic(starter,patch.acoustic)}

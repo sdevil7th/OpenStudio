@@ -1,0 +1,122 @@
+import { useEffect, useRef, useState } from 'react'
+import { Play, RotateCcw, Square, X } from 'lucide-react'
+import { pitchName, studioFields, validatePattern, type Pattern, type StudioSettings } from './pattern'
+import { factoryStudio, starters } from './starters'
+import { Performance } from './Surfaces'
+import { Setting } from './Setting'
+import type { Player } from './player'
+
+const ids = Object.keys(studioFields) as (keyof StudioSettings)[]
+const velocities = { Soft: 46, Medium: 88, Firm: 121 }
+const same = (a:StudioSettings,b:StudioSettings)=>ids.every(id=>a[id]===b[id])
+
+// The draft stays local until Apply. Comparing, trying keys and restoring
+// factory values must never add individual steps to the pattern history.
+export function StudioControls({ starter, pattern, pitch, player, apply, close }:{
+  starter:string; pattern:Pattern; pitch:number; player:Player
+  apply(settings?:StudioSettings):void; close():void
+}) {
+  const dialog=useRef<HTMLDialogElement>(null)
+  const request=useRef(0)
+  const factory=factoryStudio(starter)
+  const original=pattern.studio??factory
+  const [draft,setDraft]=useState(original)
+  const [playing,play]=useState<'original'|'draft'>()
+  const [velocity,setVelocity]=useState(velocities.Medium)
+  const [error,warn]=useState('')
+  const drums=pattern.voice==='drums'
+  const sound=starters[starter].studio!
+  const base=Math.floor(pitch/12)*12
+
+  function stop() {
+    request.current++
+    player.stop()
+    play(undefined)
+  }
+  useEffect(()=>{
+    const panel=dialog.current!
+    panel.showModal()
+    const hide=()=>{ if (document.hidden) stop() }
+    document.addEventListener('visibilitychange',hide)
+    return ()=>{
+      document.removeEventListener('visibilitychange',hide)
+      request.current++
+      player.stop()
+      panel.close()
+    }
+  },[player])
+
+  function update(next:StudioSettings) {
+    stop()
+    warn('')
+    setDraft(next)
+  }
+  const edited=()=>validatePattern({...pattern,studio:draft})
+  async function listen(which:'original'|'draft',key?:number) {
+    if (key===undefined || playing) stop()
+    if (key===undefined && playing===which) return
+    const token=request.current
+    warn('')
+    try {
+      const target=which==='original'?pattern:edited()
+      if (key!==undefined || !target.notes.length) {
+        await player.trySound(target,key??pitch,velocity)
+      } else {
+        play(which)
+        await player.loop(target,step=>{if(step<0 && token===request.current) play(undefined)})
+      }
+    } catch (reason) {
+      if (token!==request.current) return
+      stop()
+      warn(reason instanceof Error?reason.message:'Unable to preview this sound.')
+    }
+  }
+  return <dialog ref={dialog} className="os-synth os-studio-tone" aria-label={starter+' tone'}
+    onKeyDown={e=>e.stopPropagation()} onCancel={e=>{e.preventDefault();e.stopPropagation();close()}}>
+    <form onSubmit={e=>{
+      e.preventDefault()
+      if (same(draft,original)) { close();return }
+      try {
+        const next=edited()
+        apply(same(draft,factory)?undefined:next.studio)
+      } catch (reason) { warn(reason instanceof Error?reason.message:'Check the tone settings.') }
+    }}>
+      <fieldset>
+        <div className="os-title">
+          <h2>{starter}</h2>
+          <button type="button" className="os-reset-tone" disabled={same(draft,factory)}
+            aria-label="Reset tone" onClick={()=>update(factory)}><RotateCcw size={15}/>Reset</button>
+          <button type="button" aria-label="Close tone controls" onClick={close}><X size={18}/></button>
+        </div>
+        <div className="os-synth-body">
+          <p className="os-studio-tip"><strong>{sound.category}</strong> {sound.tip}</p>
+          <div className="os-synth-settings">
+            {ids.filter(id=>!drums||id==='colour'||id==='gain').map(id=>
+              <Setting key={id} range={studioFields[id]} value={draft[id]} change={v=>update({...draft,[id]:v})}/>)}
+          </div>
+          {!drums&&<p>{draft.glide>0 ?
+            'Mono pattern · Overlap notes to slide. Leave a gap for a fresh attack.' :
+            'Polyphonic pattern · Raise Glide to slide between overlapping notes in mono.'}</p>}
+          <div role="group" aria-label="Audition velocity" className="os-synth-pages">
+            {Object.entries(velocities).map(([label,v])=>
+              <button type="button" key={label} aria-pressed={velocity===v}
+                onClick={()=>setVelocity(v)}>{label}</button>)}
+          </div>
+          <Performance drums={drums} fullKit base={base} active={[]} play={key=>void listen('draft',key)}/>
+        </div>
+        <div className="os-synth-footer">
+          {error&&<p role="alert">{error}</p>}
+          <div>
+            <button type="button" aria-pressed={playing==='original'} onClick={()=>void listen('original')}>
+              {playing==='original'?'Stop':'Original'}
+            </button>
+            <button type="button" aria-pressed={playing==='draft'} onClick={()=>void listen('draft')}>
+              {playing==='draft'?<><Square size={13}/>Stop</>:<><Play size={14}/>{pattern.notes.length?'Loop':pitchName(pitch,drums)}</>}
+            </button>
+            <button className="primary">Apply tone</button>
+          </div>
+        </div>
+      </fieldset>
+    </form>
+  </dialog>
+}

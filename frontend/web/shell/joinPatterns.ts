@@ -3,6 +3,7 @@ import {retain} from '../editing'
 import {performed} from '../instruments/drumTiming'
 import {compare,initial,lanes} from '../instruments/expression'
 import {localStep,patternFrames,validatePattern,type Control,type Pattern} from '../instruments/pattern'
+import {factoryStudio,starters} from '../instruments/starters'
 import type {Snapshot} from '../library'
 import {channelsOf,diskCopy,framesOf,isDisk,uid,validate,type Clip,type Source} from '../session'
 import {locked,lockMessage} from './clipPolicy'
@@ -10,7 +11,9 @@ import {locked,lockMessage} from './clipPolicy'
 // Validate and normalize the instrument settings before comparing them. Two
 // equal voice names can still have different patches, kits or groove settings.
 function sound(p:Pattern){
-  return JSON.stringify([p.voice,p.starter,p.kit,p.synth,p.acoustic,p.rhythm])
+  // Explicit factory values and a reset tone describe the same sound.
+  const studio=p.studio??(p.starter&&starters[p.starter].studio?factoryStudio(p.starter):undefined)
+  return JSON.stringify([p.voice,p.starter,p.kit,p.synth,p.acoustic,studio,p.rhythm])
 }
 
 function combine(parts:Pattern[]){

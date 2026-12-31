@@ -6,6 +6,8 @@ import { SequencePane } from './SequencePane'
 import { MidiOriginals } from './MidiOriginals'
 import type { ArrangementContext } from './arrange'
 import { Controller } from './Controller.tsx'
+import type { StudioInput } from './studioLive'
+import type { Player } from './player'
 import { TakeRecorder, type Receiver } from './TakeRecorder'
 import {ExpressionEditor} from './ExpressionEditor'
 import { ControlEditor } from './ControlEditor'
@@ -22,8 +24,10 @@ interface Props {
   disabled: boolean
   enter: boolean
   prepare(): Promise<void>
+  player:Player
+  monitor?:StudioInput
   onActive(value: boolean): void
-  note(pitch: number, velocity: number): void
+  note(pitch: number, velocity: number, monitored?:boolean): void
   preview(pitch:number,velocity:number):void
   connected:boolean
   octave:number
@@ -44,7 +48,7 @@ function previewFile(song: MidiSong, excerpt: Excerpt) {
   catch (reason) { return { pattern: undefined, error: message(reason) } }
 }
 
-export function MidiExchange({ context, complete, direct, snap, pattern, save, replace, close, open, disabled, preview, connected, octave, applyControls, applyMpe, ...controller }: Props) {
+export function MidiExchange({ context, complete, direct, snap, pattern, save, replace, close, open, disabled, preview, connected, octave, applyControls, applyMpe, player, monitor, ...controller }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const [file,setFile]=useState<File>()
@@ -105,7 +109,7 @@ export function MidiExchange({ context, complete, direct, snap, pattern, save, r
     {arranging && context && <SequencePane context={context} pattern={pattern} song={song}
       back={() => arrange(false)} close={close} complete={complete} lock={setBusy}/>}
     {panel==='switches' && <SwitchExport {...{pattern,busy,error}} close={()=>{report('');show(undefined)}} save={download} file={save} lock={setBusy}/>}
-    {panel==='take' && <TakeRecorder context={context} snap={snap} members={allMembers} pattern={pattern} close={()=>direct?close():show(undefined)}
+    {open && panel==='take' && <TakeRecorder player={player} context={context} snap={snap} members={allMembers} pattern={pattern} close={()=>direct?close():show(undefined)}
       apply={replace} {...{receiver,preview,connected,octave}}/>}
     {panel==='mpe' && <ExpressionEditor initial={pattern.notes} close={()=>show(undefined)} apply={applyMpe}/>}
     {panel==='controls' && <ControlEditor pattern={pattern} close={()=>show(undefined)} apply={applyControls}/>}
@@ -208,7 +212,7 @@ export function MidiExchange({ context, complete, direct, snap, pattern, save, r
       </button>}
     </fieldset>
     <div hidden={!!song || arranging || !!panel}>
-      <Controller {...controller} kit={pattern.kit} allMembers={panel==='take'&&members} voice={pattern.voice} disabled={disabled || (open && panel!=='take')}
+      <Controller {...controller} monitor={monitor} kit={pattern.kit} allMembers={panel==='take'&&members} voice={pattern.voice} disabled={disabled || (open && panel!=='take')}
         capture={panel==='take' ? (data,time)=>receiver.current?.(data,time) : undefined}/>
     </div>
   </dialog>

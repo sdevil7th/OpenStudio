@@ -9,7 +9,7 @@ test('Create opens a playable bass, shares settings with the click and recalls t
   const dialog=p.getByRole('dialog',{name:'Create'})
   expect(await dialog.evaluate(d=>d.scrollWidth-d.clientWidth)).toBeLessThanOrEqual(1)
   await click('Bass')
-  await expect(p.getByLabel('Starter sound',{exact:true})).toHaveValue('Round bass')
+  await expect(p.getByLabel('Starter sound',{exact:true})).toHaveValue('Fingerstyle bass')
   await click('Close instruments')
   await click('Create & recent versions')
   await click('Project Settings')

@@ -24,7 +24,7 @@ type Piano=Record<keyof typeof pianoFields,number>
 type Guitar=Record<keyof typeof guitarFields,number>
 export type Acoustic=Piano|Guitar
 export type AcousticPatch={starter:string; acoustic:Acoustic}
-export const acousticPresets=Object.keys(starters).filter(key=>['Piano','Clean Guitar'].includes(starters[key].family))
+export const acousticPresets=Object.keys(starters).filter(key=>!starters[key].studio && ['Piano','Clean Guitar'].includes(starters[key].family))
 
 export function readAcoustic(starter:unknown,input:unknown):Acoustic {
   if (typeof starter!=='string' || !acousticPresets.includes(starter)) throw Error('Choose a Piano or Clean Guitar preset.')

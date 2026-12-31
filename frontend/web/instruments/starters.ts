@@ -1,8 +1,9 @@
 // CC0 controls from Source/BuiltInInstrumentFactoryPresets.h. The parity test
 // checks every value. The portable voice implementation is intentionally mono.
-import type { Voice } from './pattern'
+import type { Voice, StudioSettings } from './pattern'
+import {studioVoices,type StudioVoice} from '../../src/data/studioVoices'
 
-export type Starter = { family:string; voice:Voice; controls:number[] }
+export type Starter = { family:string; voice:Voice; controls:number[]; studio?:StudioVoice }
 export const starters: Record<string, Starter> = {
   'Round bass': { family:'Basic Synth', voice:'bass', controls:[4, 180, .55, 100, 850, .35, .38, .2] },
   'Soft pad': { family:'Basic Synth', voice:'pad', controls:[450, 600, .8, 1100, 2300, .45, .08, .5] },
@@ -16,6 +17,17 @@ export const starters: Record<string, Starter> = {
   'Wide chorus': { family:'Clean Guitar', voice:'pluck', controls:[3, .58, .45, 350, 1, 3, 0, .22] },
   'Studio kit': { family:'Drums', voice:'drums', controls:[0, 0, .12, .75, .5, .65, 0, 1] },
   'Electronic kit': { family:'Drums', voice:'drums', controls:[2, -1, .05, .85, .7, .6, 0, 1] },
+}
+for (const studio of studioVoices) {
+  const {name,role,family,model,colour,vibrato,glide,release,gain}=studio
+  starters[name]={family,voice:role==='guitar'?'pluck':role,studio,
+    controls:[model,colour,vibrato,glide,release,gain,0,0]}
+}
+export function factoryStudio(name:string):StudioSettings {
+  const entry=Object.prototype.hasOwnProperty.call(starters,name)&&starters[name].studio
+  if (!entry) throw Error('Choose a Studio voice first.')
+  const {colour,vibrato,glide,release,gain}=entry
+  return {colour,vibrato,glide,release,gain}
 }
 
 // Called on a freshly rendered mono note, before summing voices. Do not retain

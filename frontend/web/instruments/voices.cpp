@@ -11,6 +11,7 @@ constexpr unsigned pageSize = 65536;
 constexpr unsigned pageFrames = pageSize / sizeof(float);
 unsigned allocatedPages = 0;
 float* samples = nullptr;
+bool liveOnly = false;
 
 float drum(unsigned note, unsigned age, float velocity, std::array<float, 4>& phases,
            const BuiltInDrumArticulations::Voice& articulation) {
@@ -25,7 +26,7 @@ float drum(unsigned note, unsigned age, float velocity, std::array<float, 4>& ph
 }
 
 float* reserveVoice(unsigned frames) {
-    if (!frames || frames > capacity) return nullptr;
+    if (liveOnly || !frames || frames > capacity) return nullptr;
     // This freestanding module has a single arena above its static memory.
     // Refuse to extend if another owner has grown the arena. No libc heap or
     // growth factor, at most one partial page beyond the longest requested note.
@@ -47,6 +48,7 @@ float* reserveVoice(unsigned frames) {
 #include "synth/BasicSynth.h"
 #include "synth/DrumKit.h"
 #include "synth/Acoustic.h"
+#include "synth/StudioBank.h"
 
 // The pitched voices are local synths. No samples or preset sequences.
 extern "C" const float* render(unsigned voice, unsigned note, unsigned frames, unsigned velocity) {

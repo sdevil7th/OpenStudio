@@ -6,10 +6,14 @@ import {end} from '../session'
 import { MidiTake,overdub } from './take'
 import { Performance } from './Surfaces'
 import { pitchName, type Pattern } from './pattern'
+import { useStudioInput } from './studioLive'
+import { starters } from './starters'
+import type { Player } from './player'
 
 export type Receiver=(data:Uint8Array|null,time:number)=>void
-export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,connected,octave,members}:{
+export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,connected,octave,members,player}:{
   context?:ArrangementContext
+  player:Player
   snap:boolean
   members(on:boolean):void
   pattern:Pattern; close():void; apply(take:Pattern):void; preview(pitch:number,velocity:number):void
@@ -20,10 +24,11 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
   const [lead,countdown]=useState(0)
   const begin=useRef(0)
   function silence(){
+    player.stop()
     backing.current?.close()
     backing.current=null
   }
-  useLayoutEffect(()=>silence,[])
+  useLayoutEffect(()=>silence,[player])
   const [take]=useState(()=>Object.assign(new MidiTake(pattern),{quantize:snap}))
   const [quantize,setQuantize]=useState(snap)
   const [lower,move]=useState(Math.min(72,octave))
@@ -37,6 +42,8 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
   const stopped=useRef(false)
   const [armedAt]=useState(()=>performance.now())
   const [startedConnected]=useState(connected)
+  const {input,loading}=useStudioInput(player,pattern,!result&&!error,zone==='lower'?0:zone==='upper'?15:-1)
+  const glide=pattern.studio?.glide??(pattern.starter ? starters[pattern.starter]?.studio?.glide : 0)??0
   const drums=pattern.voice==='drums'
   const steps=pattern.bars*16
   async function accompany(){
@@ -92,7 +99,8 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
       if (stopped.current || document.hidden || time<armedAt || (backing.current&&!take.started)) return
       try {
         const hit=take.receive(data,time)
-        if (hit) preview(hit.pitch,hit.velocity)
+        const monitored=time>=begin.current && take.position(time)<steps && input?.send(data,time,!!hit)
+        if (hit && !monitored) preview(hit.pitch,hit.velocity)
         if (data && ([8,9].includes(data[0]>>>4) || data[0]>>>4===11 && [64,120,121,123].includes(data[1])))
           held(take.held)
       } catch (reason) { fail(reason) }
@@ -104,7 +112,7 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
       cancelAnimationFrame(frame)
       receiver.current=null
     }
-  },[armedAt,take,receiver,preview,steps])
+  },[armedAt,take,receiver,preview,steps,input])
 
   const send=(...data:number[])=>receiver.current?.(new Uint8Array(data),performance.now())
   return <fieldset className="os-take-keys">
@@ -130,6 +138,8 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
         </select>
         <span>MPE listens to all channels. Use one pitch per member and ±48 semitones.</span>
       </label>}
+      {!!zone && glide>0 && <p role="status">For MPE chords, set Glide to zero in Tone before recording.
+        Patterns with Glide play one note at a time.</p>}
       {!take.started&&(pattern.notes.length>0||context&&context.frame<end(context.state.doc))&&
         <button className="choice" disabled={preparing} onClick={()=>void accompany()}>
           {preparing?'Preparing backing…':'Record with backing'}
@@ -138,9 +148,9 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
         <Circle size={12} fill="currentColor"/>{lead?'Count-in · '+lead+' s':step ? 'Step '+step+' of '+steps : 'Waiting for first note'}
       </div>
       <progress aria-label="Recording progress" max={steps} value={step}/>
-      {!zone&&<Performance drums={drums} kit={pattern.kit} base={lower+12} active={active}
+      {!zone&&<Performance drums={drums} kit={pattern.kit} fullKit={pattern.starter==='Acoustic kit'} base={lower+12} active={active}
         play={pitch=>send(144,pitch,drums?60:96)} release={pitch=>send(128,pitch,0)} second/>}
-      {!zone&&<Performance drums={drums} kit={pattern.kit} base={lower} active={active}
+      {!zone&&<Performance drums={drums} kit={pattern.kit} fullKit={pattern.starter==='Acoustic kit'} base={lower} active={active}
         play={pitch=>send(144,pitch,96)} release={pitch=>send(128,pitch,0)}/>}
       {!drums && !zone && <>
         <label>Expression · CC11<input type="range" aria-label="Record expression" min={0} max={127}
@@ -153,7 +163,10 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
         <label className="os-seq-confirm"><input type="checkbox" onChange={e=>send(176,64,e.target.checked?127:0)}/>Sustain pedal</label>
       </>}
       {drums&&<p>Top pads play softly. Lower pads accent the same kit.</p>}
-      <p>Keys preview short hits. Hold to record duration. Hear bends and expression with Loop after keeping the take.</p>
+      <p>{input ? drums ? 'Live drum monitoring. Play a closed hat to cut off an open hat.'
+        : 'Live monitoring. Hold notes to hear bends, expression and sustain.'
+        : loading ? 'Preparing live monitoring. Keys preview short hits until ready.'
+        : 'Keys preview short hits. Hold to record duration. Hear bends and expression with Loop after keeping the take.'}</p>
       <button className="primary os-stop-take" disabled={!take.started} onClick={stop}><Square size={15}/>Stop take</button>
     </>}
     {error && <p role="alert">{error} The previous pattern is unchanged.</p>}

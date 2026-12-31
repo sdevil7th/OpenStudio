@@ -1,0 +1,119 @@
+import type { StudioSettings } from './pattern'
+
+declare class AudioWorkletProcessor { port:MessagePort }
+declare function registerProcessor(name:string,processor:typeof StudioLive):void
+declare const sampleRate:number
+type Options = StudioSettings & { wasm:WebAssembly.Module; model:number; manager:number }
+interface Kernel extends WebAssembly.Exports {
+  memory:WebAssembly.Memory
+  _initialize():void
+  studioLiveStart(rate:number,model:number,colour:number,vibrato:number,glide:number,release:number,gain:number):number
+  studioMidi(status:number,a:number,b:number,range:number):void
+  studioBend(channel:number,memberDelta:number,managerDelta:number):void
+  studioGesture(channel:number,key:number,bendDelta:number,pressure:number,slide:number):void
+  studioBlock(length:number):number
+}
+
+// Each listening session owns its WASM state. The module is compiled on
+// the UI side. Only initialisation may grow memory or create a buffer view.
+class StudioLive extends AudioWorkletProcessor {
+  private kernel:Kernel
+  private samples:Float32Array
+  private active=true
+  private invalidBlock=new Error('Cannot render the voice output.')
+  private count=0
+  private manager:number
+  private keys=new Int16Array(16).fill(-1)
+  private bends=new Int16Array(16)
+  private pressures=new Uint8Array(16)
+  private slides=new Uint8Array(16).fill(64)
+  private master=0
+  private expression=127
+  constructor({processorOptions}: {processorOptions:Options}) {
+    super()
+    const {wasm,model,colour,vibrato,glide,release,gain,manager}=processorOptions
+    this.manager=manager
+    const kernel=this.kernel=new WebAssembly.Instance(wasm).exports as Kernel
+    kernel._initialize()
+    if (!kernel.studioLiveStart(sampleRate,model,colour,vibrato,glide,release,gain))
+      throw Error('Cannot prepare the Studio voice.')
+    const address=kernel.studioBlock(1)
+    if (!address) throw Error('Cannot prepare the voice output.')
+    this.samples=new Float32Array(kernel.memory.buffer,address,2048)
+    this.port.onmessage=({data})=>{
+      if (data===-1) {
+        this.active=false
+        this.port.close()
+        return
+      }
+      this.midi(data & 255,(data>>8)&127,(data>>16)&127)
+      if (++this.count===32) { this.port.postMessage(32); this.count=0 }
+    }
+    this.port.postMessage(0)
+  }
+
+  // Store pre-note member gestures until their strike. Once attached to
+  // the key, a released or sustained note keeps its own final gesture.
+  private gesture(ch:number) {
+    if (this.keys[ch]>=0)
+      this.kernel.studioGesture(ch,this.keys[ch],this.bends[ch],this.pressures[ch],this.slides[ch])
+  }
+  private clearGesture(ch:number) {
+    this.bends[ch]=this.pressures[ch]=0
+    this.slides[ch]=64
+  }
+  private route(ch:number,kind:number,a:number,b:number) {
+    this.kernel.studioMidi((kind<<4)|ch,a,b,2)
+    if (kind!==11) return
+    if (a===120 || a===123) {
+      this.keys[ch]=-1
+      this.clearGesture(ch)
+      // MidiTake ends the pedal along with the held notes on panic.
+      this.kernel.studioMidi(176|ch,64,0,2)
+    } else if (a===121) {
+      this.clearGesture(ch)
+      if (this.master) this.kernel.studioBend(ch,0,this.master)
+      if (this.expression!==127) this.kernel.studioMidi(176|ch,11,this.expression,2)
+    }
+  }
+  private midi(status:number,a:number,b:number) {
+    const ch=status&15,kind=status>>4
+    if (this.manager<0) { this.route(ch,kind,a,b);return }
+    // Manager bend stays on the channel. The native voice sums this with
+    // its independent ±48 member gesture, including during release.
+    if (ch===this.manager) {
+      if (kind===14) {
+        this.master=b*128+a-8192
+        for (let i=0;i<16;i++) if (i!==ch) this.kernel.studioBend(i,0,this.master)
+        return
+      }
+      if (kind===11 && a===121) { this.master=0; this.expression=127 }
+      if (kind===11 && a===11) this.expression=b
+      for (let i=0;i<16;i++) if (i!==ch) this.route(i,kind,a,b)
+      return
+    }
+    if (kind===14 || kind===13 || kind===11 && a===74) {
+      if (kind===14) this.bends[ch]=b*128+a-8192
+      else if (kind===13) this.pressures[ch]=a
+      else this.slides[ch]=b
+      this.gesture(ch)
+      return
+    }
+    this.route(ch,kind,a,b)
+    if (kind===9 && b) {
+      this.keys[ch]=a
+      this.gesture(ch)
+    } else if ((kind===8 || kind===9) && this.keys[ch]===a) {
+      this.keys[ch]=-1
+      this.clearGesture(ch)
+    }
+  }
+  process(_inputs:Float32Array[][],outputs:Float32Array[][]) {
+    if (!this.active) return false
+    const out=outputs[0][0]
+    if (this.kernel.studioBlock(out.length)!==this.samples.byteOffset) throw this.invalidBlock
+    for (let i=0;i<out.length;i++) out[i]=this.samples[i]
+    return true
+  }
+}
+registerProcessor('studio-live',StudioLive)

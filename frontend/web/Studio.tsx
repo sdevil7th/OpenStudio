@@ -2169,7 +2169,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
     </Sheet>}
     {(sheet === 'instrument'||sheet==='kit'||sheet==='bass'||sheet==='guitar'||sheet === 'edit-pattern') &&
       <Instruments meter={sections?meterAt(sections,sheet==='edit-pattern' && clip?clip.start:frame):doc.metronome} save={download} onClose={close} add={printClip}
-        starter={sheet==='kit'?'Studio kit':sheet==='bass'?'Round bass':sheet==='guitar'?'Clean pick':undefined}
+        starter={sheet==='kit'?'Acoustic kit':sheet==='bass'?'Fingerstyle bass':sheet==='guitar'?'Steel acoustic':undefined}
         context={sheet !== 'edit-pattern' ? { state, frame, budget:host.budget, commit:async (next,id) => {
           await apply('midi', next)
           select(id)

@@ -92,7 +92,7 @@ export function unpack(input: unknown) {
     }
     return validatePattern({...header,notes,...(controls.length && {controls})})
   }
-  check(Object.keys(value).every(k=>['version','voice','tempo','bars','notes','origin','starter','synth','kit','acoustic'].includes(k)))
+  check(Object.keys(value).every(k=>['version','voice','tempo','bars','notes','origin','starter','synth','kit','acoustic','studio'].includes(k)))
   check(Array.isArray(value.notes) && value.notes.length <= 128)
   const notes = value.notes.map(n => {
     check(Number.isSafeInteger(n) && n >= 0 && n < 0x1000000)
