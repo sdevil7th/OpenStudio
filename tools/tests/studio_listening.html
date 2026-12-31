@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>OpenStudio • Listening room</title>
+<style>
+*{box-sizing:border-box}
+body{margin:auto;background:#101318;color:#edf2f8;max-width:760px;padding:24px 16px;font:15px/1.45 system-ui,sans-serif;color-scheme:dark}
+header{display:flex;justify-content:space-between;align-items:center;color:#a2cffa;letter-spacing:.08em;font-size:12px;font-weight:650}
+header span{color:#86dfc2}
+h1{margin:1em 0 .2em;font-size:clamp(24px,5vw,34px);letter-spacing:-.04em}
+p{margin:0 0 16px;color:#b4c0cf}
+section{margin:20px 0 12px;background:#1a2028;padding:16px;border:1px solid #353d47;border-radius:12px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+label,select,button{min-width:0}
+label{flex:1 1 180px;font-size:13px;color:#b6c8dd}
+button,select,input::file-selector-button{min-height:46px;border-radius:7px;border:1px solid #47576a;color:inherit;background:#273445;padding:8px 12px;font:inherit;cursor:pointer}
+select{display:block;width:100%;margin-top:6px;color:#fff;font-size:16px}
+button{font-weight:600;flex:1}
+button:hover,button:focus-visible{background:#354a62}
+button:disabled{opacity:.5;cursor:default}
+button.primary{background:#146aad;border-color:#469ce0;color:white}
+button[data-playing=true]{background:#19594e;border-color:#89ebca}
+canvas{width:100%;height:94px;display:block;margin:12px 0 0}
+output{display:block;font-size:13px;color:#bdcde0;min-height:28px}
+summary{font-weight:600;cursor:pointer;min-height:40px}
+input[type=file]{display:block;width:100%;margin:8px 0 12px}
+[hidden]{display:none!important}
+#status{color:#8fdac4;min-height:24px;margin:0}
+#tip{min-height:40px;color:#cfd8e5}
+details{padding:12px 6px}
+small{color:#9aafc5}
+</style>
+<header>OPENSTUDIO <span>OFFLINE</span></header>
+<h1>Listening room</h1>
+<p id="counts"></p>
+<section>
+<div class="row">
+<label>Instrument<select id="instrument"></select></label>
+<label>Gesture<select id="gesture"></select></label>
+</div>
+<canvas id="shape" width="1200" height="180" aria-hidden="true"></canvas>
+<output id="info"></output>
+<p id="tip"></p>
+<div class="row">
+<button id="play" class="primary">▶ Play</button>
+<button id="stop">■ Stop</button>
+</div>
+</section>
+<p id="status" role="status">Start with a comfortable listening level.</p>
+<details id="compare">
+<summary>Blind comparison with your own recording</summary>
+<p>Choose a short recording of the same note and gesture. The browser decodes it locally. The order stays hidden until you reveal it.</p>
+<label>Local WAV up to 20 seconds and 12 MB<input id="reference" type="file" accept=".wav,audio/wav"></label>
+<div id="round" hidden>
+<div class="row">
+<button id="a" class="primary">▶ A</button><button id="b" class="primary">▶ B</button>
+<button id="reveal">Reveal</button>
+</div>
+<p id="result" aria-live="polite"></p>
+<small>The louder example is turned down using active-window RMS. This only approximates equal loudness. Compare the attack, held tone and release. Stop returns to silence.</small>
+</div>
+</details>
+<small>Soft and firm examples preserve the instrument’s dynamics. No files are uploaded or saved. Changing the instrument or gesture clears your comparison.</small>
+<script type="application/json" id="bank">__STUDIO_FILES__</script>
+<script>
+'use strict'
+const byId = id => document.getElementById(id)
+const bank = JSON.parse(byId('bank').textContent)
+byId('counts').textContent=bank.length+' instruments · '+bank.reduce((n,v)=>n+v.clips.length,0)+' isolated examples · No added effects'
+const voices = byId('instrument'), gestures = byId('gesture'), statusLine = byId('status')
+let context, source, ticket=0, generation=0, current, order, samples
+for (const voice of bank) voices.add(new Option(voice.name))
+function stop(){
+  ticket++
+  if(source){ source.onended=null; source.stop(); source.disconnect(); source=null }
+  for(const button of document.querySelectorAll('button')) delete button.dataset.playing
+}
+function blind(active){
+  byId('play').disabled=active
+  byId('shape').hidden=active
+  byId('info').hidden=active
+}
+function clearPair(){
+  generation++
+  stop()
+  order=undefined
+  byId('round').hidden=true
+  byId('result').textContent=''
+  byId('reveal').textContent='Reveal'
+  blind(false)
+}
+function select(){
+  clearPair()
+  byId('reference').value=''
+  const voice=bank[voices.selectedIndex]
+  current=voice.clips[gestures.selectedIndex]
+  const bytes=Uint8Array.from(atob(current.wav), c=>c.charCodeAt(0))
+  const pcm=new DataView(bytes.buffer,44)
+  samples=new Float32Array(pcm.byteLength/2)
+  for(let i=0;i<samples.length;i++) samples[i]=pcm.getInt16(i*2,true)/32768
+  const canvas=byId('shape'), pen=canvas.getContext('2d')
+  pen.clearRect(0,0,1200,180)
+  pen.fillStyle='#74bdf6'
+  const stride=samples.length/400
+  for(let i=0;i<400;i++){
+    let peak=0
+    for(let j=Math.floor(i*stride);j<Math.floor((i+1)*stride);j++) peak=Math.max(peak,Math.abs(samples[j]))
+    const h=Math.min(89,peak*260)
+    pen.fillRect(i*3,90-h,2,Math.max(1,h*2))
+  }
+  byId('tip').textContent=voice.tip
+  byId('info').textContent='MIDI '+current.pitch+'  ·  '+(samples.length/48000).toFixed(1)+' s  ·  48 kHz  ·  Mono'
+  statusLine.textContent=''
+}
+function change(){
+  gestures.replaceChildren()
+  for(const clip of bank[voices.selectedIndex].clips) gestures.add(new Option(clip.label))
+  select()
+}
+function ownBuffer(){
+  const buffer=context.createBuffer(1,samples.length,48000)
+  buffer.copyToChannel(samples,0)
+  return buffer
+}
+// Refuse compressed or oversized sources before giving bytes to a decoder.
+// Allow one PCM/float format chunk and one aligned data chunk.
+function checkWav(bytes){
+  const data=new DataView(bytes)
+  const tag=i=>String.fromCharCode(...new Uint8Array(bytes,i,4))
+  const u16=i=>data.getUint16(i,true), u32=i=>data.getUint32(i,true)
+  if(tag(0)!=='RIFF'||tag(8)!=='WAVE'||u32(4)+8!==bytes.byteLength) return false
+  let rate=0,align=0,found=false
+  for(let i=12;i+8<=bytes.byteLength;){
+    const type=tag(i), size=u32(i+4), start=i+8
+    if(start+size>bytes.byteLength) return false
+    if(type==='fmt '){
+      if(rate||size<16) return false
+      const format=u16(start), channels=u16(start+2), bits=u16(start+14)
+      rate=u32(start+4)
+      align=u16(start+12)
+      if((format!==1 && !(format===3 && bits===32))||![16,24,32].includes(bits)
+        ||channels<1||channels>2||rate<8000||rate>192000||align!==channels*bits/8) return false
+    }else if(type==='data'){
+      if(found||!align||!size||size%align||size>20*align*rate) return false
+      found=true
+    }
+    i=start+size+(size%2)
+  }
+  return found
+}
+function measure(buffer){
+  const n=Math.round(buffer.sampleRate*.05)
+  const energies=[]
+  let peak=0
+  for(let i=0;i<buffer.length;i+=n){
+    let total=0
+    const end=Math.min(i+n,buffer.length)
+    for(let ch=0;ch<buffer.numberOfChannels;ch++){
+      const data=buffer.getChannelData(ch)
+      for(let j=i;j<end;j++){
+        peak=Math.max(peak,Math.abs(data[j]))
+        total+=data[j]*data[j]
+      }
+    }
+    energies.push(total/((end-i)*buffer.numberOfChannels))
+  }
+  const floor=Math.max(...energies)*.0001
+  const active=energies.filter(x=>x>floor)
+  const rms=Math.sqrt(active.reduce((a,b)=>a+b,0)/active.length)
+  if(!(rms>0&&Number.isFinite(rms))) throw Error('Silent recording')
+  return {rms,limit:rms*Math.min(1,.95/peak)}
+}
+function shuffle(){
+  stop()
+  const swap=crypto.getRandomValues(new Uint8Array(1))[0]%2
+  if(order[swap].local) order.reverse()
+  byId('result').textContent=''
+  byId('reveal').textContent='Reveal'
+  blind(true)
+  statusLine.textContent='Blind comparison ready.'
+}
+byId('reference').onchange=async e=>{
+  clearPair()
+  const file=e.target.files[0], id=generation
+  if(!file) return
+  try{
+    if(file.size>12000000) throw Error('Size limit')
+    context??=new AudioContext()
+    const bytes=await file.arrayBuffer()
+    if(id!==generation) return
+    if(!checkWav(bytes)) throw Error('WAV required')
+    const other=await context.decodeAudioData(bytes)
+    if(id!==generation) return
+    if(other.duration>20||other.numberOfChannels>2) throw Error('Duration or channel limit')
+    const local=ownBuffer(), x=measure(local), y=measure(other), level=Math.min(x.limit,y.limit)
+    order=[{local:true,buffer:local,gain:level/x.rms},{local:false,buffer:other,gain:level/y.rms}]
+    byId('round').hidden=false
+    shuffle()
+  }catch{
+    if(id===generation) statusLine.textContent='Choose an audible 16/24/32-bit PCM or float32 mono or stereo WAV up to 20 seconds and 12 MB.'
+  }
+}
+async function listen(button,index){
+  stop()
+  const id=ticket
+  try{
+    context??=new AudioContext()
+    await context.resume()
+    if(id!==ticket) return
+    const selection=index===undefined ? {buffer:ownBuffer(),gain:1} : order[index]
+    const gain=context.createGain()
+    gain.gain.value=selection.gain
+    source=context.createBufferSource()
+    source.buffer=selection.buffer
+    source.connect(gain).connect(context.destination)
+    source.onended=()=>{ if(id===ticket){ stop(); statusLine.textContent='Finished.' } }
+    source.start()
+    button.dataset.playing='true'
+    statusLine.textContent='Playing '+(index===undefined?voices.value+' · '+gestures.value:index?'B':'A')
+  }catch{stop();statusLine.textContent='Unable to play. Check the browser audio output.'}
+}
+byId('reveal').onclick=()=>{
+  if(byId('result').textContent){ shuffle();return }
+  stop()
+  byId('result').textContent=order[0].local?'A is OpenStudio. B is your recording.':'A is your recording. B is OpenStudio.'
+  byId('reveal').textContent='Shuffle'
+  blind(false)
+  statusLine.textContent=''
+}
+byId('compare').ontoggle=e=>{
+  if(!e.target.open){clearPair();byId('reference').value='';statusLine.textContent=''}
+}
+byId('play').onclick=e=>listen(e.target)
+byId('a').onclick=e=>listen(e.target,0)
+byId('b').onclick=e=>listen(e.target,1)
+byId('stop').onclick=()=>{stop();statusLine.textContent='Stopped.'}
+document.addEventListener('visibilitychange',()=>{if(document.hidden) byId('stop').click()})
+voices.onchange=change
+gestures.onchange=select
+change()
+</script>
+</html>

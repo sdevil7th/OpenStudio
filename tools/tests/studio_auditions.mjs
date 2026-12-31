@@ -42,7 +42,9 @@ function render(profile,pitch,name,events,seconds=2,glide=profile.glide){
   if(!(peak>0 && peak<=1 && Number.isFinite(sum))) throw Error('Invalid signal in '+name)
   const filename=String(model).padStart(2,'0')+' '+profile.name+' - '+name+'.wav'
   writeFileSync(join(output,filename),wav)
-  results.push({filename,pitch,peak,rms:Math.sqrt(sum/n)})
+  results.push({filename,pitch,peak,rms:Math.sqrt(sum/n),model,label:name==='connected interval'
+    ? 'connected '+pitch+' → '+(pitch+5)+' · '+glide+' ms glide'
+    : name==='bend and return' ? 'bend up 2 semitones and return' : name})
 }
 for(const p of studioVoices){
   if(p.model>=16){
@@ -67,4 +69,14 @@ for(const p of studioVoices){
     render(p,key,'connected interval',[[0,4,key,90],[470,4,key+5,109],[580,0,key,0],[1440,0,key+5,0]],2,p.glide||96)
   }
 }
+// Keep the listening page self-contained so it works from a local folder
+// without a development server or permission to read neighboring files.
+const bank=studioVoices.map(({model,name,tip})=>({
+  name,tip,clips:results.filter(item=>item.model===model).map(({filename,label,pitch})=>({
+    label,pitch,wav:readFileSync(join(output,filename)).toString('base64'),
+  })),
+}))
+const template=readFileSync(new URL('./studio_listening.html',import.meta.url),'utf8')
+const json=JSON.stringify(bank).replaceAll('<','\\u003c')
+writeFileSync(join(output,'Listening-room.html'),template.replace('__STUDIO_FILES__',()=>json))
 console.table(results.map(({filename,peak,rms})=>({filename,peak:peak.toFixed(3),rms:rms.toFixed(4)})))
