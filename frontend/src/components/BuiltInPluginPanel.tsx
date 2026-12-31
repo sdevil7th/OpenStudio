@@ -1,6 +1,6 @@
 import { resolveProfiledParameterWheel } from "../utils/parameterWheel";
 import type { GainPhaseAlignmentEntry, GainPhaseAlignmentResult } from "../services/NativeBridge";
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, X } from "lucide-react";
 import {
   BuiltInParamDescriptor,
@@ -9,7 +9,8 @@ import {
   nativeBridge,
 } from "../services/NativeBridge";
 import { getBuiltInEditor } from "./builtin/editorRegistry";
-import { capturePluginState } from "./builtin/EQToolbar";
+import { StudioVoiceEditor } from "./builtin/StudioVoiceEditor";
+import { capturePluginState, InstrumentComparisonOwner } from "./builtin/EQToolbar";
 import { EQEditor } from "./builtin/EQEditor";
 import { EQInstanceBrowser } from "./builtin/EQInstanceBrowser";
 import { NAMRackPanel } from "./NAMRackPanel";
@@ -1373,7 +1374,11 @@ function BuiltInPluginPanelContent({
   const title = schema?.name || fallbackName;
   const displayTitle = pluginKind === "nam" ? "NAM Rack" : title;
 
-  const GeneralEditor = getBuiltInEditor(schema?.pluginId).component;
+  const registration = getBuiltInEditor(schema?.pluginId);
+  const EditorOwner = registration.telemetry === "instrument" ? InstrumentComparisonOwner : Fragment;
+  const GeneralEditor = schema?.parameters.some(parameter => parameter.id === "studioModel")
+    ? StudioVoiceEditor
+    : registration.component;
   return (
     <section inert={suiteBusy} aria-busy={suiteBusy}
       className="builtin-plugin-panel"
@@ -1493,13 +1498,15 @@ function BuiltInPluginPanelContent({
           onUndo={() => { clearScheduledParamCommit(); void finishAutomationGestures(); void paramHistory.undo(flushParamWrites, replayParamHistory).finally(historyChanged); }}
           onRedo={() => { clearScheduledParamCommit(); void finishAutomationGestures(); void paramHistory.redo(flushParamWrites, replayParamHistory).finally(historyChanged); }} />
       ) : (
-        <GeneralEditor key={pluginShortcutSessionId} historyReplayRevision={historyReplayRevision} schema={schema} address={address} onChange={handleParamChange}
-          onApplyAlignment={applyAlignmentGroup} onHostBypass={value => applySuiteState(JSON.stringify({ hostBypassed: value }))} onApplyState={applySuiteState} onApplyValues={applySuiteValues} onRecallPreset={recallSuitePreset} onFlush={flushParamWrites}
-          onGestureStart={(id) => { pointerParamRef.current = id; beginExclusiveParamGesture(id, true); }}
-          onGestureEnd={finishPointerParamGesture}
-          canUndo={paramHistory.canUndo()} canRedo={paramHistory.canRedo()}
-          onUndo={() => { clearScheduledParamCommit(); void finishAutomationGestures(); void paramHistory.undo(flushParamWrites, replayParamHistory).finally(historyChanged); }}
-          onRedo={() => { clearScheduledParamCommit(); void finishAutomationGestures(); void paramHistory.redo(flushParamWrites, replayParamHistory).finally(historyChanged); }} />
+        <EditorOwner key={pluginShortcutSessionId}>
+          <GeneralEditor historyReplayRevision={historyReplayRevision} schema={schema} address={address} onChange={handleParamChange}
+            onApplyAlignment={applyAlignmentGroup} onHostBypass={value => applySuiteState(JSON.stringify({ hostBypassed: value }))} onApplyState={applySuiteState} onApplyValues={applySuiteValues} onRecallPreset={recallSuitePreset} onFlush={flushParamWrites}
+            onGestureStart={(id) => { pointerParamRef.current = id; beginExclusiveParamGesture(id, true); }}
+            onGestureEnd={finishPointerParamGesture}
+            canUndo={paramHistory.canUndo()} canRedo={paramHistory.canRedo()}
+            onUndo={() => { clearScheduledParamCommit(); void finishAutomationGestures(); void paramHistory.undo(flushParamWrites, replayParamHistory).finally(historyChanged); }}
+            onRedo={() => { clearScheduledParamCommit(); void finishAutomationGestures(); void paramHistory.redo(flushParamWrites, replayParamHistory).finally(historyChanged); }} />
+        </EditorOwner>
       )}
     </section>
   );

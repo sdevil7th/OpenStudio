@@ -1,0 +1,127 @@
+.studio-voice {
+  margin-inline: auto;
+  width: min(100%, 1040px);
+}
+.studio-voice header > h3 {
+  font-size: clamp(16px, 1.7cqi, 25px);
+  color: var(--instrument-accent);
+}
+.studio-voice-picker {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 8px 6px;
+  margin-block: 0 12px;
+  container: voices / inline-size;
+}
+.studio-voice-family { min-width: 0; grid-column: span 5; }
+.studio-voice-family:is([data-family="Strings"], [data-family="Guitars"], [data-family="Bass"], [data-family="Ambient"]) {
+  grid-column: 1 / -1;
+}
+.studio-voice-family[data-family="Strings"] { --voice-accent: #dab397; }
+.studio-voice-family[data-family="Winds"] { --voice-accent: #95c9d7; }
+.studio-voice-family[data-family="Synth"] { --voice-accent: #b8afe5; }
+.studio-voice-family[data-family="Ambient"] { --voice-accent: #96cfbe; }
+.studio-voice-family[data-family="Guitars"] { --voice-accent: #d6c293; }
+.studio-voice-family[data-family="Bass"] { --voice-accent: #97cbaf; }
+.studio-voice-family > span {
+  display: block;
+  color: var(--voice-accent, var(--instrument-accent));
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  margin-block-end: 4px;
+}
+.studio-voice-family > div {
+  display: flex;
+  gap: 5px;
+}
+.studio-voice-family button {
+  min-width: 0;
+  flex: 1 1 0;
+  padding: 5px 3px;
+  border-radius: 4px;
+  border: 1px solid #42515b;
+  background: #202b33;
+  font-size: clamp(12px, 1.55cqi, 15px);
+  line-height: 1.2;
+  min-height: 32px;
+  font-weight: 500;
+}
+.studio-voice-family button[aria-disabled=false]:hover {
+  border-color: var(--voice-accent);
+  background: #2c3942;
+}
+.studio-voice-family button[aria-pressed=true] {
+  color: var(--voice-accent);
+  border-color: currentColor;
+  box-shadow: inset 0 -2px currentColor;
+  background: color-mix(in srgb, var(--voice-accent) 11%, #182127);
+  font-weight: 650;
+}
+@container voices (min-width: 520px) {
+  .studio-voice-family[data-family="Guitars"] { grid-column: span 8; }
+  .studio-voice-family[data-family="Bass"] { grid-column: span 2; }
+  .studio-voice-family:is([data-family="Guitars"], [data-family="Bass"]) { display: flex; flex-direction: column; }
+  .studio-voice-family:is([data-family="Guitars"], [data-family="Bass"]) > div { flex: 1; }
+}
+.studio-playing-input {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 6px 10px;
+  background: #121b21;
+  border-radius: 4px;
+  font-size: clamp(12px, 1cqi, 15px);
+  color: #bdcad1;
+  font-variant-numeric: tabular-nums;
+}
+.studio-playing-input > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.studio-playing-input > span:not(:first-child) { flex: none; }
+.studio-playing-input > span[data-active=true] { color: var(--instrument-accent); font-weight: 700; }
+.studio-voice-summary, .studio-voice-mode, .studio-voice-guide {
+  font-size: clamp(12px, 1.1cqi, 17px);
+  line-height: 1.5;
+}
+.studio-voice-summary {
+  margin-bottom: clamp(12px, 1.6cqi, 30px);
+}
+.studio-voice-mode {
+  margin-top: clamp(12px, 1.6cqi, 30px);
+  padding-top: 10px;
+  border-top: 1px solid var(--instrument-line);
+}
+.studio-voice-guide {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 18px;
+}
+.studio-voice-guide dt {
+  font-weight: 600;
+  color: var(--instrument-accent);
+}
+.studio-kit-pads .drums-pad {
+  min-height: 38px;
+  font-size: clamp(12px, 1cqi, 16px);
+  padding: 4px;
+}
+@container instrument (min-width: 880px) {
+  .studio-kit-pads { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+@container instrument (max-width: 700px) {
+  .studio-voice .instrument-help { margin-top: 6px; }
+  .studio-voice .instrument-controls { gap: 6px; }
+  .studio-kit-pads .drums-pad { padding-inline: 2px; }
+  .studio-voice-picker { gap: 6px; }
+  .studio-voice-family > span { font-size: 10px; margin-bottom: 2px; }
+}
+@container voices (max-width: 460px) {
+  .studio-voice-family { grid-column: 1 / -1; }
+  .studio-voice-family > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container instrument (max-width: 540px) {
+  .studio-kit-preview { flex-direction: column; align-items: stretch; gap: 4px; }
+  .studio-kit-preview .instrument-output-control { width: 100%; }
+}

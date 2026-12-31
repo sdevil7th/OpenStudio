@@ -1,0 +1,170 @@
+import { useEffect, useRef } from "react";
+import { studioVoices, type StudioVoice } from "../../data/studioVoices";
+import { createEffectParameterRenderer, type ApprovedEffectEditorProps } from "./ApprovedEffectEditor";
+import { useInstrumentPresets } from "./EQToolbar";
+import {
+  InstrumentControls, InstrumentHelp, InstrumentKeyboard, InstrumentSection,
+  InstrumentShell, InstrumentSlider, instrumentNoteName, instrumentValue, useInstrumentPage,
+  useInstrumentPerformance, useInstrumentPreview,
+} from "./InstrumentEditorParts";
+import "./StudioVoiceEditor.css";
+
+// The melodic keyboard starts on C3. Offer the actual low GM keys for the kit.
+const kitPads = [
+  [36, "Kick", 0], [38, "Snare", 1], [42, "Closed hat", 2], [46, "Open hat", 3],
+  [41, "Low tom", 4], [45, "Mid tom", 5], [49, "Crash", 6], [51, "Ride", 7],
+  [37, "Side stick", 1], [44, "Pedal hat", 2], [50, "High tom", 5], [53, "Ride bell", 7],
+] as const;
+
+// Only offer presets native to this processor. This is a full preset recall,
+// never a write to the read-only model marker or a change to another slot.
+function StudioVoicePicker({ voice, props }: { voice: StudioVoice; props: ApprovedEffectEditorProps }) {
+  const { recall, busy } = useInstrumentPresets(props);
+  const returnFocus = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    // Native recall temporarily makes the editor inert. Restore keyboard
+    // focus only if the browser dropped it and the user hasn't moved on.
+    if (busy || !returnFocus.current) return;
+    const button = returnFocus.current;
+    returnFocus.current = null;
+    if (document.activeElement === document.body && button.isConnected) button.focus({ preventScroll: true });
+  }, [busy]);
+  const sounds = studioVoices.filter(sound => sound.family === voice.family);
+  if (sounds.length < 2) return null;
+  const categories = [...new Set(sounds.map(sound => sound.category))];
+  return <div className="studio-voice-picker" role="group" aria-label="Factory voices" aria-busy={busy}>
+    {categories.map(category => <div key={category} className="studio-voice-family"
+      data-family={category} role="group" aria-label={category}>
+      <span aria-hidden="true">{category}</span>
+      <div>{sounds.filter(sound => sound.category === category).map(sound => {
+        const selected = voice.model === sound.model;
+        return <button type="button" key={sound.model} aria-pressed={selected} aria-disabled={selected || busy}
+          title={selected ? sound.description : `${sound.description}. Load preset. Undo restores your edits.`}
+          aria-description={selected ? sound.description : "Loads the complete preset. Undo restores your edits."}
+          onClick={event => {
+            if (selected || busy) return;
+            if (!event.detail) returnFocus.current = event.currentTarget;
+            recall(`Factory - Starter ${sound.name}`);
+          }}>
+          {sound.name}
+        </button>;
+      })}</div>
+    </div>)}
+  </div>;
+}
+
+// Only this readout subscribes to the native performance feed.
+function PlayingInput({ drums }: { drums: boolean }) {
+  const performance = useInstrumentPerformance()?.instrumentPerformance;
+  if (!performance) return null;
+  const notes = performance.notes.filter(note => note.held);
+  const sustain = performance.sustain.some(value => value >= .5);
+  return <div className="studio-playing-input" role="group" aria-label="MIDI input">
+    <span>{notes.length ? notes.slice(0, 5).map(note => drums
+      ? kitPads.find(([key]) => key === note.note)?.[1] ?? `MIDI ${note.note}`
+      : instrumentNoteName(note.note)).join(" · ") + (notes.length > 5 ? ` +${notes.length - 5}` : "") : "No keys held"}</span>
+    {!drums && <span data-active={sustain}>Sustain {sustain ? "on" : "off"}</span>}
+    <span>Peak velocity {notes.length ? Math.round(notes.reduce((peak, note) => Math.max(peak, note.velocity), 0) * 127) : "—"}</span>
+  </div>;
+}
+
+function StudioKitPreview({ props }: { props: ApprovedEffectEditorProps }) {
+  const preview = useInstrumentPreview(props.address);
+  return <div className="instrument-keyboard-section shrink-0 px-4 py-2">
+    <div className="studio-kit-preview flex items-center gap-3">
+      <div className="studio-kit-pads grid min-w-0 flex-1 grid-cols-4 gap-1.5" role="group" aria-label="Audition kit">
+        {kitPads.map(([note, name, piece]) => {
+          const lift = (event: React.PointerEvent) => preview.stop(note, event.pointerId);
+          return <button key={note} type="button" className="drums-pad touch-none" data-piece={piece}
+            disabled={!props.address.trackId} aria-pressed={preview.pressed.has(note)}
+            aria-label={`Audition ${name}, MIDI input ${note}`}
+            onPointerDown={event => {
+              if (event.button !== 0) return;
+              event.preventDefault();
+              event.currentTarget.focus({ preventScroll: true });
+              event.currentTarget.setPointerCapture(event.pointerId);
+              preview.start(note, event.pointerId);
+            }}
+            onPointerUp={lift} onPointerCancel={lift} onLostPointerCapture={lift} onBlur={() => preview.stop(note)}
+            onKeyDown={event => {
+              if (event.key !== "Enter" && event.key !== " ") return;
+              event.preventDefault();
+              if (!event.repeat) preview.start(note);
+            }}
+            onKeyUp={event => { if (event.key === "Enter" || event.key === " ") preview.stop(note); }}>
+            {name} <span className="instrument-subtle">{note}</span>
+          </button>;
+        })}
+      </div>
+      <div className="instrument-output-control shrink-0">
+        <InstrumentSlider props={props} id="outputGain" label="Output · dB" />
+      </div>
+    </div>
+    {preview.error && <p role="status" className="mt-1 text-xs">{preview.error}</p>}
+  </div>;
+}
+
+export function StudioVoiceEditor(props: ApprovedEffectEditorProps) {
+  const { schema } = props;
+  const { tab, setTab, wide, onOverviewChange } = useInstrumentPage("Sound");
+  const control = createEffectParameterRenderer(props);
+  const model = instrumentValue(schema, "studioModel");
+  const voice = studioVoices.find(item => item.model === model);
+  const name = voice?.name ?? schema.parameters.find(p => p.id === "studioModel")?.enumOptions
+    ?.find(option => option.value === model)?.label ?? schema.name;
+  const drums = schema.pluginId === "drums";
+  const ambient = schema.parameters.some(parameter => parameter.id === "studioAttack");
+  // Keep the open E strings in reach for both tunings, E1 (28) and E2 (40).
+  const baseNote = voice?.role === "bass" ? 24 : voice?.family === "Clean Guitar" ? 36 : 48;
+  const glide = instrumentValue(schema, "studioGlide") > 0;
+  const mode = drums ? "General MIDI" : glide ? "Mono per channel" : "Polyphonic";
+  const guide = tab === "Playing guide";
+  const overview = tab === "Overview";
+  return <InstrumentShell props={props} kind={schema.pluginId ?? "studio"} tabs={["Sound", "Playing guide"]}
+    tab={tab} onTab={setTab} wide={wide} onOverviewChange={onOverviewChange}
+    onReveal={({ parameterId }) => { if (!overview && parameterId !== "outputGain") setTab("Sound"); }}
+    footer={drums ? <StudioKitPreview props={props} /> :
+      <InstrumentKeyboard address={props.address} piano={schema.pluginId === "piano"} baseNote={baseNote} model={model}
+        output={<InstrumentSlider props={props} id="outputGain" label="Output · dB" />} />}>
+    {!guide && <InstrumentSection title={name} detail={mode} className="studio-voice">
+      {voice && <StudioVoicePicker voice={voice} props={props} />}
+      {voice && <p className="studio-voice-summary">{voice.description}</p>}
+      <InstrumentControls>
+        {control("studioColour", true, "Colour")}
+        {!drums && <>
+          {control("studioVibrato", true, ambient ? "Motion" : "Vibrato")}
+          {control("studioGlide", true, "Glide")}
+          {ambient && control("studioAttack", true, "Rise")}
+          {control("studioRelease", true, "Release")}
+        </>}
+      </InstrumentControls>
+      <PlayingInput drums={drums} />
+      <p className="studio-voice-mode" role="status">
+        {drums ? "Use the pads to audition the kit. Select Default in Preset for individual drum controls and routing."
+          : glide ? "Overlap notes to glide. Leave a gap for a new attack. Set Glide to zero for chords."
+          : "Play chords freely. Raise Glide for single-note slides on each MIDI channel."}
+      </p>
+      {voice && !overview && <InstrumentHelp>{voice.tip}</InstrumentHelp>}
+    </InstrumentSection>}
+    {(guide || overview) && <InstrumentSection title={overview ? "Playing guide" : name}
+      detail={voice?.category} className="studio-voice">
+      {voice && <p className="studio-voice-summary">{voice.tip}</p>}
+      <dl className="studio-voice-guide">
+        {drums ? <>
+          <dt>Kit</dt><dd>General MIDI notes 35–81</dd>
+          <dt>Hi-hats</dt><dd>Closed 42 · Pedal 44 · Open 46</dd>
+          <dt>Velocity</dt><dd>Strike harder for a stronger attack.</dd>
+        </> : <>
+          <dt>Pitch bend</dt><dd>Up or down two semitones</dd>
+          <dt>Mod wheel</dt><dd>{ambient ? "CC1 adds motion" : "CC1 adds vibrato"}</dd>
+          {ambient && <><dt>Rise</dt><dd>Turn up for a slower swell. Hold notes to hear the full chord.</dd></>}
+          <dt>Expression</dt><dd>CC11 shapes the level of held notes</dd>
+          <dt>Sustain</dt><dd>CC64 holds notes after key release</dd>
+          {model===12 && <><dt>Sostenuto</dt><dd>CC66 holds only the keys down when you press the pedal.</dd></>}
+          <dt>Colour</dt><dd>CC74 changes the tone</dd>
+        </>}
+      </dl>
+      <InstrumentHelp>Choose a Factory - Starter voice from Preset. Select Default to return to the original controls.</InstrumentHelp>
+    </InstrumentSection>}
+  </InstrumentShell>;
+}

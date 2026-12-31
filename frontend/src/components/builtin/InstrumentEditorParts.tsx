@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { nativeBridge, type BuiltInPluginAddress, type BuiltInPluginSchema } from "../../services/NativeBridge";
 import { findBuiltInParameter } from "../../utils/builtInExpandedSelectors";
 import { EQToolbar } from "./EQToolbar";
@@ -112,61 +112,87 @@ export function InstrumentSlider({ props, id, label, disabled = false }: { props
       onDoubleClick={() => { props.onGestureStart(parameter.id); set(parameter.defaultValue); props.onGestureEnd(); }} /></div>;
 }
 
-/** A preview session owns only its audition notes, including across address changes. */
-export function useInstrumentPreview(address: BuiltInPluginAddress) {
+/** An audition clone owns its model for the lifetime of the native session. */
+export function useInstrumentPreview(address: BuiltInPluginAddress, model?: number) {
   const [pressed, setPressed] = useState<ReadonlySet<number>>(new Set());
   const [error, setError] = useState("");
-  const active = useRef(new Set<number>()), queue = useRef(Promise.resolve());
-  const session = useRef(crypto.randomUUID());
-  const mounted = useRef(true);
-  const send = (note: number, on: boolean) => {
-    if (!address.trackId || active.current.has(note) === on) return;
-    if (on) active.current.add(note); else active.current.delete(note);
-    setPressed(new Set(active.current));
+  const active = useRef(new Map<number, Set<number | "key">>()), queue = useRef(Promise.resolve());
+  const session = useRef("");
+  const send = (note: number, on: boolean, owner: number | "key" = "key") => {
+    if (!address.trackId) return;
+    // A captured finger keeps playing when another key gains focus. Share
+    // one native strike until the last contact on that pitch is released.
+    const contacts = active.current.get(note);
+    if (on) {
+      if (contacts) { contacts.add(owner); return; }
+      active.current.set(note, new Set([owner]));
+    } else {
+      if (!contacts?.delete(owner) || contacts.size) return;
+      active.current.delete(note);
+    }
+    setPressed(new Set(active.current.keys()));
     const token = session.current;
     queue.current = queue.current.then(async () => {
+      if (on && session.current !== token) return;
       const accepted = await nativeBridge.sendBuiltInPreview(address, token, note, on);
-      if (!accepted && mounted.current) setError("Audition unavailable for this instance.");
-    }).catch(() => { if (mounted.current) setError("Audition unavailable for this instance."); });
+      if (!accepted && session.current === token) setError("Audition unavailable for this instance.");
+    }).catch(() => { if (session.current === token) setError("Audition unavailable for this instance."); });
   };
   const stopAll = () => {
     active.current.clear(); setPressed(new Set());
     const token = session.current;
     queue.current = queue.current.then(() => nativeBridge.sendBuiltInPreview(address, token, -1, false)).then(() => undefined).catch(() => undefined);
   };
-  useEffect(() => {
-    mounted.current = true;
-    const notes = active.current, token = session.current;
+  useLayoutEffect(() => {
+    // Even two presets covering the same keyboard range need distinct
+    // sessions. Retire the old clone before queuing the next audition.
+    const notes = active.current, token = crypto.randomUUID();
+    session.current = token;
+    setPressed(previous => previous.size ? new Set<number>() : previous);
+    setError("");
     const stop = () => {
       notes.clear();
-      if (mounted.current) setPressed(new Set());
+      if (session.current === token) setPressed(new Set());
       queue.current = queue.current.then(() => nativeBridge.sendBuiltInPreview(address, token, -1, false)).then(() => undefined).catch(() => undefined);
     };
     const visibility = () => { if (document.hidden) stop(); };
     const heartbeat = window.setInterval(() => { if (notes.size) void nativeBridge.sendBuiltInPreview(address, token, -2, false).catch(() => undefined); }, 1000);
     window.addEventListener("blur", stop); document.addEventListener("visibilitychange", visibility);
-    return () => { mounted.current = false; window.clearInterval(heartbeat); window.removeEventListener("blur", stop); document.removeEventListener("visibilitychange", visibility); stop(); };
-  }, [address.trackId, address.chain, address.fxIndex, address.instanceId]);
-  return { pressed, error, start: (note: number) => send(note, true), stop: (note: number) => send(note, false), stopAll };
+    return () => { session.current = ""; window.clearInterval(heartbeat); window.removeEventListener("blur", stop); document.removeEventListener("visibilitychange", visibility); stop(); };
+  }, [address.trackId, address.chain, address.fxIndex, address.instanceId, model]);
+  return {
+    pressed, error, stopAll,
+    start: (note: number, pointerId?: number) => send(note, true, pointerId),
+    stop: (note: number, pointerId?: number) => send(note, false, pointerId),
+  };
 }
 
 const noteNames = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
 export const instrumentNoteName = (note: number) => `${noteNames[note % 12]}${Math.floor(note / 12) - 1}`;
 
-export function InstrumentKeyboard({ address, piano = false, output }: { address: BuiltInPluginAddress; piano?: boolean; output?: ReactNode }) {
-  const preview = useInstrumentPreview(address);
+export function InstrumentKeyboard({ address, piano = false, baseNote = 48, model, output }: {
+  address: BuiltInPluginAddress; piano?: boolean; baseNote?: 24 | 36 | 48; model?: number; output?: ReactNode;
+}) {
+  const preview = useInstrumentPreview(address, model);
   const [hidden, setHidden] = useState(false);
   const cells: { white: number; black?: number }[] = [];
-  let note = 48;
+  let note: number = baseNote;
   for (let index = 0; index < (piano ? 29 : 22); ++index) {
     while (noteNames[note % 12].includes("♯")) ++note;
     cells.push({ white: note, black: noteNames[(note + 1) % 12].includes("♯") && index < (piano ? 28 : 21) ? note + 1 : undefined });
     ++note;
   }
-  const key = (midi: number, black: boolean) => <button key={midi} type="button" className={black ? "instrument-key instrument-black-key" : "instrument-key instrument-white-key"}
+  const key = (midi: number, black: boolean) => <button key={midi} type="button" className={black ? "instrument-key instrument-black-key touch-none" : "instrument-key instrument-white-key touch-none"}
     aria-label={`Audition ${instrumentNoteName(midi)}, MIDI ${midi}`} aria-pressed={preview.pressed.has(midi)} disabled={!address.trackId}
-    onPointerDown={event => { if (event.button !== 0) return; event.preventDefault(); event.currentTarget.focus(); event.currentTarget.setPointerCapture(event.pointerId); preview.start(midi); }}
-    onPointerUp={() => preview.stop(midi)} onPointerCancel={() => preview.stop(midi)} onLostPointerCapture={() => preview.stop(midi)} onBlur={() => preview.stop(midi)}
+    onPointerDown={event => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.currentTarget.focus({ preventScroll: true });
+      event.currentTarget.setPointerCapture(event.pointerId);
+      preview.start(midi, event.pointerId);
+    }}
+    onPointerUp={event => preview.stop(midi, event.pointerId)} onPointerCancel={event => preview.stop(midi, event.pointerId)}
+    onLostPointerCapture={event => preview.stop(midi, event.pointerId)} onBlur={() => preview.stop(midi)}
     onKeyDown={event => { if (["Enter", " "].includes(event.key)) { event.preventDefault(); if (!event.repeat) preview.start(midi); } }}
     onKeyUp={event => { if (["Enter", " "].includes(event.key)) { event.preventDefault(); preview.stop(midi); } }}>
     {!black && midi % 12 === 0 ? instrumentNoteName(midi) : ""}</button>;
