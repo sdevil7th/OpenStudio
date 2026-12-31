@@ -10,7 +10,7 @@ The [desktop action inventory](desktop-actions.md) compares command registration
 
 [31 December · Offline results for each of the 20 Testing rows](offline-8e9ffd44.md) separate the changes, repeatable checks and remaining acceptance conditions.
 
-The [PR 44 and Android handoff](consolidated-06a954ea.md) identifies the verified private APK and separates a single future phone pass from the additional evidence needed for each of the 20 Testing entries. The owner deferred physical testing until last.
+The [31 December private APK](offline-8e9ffd44.md#android-package) supersedes the earlier build. The [single physical session](consolidated-06a954ea.md#one-physical-session-when-requested) stays last. Account and equipment checks have separate prerequisites.
 
 The [follow-up field checklist](field-cfa09f1d.md) records the earlier test pass by priority, beginning with sync recovery and long private histories. A checked subtest does not close the entire workflow.
 

@@ -10,6 +10,8 @@
 
 ## Which APK to use
 
+**31 December update** — Use the [newer private APK](offline-8e9ffd44.md#android-package) for the eventual device pass. The hash and results below describe the 30 December build only.
+
 The private test file is `Developer/Builds/OpenStudio/Android/06a954ea/OpenStudio-Android-pilot-06a954ea.apk` on BLR-SSD. Match its adjacent `.sha256` file before installation. Android's version code alone cannot distinguish these private builds.
 
 ```text

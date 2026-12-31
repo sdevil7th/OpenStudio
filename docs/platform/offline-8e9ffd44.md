@@ -2,7 +2,19 @@
 
 31 December 2026 · Started at `8e9ffd44`. [99 workflows](editor-delivery.md#99-workflow-checklist) · [Physical session](consolidated-06a954ea.md#one-physical-session-when-requested)
 
-The checks below use synthetic projects, intercepted storage and local tools. Test groups overlap. A local pass does not certify physical hardware, provider availability or sound quality. Private evidence stays on BLR-SSD under `platform-qa/remaining-8e9ffd44`. No production deployment or phone session.
+The checks below use synthetic projects, intercepted storage and local tools. Test groups overlap. A local pass does not certify physical hardware, provider availability or sound quality. Private evidence stays on BLR-SSD under `platform-qa/remaining-8e9ffd44`. No production deployment or physical phone session.
+
+## Android package
+
+The private debug APK from `abe68771` is `Developer/Builds/OpenStudio/Android/abe68771/OpenStudio-Android-pilot-abe68771.apk` on BLR-SSD. Its adjacent SHA-256 file contains the following digest.
+
+```text
+7e5733770a4c0060a730c9838d0ef3c18670529715813c047a042f09ff9ce703
+```
+
+Built offline from a Git archive with Node 26.15.1. Verified the expected debug signer, package, manifest, alignment, permissions, four ABIs, license files and 56 assets against the working web build. Lint reported no errors and three warnings about attribute availability, WebView JavaScript and a possible layout simplification.
+
+Android 36 emulators ran that APK at 412 × 815 and 815 × 384 CSS pixels on the virtual phone and 1280 × 720 and 800 × 1200 on the virtual tablet with synthetic audio, no accounts, no microphone and no speaker output. Import, recording setup, Inputs, Monitor, Delay, nested latency settings, Undo and Redo passed. Both metronome buttons were icon-only, with separate 44 × 44 targets reachable by center hit testing before and after rotating in the latency dialog. No horizontal overflow was measured on those screens. The disposable emulator data was removed after the checks. Physical testing awaits separate permission.
 
 ## Priority 1 storage
 
@@ -10,13 +22,19 @@ The checks below use synthetic projects, intercepted storage and local tools. Te
 
 Fixed two automatic retry errors. Moving the system clock back while Studio was open could delay an upload again after its wait expired. A late rate limit from an earlier login could also discard the new login’s wait. All three new regression cases failed before the fixes. All 216 storage tests passed afterward. The packaged Mac helper completed fresh encrypted transfers, restore and disconnect against local Drive and Hugging Face fixtures.
 
+Repeated the offline endurance test before and after the sync changes. Two isolated clients per provider renewed for 32 simulated days in Chromium. The pending offline edit survived a slow open, stalled save, reload and retry. First requests after the forced stall arrived after 60.730 s for Drive and 60.848 s for Hugging Face. Restores matched the 96,000-frame bundle. Drive retired eight old revisions. Hugging Face retained its history under the current policy. Neither run retired media chunks. These simulated dates do not replace a live provider test.
+
+The initial Hugging Face stem transfer timed out in the fixture at four minutes. With a longer wait tied to successful fixture writes, the first save took 261.371 seconds and the second client restored the backing track and all 12 stems. This is a diagnostic_only local timing under the app's request limits. From minute four, the test stops waiting for the initial save if no new write was confirmed in the previous minute. This wait is capped at ten minutes. Restore and later edits have independent deadlines. The provider limits are unchanged.
+
+For slower transfers, Studio shows the number of verified parts before final checks. It includes unchanged parts whose provider metadata still matches the stored verification. The counter cannot mark a revision saved or keep a stalled worker alive. All 219 storage cases passed. Chromium, Firefox and WebKit displayed progress in a 320-pixel Drive session, restored 13 clips and received the next edit. The synthetic private login replacement and cancellation checks also passed across all three engines.
+
 **Still needed** — Seven actual days using authorized storage on both providers, a phone → desktop → phone edit cycle and gateway validation. Restart still depends on a usable saved clock.
 
 ## Priority 2 recording and routing
 
 ### 02 Multiple inputs
 
-Checked independent channel routing, recovery after unplug and interrupted paired takes. Android recorder host tests passed using local fixtures.
+Checked independent channel routing, recovery after unplug and interrupted paired takes. Android recorder host tests passed using local fixtures. The full recording and routing suite passed 261 cases across Chromium, WebKit and Firefox without skips. WebKit uses a private synthetic stream and output for punch, monitor bypass and MIDI-follow recording.
 
 **Still needed** — Drive each physical pin separately and confirm order, isolation and removal.
 
@@ -28,13 +46,13 @@ A silent output check now closes its temporary context and times out after five 
 
 ### 04 Input delay
 
-Checked sample compensation, lost base latency, manual settings and simulated measurement failure.
+Checked sample compensation, lost base latency, manual settings, rescans and simulated measurement failure. The same 44 CSS pixel minimum was checked across rotations in all engines using the in-page element geometry.
 
 **Still needed** — Repeated physical line-level loopback on each route, sample rate and buffer.
 
 ### 05 Hardware interruption
 
-Exercised input change, page hide, interrupted recording and recovery, including host-side Android lifecycle tests.
+Exercised input change, page hide, interrupted recording and recovery, including host-side Android lifecycle tests. Firefox ignored injected track events. The test then stopped the simulated track or marked it muted to verify the recorder also detects silent changes.
 
 **Still needed** — Actual USB and Bluetooth changes, calls, process death and permission withdrawal.
 
@@ -44,13 +62,15 @@ Exercised input change, page hide, interrupted recording and recovery, including
 
 Expanding the compact layout reused the title button for a different command. Closing nested Input settings now returns to Session options across layout changes. Reproduced in Chromium first. Both resize directions passed in Chromium, Firefox and WebKit.
 
+At 815 × 384 the tempo prompt leaves about 99 pixels for the first 116-pixel track. The lower edge of the control row can extend below the scrollable viewport. The browser test rotates after import, checks the centers of Mute, Solo and FX before scrolling, brings both toggles fully into view, taps each one and undoes each change. It opens track FX and checks that focus returns. The tempo decision remains available.
+
 **Still needed** — Physical keyboard, screen reader, tablet split view and OS dialogs.
 
 ## Priority 3d vocals and delivery
 
 ### 53 Vocal tuning
 
-Checked dry and tuned paths, silent input, bypass, cancellation and desktop tuning review in the live and delivery suite. Clock and routing guards were exercised without a microphone.
+Checked dry and tuned paths, silent input, bypass, cancellation and desktop tuning review in the live and delivery suite. All three engines now exercise the live tuner, retuning and release. The synthetic source supplies real silent frames by summing opposite signals. A zero-gain branch can disappear from a Firefox graph, which tests input loss instead. No microphone was opened.
 
 **Still needed** — A monitored vocal take on the approved route, latency under load and listening.
 
@@ -136,6 +156,6 @@ The guided take test now runs in all three browsers. A denied permission followe
 
 ### 94 Artist dashboard
 
-Private listening now starts with the code hidden. Hiding the page stops and disconnects an active source, hides the code again, clears sharing approval and cancels preparation before file handoff. A picker already open can cancel or finish. Verified retry, excerpt boundaries, timed feedback, private actor isolation, recovery after host restart, handoff to a second temporary host, erasure and showcase races on loopback.
+Private listening now starts with the code hidden. Hiding the page stops and disconnects an active source, hides the code again, clears sharing approval and cancels preparation before file handoff. A picker already open can cancel or finish. On the Android phone and tablet emulators, pressing Home hid a revealed code. Returning required fresh consent. The code could still be revealed and cleared. No plaintext code or file was sent elsewhere. Verified retry, excerpt boundaries, timed feedback, private actor isolation, recovery after host restart, handoff to a second temporary host, erasure and showcase races on loopback.
 
 **Still needed** — Independent physical devices, native file pickers and a privacy review before any wider rollout. No public room, feed, paid service or publication was enabled.

@@ -108,3 +108,38 @@ test('a new clip selection in a split view supersedes the original FX opener',as
   await expect(destination).toBeInViewport({ratio:.8})
   await expect(page.getByRole('button',{name:'Mixer and recording settings',exact:true})).toBeFocused()
 })
+
+test('rotating during tempo review keeps track toggles and FX reachable',async({page})=>{
+  await page.goto('/')
+  await page.getByLabel('Import audio file').setInputFiles({
+    name:'Lead.wav',mimeType:'audio/wav',buffer:Buffer.from(wav([new Float32Array(RATE).fill(.04)])),
+  })
+  const tempo=page.getByRole('region',{name:'Imported tempo'})
+  await expect(tempo).toBeVisible()
+  await page.setViewportSize({width:815,height:384})
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  // Playwright's tap can scroll. First check the initial layout without its help.
+  const toggles=['Mute Lead','Solo Lead']
+  for(const label of ['Track FX for Lead',...toggles]){
+    await expect.poll(()=>button(label).evaluate(el=>{
+      const box=el.getBoundingClientRect()
+      return el.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2))
+    })).toBe(true)
+  }
+  for(const label of toggles){
+    const control=button(label)
+    await control.scrollIntoViewIfNeeded()
+    await expect(control).toBeInViewport({ratio:.99})
+    await control.tap()
+    await expect(control).toHaveAttribute('aria-pressed','true')
+    await button('Undo').tap()
+    await expect(control).toHaveAttribute('aria-pressed','false')
+    await expect(tempo).toBeInViewport()
+  }
+  const fx=button('Track FX for Lead')
+  await fx.tap()
+  await expect(button('Bypass FX')).toBeVisible()
+  await button('Close mixer settings').tap()
+  await expect(fx).toBeFocused()
+  await expect(tempo).toBeInViewport()
+})
