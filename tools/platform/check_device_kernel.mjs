@@ -51,7 +51,7 @@ const built=await build({root,publicDir:false,configFile:false,logLevel:'warn',p
         })},data)
         await weights.verify(()=>{})
         const run=await ${bs?'roformer(await WebAssembly.compile(job.kernel),weights)':
-          'deformer(weights,'+(model==='deformer-m')+')'}
+          'deformer(weights,'+JSON.stringify({model,approved:true,individual:true})+')'}
         const n=job.input.length/2
         const parts=await run([job.input.slice(0,n),job.input.slice(n)],()=>{})
         self.postMessage({planes:parts.flat()})

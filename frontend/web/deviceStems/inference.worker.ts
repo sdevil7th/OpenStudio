@@ -11,7 +11,7 @@ import { render } from './render'
 import type { Overlap } from './checkpoint'
 
 const dictionary={'bs-roformer-sw':bs,'deformer-s':small,'deformer-m':medium}
-type Job=Choice & {size:number} & ({verifyOnly:true}|{verifyOnly?:false;frames:number;resume?:Overlap})
+type Job=Choice & {size:number} & ({verifyOnly:true}|{verifyOnly?:false;frames:number;resume?:Overlap;thermal?:boolean})
 // One read in flight. Some WebKit versions do not preserve a file's ranges
 // when passed to a worker. The UI supplies bounded transferable pages.
 function request<T>(message:object,transfer:Transferable[]=[]) {
@@ -49,7 +49,7 @@ self.onmessage=async ({data:job}:MessageEvent<Job|'probe'>)=>{
     const module=isBS?await WebAssembly.compile(await (await fetch(kernel)).arrayBuffer()):undefined
     await w.verify((n,stage)=>progress(.05*n,stage))
     const infer=module?await roformer(module,w)
-      :await deformer(w,job.model==='deformer-m')
+      :await deformer(w,job,job.thermal?()=>request<void>({thermal:true}):undefined)
     await render({
       frames:job.frames,choice:job,infer,resume:job.resume,
       progress:(n,stage)=>progress(.05+.95*n,stage),

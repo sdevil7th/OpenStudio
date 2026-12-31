@@ -1,3 +1,4 @@
+import { heatBridge, coolingDelay } from './thermal'
 import { keepAwake } from '../live/input'
 import type { Snapshot } from '../library'
 import { framesOf, readFrames, type Clip } from '../session'
@@ -39,6 +40,7 @@ interface Event {
   start?:number
   stage?:string
   value?:number
+  thermal?:boolean
   done?:boolean
   verified?:boolean
   error?:string
@@ -175,6 +177,8 @@ async function separate(current:Snapshot,clip:Clip,file:File,choice:Choice,
   let frames=startAt
   const through=startAt+2*hop(choice)
   if(oneWindow&&through>=clip.length)throw Error('Only one window remains. Finish separation to review the results.')
+  const heat=choice.model==='bs-roformer-sw'?undefined:heatBridge()
+  if(heat)await coolingDelay(heat,signal)
   const bytes=outputBytes(choice,oneWindow?through:clip.length)
   await checkSpace(signal,bytes)
   signal.throwIfAborted()
@@ -203,7 +207,10 @@ async function separate(current:Snapshot,clip:Clip,file:File,choice:Choice,
         watchdog()
         try {
           if(data.error) throw Error(data.error)
-          if(data.page) {
+          if(data.thermal&&heat) {
+            await coolingDelay(heat,signal)
+            if(!closed&&!signal.aborted)worker.postMessage('continue')
+          } else if(data.page) {
             const page=await modelPage(file,data.page)
             if(!closed&&!signal.aborted) worker.postMessage(page,[page])
           } else if(data.audio) {
@@ -263,7 +270,7 @@ async function separate(current:Snapshot,clip:Clip,file:File,choice:Choice,
         }catch(e){reject(e)}
       }
       watchdog()
-      worker.postMessage({...choice,size:file.size,frames:clip.length,resume:previous?.resume})
+      worker.postMessage({...choice,size:file.size,frames:clip.length,resume:previous?.resume,...(heat&&{thermal:true})})
     })
   } finally {
     closed=true

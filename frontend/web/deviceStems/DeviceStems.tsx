@@ -264,7 +264,7 @@ export function DeviceStems({original,dry,recall,saved,save,current,clip,busy,un
     {verified&&<p className="text-xs text-sky-200" role="status">File matches {meta.name}. This file check uses no audio. Separation checks again and still requires enough memory.</p>}
     <details className="my-2">
       <summary className="min-h-11 cursor-pointer">Keep outputs · {kept.length} of {names.length}</summary>
-      <p className="text-xs text-zinc-300">Keep just the parts you need to reduce storage. The full model still runs. Discard paused progress before changing outputs.</p>
+      <p className="text-xs text-zinc-300">Keep just the parts you need to reduce storage. {bs?'The full model still runs.':'DeFormer skips unselected outputs after shared processing.'} Discard paused progress before changing outputs.</p>
       <div className="my-2 flex flex-wrap gap-2">
         <button className="action secondary" disabled={kept.length===1&&kept[0]===0}
           onClick={()=>{save(undefined);selectOutputs([0])}}>Vocals only</button>

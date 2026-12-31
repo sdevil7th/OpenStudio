@@ -125,6 +125,18 @@ public final class StudioActivity extends Activity {
         });
         web.setWebChromeClient(new Chrome());
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            if (Build.VERSION.SDK_INT >= 29) {
+                WebViewCompat.addWebMessageListener(web, "OpenStudioHeat", Collections.singleton(ORIGIN),
+                        (view, message, origin, main, reply) -> {
+                            if (view != web || !main || !ORIGIN.equals(origin.toString()) || !foregroundEditor()
+                                    || message.getType() != androidx.webkit.WebMessageCompat.TYPE_STRING
+                                    || message.getData() == null || !message.getData().matches("[0-9]{1,16}")) return;
+                            try {
+                                android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
+                                reply.postMessage(message.getData() + ":" + power.getCurrentThermalStatus());
+                            } catch (RuntimeException ignored) { /* The worker times out safely. */ }
+                        });
+            }
             WebViewCompat.addWebMessageListener(web, "OpenStudioCloudSchedule", Collections.singleton(ORIGIN),
                     (view, message, origin, main, reply) -> {
                         if (view != web || !main || !ORIGIN.equals(origin.toString()) || isDestroyed()

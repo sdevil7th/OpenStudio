@@ -111,8 +111,25 @@ test('invalid audio, windows and missing parts stop before inserting a track',as
   await expect(render({...request,infer:async()=>[]})).rejects.toThrow(/Incomplete/)
   await expect(render({...request,infer:async(...args)=>{
     const parts=await request.infer(...args)
-    parts[5][1][4]=Infinity
+    parts[5]![1][4]=Infinity
     return parts
   }})).rejects.toThrow(/Invalid audio/)
   expect(request.emit).not.toHaveBeenCalled()
+})
+
+test('selected DeFormer groups reconstruct only their required native slots without renumbering',async()=>{
+  const choice={...small,outputs:[0,3]}
+  const job=fixture(choice)
+  const mono=new Float32Array(176400)
+  const parts=await job.infer([mono,mono],vi.fn())
+  const partial=parts.map((pair,index)=>[2,4,5].includes(index)?pair:undefined)
+  const emit=vi.fn()
+  await render({...job,infer:async()=>partial,emit})
+  const lanes=emit.mock.calls[0][1]
+  expect(lanes).toHaveLength(2)
+  expect(lanes[0][0][2400]).toBeCloseTo(.03,5)
+  expect(lanes[1][0][2400]).toBeCloseTo(.11,5)
+  partial[5]=undefined
+  await expect(render({...job,infer:async()=>partial,emit})).rejects.toThrow('Incomplete model output')
+  expect(emit).toHaveBeenCalledOnce()
 })

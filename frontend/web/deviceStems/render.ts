@@ -9,7 +9,7 @@ export interface Render {
   frames:number
   choice:Choice
   read(start:number,count:number):Promise<Float32Array[]>
-  infer(signal:Stereo,progress:Progress):Promise<Stereo[]>
+  infer(signal:Stereo,progress:Progress):Promise<(Stereo|undefined)[]>
   resume?:Overlap
   emit(start:number,parts:Stereo[],tail?:Stereo[]):void|Promise<void>
   progress:Progress
@@ -53,7 +53,9 @@ export async function render({frames,choice,read,infer,emit,progress,resume}:Ren
       const track=[0,1].map(c=>{
         const mixed=new Float32Array(padded)
         for(const source of sources){
-          const plane=result[source][c]
+          const lane=result[source]
+          if(!lane)throw Error('Incomplete model output.')
+          const plane=lane[c]
           valid(plane,padded)
           for(let i=0;i<padded;i++) mixed[i]+=plane[i]
         }

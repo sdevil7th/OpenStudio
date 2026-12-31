@@ -1,3 +1,4 @@
+import { channels, type Choice } from './catalog'
 import { attention, mlp, Parameters } from './attention'
 import { encode, time, up } from './bands'
 import { GPU } from './gpu'
@@ -83,11 +84,13 @@ async function fusion(g:GPU,w:Parameters,x:GPUBuffer,skip:GPUBuffer,height:numbe
   g.trim()
 }
 
-export async function deformer(model:Weights,medium:boolean) {
+export async function deformer(model:Weights,choice:Choice,thermal?:()=>Promise<void>) {
+  const medium=choice.model==='deformer-m'
+  const wanted=new Set(channels(choice).flat())
   const c=medium?768:512,depth=medium?12:6
   return async (signal:Stereo,progress:Progress) => {
     if(signal.some(a=>a.length!==176400)) throw Error('Invalid DeFormer window.')
-    const g=await GPU.open()
+    const g=await GPU.open(thermal)
     try {
       progress(.01,'Encoding frequency bands')
       const {x,inverse}=spectrum(signal,true)
@@ -98,14 +101,18 @@ export async function deformer(model:Weights,medium:boolean) {
       for(let i=0;i<depth;i++) {
         await block(g,model,bank,i,c,p=>progress(.04+.71*(i+p)/depth,'Separating parts · layer '+(i+1)+' of '+depth))
       }
+      // Every slot participates in both attention axes. Only after the final
+      // block are the decoders independent. Release unrequested slots now.
+      for(const [id,slot] of bank.entries()) if(!wanted.has(id)) slot.destroy()
       const contract=await Parameters.load(g,model,'bottleneck.contract.')
       const scale=g.upload(await model.tensor('bottleneck.affine_scale'))
       const shift=g.upload(await model.tensor('bottleneck.affine_shift'))
       const deep=await Parameters.load(g,model,'fusions.0.')
       const shallow=await Parameters.load(g,model,'fusions.1.')
-      const output:Stereo[]=[]
-      for(let j=0;j<slots;j++) {
-        progress(.75+.25*j/slots,'Reconstructing part '+(j+1)+' of 12')
+      const output=new Array<Stereo|undefined>(slots)
+      let index=0
+      for(const j of wanted) {
+        progress(.75+.25*index/wanted.size,'Reconstructing part '+(++index)+' of '+wanted.size)
         const latent=g.alloc(bins*time*c)
         g.product(bank[j],contract.get('weight'),latent,bins*time,c,c,{bias:contract.get('bias')})
         g.map([scale,shift],latent,bins*time*c,`let d=p.x+i%${c}u;y[i]=y[i]*s0[d]+s1[d];`,[j*c])
@@ -115,7 +122,7 @@ export async function deformer(model:Weights,medium:boolean) {
         const expanded=await up(g,model,latent,j,1,c,256)
         await fusion(g,shallow,expanded,first.skip,616,256)
         const spec=await up(g,model,expanded,j,0,256,4)
-        output.push(inverse(await g.download(spec,x.length)))
+        output[j]=inverse(await g.download(spec,x.length))
         spec.destroy()
       }
       return output
