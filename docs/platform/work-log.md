@@ -473,3 +473,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - Reproduced starting a queued render after free quota fell to zero. Added a cancellable check and kept completed file retrieval available. Staff review then identified a false refusal with a highly compressed prefix. Reproduced it, checked the unfinished bounds in the worker and preserved the existing job format.
 - Staff re-review approved. 85 unit and 69 browser checks passed. Updated [recording and keyboard evidence](pr44-e30f1f50.md#check-79) after the combined runs.
+
+### 2027-01-01 · 31, 34, 56, 57, 59 · Controller lifecycle and desktop exchange
+
+- Two permission and controller tests failed first. Bounded Web MIDI grants and released learned and step inputs on pagehide without waiting for a visibility event. Six focused browser passes. The larger run reported 143 passes and one WebKit simulated microphone skip. Staff approved the teardown and shared read deadline.
+- 63 NAM, rack and native preflight checks passed. Staff reviewed this evidence separately from the 18 instrument and six AmpliTube recall/reopen checks and the offline Mac mix and backup probes. [Test scope](pr44-e30f1f50.md#check-31) excludes physical MIDI and live monitoring.

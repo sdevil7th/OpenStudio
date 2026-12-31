@@ -2,19 +2,10 @@ import type { ControllerPort, PortList } from '../instruments/androidMidi'
 import { connectInput, requestInputs } from '../instruments/controllerInput'
 import { awaitRoute } from '../live/output'
 
-// Discovery can stall before the port-open timeout even starts. This is
-// especially important during Record, when the microphone is already open.
-export async function findClocks(owner:AbortSignal) {
+// Both browser and USB discovery have their own deadline before port open.
+export function findClocks(owner:AbortSignal) {
   owner.throwIfAborted()
-  let timer:ReturnType<typeof setTimeout>|undefined
-  try {
-    return await awaitRoute(Promise.race([
-      requestInputs(owner,true),
-      new Promise<never>((_,reject)=>{
-        timer=setTimeout(()=>reject(Error('MIDI discovery timed out. Check permissions and try again.')),12000)
-      }),
-    ]),owner)
-  }finally{clearTimeout(timer)}
+  return requestInputs(owner,true)
 }
 
 export function selectedClock(access:PortList,selected:{id:string;name:string}) {

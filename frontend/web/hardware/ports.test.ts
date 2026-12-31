@@ -253,3 +253,31 @@ it.each(['pending','replacement'])('detects a silent output %s during a sustaine
     expect(vi.getTimerCount()).toBe(0)
   }finally{dispose()}
 })
+
+it('retires held Web MIDI discovery on timeout or abort and ignores a stale reply after suspension',async()=>{
+  vi.useFakeTimers()
+  const grant={outputs:new Map()}
+  const requestMIDIAccess=vi.fn().mockImplementationOnce(()=>new Promise(()=>{}))
+    .mockImplementationOnce(()=>new Promise(()=>{})).mockResolvedValue(grant)
+  vi.stubGlobal('navigator',{requestMIDIAccess})
+  try {
+    const controller=new AbortController()
+    const expired=expect(discover(controller.signal)).rejects.toThrow(/discovery timed out/)
+    await vi.advanceTimersByTimeAsync(12000)
+    await expired
+    expect(vi.getTimerCount()).toBe(0)
+    const cancelled=discover(controller.signal,true)
+    controller.abort()
+    await expect(cancelled).rejects.toMatchObject({name:'AbortError'})
+    expect(vi.getTimerCount()).toBe(0)
+    const fresh=new AbortController()
+    const delayed=discover(fresh.signal)
+    vi.setSystemTime(Date.now()+13000)
+    await expect(delayed).rejects.toThrow(/discovery timed out/)
+    expect(await discover(fresh.signal)).toEqual([])
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  }
+})

@@ -1,3 +1,4 @@
+import {useOnLeave} from '../live/useOnLeave'
 import type { LearnProps } from './MidiLearn'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { watchInputs, inputFailure, requestInputs, type ControllerPort } from '../instruments/controllerInput'
@@ -8,7 +9,7 @@ export function InputPanel(props:LearnProps) {
   const [ports,list]=useState<ControllerPort[]>()
   const [port,choose]=useState<ControllerPort>()
   const [connected,start]=useState<ControllerPort>()
-  const [devices,setDevices]=useState<PortList>()
+  const [devices,setDevices]=useState<{access:PortList;signal:AbortSignal}>()
   const [busy,wait]=useState(false)
   const [error,report]=useState('')
   const activePort=useRef<ControllerPort|undefined>(undefined)
@@ -25,14 +26,8 @@ export function InputPanel(props:LearnProps) {
     setDevices(undefined)
     report(message)
   }
-  useLayoutEffect(()=>{
-    function hidden(){ if(document.hidden) disconnect('Studio lost focus. Reconnect your controller.') }
-    document.addEventListener('visibilitychange',hidden)
-    return ()=>{
-      document.removeEventListener('visibilitychange',hidden)
-      access.current?.abort()
-    }
-  },[])
+  useOnLeave(()=>{if(access.current)disconnect('Studio lost focus. Reconnect your controller.')})
+  useLayoutEffect(()=>()=>access.current?.abort(),[])
   async function discover() {
     disconnect()
     wait(true)
@@ -40,7 +35,7 @@ export function InputPanel(props:LearnProps) {
     try {
       const midi=await requestInputs(signal)
       if(signal.aborted) return
-      setDevices(midi)
+      setDevices({access:midi,signal})
       watchInputs(midi,signal,()=>activePort.current,available=>{
         list(available)
         choose(current=>current && available.includes(current) ? current :
@@ -72,7 +67,7 @@ export function InputPanel(props:LearnProps) {
         <button className="action secondary grow" onClick={()=>disconnect()}>
           {connected?'Disconnect mixer':'Cancel'}</button>
       </div>
-      {devices && port && connected===port && <Connected {...props} access={devices} port={port} disconnect={disconnect}/>}
+      {devices && port && connected===port && <Connected {...props} access={devices.access} session={devices.signal} port={port} disconnect={disconnect}/>}
     </>}
   </>
 }

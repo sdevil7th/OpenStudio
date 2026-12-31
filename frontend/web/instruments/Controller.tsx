@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
+import {useOnLeave} from '../live/useOnLeave'
 import { flushSync } from 'react-dom'
 import { Cable } from 'lucide-react'
 import { triggerMessage, type Kit } from './kit'
@@ -50,16 +51,10 @@ export function Controller(props: Props) {
   }
 
   useLayoutEffect(() => { latest.current = props })
-  useLayoutEffect(() => {
-    const hidden = () => {
-      if (document.hidden && session.current) disconnect('Input disconnected while Studio was in the background.')
-    }
-    document.addEventListener('visibilitychange', hidden)
-    return () => {
-      document.removeEventListener('visibilitychange', hidden)
-      session.current?.abort()
-    }
-  }, [])
+  useOnLeave(()=>{
+    if(session.current)disconnect('Input disconnected while Studio was in the background.')
+  })
+  useLayoutEffect(()=>()=>session.current?.abort(),[])
 
   async function find() {
     const owner = session.current = new AbortController()

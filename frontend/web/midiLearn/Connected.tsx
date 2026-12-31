@@ -11,7 +11,7 @@ import { MixerInput } from './MixerInput'
 import { stepLabel } from './encoder'
 import { LearnControl } from './LearnControl'
 
-export function Connected(props:LearnProps & {port:ControllerPort;access:PortList;disconnect(message:string):void}) {
+export function Connected(props:LearnProps & {port:ControllerPort;access:PortList;session:AbortSignal;disconnect(message:string):void}) {
   const {port,access,doc,live,transport}=props
   const [channel,choose]=useState(0)
   const [group,setGroup]=useState('')
@@ -47,6 +47,9 @@ export function Connected(props:LearnProps & {port:ControllerPort;access:PortLis
   useLayoutEffect(()=>{
     const owner=new AbortController()
     const {signal}=owner
+    // A queued note may arrive before React unmounts the panel on pagehide.
+    if(props.session.aborted)return
+    props.session.addEventListener('abort',()=>owner.abort(),{signal,once:true})
     const mixer=engine.current=new MixerInput(latest.current,bindings,{
       report,preview,arm,probe,
       save:next=>{
@@ -84,7 +87,7 @@ export function Connected(props:LearnProps & {port:ControllerPort;access:PortLis
       mixer.close()
       engine.current=undefined
     }
-  },[port,access])
+  },[port,access,props.session])
   function copyLayout(){
     if(!source || !learnEnabled || learning || surface.current || !engine.current?.copy(source)){
       warn('Could not copy. Reconnect to refresh the saved layouts and check device storage.')

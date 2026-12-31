@@ -373,3 +373,46 @@ test('a changed input can copy reviewed mixer controls without transport, switch
   await click('Connect mixer')
   await expect(button('Remove Ch 2 · Note 61')).toBeVisible()
 })
+
+test('a blocked MIDI discovery releases Learn and a late reply cannot replace the retry',async({page})=>{
+  await page.clock.install()
+  await page.addInitScript(()=>{
+    let first=true
+    Object.defineProperty(navigator,'requestMIDIAccess',{value:async()=>{
+      const input=Object.assign(new EventTarget(),{id:first?'stale':'current',name:'MIDI',state:'connected'})
+      const devices=Object.assign(new EventTarget(),{inputs:new Map([[input.id,input]])})
+      if(!first)return devices
+      first=false
+      return new Promise(resolve=>window.addEventListener('late-midi',()=>resolve(devices),{once:true}))
+    }})
+  })
+  await page.goto('/')
+  const {button,click,input}=helpers(page)
+  await click('Mixer and recording settings')
+  await click('MIDI Learn')
+  await click('Find MIDI inputs')
+  await expect(button('Requesting access…')).toBeDisabled()
+  await page.clock.fastForward(13000)
+  await expect(button('Find MIDI inputs')).toBeEnabled({timeout:2000})
+  await expect(page.getByText(/MIDI discovery timed out/)).toBeVisible()
+  await click('Find MIDI inputs')
+  await expect(input('Mixer MIDI input')).toHaveValue('current')
+  await page.evaluate(()=>window.dispatchEvent(new Event('late-midi')))
+  await expect(input('Mixer MIDI input')).toHaveValue('current')
+})
+
+test('pagehide retires the learned controller before a queued note can edit the mix',async({page})=>{
+  await setup(page,390)
+  const {connect,learn,send,button}=helpers(page)
+  await connect()
+  await learn('Mute',[0x91,60,10])
+  await send([0x81,60,0])
+  await page.evaluate(()=>{
+    window.dispatchEvent(new Event('pagehide'))
+    const {inputs}=window as unknown as Probe
+    inputs[1].send([0x91,60,100])
+  })
+  await expect(button('Find MIDI inputs')).toBeEnabled({timeout:2000})
+  await expect(button('Strip 1 mute')).toHaveAttribute('aria-pressed','false')
+  expect(await page.evaluate(()=>(window as unknown as Probe).inputs[1].closed)).toBe(1)
+})

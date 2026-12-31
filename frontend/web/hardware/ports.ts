@@ -1,3 +1,4 @@
+import {requestWebMidi} from './webMidi'
 import {android} from '../android'
 import {requestUsb,UsbPort} from '../instruments/androidMidi'
 import {awaitRoute} from '../live/output'
@@ -167,7 +168,7 @@ export async function discover(signal:AbortSignal,feedback=false){
     return (Array.from(usb.inputs.values()) as UsbPort[])
       .filter(p=>p.state==='connected'&&!leases.has(identity(p))).map(p=>candidate(p,feedback))
   }
-  const access=await awaitRoute(navigator.requestMIDIAccess({sysex:false,software:false}),signal)
+  const access=await requestWebMidi(signal)
   return Array.from(access.outputs.entries()).filter(([,p])=>p.state==='connected'&&!leases.has(identity(p)))
     .map(([id,p])=>candidate(p,feedback,{access,id}))
 }

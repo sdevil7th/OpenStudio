@@ -1,3 +1,4 @@
+import {MidiDiscoveryTimeout} from './webMidi'
 import {receiverRanges} from './monoExpression'
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react'
 import type {Session} from '../session'
@@ -143,7 +144,7 @@ function PortPanel({doc,drafts=[],seek,thru,current,apply,lost,panic,reset,sendi
         list(results)
         if(!results.length) report('No MIDI outputs found. Connect an unused device and retry.')
       }
-    }catch(e){if(!token.signal.aborted) report(e instanceof Error && e.message==='Disconnect the current MIDI output first.'
+    }catch(e){if(!token.signal.aborted) report(e instanceof MidiDiscoveryTimeout || (e instanceof Error && e.message==='Disconnect the current MIDI output first.')
       ?e.message:'Output unavailable. Check permissions and retry.')}
     finally{if(!token.signal.aborted) wait('')}
   }

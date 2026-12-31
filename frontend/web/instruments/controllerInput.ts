@@ -1,3 +1,4 @@
+import { MidiDiscoveryTimeout,requestWebMidi } from '../hardware/webMidi'
 import { midiBridge, requestUsb, type ControllerPort, type PortList } from './androidMidi'
 export type { ControllerPort }
 import { lanes, type Voice } from './pattern'
@@ -34,7 +35,7 @@ export function inputSupported(){
 export function requestInputs(signal?:AbortSignal,clockOnly=false):Promise<PortList> {
   const bridge=midiBridge()
   if(bridge && signal) return requestUsb(bridge,signal,clockOnly)
-  return navigator.requestMIDIAccess({ sysex: false, software: false })
+  return requestWebMidi(signal??new AbortController().signal)
 }
 
 // Enumeration can change when an unrelated device opens. Hold the exact
@@ -59,7 +60,7 @@ export class InputInUse extends Error {
 }
 
 export function inputFailure(reason:unknown) {
-  if (reason instanceof InputInUse) return reason.message
+  if (reason instanceof InputInUse || reason instanceof MidiDiscoveryTimeout) return reason.message
   if (reason instanceof DOMException && ['NotAllowedError','SecurityError'].includes(reason.name))
     return 'MIDI access blocked. Allow MIDI in site permissions and try again, or use the on-screen controls.'
   return 'MIDI access unavailable. Check device permissions and reconnect, or use the on-screen controls.'
