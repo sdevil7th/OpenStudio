@@ -117,3 +117,17 @@ Exercised encrypted requests, seed zero, missing assets, cancellation, reply val
 All three browsers returned short phrases through the local Mac voices in 13 languages, inserted audio and undid it. Checked English to Spanish through local OPUS. Also exercised the installed helper, including English and Arabic speech.
 
 **Still needed** — More language pairs, dialogue timing against real takes, physical output changes and human listening.
+
+## Priority 4b picture and dialogue
+
+### 76 Picture timing
+
+Used a silent 30-minute VP8 source. In 120 seconds of continuous playback near its end, the 95th percentile absolute difference between video and the displayed cursor was 41 ms in Chromium, 42 ms in WebKit and 52 ms in Firefox. No rewinds. Firefox sought once. All engines also followed three short loops with no missed wraps. Seek, relink, stills and handoff checks passed.
+
+**Still needed** — Full-length playback on target devices, actual render and lip sync. The sampled cursor differences are diagnostic_only.
+
+### 77 Dialogue recording
+
+The guided take test now runs in all three browsers. A denied permission followed by two controlled worklet takes produced separate muted candidates of 57,600 samples with distinct expected levels in the editable ZIP. Also checked approval changes, cue review and desktop returns.
+
+**Still needed** — Real spoken take, punch, returned edits, private monitoring and listening at joins.

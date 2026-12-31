@@ -396,8 +396,7 @@ test('guided setup needs fresh permission and leaves the armed destination intac
   await expect(page.locator('.audio-clip')).toHaveCount(1)
 })
 
-test('guided dialogue captures muted candidates, returns to review and keeps retakes separate',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Uses a synthetic MediaStream and the real Chromium recording worklet.')
+test('guided dialogue captures muted candidates, returns to review and keeps retakes separate',async({page})=>{
   await page.setViewportSize({width:370,height:760})
   await page.goto('/')
   const button=(name:string)=>page.getByRole('button',{name,exact:true})

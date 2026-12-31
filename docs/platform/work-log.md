@@ -262,3 +262,7 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - Staff reviewed each boundary and its evidence. The browser group passed 110 with four conditional skips. Removed the two Chromium-only filters on synthetic stem checks. The three focused cases including guided dialogue then passed 9/9 across the engines and 12/12 on two extra WebKit and Firefox runs. The 131 focused unit cases include picture and cues. All 11 private helper and renderer checks passed.
 - Actual BS-RoFormer SW, DeFormer S and M completed pause, reapproval after reload and insertion. No rights or model files shipped. The measured wall times include the automation. Subjective quality remains not_asserted. See `p4unit`, `p4a`, `inbox`, `models`, `portability` and `portability-repeat`.
+
+### 31 December 2026 · Priority 4b picture and dialogue
+
+- Staff review approved the initial 64 browser passes with two skips and the subsequent test expansion. Removed the Chromium restriction for controlled dialogue audio. All three browser implementations passed, and WebKit and Firefox passed twice more. No live input or personal footage. See `p4b`, `portability` and `portability-repeat`.
