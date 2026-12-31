@@ -18,7 +18,9 @@ final class MidiSender {
     private volatile long heartbeat;
     private volatile boolean closed;
     private boolean transport;
-    private int channels, expressive;
+    private int channels;
+    private static final int MODULATION=1, DAMPER=2, SOFT=4, COLOUR=8, PRESSURE=16;
+    private final int[] controllers = new int[16];
     private final boolean[] held = new boolean[16 * 128];
 
     MidiSender(MidiInputPort port, Runnable failed) {
@@ -39,8 +41,22 @@ final class MidiSender {
         if (s < 128 || s > 242 || a < 0 || a > 127) return false;
         if ((s >> 4) == 12 || (s >> 4) == 13) return length == 2;
         if (length != 3 || b < 0 || b > 127) return false;
-        if ((s >> 4) == 11) return a == 11 || a == 74 || (b == 0 && (a == 64 || a == 120 || a == 123));
+        if ((s >> 4) == 11) return a == 11 || control(s, a) != 0 || (b == 0 && (a == 120 || a == 123));
         return (s >> 4) == 8 || (s >> 4) == 9 || (s >> 4) == 14 || s == 242;
+    }
+
+    // Only continuous controls with an explicit neutral state may travel
+    // from a performance. Feedback uses a separate restricted packet type.
+    private static int control(int status, int a) {
+        if ((status >> 4) == 13) return PRESSURE;
+        if ((status >> 4) != 11) return 0;
+        switch (a) {
+            case 1: return MODULATION;
+            case 64: return DAMPER;
+            case 67: return SOFT;
+            case 74: return COLOUR;
+            default: return 0;
+        }
     }
 
     // Absolute control surface feedback only, never banks, pedals, RPN,
@@ -74,8 +90,11 @@ final class MidiSender {
         if (surface) {
             if (parts.length != 4 || !feedback(status, a, b)) return false;
         } else if (delay < 0 || delay > 100000 || !valid(status, a, b, parts.length - 1)) return false;
-        // Start the dead-man timer even when the first keep-alive was lost.
-        if (heartbeat == 0 && (status == 250 || status == 251 || (status >> 4) == 9))
+        final int lane = surface ? 0 : control(status, a);
+        final boolean active = lane != 0 && (lane == PRESSURE ? a != 0 : b != (lane == COLOUR ? 64 : 0));
+        // A pedal can go down before a note. A neutral cleanup packet or
+        // control-surface display update must not start another watchdog.
+        if (heartbeat == 0 && (active || status == 250 || status == 251 || (status >> 4) == 9))
             heartbeat = System.nanoTime();
         int expected = epoch.get();
         long due = System.nanoTime() + delay * 1000L;
@@ -86,12 +105,12 @@ final class MidiSender {
             if (status == 252) transport = false;
             int kind = status >> 4;
             int ch = status & 15;
-            if (kind == 13 || (kind == 11 && a == 74)) {
-                expressive |= 1 << ch;
-                channels |= 1 << ch;
-            }
+            // The worker owns the wire. Cancelled future events and untouched
+            // channels must never create extra controller resets on Stop.
+            if (active) controllers[ch] |= lane;
             if (kind == 9 || kind == 14 || (kind == 11 && a == 11)) channels |= 1 << ch;
             if (!write(status, a, b, parts.length - 1)) { fail(); return; }
+            if (!active) controllers[ch] &= ~lane;
             if (kind == 8 || kind == 9) held[ch * 128 + a] = kind == 9 && b > 0;
         }, delay, TimeUnit.MICROSECONDS);
         return true;
@@ -106,23 +125,27 @@ final class MidiSender {
 
     private void silence() {
         if (transport) write(252, 0, 0, 1);
-        for (int ch = 0; ch < 16; ch++) if ((channels & (1 << ch)) != 0) {
-            // Some synths ignore All Notes Off. Release notes actually written
-            // to the device, including when a pending note-off was cancelled.
-            for (int key = 0; key < 128; key++) if (held[ch * 128 + key]) {
-                write(128 | ch, key, 0, 3);
-                held[ch * 128 + key] = false;
-            }
-            write(176 | ch, 64, 0, 3);
-            write(176 | ch, 123, 0, 3);
-            write(224 | ch, 0, 64, 3);
-            write(176 | ch, 11, 127, 3);
-            if ((expressive & (1 << ch)) != 0) {
-                write(208 | ch, 0, 0, 2);
-                write(176 | ch, 74, 64, 3);
-            }
+        for (int ch = 0; ch < 16; ch++) {
+            int touched = controllers[ch];
+            controllers[ch] = 0;
+            if ((channels & (1 << ch)) != 0) {
+                // Some synths ignore All Notes Off. Release notes actually written
+                // to the device, including when a pending note-off was cancelled.
+                for (int key = 0; key < 128; key++) if (held[ch * 128 + key]) {
+                    write(128 | ch, key, 0, 3);
+                    held[ch * 128 + key] = false;
+                }
+                write(176 | ch, 64, 0, 3);
+                write(176 | ch, 123, 0, 3);
+                write(224 | ch, 0, 64, 3);
+                write(176 | ch, 11, 127, 3);
+            } else if ((touched & DAMPER) != 0) write(176 | ch, 64, 0, 3);
+            if ((touched & MODULATION) != 0) write(176 | ch, 1, 0, 3);
+            if ((touched & SOFT) != 0) write(176 | ch, 67, 0, 3);
+            if ((touched & COLOUR) != 0) write(176 | ch, 74, 64, 3);
+            if ((touched & PRESSURE) != 0) write(208 | ch, 0, 0, 2);
         }
-        expressive = channels = 0;
+        channels = 0;
         transport = false;
     }
 

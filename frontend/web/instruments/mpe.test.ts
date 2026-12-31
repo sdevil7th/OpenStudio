@@ -49,6 +49,30 @@ it('allocates members independently, chases clipped points, reuses released memb
   expect(messages.filter(m=>m[0]===158)).toHaveLength(2)
   expect(()=>expressive('lower',Array(16).fill(first),()=>{})).toThrow(/15/)
 })
+it('preserves pedal-held member expression on both MIDI writers and reimport',async()=>{
+  const {blank,addTake}=await import('../session')
+  const {readMidi}=await import('./midi')
+  const {sessionMidi}=await import('./sessionMidi')
+  const pattern=validatePattern({...emptyPattern(),bars:1,tempo:120,notes:[
+    {...hit,length:2},{...hit,pitch:64,length:2,step:2},{...hit,pitch:66,length:2,step:4},
+  ],controls:[{lane:'damper',step:0,value:127},{lane:'damper',step:4,value:0}]})
+  const doc=addTake(blank(),'source','Piano',0,96000)
+  doc.tracks[0].clips[0].pattern=pattern
+  for(const file of [writeMidi(pattern),sessionMidi(doc)]){
+    const bytes=Buffer.from(await file.arrayBuffer())
+    expect(bytes.includes(Buffer.from([145,60,90]))).toBe(true)
+    expect(bytes.includes(Buffer.from([146,64,90]))).toBe(true)
+    expect(bytes.includes(Buffer.from([145,66,90]))).toBe(true)
+    expect(bytes.includes(Buffer.from([176,64,0,0,225]))).toBe(true)
+    const reopened=await readMidi(file)
+    const notes=reopened.parts.flatMap(p=>p.notes)
+    const first=notes.find(n=>n.pitch===60)!
+    expect(first.end).toBe(reopened.ppq/2)
+    expect(first.heldUntil).toBe(reopened.ppq)
+    expect(notes).toHaveLength(3)
+    expect(notes.every(n=>n.mpe?.at(-1)?.pressure===127)).toBe(true)
+  }
+})
 it('renders non-neutral member data and clears the voice before rendering an ordinary note',()=>{
   for(const starter of ['',...synthPresets,...acousticPresets]){
     const ordinary={...emptyPattern(),notes:[note],...(starter&&{

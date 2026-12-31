@@ -1,5 +1,5 @@
 import {prepareSwitches,type Keyswitch} from './keyswitch'
-import {expressive,type Zone} from './mpe'
+import {expressive,reserveDamper,type Zone} from './mpe'
 import {controlsFor,decodeZones,expressiveLayers,expressionSlice,zoneSetup,type ImportMode,type Message} from './zoneImport'
 import { validTempo, tempoHelp } from '../metronome/tempo'
 import { compact, sliceControls } from './expression'
@@ -390,9 +390,18 @@ export function writeMidi(input: Pattern,switches:readonly Keyswitch[]=[]) {
     { step: n.step, order: 2, data:[0x90 | channel, n.pitch,n.velocity] },
     { step: Math.max(Math.round(n.step*120)+1,Math.round((n.step+n.length)*120))/120, order: 0, data:[0x80 | channel,n.pitch,0] },
   ])
-  if(mpe) expressive('lower',notes.map(note=>({note,key:note.pitch,start:note.step,
-    end:note.step+note.length,time:at=>note.step+at/4})),(step,data,order)=>events.push({step,order,data}))
+  // On a shared tick, lift the manager pedal before setting a new bend on
+  // its newly available member. The note-off still sorts ahead of both.
   for (const point of controls) events.push({step:point.step,order:1,data:controlBytes(point,channel)})
+  if(mpe){
+    const attacks=notes.map(note=>{
+      const start=Math.round(note.step*120)
+      return {note,key:note.pitch,start,end:Math.max(start+1,Math.round((note.step+note.length)*120)),
+        time:(at:number)=>start+at*30}
+    })
+    reserveDamper(attacks,controls.filter(c=>c.lane==='damper').map(c=>({at:c.step*120,value:c.value})),bars*16*120)
+    expressive('lower',attacks,(tick,data,order)=>events.push({step:tick/120,order,data}))
+  }
   // A held pedal must not leak beyond this MIDI region.
   if(controls.some(p=>p.lane==='damper'))
     events.push({step:bars*16,order:1,data:[0xb0|channel,64,0]})

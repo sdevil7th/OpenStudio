@@ -37,12 +37,19 @@ it('runs four USB instruments and separate feedback, reusing only the released n
       sessions.push(await options[0].connect(owner.signal,()=>{owner.abort();lost(i)}))
     }
     await expect(discover(owners[5].signal)).rejects.toThrow(/No free USB MIDI writer/)
+    expect(writers.every(w=>!w.packets.length)).toBe(true)
     for(let i=0;i<4;i++){
       sessions[i].heartbeat!()
       sessions[i].send([144+i,60+i,99])
       sessions[i].send([208+i,77])
       expect(writers[i].packets).toEqual(['keep','0/'+(144+i)+'/'+(60+i)+'/99','0/'+(208+i)+'/77'])
     }
+    for(const bytes of [[176,1,52],[176,64,40],[176,64,127],[176,67,96],[176,74,29],[208,72]])
+      sessions[0].send(bytes)
+    sessions[0].clear()
+    expect(writers[0].packets.slice(3)).toEqual([
+      '0/176/1/52','0/176/64/40','0/176/64/127','0/176/67/96','0/176/74/29','0/208/72','clear',
+    ])
     sessions[4].send([176,7,88])
     expect(writers[4].packets).toEqual(['cc/176/7/88'])
     const previous=writers[1].token()

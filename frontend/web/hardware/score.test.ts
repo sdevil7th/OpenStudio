@@ -28,6 +28,57 @@ it('chases trimmed holds, expression and bend and sends releases before a same-k
   ])
 })
 
+it('restores controller lanes at adjacent clip boundaries before chasing the next clip and ignores future points',()=>{
+  const {doc,track,clip,s}=project()
+  clip.length=24000
+  clip.pattern!.controls=[{step:1,lane:'soft',value:127}]
+  track.clips.push({...clip,id:'later',start:24000,pattern:{...clip.pattern!,
+    controls:[{step:0,lane:'soft',value:96},{step:3,lane:'modulation',value:80}]}})
+  const stream=Array.from(score(doc,s,9000,36000).events)
+  expect(stream.filter(p=>p.data[0]===179&&p.data[1]!==11).map(p=>[p.frame,...p.data])).toEqual([
+    [9000,179,67,127],[24000,179,67,0],[24000,179,67,96],[36000,179,67,0],
+  ])
+})
+
+it.each(['stop','mute','panic','before','after'])('cleans only new lanes that reached a scheduled MIDI port on %s',stage=>{
+  vi.useFakeTimers()
+  try{
+    const {doc,track,clip,s}=project()
+    clip.pattern!.controls=[
+      {step:0,lane:'modulation',value:40},{step:0,lane:'pressure',value:92},
+      {step:0,lane:'soft',value:127},{step:0,lane:'timbre',value:5},
+    ]
+    const port={name:'Test',send:vi.fn(),clear:vi.fn(),close:vi.fn()}
+    const run=new Performance({...s,port},doc,0,2880,undefined,vi.fn())
+    run.arm({currentTime:0} as AudioContext,stage==='before'?960:0)
+    if(stage==='after')vi.advanceTimersByTime(61)
+    port.send.mockClear()
+    if(stage==='mute'){track.muted=true;run.update(doc)}
+    else run.finish(stage==='panic')
+    const cleanup=port.send.mock.calls.map(([bytes])=>bytes as number[]).filter(([status,cc])=>
+      status>>4===13||status>>4===11&&[1,67,74].includes(cc))
+    expect(cleanup).toEqual(stage==='before'||stage==='after'?[]:[[179,1,0],[179,67,0],[179,74,64],[211,0]])
+    expect(run.finish()).toBe(true)
+  }finally{vi.useRealTimers()}
+})
+
+it('cancels a scheduled soft pedal reset even if clear crosses its deadline',()=>{
+  vi.useFakeTimers()
+  try{
+    const {doc,clip,s}=project()
+    clip.pattern!.controls=[{step:0,lane:'soft',value:127}]
+    const port={name:'Test',send:vi.fn(),clear:()=>vi.advanceTimersByTime(3),close:vi.fn()}
+    const run=new Performance({...s,port},doc,0,2880,undefined,vi.fn())
+    run.arm({currentTime:0} as AudioContext,0)
+    expect(port.send).toHaveBeenCalledWith([179,67,0],60)
+    vi.advanceTimersByTime(59)
+    port.send.mockClear()
+    expect(run.finish()).toBe(true)
+    expect(port.send).toHaveBeenCalledWith([179,67,0])
+    expect(port.send).not.toHaveBeenCalledWith([179,1,0])
+  }finally{vi.useRealTimers()}
+})
+
 it('reserves one channel per overlapping pattern, including muted clips, and rejects collisions',()=>{
   const {doc,track,clip,s,a}=project()
   track.layers=true
@@ -189,6 +240,100 @@ it('limits MPE to the selected receiver size and rejects voice stealing before p
   }
 })
 
+function zonePair(){
+  const {doc,s,track,clip,a}=project()
+  track.layers=true
+  const pattern=clip.pattern!
+  pattern.notes=[{step:0,pitch:60,length:8,velocity:91,mpe:[{at:0,bend:1024,pressure:13,slide:48}]}]
+  delete pattern.controls
+  const second={...pattern,notes:[{step:0,pitch:61,length:8,velocity:92,mpe:[{at:0,bend:-1024,pressure:15,slide:50}]}]}
+  track.clips.push({...clip,id:'other',start:12000,pattern:second})
+  const route={...a,zone:'lower' as const,members:2}
+  const settings={...s,tracks:new Map([[track.id,route]])}
+  return {doc,track,pattern,second,route,settings}
+}
+
+it('plays overlapping independent fingers with only one manager program and controller chase',()=>{
+  const {doc,settings}=zonePair()
+  const stream=[...score(doc,settings,0,96000).events]
+  expect(stream.filter(e=>(e.data[0]&15)===0).map(e=>[e.frame,...e.data])).toEqual([
+    [0,192,127],[0,224,0,64],[0,176,11,127],
+  ])
+  expect(stream.filter(e=>e.data[0]>>4===13).map(e=>[e.frame,...e.data])).toEqual([
+    [0,209,13],[12000,210,15],
+  ])
+})
+
+it('coalesces matching absolute controller timelines, including trims, seek and staggered exits',()=>{
+  const {doc,settings,pattern,second,track}=zonePair()
+  track.clips[0].length=36000
+  track.clips[1].offset=6000
+  pattern.controls=[{step:1,lane:'soft',value:88},{step:4,lane:'expression',value:40}]
+  second.controls=[{step:0,lane:'soft',value:88},{step:3,lane:'expression',value:40}]
+  const stream=[...score(doc,settings,15000,72000).events]
+  expect(stream.filter(e=>(e.data[0]&15)===0).map(e=>[e.frame,...e.data])).toEqual([
+    [15000,192,127],[15000,224,0,64],[15000,176,11,127],[15000,176,67,88],
+    [24000,176,11,40],[72000,176,67,0],
+  ])
+})
+
+it.each(['damper','bend','expression','pressure','modulation','timbre','soft'] as const)(
+  'rejects different MPE manager %s values before arming a port',lane=>{
+    const {doc,settings,pattern}=zonePair()
+    pattern.controls=[{step:4,lane,value:81}]
+    const port={name:'Receiver',send:vi.fn(),clear:vi.fn(),close:vi.fn()}
+    expect(()=>new Performance({...settings,port},doc,0,96000,undefined,vi.fn()))
+      .toThrow(new RegExp(lane+'.*separate track and MPE zone'))
+    expect(port.send).not.toHaveBeenCalled()
+    expect(()=>score(doc,settings,0,24000)).not.toThrow()
+    expect(()=>score(doc,settings,30000,72000)).toThrow(/same manager/)
+  })
+
+it('does not let a resting clip overwrite a sounding manager lane',()=>{
+  const {doc,settings,pattern,second}=zonePair()
+  pattern.notes[0].length=4
+  second.notes[0].step=3
+  pattern.controls=[{step:0,lane:'pressure',value:78},{step:6,lane:'pressure',value:80}]
+  second.controls=[{step:1,lane:'pressure',value:42}]
+  const stream=[...score(doc,settings,0,66000).events]
+  expect(stream.filter(e=>e.data[0]===208).map(e=>[e.frame,e.data[1]])).toEqual([
+    [0,78],[30000,42],[66000,0],
+  ])
+})
+
+it('reserves the member of a pedal-held key until damper up, keeping note-off at the original frame',()=>{
+  const {doc,track,settings,pattern,route}=zonePair()
+  track.clips.pop()
+  const first=pattern.notes[0]
+  first.length=2
+  pattern.notes.push({...first,step:2,pitch:63},{...first,step:4,pitch:65})
+  pattern.controls=[{step:0,lane:'damper',value:96},{step:1,lane:'damper',value:127},{step:4,lane:'damper',value:20}]
+  const stream=[...score(doc,settings,0,96000).events]
+  expect(stream.filter(e=>[8,9].includes(e.data[0]>>4)).map(e=>[e.frame,e.data[0]])).toEqual([
+    [0,145],[12000,129],[12000,146],[24000,130],[24000,145],[36000,129],
+  ])
+  const up=stream.findIndex(e=>e.frame===24000&&e.data[0]===176&&e.data[1]===64)
+  expect(up).toBeGreaterThan(0)
+  expect(stream[up+1].data[0]).toBe(225)
+  route.members=1
+  expect(()=>score(doc,settings,0,96000)).toThrow(/damper earlier/)
+  expect(()=>score(doc,settings,9000,96000)).toThrow(/damper earlier/)
+  pattern.controls=[{step:2,lane:'damper',value:127},{step:4,lane:'damper',value:0}]
+  expect(()=>score(doc,settings,0,96000)).not.toThrow()
+})
+
+it('prevents a clip-end pedal reset from releasing a neighbouring layer’s sustained pitch',()=>{
+  const {doc,track,settings,pattern,second}=zonePair()
+  pattern.controls=second.controls=[{step:0,lane:'damper',value:127}]
+  track.clips[0].length=36000
+  second.notes[0].length=3
+  expect(()=>score(doc,settings,0,96000)).toThrow(/damper/)
+  second.notes[0].length=5
+  const messages=[...score(doc,settings,0,96000).events]
+  expect(messages.filter(e=>e.data[0]===176&&e.data[1]===64).map(e=>[e.frame,e.data[2]]))
+    .toEqual([[0,127],[36000,0],[36000,127],[96000,0]])
+})
+
 it('holds four offset outputs through ten minutes of loops, stops every wire on failure and permits a clean reconnect',()=>{
   vi.useFakeTimers()
   try{
@@ -328,6 +473,29 @@ it('matches rounded ±12 and ±24 member bends exactly and rejects the next tick
       expect(()=>channels(doc,route)).toThrow(/combined bend/)
     }
   }
+})
+
+it('combines pressure and colour at a trimmed mono attack, simultaneous changes and an unexpressed retrigger',()=>{
+  const {doc,track,clip,s,a}=project()
+  const route={...s,tracks:new Map([[track.id,{...a,monoRange:24}]])}
+  clip.pattern!.controls=[
+    {step:0,lane:'pressure',value:88},{step:0,lane:'timbre',value:26},
+    {step:2,lane:'pressure',value:43},{step:2,lane:'timbre',value:88},
+    {step:3,lane:'pressure',value:8},
+  ]
+  clip.pattern!.notes[0].mpe=[
+    {at:4,bend:0,pressure:52,slide:22},{at:8,bend:0,pressure:30,slide:120},
+  ]
+  clip.offset=3000
+  clip.length=40000
+  const stream=Array.from(score(doc,route,4000,40000).events)
+  const combined=stream.filter(({data})=>data[0]===211||data[0]===179&&data[1]===74)
+  expect(combined.map(({frame,data})=>[frame,...data])).toEqual([
+    [4000,211,127],[4000,179,74,0],
+    [9000,211,73],[9000,179,74,127],[15000,211,38],
+    [21000,211,8],[21000,179,74,88],
+    [40000,211,0],[40000,179,74,64],
+  ])
 })
 
 it('rejects unsafe monophonic overlaps, unsupported modes and bend overflow before output; preserves a same-frame cancellation',()=>{

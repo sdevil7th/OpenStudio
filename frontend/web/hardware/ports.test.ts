@@ -163,7 +163,7 @@ it.each(['stop','mute','panic','released','unplayed'])('releases only delivered 
     const [track]=doc.tracks
     const expression=stage==='panic'
     const note={step:0,pitch:60,length:2,velocity:87}
-    track.clips[0].pattern={version:1,voice:'keys',bars:1,tempo:120,
+    track.clips[0].pattern={version:1,voice:'keys',bars:1,tempo:120,controls:[{lane:'modulation',value:73,step:0}],
       notes:expression?[note,{...note,pitch:63}]:[note]}
     const assignment={channel:4,transpose:0,program:0,externalOnly:false,
       ...(expression&&{zone:'lower' as const,members:2})}
@@ -186,6 +186,8 @@ it.each(['stop','mute','panic','released','unplayed'])('releases only delivered 
     expect(run.finish(stage==='panic')).toBe(true)
     vi.advanceTimersByTime(1000)
     expect(notes(9)).toHaveLength(stage==='unplayed'?0:expression?2:1)
+    expect(notes(11).filter(bytes=>bytes[1]===1)).toEqual(stage==='unplayed'?[]:
+      [[expression?176:179,1,73],[expression?176:179,1,0]])
     expect(notes(8)).toEqual(stage==='unplayed'?[]:expression?[[129,60,0],[130,63,0]]:[[131,60,0]])
     expect(interrupt).not.toHaveBeenCalled()
     expect(lost).not.toHaveBeenCalled()

@@ -2,6 +2,7 @@ import {RATE,type Session} from '../session'
 import type {Span} from '../stream/range'
 import type {Output} from './ports'
 import {audibleIds,score,silence,type ScoreSettings} from './score'
+import {ControllerState} from './controllerState'
 
 export interface Connection extends ScoreSettings {port:Output}
 
@@ -22,16 +23,22 @@ export function origin(ctx:AudioContext,anchor:number,now:number){
   return now+1000*(anchor/RATE-ctx.currentTime+base)
 }
 
-export function cleanup(port:Output,used:number[],stop:boolean,hard=false,off:number[][]=[],expression:boolean|ReadonlySet<number>=false){
+export function cleanup(port:Output,used:number[],stop:boolean,hard=false,off:number[][]=[],expression:boolean|ReadonlySet<number>=false,
+  controls=port.deliveredControls){
   let ok=true
+  const clearingSince=performance.now()
   try{port.clear()}catch{ok=false}
+  controls?.advance(performance.now(),clearingSince)
   const send=(bytes:number[])=>{try{port.send(bytes)}catch{ok=false}}
   if(stop) send([0xfc])
   for(const note of off) send(note)
   for(const channel of used){
     for(const bytes of silence(channel,hard)) send(bytes)
-    if(expression===true || expression&&expression.has(channel)){ send([208|channel,0]);send([176|channel,74,64]) }
+    const expressive=expression===true || expression&&expression.has(channel)
+    if(expressive){ send([208|channel,0]);send([176|channel,74,64]) }
+    controls?.release(channel,expressive,send)
   }
+  if(ok)controls?.clear()
   return ok
 }
 
@@ -49,10 +56,12 @@ export class Performance {
   private chasing=false
   private baseFrame=0
   private readonly keys=new Map<number,number>()
+  private readonly scheduledControls?:ControllerState
   private drained?:(ok:boolean)=>void
   constructor(private readonly route:Connection,doc:Session,private start:number,
     private readonly stop:number,private readonly loop:Span|undefined,private readonly interrupt:(error:string)=>void){
     this.baseFrame=start
+    if(!route.port.heartbeat&&!route.port.deliveredControls)this.scheduledControls=new ControllerState()
     this.plan=score(doc,route,start,stop,loop)
     this.next=this.plan.events.next()
   }
@@ -106,6 +115,7 @@ export class Performance {
     try{
       if(now-this.last>150) throw Error('Missed MIDI deadline.')
       this.last=now
+      this.scheduledControls?.advance(now)
       if(now>=this.beat){
         if(this.route.port.checkConnection?.()===false){
           this.finish(true)
@@ -121,6 +131,7 @@ export class Performance {
         if(target>now+(this.chasing?28:ahead)) break
         if(target<now-45 || ++count>512) throw Error('MIDI overload.')
         this.route.port.send(data,Math.max(now,target))
+        this.scheduledControls?.schedule(data,Math.max(now,target))
         // Retain pending releases until their timestamp. Stop can retract a
         // queued note-off. The native sender tracks actual wire writes itself.
         if(!this.route.port.heartbeat&&!this.route.port.heldNotes){
@@ -142,7 +153,7 @@ export class Performance {
       if(until>=now) off.push([128|(key>>7),key&127,0])
     }
     this.keys.clear()
-    return cleanup(port,this.plan.used,clock==='transport',hard,off,this.plan.expression)
+    return cleanup(port,this.plan.used,clock==='transport',hard,off,this.plan.expression,this.scheduledControls)
   }
   // The final worklet callback precedes the sound at the speakers. Drain
   // the scheduled tail on natural completion only. Stop and Panic preempt it.

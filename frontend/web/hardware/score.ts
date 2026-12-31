@@ -1,4 +1,5 @@
-import {monoLayer,receiverRanges} from './monoExpression'
+import {combined,monoLayer,receiverRanges} from './monoExpression'
+import {manager,type ZoneLayer} from './mpeManager'
 import {expressive,type Zone,type Attack} from '../instruments/mpe'
 import {clipLanes} from '../clipLanes'
 import {audibleTrack} from '../groups'
@@ -109,11 +110,13 @@ function passage(doc:Session,s:ScoreSettings,from:number,to:number,ids:string[])
     const clips=t.clips.filter(c=>c.pattern)
     const slots=clipLanes(clips).lanes
     const attacks:Attack[]=[]
+    const layers:ZoneLayer[]=[]
     for(const [index,c] of clips.entries()){
       if(c.level?.muted || c.level?.gain===0 || c.start>=to || c.start+c.length<=from) continue
       const p=c.pattern!,ch=a.zone?(a.zone==='lower'?0:15):a.channel-1+slots[index]
       const left=Math.max(from,c.start),right=Math.min(to,c.start+c.length)
       const at=(step:number)=>c.start+localStep(p,step)-c.offset
+      const first=attacks.length
       let hasNotes=false
       if(a.monoRange) hasNotes=monoLayer(c,a.monoRange,{from,to,channel:ch,transpose:a.transpose,send:put})
       else for(const n of performed(p)){
@@ -129,17 +132,40 @@ function passage(doc:Session,s:ScoreSettings,from:number,to:number,ids:string[])
         hasNotes=true
       }
       if(!hasNotes) continue
+      if(a.zone){
+        const points:ZoneLayer['points']=[]
+        for(const {step,lane,value} of p.controls??[]){
+          const frame=at(step)
+          if(frame>=right)break
+          points.push({frame,lane,value})
+        }
+        layers.push({left,right,notes:attacks.slice(first),points})
+        continue
+      }
       if(a.program) put(left,[0xc0|ch,a.program-1])
       const chased={...initial}
+      const last={...initial}
       for(const point of p.controls??[]){
-        if(a.monoRange&&point.lane==='bend')continue
+        if(a.monoRange&&combined(point.lane))continue
         const pos=at(point.step)
-        if(pos<=left) chased[point.lane]=point.value
-        else if(pos<right) put(pos,controlBytes(point,ch))
+        if(pos>=right)break
+        last[point.lane]=point.value
+        if(pos<=left)chased[point.lane]=point.value
+        else put(pos,controlBytes(point,ch))
       }
-      for(const lane of lanes)if(!a.monoRange||lane!=='bend')put(left,controlBytes({step:0,lane,value:chased[lane]},ch))
+      for(const lane of lanes) {
+        if(a.monoRange && combined(lane)) continue
+        const extra=lane!=='bend' && lane!=='expression'
+        // Never initialize extra controls just because the clip has a
+        // future change outside this passage. Leave untouched lanes alone.
+        if(!extra||chased[lane]!==initial[lane])put(left,controlBytes({step:0,lane,value:chased[lane]},ch))
+        if(extra&&last[lane]!==initial[lane])put(right,controlBytes({step:0,lane,value:initial[lane]},ch))
+      }
     }
-    if(a.zone) expressive(a.zone,attacks,put,a.members)
+    if(a.zone){
+      manager(layers,a.zone==='lower'?0:15,a.program,put)
+      expressive(a.zone,attacks,put,a.members)
+    }
   }
   const priority=({data}:Packet)=>({8:0,12:1,9:3}[data[0]>>4]??2)
   events.sort((a,b)=>a.frame-b.frame || priority(a)-priority(b))

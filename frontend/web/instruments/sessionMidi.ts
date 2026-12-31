@@ -1,4 +1,4 @@
-import {expressive,type Attack} from './mpe'
+import {expressive,reserveDamper,type Attack} from './mpe'
 import { clipLanes } from '../clipLanes'
 import {zoneSetup} from './zoneImport'
 import { checkMeters,type MeterMarker } from '../metronome/meterMap'
@@ -179,8 +179,12 @@ function encode(changes:TempoEvent[], stop:number, lanes:Lane[], meter:FileMeter
     if(attacks?.some(a=>a.note.mpe)){
       const bytes=[0,255,33,1,++port,0,192,programs[voice],...zoneSetup]
       const messages:{tick:number;order:number;data:number[]}[]=[]
-      for(const e of events) if(e.control)
+      const pedals:{at:number;value:number}[]=[]
+      for(const e of events) if(e.control){
         messages.push({tick:e.tick,order:1,data:controlBytes(e.control,0)})
+        if(e.control.lane==='damper')pedals.push({at:e.tick,value:e.control.value})
+      }
+      reserveDamper(attacks,pedals,stop)
       expressive('lower',attacks,(tick,data,order)=>{
         if(messages.length>=132096) throw Error('Export expressive patterns individually.')
         messages.push({tick,data,order})

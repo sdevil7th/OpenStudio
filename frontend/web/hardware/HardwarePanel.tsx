@@ -275,7 +275,11 @@ function PortPanel({doc,drafts=[],seek,thru,current,apply,lost,panic,reset,sendi
         {!track?<p>Add an instrument pattern to send notes. Clock can follow an audio project.</p>:<>
           <label className="block">Instrument track
             <select className={field} value={id} onChange={e=>select(e.target.value)}>
-              {candidates.map(t=><option key={t.id} value={t.id}>{t.name}{assignments.has(t.id)?' · Ch '+assignments.get(t.id)!.channel:''}</option>)}
+              {candidates.map(t=>{
+                const route=assignments.get(t.id)
+                const label=route?.zone?' · MPE '+route.zone:route?' · Ch '+route.channel:''
+                return <option key={t.id} value={t.id}>{t.name}{label}</option>
+              })}
             </select>
           </label>
           <label className="block">Voice mode
@@ -312,7 +316,7 @@ function PortPanel({doc,drafts=[],seek,thru,current,apply,lost,panic,reset,sendi
                 {receiverRanges.map(st=><option key={st} value={st}>±{st} semitones</option>)}
               </select>
             </label>
-            <p className="mt-2 text-xs leading-5 text-sky-200">One note at a time per channel. Set the receiver to ±{a.monoRange} st manually. Studio combines clip and note bends, sends channel pressure and slide (CC74) and resets them on Stop. Use MPE for chords.</p>
+            <p className="mt-2 text-xs leading-5 text-sky-200">One note at a time per channel. Set the receiver to ±{a.monoRange} st manually. Studio combines clip and note bends, pressure and colour (CC74). Use MPE for chords.</p>
           </div>:!a?.zone&&track.clips.some(c=>c.pattern?.notes.some(n=>n.mpe))&&<p>Standard output omits individual expression. Choose Single voice for a melody or MPE for chords.</p>}
           {a&&<>
             {!a.zone&&width(track)>1&&<p>Layers use channels {a.channel}–{a.channel+width(track)-1}.</p>}
@@ -333,7 +337,7 @@ function PortPanel({doc,drafts=[],seek,thru,current,apply,lost,panic,reset,sendi
               onChange={e=>change({externalOnly:e.target.checked})}/>MIDI only · silence local track</label>
           </>}
         </>}
-        <p className="text-xs leading-5 text-zinc-400">Use dedicated channels. Notes, expression and pitch bend follow the main transport. External sound is excluded from exports. Record a return to include it.</p>
+        <p className="text-xs leading-5 text-zinc-400">Use dedicated channels. Notes and controller lanes follow the transport. Stop resets active modulation, pressure, colour and pedals. Record the external sound on a return to include it in exports.</p>
       </>:<>
         <p className="break-words">{selectedOutput()?.label??'System default'} · Main 1–2</p>
         <button className={buttons+' w-full'} onClick={()=>void find(true)}>Check audio outputs</button>

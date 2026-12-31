@@ -2,6 +2,7 @@ import {requestWebMidi} from './webMidi'
 import {android} from '../android'
 import {requestUsb,UsbPort} from '../instruments/androidMidi'
 import {awaitRoute} from '../live/output'
+import {ControllerState} from './controllerState'
 
 export interface Output {
   name:string
@@ -16,6 +17,7 @@ export interface Output {
   heartbeat?():void
   // Timer-backed Web MIDI only. MIDI channel and note packed as ch*128+key.
   readonly heldNotes?:ReadonlySet<number>
+  readonly deliveredControls?:ControllerState
 }
 export interface Candidate {
   id?:string
@@ -46,6 +48,7 @@ function candidate(port:MIDIOutput|UsbPort,feedback:boolean,route?:WebRoute):Can
     const web=port instanceof UsbPort?undefined:port as MIDIOutput & {clear?():void}
     let closed=false,opened=false,queuedUntil=0
     const held=web&&typeof web.clear!=='function'?new Set<number>():undefined
+    const deliveredControls=held&&!feedback?new ControllerState():undefined
     const pending=new Set<ReturnType<typeof setTimeout>>()
     function discard(){for(const t of pending) clearTimeout(t);pending.clear()}
     function present(){
@@ -118,13 +121,14 @@ function candidate(port:MIDIOutput|UsbPort,feedback:boolean,route?:WebRoute):Can
       // but before a queued callback. Keep this bounded to 16 × 128 keys.
       const deliver=(bytes:number[])=>{
         port.send(bytes)
+        deliveredControls?.delivered(bytes)
         const kind=bytes[0]>>4
         if(kind!==9&&kind!==8)return
         const note=((bytes[0]&15)<<7)|bytes[1]
         if(kind===9&&bytes[2])held?.add(note)
         else held?.delete(note)
       }
-      return {name,close,heldNotes:held,checkConnection(){ check();return !closed },clear(){
+      return {name,close,heldNotes:held,deliveredControls,checkConnection(){ check();return !closed },clear(){
         requireOpen()
         discard()
         web?.clear?.()

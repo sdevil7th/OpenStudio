@@ -4,6 +4,7 @@ import {localStep} from '../instruments/pattern'
 import type {Clip} from '../session'
 
 export const receiverRanges=[2,12,24,48,96]
+export const combined=(lane:string)=>lane==='bend'||lane==='pressure'||lane==='timbre'
 interface Wire {
   from:number;to:number;channel:number;transpose:number
   send(frame:number,data:number[]):void
@@ -32,8 +33,8 @@ export function monoLayer(clip:Clip,range:number,wire?:Wire){
   const from=wire?Math.max(clip.start,wire.from):clip.start
   const to=wire?Math.min(clip.start+clip.length,wire.to):clip.start+clip.length
   const at=(step:number)=>clip.start+localStep(p,step)-clip.offset
-  const wheel=p.controls?.filter(c=>c.lane==='bend').map(c=>({frame:at(c.step),value:c.value}))??[]
-  let until=from,w=0,global=0,played=false
+  const controls=p.controls?.filter(c=>combined(c.lane)).map(c=>({...c,frame:at(c.step)}))??[]
+  let until=from,w=0,global=0,pressure=0,colour=64,played=false
   for(const n of performed(p).slice().sort((a,b)=>a.step-b.step)){
     const start=Math.max(from,at(n.step)),end=Math.min(to,at(n.step+n.length))
     if(end<=start)continue
@@ -46,19 +47,28 @@ export function monoLayer(clip:Clip,range:number,wire?:Wire){
     while(frame<end){
       // Chase both streams at the actual clipped attack. Apply points
       // sharing a frame together, avoiding an intermediate out-of-range bend.
-      while(w<wheel.length&&wheel[w].frame<=frame)global=wheel[w++].value
+      let wheel=false,touch=false,timbre=false
+      while(w<controls.length&&controls[w].frame<=frame){
+        const point=controls[w++]
+        if(point.lane==='bend'){global=point.value;wheel=true}
+        if(point.lane==='pressure'){pressure=point.value;touch=true}
+        if(point.lane==='timbre'){colour=point.value;timbre=true}
+      }
       const previous=index
       while(time(index)<=frame)local=points[index++]
       const bend=pitch(global,local.bend,range)
       if(wire){
-        const messages=memberMessages(wire.channel,{...local,bend})
-        wire.send(frame,messages[0])
-        if(frame===start||index!==previous){
-          wire.send(frame,messages[1])
-          wire.send(frame,messages[2])
-        }
+        // Channel pressure adds to finger pressure. Each colour lane is
+        // centred on 64. Clip their sums once to the receiver's 7-bit range.
+        const messages=memberMessages(wire.channel,{bend,
+          pressure:Math.min(127,pressure+local.pressure),
+          slide:Math.max(0,Math.min(127,colour+local.slide-64))})
+        const gesture=frame===start||index!==previous
+        if(gesture||wheel)wire.send(frame,messages[0])
+        if(gesture||touch)wire.send(frame,messages[1])
+        if(gesture||timbre)wire.send(frame,messages[2])
       }
-      frame=Math.min(wheel[w]?.frame??Infinity,time(index))
+      frame=Math.min(controls[w]?.frame??Infinity,time(index))
     }
     if(wire){
       const key=n.pitch+wire.transpose
@@ -66,6 +76,10 @@ export function monoLayer(clip:Clip,range:number,wire?:Wire){
       wire.send(start,[144|wire.channel,key,n.velocity])
       wire.send(end,[128|wire.channel,key,0])
     }
+  }
+  if(played&&wire){
+    if(pressure)wire.send(to,[208|wire.channel,0])
+    if(colour!==64)wire.send(to,[176|wire.channel,74,64])
   }
   return played
 }
