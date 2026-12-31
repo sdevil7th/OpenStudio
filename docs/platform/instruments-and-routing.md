@@ -6,7 +6,7 @@
 
 | Task | Where to start | What to expect |
 |---|---|---|
-| Change a factory sound | **Instruments** | Edit one of twelve starter sounds in [Basic Synth, Drums, Piano and Clean Guitar](instrument-voices.md). Compare a draft, loop it, apply it, then add or update the track. Export a local preset for other projects. Existing unedited patterns retain their original rendering. |
+| Change a factory sound | **Instruments** | Choose from 30 starter sounds in Basic Synth, Drums, Piano and Clean Guitar. For [Studio voices](studio-instruments.md), open Play or compare and apply a Tone draft. Use [the original editors](instrument-voices.md) for their detailed patch controls. |
 | Mix the drum pieces | **MIDI → Repeat on timeline → Separate drum tracks** on a new kit | Create editable clips per used pad in one Undo step. The hats stay together so a closed hit can stop an open one. Adjust individual track levels after splitting. |
 | Set up a clip rack | **More edits → Effects, pitch & NAM → FX rack** | Add a gate or expander, saturation, chorus, flanger, phaser or limiter. Choose one mode per device. Reorder, bypass, compare Dry and Wet, print or restore. [Rack details](effect-controls.md) cover limits and saved settings. The new effects process clips offline. Live channel width and saturation remain separate. |
 | Feed a bus | **Mixer and recording settings → Channel FX & sends** | Leave the main output on for a parallel path or turn it off for sends only. Set each send's tap point, volume, balance, mute and polarity. **Group routing & receives** edits incoming feeds, connects groups and prevents cycles. Four groups are available. |

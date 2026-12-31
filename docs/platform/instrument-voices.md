@@ -2,7 +2,7 @@
 
 **28 December 2026 · web and mobile development branch**
 
-See [instrument controls](patch-matrix.md) for the subsequent modulation matrix, local sound library, keyboard and drum pad comparison. The original checks below describe the first implementation.
+See [Studio voices](studio-instruments.md) for the shared voice bank, fretboard and scoring pads added on 1 January. See [instrument controls](patch-matrix.md) for the subsequent modulation matrix, local sound library, keyboard and drum pad comparison. The original checks below describe the first implementation.
 
 ## Basic Synth
 

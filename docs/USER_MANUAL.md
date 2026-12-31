@@ -331,11 +331,31 @@ recording quality or a completed project.
 #### Included sounds and starter sessions (development)
 
 Open **File > Starter Library / Stock Sounds…** or the same Help entry to search
-three original MIDI sessions and twelve stock-instrument sounds. Select an
+three original MIDI sessions and 30 stock-instrument sounds. Select an
 entry, read its included instruments and learning steps, then choose **Open as
 new project**. Stop playback first. Unsaved edits use Save/Discard/Cancel; a
 recovery copy is required before replacement, and one Undo restores the previous
 session. Playback and recording never start automatically.
+
+The [18 Studio voices](platform/studio-instruments.md) are available from
+**Preset** in four instrument editors. Use **Playing guide** for the selected
+sound. The keyboard and pads audition the sound without writing MIDI to the track.
+
+- In **Basic Synth**, start with Analogue poly or choose a lead, strings,
+  woodwinds or an ambient pad. For a slow swell, choose Velvet horizon,
+  Glass aurora or Distant tide. Hold the keys while adjusting Motion. Increase
+  Rise for a slower entrance on the next note. Release sets the fade after key-up.
+- **Clean Guitar** opens on Steel acoustic. The other choices include Clean
+  electric, Driven electric, Palm-muted drive and Fingerstyle bass. Use the
+  pitch wheel to bend a held note. Leave Glide at zero for chords. Set it above
+  zero and overlap notes on the same MIDI channel for a continuous transition.
+- **Piano** opens on Concert grand. Press CC66 while holding a chord. Release
+  those keys and play short notes over the ringing chord. Let go of CC66 to
+  damp the first chord. CC64 also holds new notes while pressed.
+- In **Drums**, play Acoustic kit from the pads or GM notes 35–81. Close a
+  ringing open hi-hat with the closed or pedal hat.
+
+Choose **Default** in Preset to work with the original instrument controls.
 
 **Pocket electronics**, **Keys and strings** and **Rhythm workshop** use the
 existing Synth, Piano, Clean Guitar and Drums with complete native presets and
@@ -750,6 +770,7 @@ These controls are on the development branch. Keep an editable archive and a ref
 - **Quick recorder on Android**. Open **Quick recorder** from the project where you want the take. When you bring the recording back, Studio places it where the playhead was when you left. If the transfer fails, keep the original WAV in Quick and retry in the same project. Cancelling a transfer leaves the WAV in Quick.
 - **Rescue a recording**. If recovery offers **Check saved recording**, let it verify the continuous audio from the start. **Save recording ZIP** keeps that portion at time zero, without effects or input correction. Verify your copy before clearing local data.
 - **Track effects**. Use **FX** on a track header to open that channel’s width, saturation, blend, bypass and sends. This preserves your selected clip. Use the clip processor for a printed rack. Full desktop insert chains and input FX are separate development work.
+
 - **Join separate audio clips**. Select two or more plain audio clips, choose **More edits → Glue selected audio**, review timing and choose **Prepare join**. **Listen to join** previews up to ten seconds at a time before channel effects. **Apply join** replaces the selection in one undoable step. On one track, processing stays live. Across tracks, confirm that a new dry mix track may sound different because it bypasses the original channel settings and routing. Save a version first if you want the original arrangement after closing Studio.
 - **Heal a split or join MIDI**. To restore compatible slices of one source, select the left clip and use **More edits → Join split to right**. For two to eight adjacent, whole MIDI patterns on one track choose **More edits → Join selected MIDI clips**. Use matching tempo, sound and groove with a combined length of 32, 64 or 128 sixteenth-note steps (2, 4 or 8 bars in 4/4). The current audio stays until you edit the joined notes.
 

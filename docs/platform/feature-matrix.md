@@ -78,8 +78,8 @@ See [MIDI editor](../midi-editor.md), [clip launcher](../midi-clip-launching.md)
 | Pad sampler | 16 pads, record/import, kits, AutoSlice | Fallback sampler and transient tools, no full equivalent | New · basic kit | New · record to pad | New · record to pad |
 | Pitched samples | Keyboard Sampler on web | Sampler playback paths | Port · sample mapping | Port | Port |
 | Scenes and loops | Mobile Looper with live effects | Dev audio/MIDI launcher, quantized scenes, follow actions, capture | Port · scenes | Core · simple pads | Core · simple pads |
-| Stock instruments | Hundreds of instruments and many kits | Synth, piano, guitar, drums, native editor state | Core · small stock set | Core · same presets | Core · same presets |
-| Starter content | Sounds and loops | Dev 12 authored sounds and 3 MIDI sessions | Core · adapted | Core · offline | Core · offline |
+| Stock instruments | Hundreds of instruments and many kits | Four instrument hosts with [18 shared Studio voices](studio-instruments.md) | Core · keys, pads and frets | Core · same presets | Core · same presets |
+| Starter content | Sounds and loops | Dev 30 factory sounds and 3 MIDI sessions | Core · adapted | Core · offline | Core · offline |
 | Personal samples | User samples and saved kits | Local folder scans, tags, favorites, preview, relink | Core · import/cache | Core · Files/share | Core · document picker |
 | Pack and beat catalog | Search, audition, claim, beat stems and licenses | No comparable online catalog | New · original starter packs | New · offline packs | New · offline packs |
 
