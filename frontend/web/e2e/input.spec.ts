@@ -1170,3 +1170,30 @@ test('repeated layer arming stays on chosen input pins and clears without rearmi
   await expect(clips).toHaveCount(6)
   await expect(button('Disarm')).toHaveCount(0)
 })
+
+for(const failure of ['hung','rejected'] as const) test('a '+failure+' suspension releases the finished take and retires its context',async({page})=>{
+  const button=await preparePair(page,true,true)
+  await page.evaluate(hang=>{
+    const suspend=AudioContext.prototype.suspend
+    const close=AudioContext.prototype.close
+    let affected:AudioContext|undefined
+    AudioContext.prototype.suspend=function(){
+      if(affected)return suspend.call(this)
+      affected=this
+      return hang?new Promise<void>(()=>{}):Promise.reject(Error('driver unavailable'))
+    }
+    AudioContext.prototype.close=function(){
+      if(this===affected)document.body.dataset.closedCapture='yes'
+      return close.call(this)
+    }
+  },failure==='hung')
+  await button('Record take').click()
+  await expect(page.locator('[data-local-recording]')).toContainText(/block [1-9]/,{timeout:12000})
+  await button('Stop recording').click()
+  await expect(page.locator('.audio-clip')).toHaveCount(2)
+  await expect(page.locator('body')).toHaveAttribute('data-closed-capture','yes')
+  await expect(button('Record take')).toBeEnabled()
+  await page.reload()
+  await expect(page.locator('.audio-clip')).toHaveCount(2)
+  await expect(page.locator('[data-local-recording]')).toHaveCount(0)
+})

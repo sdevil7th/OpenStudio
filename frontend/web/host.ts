@@ -29,6 +29,19 @@ import kernel from './mixer.wasm?url'
 
 import {mixerLoader} from './live/mixerLoader'
 export const loadMixer=mixerLoader(kernel)
+// A driver may never settle suspend(), even after all sources have been
+// disconnected. Do not hold a finished take or an empty journal hostage.
+async function suspendForReuse(context:AudioContext){
+  let timer:ReturnType<typeof setTimeout>|undefined
+  try{
+    return await Promise.race([
+      context.suspend().then(()=>true),
+      new Promise<false>(resolve=>{timer=setTimeout(()=>resolve(false),500)}),
+    ])
+  }catch{return false}
+  finally{clearTimeout(timer)}
+}
+
 export class JournalError extends Error {}
 export interface Result { frame: number; take?: { draft: Draft; pcm: DiskSound; prefix:RecordedPrefix }; warning?: string }
 export interface Callbacks {
@@ -487,13 +500,16 @@ export class BrowserHost implements Host {
       releaseInput(stream)
       if (android && stream) window.OpenStudioFiles?.postMessage('capture-end')
       try {
-        if (cancelled || routeLost) {
-          // Never reuse a cancelled setup or invalidate fresh consent again
-          // because of a route change already reported during this run.
-          this.context = undefined
-          this.loaded = false
-          if(ctx.state!=='closed')void ctx.close().catch(() => {})
-        } else if (ctx.state === 'running') await ctx.suspend().catch(() => {})
+        if (cancelled || routeLost || (ctx.state==='running' && !await suspendForReuse(ctx))) {
+          if(this.context===ctx){
+            this.context=undefined
+            this.loaded=false
+          }
+          // Closing the old driver must not delay journal cleanup either.
+          if(ctx.state!=='closed'){
+            try{void ctx.close().catch(()=>{})}catch{/* Already detached. */}
+          }
+        }
         if (draftOpen && !journal.blocks) await this.library.discardEmptyDraft()
       } finally { this.currentStop = undefined }
     }
