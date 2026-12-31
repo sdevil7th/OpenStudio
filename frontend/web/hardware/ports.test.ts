@@ -224,3 +224,32 @@ it.each(['abort','replacement','late-error'])('retires timer-held notes only on 
     expect(vi.getTimerCount()).toBe(0)
   }finally{vi.restoreAllMocks();dispose()}
 })
+
+it.each(['pending','replacement'])('detects a silent output %s during a sustained note without waiting for the next message',async reason=>{
+  vi.useFakeTimers()
+  const {port,alternate,swap,signal,dispose}=hardware()
+  try{
+    const [choice]=await discover(signal)
+    const lost=vi.fn(()=>run.finish(true))
+    const out=await choice.connect(signal,lost)
+    const doc=addTake(blank(),'source','Lane',0,96000)
+    const [track]=doc.tracks
+    track.clips[0].pattern={version:1,voice:'keys',bars:1,tempo:120,
+      notes:[{step:0,pitch:60,length:12,velocity:87}]}
+    const assignment={channel:4,transpose:0,program:0,externalOnly:false}
+    const run:Performance=new Performance({port:out,tracks:new Map([[track.id,assignment]]),offset:0,clock:'off'},
+      doc,0,96000,undefined,vi.fn())
+    run.arm({currentTime:0} as AudioContext,0)
+    vi.advanceTimersByTime(50)
+    expect(port.send.mock.calls.some(([bytes])=>bytes[0]===147)).toBe(true)
+    const sent=port.send.mock.calls.length
+    if(reason==='pending')port.connection='pending'
+    else swap()
+    vi.advanceTimersByTime(300)
+    expect(lost).toHaveBeenCalledOnce()
+    expect(port.send).toHaveBeenCalledTimes(sent)
+    expect(alternate.send).not.toHaveBeenCalled()
+    expect(port.close).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  }finally{dispose()}
+})

@@ -252,3 +252,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - Staff reviewed 53 and 79. 254 live and export units passed. The three-engine group passed 75 cases and skipped six. Removed an unsupported Playwright command option and updated the Swift reader to use sampleCount. It compiled with warnings treated as errors.
 - Run the existing long test in `track-share.spec.ts` with `OPENSTUDIO_VERIFY_EXPORTS=1 OPENSTUDIO_VERIFY_LONG_EXPORTS=1 OPENSTUDIO_VERIFY_FULL_TRACK=1 OPENSTUDIO_KEEP_TEST_EXPORTS=1`. Compile `tools/platform/check_export.swift` with `swiftc -parse-as-library` on macOS 26 or later. Pass the expected frame count then the matching fixture paths. Logs in `p3d-main`, `p3d-unit` and `decoder-verified`. Synthetic signal checks passed. Subjective quality not_asserted.
+
+### 31 December 2026 · Priority 3e instruments and hardware
+
+- Staff reviewed the routing change and evidence. Documented the loss callback contract. Two playback cases and one Thru case failed first. Then 342 unit checks, 170 browser cases with one conditional skip and 24 native recall/reopen cases passed. See `midi-red`, `thru-red`, `p3e-final`, `p3e-native`.
+- No MIDI or audio sent to connected devices. Listening and real hardware performance are not_asserted.

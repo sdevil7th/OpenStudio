@@ -155,3 +155,23 @@ it('retires only the thru route on input System Reset without resetting the whol
     expect(release).toHaveBeenCalledExactlyOnceWith(sent.length)
   }finally{owner.abort()}
 })
+
+it('retires Thru on silent output loss and preserves the failed note release warning',async()=>{
+  vi.useFakeTimers()
+  const {start,input,port,send,owner,lost,release,sent}=setup()
+  try{
+    let connected=true
+    Object.assign(port,{checkConnection:()=>connected})
+    await start()
+    send(input,144,62,81)
+    vi.advanceTimersByTime(200)
+    expect(sent).toEqual([[144,62,81]])
+    connected=false
+    port.send=()=>{throw Error('USB device gone')}
+    vi.advanceTimersByTime(200)
+    expect(owner.signal.aborted).toBe(true)
+    expect(release).toHaveBeenCalledOnce()
+    expect(lost).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('reset failed'))
+    expect(vi.getTimerCount()).toBe(0)
+  }finally{owner.abort();vi.useRealTimers()}
+})

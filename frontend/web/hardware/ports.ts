@@ -7,6 +7,11 @@ export interface Output {
   send(data:number[],at?:number):void
   clear():void
   close():void
+  // Web MIDI can silently swap a port between messages. Recheck its
+  // identity on the existing transport/Thru heartbeat without sending data.
+  // On newly detected loss, notify the owner synchronously before returning
+  // false so it also stops the other outputs in the same performance.
+  checkConnection?():boolean
   heartbeat?():void
   // Timer-backed Web MIDI only. MIDI channel and note packed as ch*128+key.
   readonly heldNotes?:ReadonlySet<number>
@@ -118,7 +123,7 @@ function candidate(port:MIDIOutput|UsbPort,feedback:boolean,route?:WebRoute):Can
         if(kind===9&&bytes[2])held?.add(note)
         else held?.delete(note)
       }
-      return {name,close,heldNotes:held,clear(){
+      return {name,close,heldNotes:held,checkConnection(){ check();return !closed },clear(){
         requireOpen()
         discard()
         web?.clear?.()

@@ -94,10 +94,13 @@ export async function openThru(access:PortList,input:ControllerPort,output:Candi
   const {signal}=token
   if(!inputPresent(access,input)) throw Error('MIDI thru input changed. Find the devices again to reconnect.')
   reserveInput(signal)
+  let resetFailed=false
   const fail=(reason='MIDI thru disconnected. Check the devices.')=>{
     if (signal.aborted) return
     token.abort()
-    lost(reason)
+    // Abort releases the keys synchronously. Do not replace the more
+    // important warning if the old instrument could not be silenced.
+    if(!resetFailed)lost(reason)
   }
   // Release notes before the output lease aborts, including on navigation.
   const writer=new AbortController()
@@ -107,7 +110,10 @@ export async function openThru(access:PortList,input:ControllerPort,output:Candi
     clearInterval(timer)
     const ok=active?.stop()
     writer.abort()
-    if (ok===false) lost('MIDI reset failed. Check the destination instrument.')
+    if (ok===false) {
+      resetFailed=true
+      lost('MIDI reset failed. Check the destination instrument.')
+    }
   },{once:true})
   try {
     const port=await output.connect(writer.signal,fail)
@@ -122,7 +128,10 @@ export async function openThru(access:PortList,input:ControllerPort,output:Candi
     active=new Thru(patch,port)
     timer=setInterval(()=>{
       if (!verify()) return
-      try { port.heartbeat?.() } catch { fail() }
+      try {
+        if(port.checkConnection?.()===false)fail()
+        else port.heartbeat?.()
+      } catch { fail() }
     },200)
   } catch (e) { token.abort(); throw e }
 }

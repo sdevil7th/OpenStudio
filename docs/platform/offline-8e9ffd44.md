@@ -59,3 +59,35 @@ Checked dry and tuned paths, silent input, bypass, cancellation and desktop tuni
 Added an opt-in 121-second synthetic sweep plus 137 frames. FFmpeg verified both channels around each 256-packet boundary. A separate [macOS 26+ reader](../../tools/platform/check_export.swift) checked the stream format, counts and video cover. Both decoders read all 22 files at 48,001 or 5,808,137 frames. Three engines produced WAV, AIFF and FLAC. Only Chromium produced M4A and MP4.
 
 **Still needed** — Platform pickers, very large media, sharing interruptions, other destination players and listening.
+
+## Priority 3e instruments and hardware
+
+### 31 MIDI ports
+
+Reproduced a port vanishing or being silently replaced with a key held. Playback and MIDI Thru now check port identity on their existing heartbeat. The replacement receives no messages. A failed reset keeps its warning.
+
+**Still needed** — USB connection, held key release, cable loss and reconnect on physical hardware.
+
+### 34 MPE and expression
+
+Exercised per-note pressure, pitch and slide, import, patch zero, keyswitches, history and reopening in the instrument suite.
+
+**Still needed** — Confirm MPE zones, pressure, bends and sustain on a physical receiver.
+
+### 56 NAM Rack
+
+Checked monitoring loss, saved guitar models, relinking, bypassed cabinets, latency guards, effect order and dry recovery using controlled inputs.
+
+**Still needed** — Sustained heat, real instrument monitoring and a listening check for the chosen amp and cabinet.
+
+### 57 Native returns
+
+Repeated 18 desktop synth, piano and drum returns with ordered effects, plus six AmpliTube 5 VST3 returns through three engines. Recall and reopen matched controls and PCM. Active and bypassed paths differed as expected.
+
+**Still needed** — Physical transfers, other plug-in vendors, automation and MIDI effects. This Mac build lacks Audio Unit hosting.
+
+### 59 Hardware sync
+
+Checked clock follow, transport, timecode, feedback and output loss. Playback checks every 250 ms and Thru every 200 ms without adding timer or MIDI traffic. Background throttling may delay detection.
+
+**Still needed** — Connect four real ports and verify clock loss, locate, feedback and disconnects.

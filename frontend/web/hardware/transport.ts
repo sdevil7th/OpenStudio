@@ -107,6 +107,10 @@ export class Performance {
       if(now-this.last>150) throw Error('Missed MIDI deadline.')
       this.last=now
       if(now>=this.beat){
+        if(this.route.port.checkConnection?.()===false){
+          this.finish(true)
+          return
+        }
         this.route.port.heartbeat?.()
         this.beat=now+250
       }
