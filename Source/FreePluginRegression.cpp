@@ -2814,12 +2814,46 @@ juce::var checkPreviewOwnership()
     const bool padTail = preview.send("pad", source, 48, true, 48000, make, bind) && playBlocks(75)
         && preview.send("pad", source, 48, false, 48000, make, bind) && playBlocks(525)
         && !playBlocks(350) && !preview.mayRender();
-    passed = passed && studioBindings && padTail;
+    // Compare the actual preview lease with the same velocity on a fresh
+    // instrument. A second fade-in erases the leading impact and a generic
+    // two-second timeout silences a crash before the plate stops vibrating.
+    auto kit = std::make_shared<OpenStudioDrumInstrument>();
+    kit->studio.model = 14;
+    kit->prepareToPlay(48000,256);
+    const auto drums = [] { return std::make_unique<OpenStudioDrumInstrument>(); };
+    bool kitMatch = preview.send("crash",kit,49,true,48000,drums);
+    bool attack = false, tail = false;
+    for (int i=0; i<730; ++i)
+    {
+        midi.clear(); original.clear(); buffer.clear();
+        if (i==0) midi.addEvent(juce::MidiMessage::noteOn(1,49,juce::uint8(100)),0);
+        if (i==1 || i==2 || i==4)
+        {
+            if (i!=4) preview.send("crash",kit,49,false,48000,drums);
+            midi.addEvent(juce::MidiMessage::noteOff(1,49),0);
+        }
+        // Re-strike between blocks, then tap entirely within a single block.
+        if (i==1 || i==3)
+        {
+            preview.send("crash",kit,49,true,48000,drums);
+            if (i==3) preview.send("crash",kit,49,false,48000,drums);
+            midi.addEvent(juce::MidiMessage::noteOn(1,49,juce::uint8(100)),0);
+        }
+        kit->processBlock(original,midi);
+        preview.render(buffer.getArrayOfWritePointers(),2,256,48000);
+        if (i==0) attack = original.getMagnitude(0,256)>.0001f;
+        if (i==395) tail = original.getMagnitude(0,256)>1.e-7f;
+        for (int j=0; j<256; ++j)
+            kitMatch = kitMatch && std::abs(buffer.getSample(0,j)-original.getSample(0,j)) < 1.e-6f;
+    }
+    kitMatch = kitMatch && attack && tail && !preview.mayRender();
+    passed = passed && studioBindings && padTail && kitMatch;
     passed = passed && previewEnergy > 0 && sourceEnergy == 0 && secondSurvives && stopped;
     passed = passed && bindingsMatch && previewRoutesIsolated && activityLifecycle;
     auto* result = new juce::DynamicObject(); result->setProperty("plugin", "Isolated preview leases"); result->setProperty("pass", passed);
     result->setProperty("studioBindings", studioBindings);
     result->setProperty("padTail", padTail);
+    result->setProperty("studioKitFromFirstImpactThroughRetirement",kitMatch);
     result->setProperty("sourceRemainsSilent", sourceEnergy == 0); result->setProperty("otherEditorSurvivesStop", secondSurvives); result->setProperty("panicClears", stopped); result->setProperty("liveParameterBindings", bindingsMatch);result->setProperty("previewRoutesStayStereo",previewRoutesIsolated);
     result->setProperty("activityLifecycle", activityLifecycle);
     return result;

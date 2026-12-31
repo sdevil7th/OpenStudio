@@ -18,7 +18,22 @@ public:
                 if (note == -1 || slot.source.lock() != source || slot.rate != rate) { for (auto& value : slot.notes) value.store(0); slot.stop.store(true); return true; }
                 if (on && note >= 0) slot.stop.store(false);
                 slot.heartbeat.store(juce::Time::getMillisecondCounter());
-                if (note >= 0 && note < 128) slot.notes[static_cast<size_t>(note)].store(on ? 100 : 0);
+                if (note >= 0 && note < 128)
+                {
+                    // One control writer. Keep the strike generation even if
+                    // the key comes up again between two audio callbacks.
+                    auto& key = slot.notes[static_cast<size_t>(note)];
+                    const unsigned current = key.load();
+                    key.store(on ? (current & 1u ? current : current + 3u) : current & ~1u);
+                    if (on)
+                    {
+                        // A tail may have finished while this key was being
+                        // published. Either request another block from the
+                        // current lease or acquire a fresh one below.
+                        int reading = 2;
+                        if (!slot.state.compare_exchange_strong(reading,3) && reading == 0) break;
+                    }
+                }
                 return true;
             }
         if (!on || note < 0) return true;
@@ -37,16 +52,25 @@ public:
             // when the project routes a drum piece exclusively to an auxiliary bus.
             if(auto* drums=dynamic_cast<OpenStudioDrumInstrument*>(slot.processor.get()))
                 for(auto& output:drums->pieceOutput)output.store(0);
-            const auto* synth = dynamic_cast<const OpenStudioBasicSynthInstrument*>(slot.processor.get());
-            slot.pad = synth && synth->studio.model.load() >= 16 ? &synth->studio : nullptr;
+            // Keep the same attack and release as playback. The clone owns
+            // this bank until the lease is retired on the control thread.
+            slot.studio = nullptr;
+            const auto attach = [&](const auto* voice)
+            {
+                if (voice && voice->studio.model.load() > 0) slot.studio = &voice->studio;
+            };
+            attach(dynamic_cast<const OpenStudioBasicSynthInstrument*>(slot.processor.get()));
+            attach(dynamic_cast<const OpenStudioPianoInstrument*>(slot.processor.get()));
+            attach(dynamic_cast<const OpenStudioCleanGuitarInstrument*>(slot.processor.get()));
+            attach(dynamic_cast<const OpenStudioDrumInstrument*>(slot.processor.get()));
             slot.processor->setRateAndBufferSizeDetails(rate, 256);
             slot.processor->prepareToPlay(rate, 256);
             slot.synchronize = bind ? bind(*slot.processor) : std::function<void()>();
             slot.audio.setSize(2, 256); slot.midi.ensureSize(4096);
             for (auto& value : slot.notes) value.store(0);
-            slot.playing.fill(0); slot.channel = 1; slot.notes[static_cast<size_t>(note)].store(100);
+            slot.playing.fill(0); slot.channel = 1; slot.notes[static_cast<size_t>(note)].store(3u);
             slot.session = session; slot.source = source; slot.rate = rate; slot.stop.store(false);
-            slot.heartbeat.store(juce::Time::getMillisecondCounter()); slot.gain = 0; slot.quietSamples = 0;
+            slot.heartbeat.store(juce::Time::getMillisecondCounter()); slot.gain = slot.studio ? 1.f : 0.f; slot.quietSamples = 0;
             slot.state.store(1);
             return true;
         }
@@ -72,9 +96,10 @@ public:
             int ready = 1;
             if (!slot.state.compare_exchange_strong(ready, 2)) continue;
             bool stop = slot.stop.load() || slot.source.expired() || slot.rate != rate
-                || ((!slot.pad || slot.quietSamples == 0)
+                || ((!slot.studio || slot.quietSamples == 0)
                     && static_cast<juce::uint32>(juce::Time::getMillisecondCounter() - slot.heartbeat.load()) > 5000);
             if (!stop && slot.synchronize) slot.synchronize();
+            const bool expired = slot.quietSamples > rate * (slot.studio ? 10.1 : 2.);
             bool held = false;
             for (int start = 0; start < count; start += 256)
             {
@@ -84,28 +109,31 @@ public:
                 if (const auto* synth = dynamic_cast<const OpenStudioBasicSynthInstrument*>(slot.processor.get()))
                     if (synth->mpeEnabled.load() >= .5f)
                         previewChannel = synth->mpeLowerMembers.load() > 0 ? 2 : synth->mpeUpperMembers.load() > 0 ? 15 : 1;
-                if (previewChannel != slot.channel)
+                const bool moved = previewChannel != slot.channel;
+                if (moved)
                 {
                     slot.midi.addEvent(juce::MidiMessage::allSoundOff(slot.channel), 0);
                     slot.playing.fill(0); slot.channel = previewChannel;
                 }
                 for (size_t note = 0; note < 128; ++note)
                 {
-                    const int velocity = stop ? 0 : slot.notes[note].load();
-                    held = held || velocity != 0;
-                    if (velocity != slot.playing[note])
-                    {
-                        slot.midi.addEvent(velocity ? juce::MidiMessage::noteOn(slot.channel, static_cast<int>(note), static_cast<juce::uint8>(velocity))
-                                                  : juce::MidiMessage::noteOff(slot.channel, static_cast<int>(note)), 0);
-                        slot.playing[note] = velocity;
-                    }
+                    const unsigned key = slot.notes[note].load();
+                    const unsigned previous = slot.playing[note];
+                    const bool strike = !stop && !moved && key >= 2u && (previous >> 1) != (key >> 1);
+                    const bool down = !stop && ((key & 1u) || strike);
+                    held = held || down;
+                    if ((previous & 1u) && (!down || strike))
+                        slot.midi.addEvent(juce::MidiMessage::noteOff(slot.channel, static_cast<int>(note)),0);
+                    if (down && (!(previous & 1u) || strike))
+                        slot.midi.addEvent(juce::MidiMessage::noteOn(slot.channel, static_cast<int>(note), juce::uint8(100)),0);
+                    slot.playing[note] = (key & ~1u) | unsigned(down);
                 }
                 float* pointers[] = { slot.audio.getWritePointer(0), slot.audio.getWritePointer(1) };
                 juce::AudioBuffer<float> segment(pointers, 2, length);
                 slot.processor->processBlock(segment, slot.midi);
                 for (int i = 0; i < length; ++i)
                 {
-                    slot.gain = juce::jlimit(0.0f, 1.0f, slot.gain + (stop ? -1.0f : 1.0f) / static_cast<float>(rate * .01));
+                    slot.gain = juce::jlimit(0.0f, 1.0f, slot.gain + (stop || (expired && !held) ? -1.0f : 1.0f) / static_cast<float>(rate * .01));
                     for (int ch = 0; ch < juce::jmin(2, channels); ++ch)
                         output[ch][start + i] += slot.audio.getSample(ch, i) * slot.gain;
                 }
@@ -113,26 +141,26 @@ public:
             slot.quietSamples = held ? 0 : slot.quietSamples + count;
             // Bound tails and recover crashed/closed editors even without a
             // final browser message. Retirement/destruction stays off callback.
-            // Released pads require no UI heartbeat. Retire after the actual
+            // Released Studio notes require no UI heartbeat. Retire after the actual
             // envelope, with a hard ceiling even if a voice fails to finish.
-            const bool finished = slot.pad
-                ? (!held && !slot.pad->active()) || slot.quietSamples > rate * 10.1
-                : slot.quietSamples > rate * 2;
-            if (finished) { slot.stop.store(true); stop = true; }
-            slot.state.store(stop && slot.gain == 0 ? 0 : 1);
+            const bool silent = slot.studio && !held && !slot.studio->active();
+            const bool retire = silent || ((stop || (expired && !held)) && slot.gain == 0);
+            int reading = 2;
+            if (!slot.state.compare_exchange_strong(reading,retire ? 0 : 1))
+                slot.state.store(1); // new strike during render, do not retire
         }
     }
     void stopAll() { for (auto& slot : slots) slot.stop.store(true); }
 private:
     struct Slot
     {
-        std::atomic<int> state { 0 }; // free / published / audio-owned / preparing
+        std::atomic<int> state { 0 }; // 0 free, -1 preparing, 1 ready, 2 rendering, 3 rendering with new input
         std::atomic<bool> stop { false };
-        std::array<std::atomic<int>, 128> notes {};
-        std::array<int, 128> playing {};
+        std::array<std::atomic<unsigned>, 128> notes {};
+        std::array<unsigned, 128> playing {};
         std::atomic<juce::uint32> heartbeat { 0 };
         std::unique_ptr<juce::AudioProcessor> processor;
-        const StudioInstrument* pad = nullptr; // owned by processor for this lease
+        const StudioInstrument* studio = nullptr; // owned by processor for this lease
         std::function<void()> synchronize;
         std::weak_ptr<juce::AudioProcessor> source;
         juce::String session;
