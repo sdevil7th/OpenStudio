@@ -1,5 +1,6 @@
 import { PreviewOutput } from '../live/previewOutput'
-import { useEffect, useRef, useState } from 'react'
+import { silencePreview } from '../process/compareAudio'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { Headphones } from 'lucide-react'
 import { RATE } from '../session'
 import { importCode, newCode } from '../sync/private'
@@ -21,8 +22,23 @@ type View=
 const frames=(value:string)=>value.trim()?Math.round(Number(value)*RATE):NaN
 const describe=(error:unknown)=>error instanceof Error?error.message:'Could not complete this operation.'
 
+function useOnLeave(action:()=>void) {
+  const leave=useEffectEvent(action)
+  useLayoutEffect(()=>{
+    const hide=()=>{if(document.hidden)leave()}
+    const exit=()=>leave()
+    document.addEventListener('visibilitychange',hide)
+    window.addEventListener('pagehide',exit)
+    return ()=>{
+      document.removeEventListener('visibilitychange',hide)
+      window.removeEventListener('pagehide',exit)
+    }
+  },[])
+}
+
 function Player({audio,span,mark}:{audio:Blob;span:Span;mark?:(frame:number)=>void}) {
   const player=useRef<PreviewOutput|undefined>(undefined)
+  const voice=useRef<AudioBufferSourceNode|undefined>(undefined)
   const [position,locate]=useState(span.from)
   const [playing,play]=useState(false)
   const [error,report]=useState('')
@@ -30,14 +46,17 @@ function Player({audio,span,mark}:{audio:Blob;span:Span;mark?:(frame:number)=>vo
 
   function release() {
     window.clearInterval(timer.current)
+    if(voice.current)silencePreview(voice.current)
+    voice.current=undefined
     player.current?.close()
     player.current=undefined
   }
   useEffect(()=>release,[])
   function stop() { release(); play(false) }
+  useOnLeave(stop)
 
   async function start() {
-    if(player.current) return
+    if(player.current || document.hidden) return
     const at=position===span.to?span.from:position
     let preview:PreviewOutput|undefined
     try {
@@ -52,7 +71,7 @@ function Player({audio,span,mark}:{audio:Blob;span:Span;mark?:(frame:number)=>vo
       if(!preview.active()) return
       const data=await ctx.decodeAudioData(bytes)
       if(!preview.active()) return
-      const source=ctx.createBufferSource()
+      const source=voice.current=ctx.createBufferSource()
       source.buffer=data
       const gain=ctx.createGain()
       gain.gain.value=.35
@@ -97,13 +116,20 @@ export function ListeningDesk({source,lock}:{source:ListeningSource;lock:(value:
   const [point,place]=useState(''), [until,finish]=useState('')
   const [chosen,choose]=useState<string[]>([])
   const [error,report]=useState(''), [status,tell]=useState('')
-  const active=useRef<AbortController|undefined>(undefined)
+  const [revealed,reveal]=useState(false)
+  const active=useRef<{job:AbortController;interruptible:boolean}|undefined>(undefined)
   const [work,busy]=useState('')
-  useEffect(()=>()=>active.current?.abort(),[])
+  useEffect(()=>()=>active.current?.job.abort(),[])
+  useOnLeave(()=>{
+    reveal(false)
+    approve(false)
+    if(active.current?.interruptible)active.current.job.abort()
+  })
 
-  async function run(label:string,task:(signal:AbortSignal)=>Promise<void>) {
-    if(active.current) return
-    const job=active.current=new AbortController()
+  async function run(label:string,task:(signal:AbortSignal)=>Promise<void>,{interruptible=true}={}) {
+    if(active.current || document.hidden) return
+    const job=new AbortController()
+    active.current={job,interruptible}
     lock(true);busy(label);report('');tell('')
     try {await task(job.signal)}
     catch(error){report(job.signal.aborted?'Cancelled.':describe(error))}
@@ -111,7 +137,7 @@ export function ListeningDesk({source,lock}:{source:ListeningSource;lock:(value:
   }
 
   function reset() {
-    show(undefined);approve(false);select(undefined);enter('');choose([]);update([])
+    reveal(false);show(undefined);approve(false);select(undefined);enter('');choose([]);update([])
     write('');place('');finish('');report('');tell('')
   }
   async function prepare(signal:AbortSignal) {
@@ -152,6 +178,10 @@ export function ListeningDesk({source,lock}:{source:ListeningSource;lock:(value:
       await encryptListening(view.copy,await importCode(view.code),signal):
       await encryptListening({ref:view.copy.ref,notes},view.key,signal)
     signal.throwIfAborted()
+    // Opening the native file picker can itself hide Studio. Once the file
+    // has been handed off, only the picker can cancel that write.
+    if(document.hidden || !active.current)throw Error('Cancelled. Check the excerpt before sharing.')
+    active.current.interruptible=false
     await source.save(file,view.mode==='preview'?'listening-copy.osjob':'listening-reply.osjob')
     approve(false)
     tell('Check your saved file. Share it privately with the intended person.')
@@ -183,8 +213,10 @@ export function ListeningDesk({source,lock}:{source:ListeningSource;lock:(value:
         mark={view.mode==='listen'?frame=>{place(rangeSeconds(frame));finish('')}:undefined}/>}
       {view?.mode==='preview' && <>
         <p>Only this stereo excerpt, its start and end times, a random reference and a project and mix fingerprint go into the encrypted file. No stems, names or contacts. Recipients can keep and copy it.</p>
-        <p>Keep this code for replies. Send it separately from the file. Studio forgets it when you leave this tab.</p>
-        <label>Listening code<input readOnly value={view.code} spellCheck={false} autoComplete="off" onClick={e=>e.currentTarget.select()}/></label>
+        <p>Keep this code for replies. Send it separately from the file. When this page is hidden, Studio hides the code and clears sharing approval.</p>
+        <label>Listening code<input readOnly type={revealed?'text':'password'} value={revealed?view.code:''}
+          placeholder="Hidden" spellCheck={false} autoComplete="off" onClick={e=>e.currentTarget.select()}/></label>
+        <button onClick={()=>reveal(!revealed)}>{revealed?'Hide code':'Show code'}</button>
         <label className="artist-consent"><input type="checkbox" checked={approval} onChange={e=>approve(e.target.checked)}/>
           I saved the code and have permission to share this excerpt.</label>
       </>}
@@ -219,14 +251,14 @@ export function ListeningDesk({source,lock}:{source:ListeningSource;lock:(value:
           </label>
         })}
         <button className="artist-primary" disabled={!chosen.length || view.verified?.revision!==revision} onClick={()=>void run('Saving notes…',
-          ()=>view.verified!.accept(new Set(chosen)))}>Add feedback as markers</button>
+          ()=>view.verified!.accept(new Set(chosen)),{interruptible:false})}>Add feedback as markers</button>
       </>}
       {view && <button onClick={reset}>Clear listening session</button>}
     </fieldset>
     {work && <p role="status">{work}</p>}
-    {work && !work.startsWith('Saving') && <button onClick={()=>active.current?.abort()}>Cancel</button>}
+    {work && !work.startsWith('Saving') && <button onClick={()=>active.current?.job.abort()}>Cancel</button>}
     {status && <p role="status" className="artist-notice">{status}</p>}
     {error && <p role="alert" className="artist-error">{error}</p>}
-    <p className="artist-small">Unsaved notes and codes disappear when you close or switch tabs. Shared files cannot be recalled.</p>
+    <p className="artist-small">Closing Artist preview or leaving Listen clears unsaved notes and codes. Shared files cannot be recalled.</p>
   </div>
 }

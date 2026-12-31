@@ -131,3 +131,11 @@ Used a silent 30-minute VP8 source. In 120 seconds of continuous playback near i
 The guided take test now runs in all three browsers. A denied permission followed by two controlled worklet takes produced separate muted candidates of 57,600 samples with distinct expected levels in the editable ZIP. Also checked approval changes, cue review and desktop returns.
 
 **Still needed** — Real spoken take, punch, returned edits, private monitoring and listening at joins.
+
+## Priority 5 artist workspace
+
+### 94 Artist dashboard
+
+Private listening now starts with the code hidden. Hiding the page stops and disconnects an active source, hides the code again, clears sharing approval and cancels preparation before file handoff. A picker already open can cancel or finish. Verified retry, excerpt boundaries, timed feedback, private actor isolation, recovery after host restart, handoff to a second temporary host, erasure and showcase races on loopback.
+
+**Still needed** — Independent physical devices, native file pickers and a privacy review before any wider rollout. No public room, feed, paid service or publication was enabled.

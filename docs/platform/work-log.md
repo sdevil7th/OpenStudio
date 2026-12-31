@@ -266,3 +266,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 ### 31 December 2026 · Priority 4b picture and dialogue
 
 - Staff review approved the initial 64 browser passes with two skips and the subsequent test expansion. Removed the Chromium restriction for controlled dialogue audio. All three browser implementations passed, and WebKit and Firefox passed twice more. No live input or personal footage. See `p4b`, `portability` and `portability-repeat`.
+
+### 31 December 2026 · Priority 5 artist workspace
+
+- Reproduced visible listening codes and a hidden page that could continue preparing a copy. Staff caught a further WebKit source retirement hazard. Added an explicit disconnect and stop and verified playback had advanced before hiding the page. Added picker cancellation and retry after the file handoff.
+- Staff approved the 105 initial artist browser passes and 12 final focused passes including the new picker case. 48 community tests and six browser/temporary-host cases passed. No external traffic. See `listen-red`, `listen-stop-red`, `listen-final`, `p5`, `community` and `room`.

@@ -38,6 +38,7 @@ test('private excerpt excludes adjacent material, receives a timed region and sa
     await page.getByLabel('Excerpt end (s)').fill('4')
     await button(page,'Preview excerpt').click()
     await expect(button(page,'Save encrypted copy')).toBeDisabled()
+    await button(page,'Show code').click()
     const code=await page.getByLabel('Listening code').inputValue()
     await page.getByRole('checkbox',{name:/permission/}).check()
     const file=await save(page,'Save encrypted copy')
@@ -95,4 +96,129 @@ test('private excerpt excludes adjacent material, receives a timed region and sa
       expect(await p.evaluate(value=>JSON.stringify(localStorage).includes(value),code)).toBe(false)
     }
   } finally {await peer.close()}
+})
+
+async function previewPrivateCopy(page:Page,url='/') {
+  await page.setViewportSize({width:320,height:680})
+  await page.goto(url)
+  await page.getByLabel('Import audio file').setInputFiles({
+    name:'Silence.wav',mimeType:'audio/wav',buffer:Buffer.from(wav([new Float32Array(8*RATE)]))})
+  await expect(page.locator('.audio-clip')).toHaveCount(1)
+  await desk(page)
+  await button(page,'Preview excerpt').click()
+  await expect(button(page,'Save encrypted copy')).toBeDisabled()
+}
+
+test('leaving a private excerpt stops playback, masks its code and drops sharing approval',async({page})=>{
+  await previewPrivateCopy(page)
+  const code=page.getByLabel('Listening code')
+  await expect(code).toHaveAttribute('type','password')
+  await expect(code).toHaveValue('')
+  await button(page,'Show code').click()
+  await expect(code).toHaveAttribute('type','text')
+  const first=await code.inputValue()
+  expect(first.length).toBe(43)
+  await fits(page)
+  await page.getByRole('checkbox',{name:/permission/}).check()
+  await page.evaluate(()=>{
+    const start=AudioBufferSourceNode.prototype.start
+    AudioBufferSourceNode.prototype.start=function(...args){
+      start.apply(this,args)
+      const stop=this.stop.bind(this),disconnect=this.disconnect.bind(this)
+      this.stop=()=>{stop();document.documentElement.dataset.excerptStopped='yes'}
+      this.disconnect=()=>{disconnect();document.documentElement.dataset.excerptDetached='yes'}
+    }
+  })
+  await button(page,'Play excerpt').click()
+  await expect.poll(async()=>Number(await page.getByLabel('Excerpt playhead').inputValue())).toBeGreaterThan(0)
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')))
+  await expect(page.locator('html')).toHaveAttribute('data-excerpt-stopped','yes')
+  await expect(page.locator('html')).toHaveAttribute('data-excerpt-detached','yes')
+  await expect(button(page,'Play excerpt')).toBeVisible()
+  await expect(code).toHaveAttribute('type','password')
+  await expect(code).toHaveValue('')
+  await expect(button(page,'Save encrypted copy')).toBeDisabled()
+  await button(page,'Show code').click()
+  expect((await code.inputValue())===first).toBe(true)
+  await button(page,'Clear listening session').click()
+  await button(page,'Preview excerpt').click()
+  await button(page,'Show code').click()
+  expect((await code.inputValue())===first).toBe(false)
+})
+
+test('a hidden page cancels excerpt preparation before file handoff and can retry',async({page})=>{
+  await previewPrivateCopy(page)
+  const consent=page.getByRole('checkbox',{name:/permission/})
+  await consent.check()
+  const saved:string[]=[]
+  page.on('download',item=>saved.push(item.suggestedFilename()))
+  // Pause the first WAV validation read, before the destination is opened.
+  await page.evaluate(()=>{
+    const read=Blob.prototype.arrayBuffer
+    Blob.prototype.arrayBuffer=async function(this:Blob) {
+      const bytes=await read.call(this)
+      if(bytes.byteLength>=12 && new DataView(bytes).getUint32(0)===0x52494646){
+        Blob.prototype.arrayBuffer=read
+        await new Promise<void>(resolve=>{
+          window.addEventListener('resume-copy',()=>resolve(),{once:true})
+          document.documentElement.dataset.waitingForCopy='1'
+        })
+      }
+      return bytes
+    }
+  })
+  await button(page,'Save encrypted copy').click()
+  await expect(page.locator('html')).toHaveAttribute('data-waiting-for-copy','1')
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,value:true})
+    document.dispatchEvent(new Event('visibilitychange'))
+    Reflect.deleteProperty(document,'hidden')
+    window.dispatchEvent(new Event('resume-copy'))
+  })
+  await expect(page.getByRole('alert')).toContainText('Cancelled')
+  await expect(consent).not.toBeChecked()
+  expect(saved).toEqual([])
+  await consent.check()
+  const file=await save(page,'Save encrypted copy')
+  expect(file.name).toBe('listening-copy.osjob')
+  expect(saved).toEqual(['listening-copy.osjob'])
+})
+
+test('the Android file picker can hide the page and cancel or finish after handoff',async({page,baseURL,request})=>{
+  const origin='https://appassets.androidplatform.net'
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url())
+    if(url.origin!==origin||req.method()!=='GET'||url.search)return route.abort()
+    const response=await request.get(baseURL+url.pathname,{maxRedirects:0})
+    try{await route.fulfill({response})}finally{await response.dispose()}
+  })
+  try {
+    await page.addInitScript(()=>{
+      let first=true
+      const events:string[]=[]
+      window.OpenStudioFiles={onmessage:null,postMessage(value){
+        const op=value.split(':',1)[0]
+        if(op==='ready')return
+        events.push(op)
+        document.documentElement.dataset.fileSteps=events.join(',')
+        if(op==='abort')return
+        if(op==='begin')window.dispatchEvent(new Event('pagehide'))
+        const data=first?'cancel':'ok'
+        first=false
+        queueMicrotask(()=>this.onmessage?.(new MessageEvent('message',{data})))
+      }}
+    })
+    await previewPrivateCopy(page,origin+'/')
+    const consent=page.getByRole('checkbox',{name:/permission/})
+    const write=button(page,'Save encrypted copy')
+    await consent.check()
+    await write.click()
+    await expect(page.getByRole('alert')).toContainText('Export cancelled')
+    await expect(write).toBeDisabled()
+    await consent.check()
+    await write.click()
+    await expect(page.getByText(/Check your saved file/)).toBeVisible()
+    await expect(page.locator('html')).toHaveAttribute('data-file-steps',/^begin,abort,begin,(data,)+finish$/)
+    await expect(write).toBeDisabled()
+  } finally {await page.unrouteAll({behavior:'wait'})}
 })
