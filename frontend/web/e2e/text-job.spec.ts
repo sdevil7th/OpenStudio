@@ -534,3 +534,41 @@ test('navigation masks a revealed job code and stops request preparation before 
   await ready
   await expect(code).not.toHaveValue('existing')
 })
+
+test('leaving while keeping an encrypted request cancels the pending copy and preserves retry',async({page})=>{
+  await page.goto('/')
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await button('Session options').click()
+  await button('Desktop render jobs').click()
+  await page.getByLabel('Desktop task').selectOption('speech')
+  await page.getByRole('textbox',{name:'Text for desktop'}).fill('Local history test')
+  const ready=page.waitForEvent('download')
+  await button('Save encrypted request').click()
+  await ready
+  await page.getByText('Local job history',{exact:false}).click()
+  await page.evaluate(()=>{
+    const storage=navigator.storage
+    Object.defineProperty(navigator,'storage',{value:storage})
+    let first=true
+    Object.defineProperty(storage,'estimate',{value:()=>{
+      if(!first)return Promise.resolve({quota:2**30,usage:0})
+      first=false
+      return new Promise(resolve=>{
+        window.addEventListener('stale-estimate',()=>resolve({quota:2**30,usage:0}),{once:true})
+        document.body.dataset.pending='yes'
+      })
+    }})
+  })
+  await button('Keep encrypted request').click()
+  await expect(page.locator('body')).toHaveAttribute('data-pending','yes')
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')))
+  await expect(button('Keep encrypted request')).toBeEnabled({timeout:2000})
+  await expect(page.getByRole('alert')).toContainText('No history copy was added')
+  await expect(button('Open request')).toHaveCount(0)
+  await button('Keep encrypted request').click()
+  await expect(button('Open request')).toBeEnabled()
+  await page.evaluate(()=>window.dispatchEvent(new Event('stale-estimate')))
+  await button('Refresh history').click()
+  await expect(page.getByText('Local job history · 1 in project')).toBeVisible()
+  await expect(button('Open request')).toHaveCount(1)
+})

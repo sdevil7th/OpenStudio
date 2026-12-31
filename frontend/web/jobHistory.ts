@@ -1,3 +1,5 @@
+import {readWithDeadline} from './readWithDeadline'
+import {spaceBeforeWrite} from './spaceBeforeWrite'
 import {modelName,type Brief,type JobKind} from './textJob'
 
 export interface Entry {
@@ -54,15 +56,19 @@ export function metadata({stage,file,brief}:Envelope):Entry{
   const model=modelName(brief)
   return {project,kind,seconds,tempo,seed,start,model,stage,id:crypto.randomUUID(),created:Date.now(),size:file.size}
 }
-export async function retain(envelope:Envelope){
+export async function retain(envelope:Envelope,signal?:AbortSignal){
   const row=metadata(envelope)
   if(row.size>32*MiB+9216 || row.size===0)throw Error('Empty or oversized encrypted job.')
-  const space=await navigator.storage?.estimate?.().catch(()=>undefined)
-  // Detach files from the source picker before the write transaction.
-  const bytes=await envelope.file.arrayBuffer()
+  const space=await spaceBeforeWrite('No history copy was added. Try again.',signal)
+  // Bound only reads. Never report cancellation while a transaction may
+  // still commit a history row in the background.
+  const bytes=await readWithDeadline(()=>envelope.file.arrayBuffer(),20000,
+    ()=>Error('Reading the encrypted file timed out. No history copy was added. Try again.'),signal)
   if(bytes.byteLength!==row.size)throw Error('The encrypted copy is incomplete. Reopen the original file.')
   return transact('readwrite',async(rows,files)=>{
-    capacity(await request(rows.getAll()),bytes.byteLength,space)
+    const entries=await request(rows.getAll())
+    signal?.throwIfAborted()
+    capacity(entries,bytes.byteLength,space)
     await request(rows.add(row))
     await request(files.add(bytes,row.id))
     return row

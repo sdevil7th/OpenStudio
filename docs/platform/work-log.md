@@ -483,3 +483,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - Reproduced stale storage admission for SW and S after a simulated clock jump. Reused the bounded read helper while retaining the stricter estimate requirement for saved pauses. Staff review approved.
 - [All three private model checks](pr44-e30f1f50.md#check-60) passed through saved-window recovery and editable insertion in Chromium. Tested only with generated sweeps on the Mac. No weights in Git, account access or physical audio. Performance is diagnostic_only and subjective quality is not_asserted.
+
+### 2027-01-01 · 65 and 73 · Keep encrypted copies without late writes
+
+- A pending local copy survived navigation and held the dialog open before the change. The owner now aborts preflight on leave. A timed-out file or quota read cannot commit a late history copy. Started transactions still complete or abort atomically.
+- Staff approved. The [history, speech and translation checks](pr44-e30f1f50.md#check-65) include 42 real offline speech round trips. No new ACE-Step generation or cloud operations.

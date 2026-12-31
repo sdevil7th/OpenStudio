@@ -4,7 +4,7 @@ import {clock,findClip,type Session} from './session'
 
 export function JobHistory({doc,ready,current,change,run,open}:{
   doc:Session; ready:boolean; current?:Envelope; change:(value?:Envelope)=>void
-  run:(task:()=>Promise<void>)=>Promise<void>; open:(file:Blob,entry:Entry)=>Promise<void>
+  run:(task:(signal:AbortSignal)=>Promise<void>)=>Promise<void>; open:(file:Blob,entry:Entry)=>Promise<void>
 }){
   const [items,setItems]=useState<Entry[]>([])
   const [failed,fail]=useState(false)
@@ -14,10 +14,11 @@ export function JobHistory({doc,ready,current,change,run,open}:{
     listHistory().then(rows=>{if(live){setItems(rows);fail(false)}}).catch(()=>{if(live)fail(true)})
     return ()=>{live=false}
   },[revision])
-  async function keep(){
+  async function keep(signal:AbortSignal){
     if(!current||current.entry)return
-    try {change({...current,entry:await retain(current)})}
+    try {change({...current,entry:await retain(current,signal)})}
     catch(error){
+      if(signal.aborted)throw Error('No history copy was added. Keep Studio open and try again.')
       if(error instanceof DOMException)throw Error('Could not keep a copy. Check device space and local storage access.')
       throw error
     }

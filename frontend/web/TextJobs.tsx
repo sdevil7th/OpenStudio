@@ -142,12 +142,12 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
       release()
     }
   },[])
-  async function run(task:()=>Promise<void>,local=false){
+  async function run(task:(signal:AbortSignal)=>Promise<void>,local=false){
     stop()
     warn('')
     working(true)
     reader.current=new AbortController()
-    try{await task()}
+    try{await task(reader.current.signal)}
     catch(e){
       if (local && reader.current.signal.aborted) warn('Local render cancelled. No track was added.')
       else warn(e instanceof Error&&!(e instanceof DOMException)?e.message:
