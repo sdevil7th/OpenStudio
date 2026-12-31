@@ -8,7 +8,7 @@ The [desktop action inventory](desktop-actions.md) compares command registration
 
 ## 99-workflow checklist
 
-[Consolidated Android checks](pr44-b1c659f2.md) and the [work log](work-log.md#31-december-2026--consolidated-android-checks-and-pr-44) follow the push of 11 commits through `b1c659f2`. Virtual Android results are tracked separately from physical device results.
+[Consolidated Android checks](pr44-b1c659f2.md) and the [work log](work-log.md#31-december-2026--consolidated-android-checks-and-pr-44) follow the push of 11 commits through `b1c659f2`. The [31 passing CI checks](pr44-b1c659f2.md#hosted-verification) apply to that revision. The subsequent mixer and MIDI corrections were tested locally. Virtual Android results are tracked separately from physical device results.
 
 [31 December · Earlier verification and fixes](pr44-22953b6f.md) separates the 13 pushed commits from the local follow-ups. [Hosted checks](pr44-22953b6f.md#hosted-verification) passed at `22953b6f` with 31 successes and one diagnostic skip. The [pending edit recovery test](pr44-22953b6f.md#recover-an-edit-before-switching-cloud-versions) checks both the offline edit and the original cloud version.
 
