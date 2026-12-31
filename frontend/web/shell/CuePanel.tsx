@@ -692,7 +692,7 @@ function BackingReview({doc,media,cue,approved,slot}:{
         controller.signal.throwIfAborted()
         if(active.current?.controller===controller)active.current.pair=pair
         return pair
-      },()=>{if(active.current?.player===player)stop()})
+      },()=>{if(active.current?.player===player)stop()},'backing')
       if(active.current?.player!==player)return
       if(started)show('line')
       else stop()

@@ -488,3 +488,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - A pending local copy survived navigation and held the dialog open before the change. The owner now aborts preflight on leave. A timed-out file or quota read cannot commit a late history copy. Started transactions still complete or abort atomically.
 - Staff approved. The [history, speech and translation checks](pr44-e30f1f50.md#check-65) include 42 real offline speech round trips. No new ACE-Step generation or cloud operations.
+
+### 2027-01-01 · 76–77 · Verify picture links and prevent late dialogue playback
+
+- An audio file renamed to MP4, a held picture read and two delayed take starts all failed their new regressions first. Verified metadata before linking and retired timed-out reads and output preparation. Preserved a separate preparation budget for the backing worker after staff review.
+- [Picture and dialogue verification](pr44-e30f1f50.md#check-76) passed 72 browser cases, including independent FFmpeg checks. One earlier WebKit boot timeout is recorded there. Staff re-review approved. No recordings from a physical input.

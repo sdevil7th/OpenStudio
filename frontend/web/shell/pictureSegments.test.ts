@@ -108,3 +108,22 @@ it('moves all cuts together, detaches on relink and leaves a conflicting remembe
   expect(applyMotion(active,move,'project',false,show)).toContain('left in place')
   expect(show).toHaveBeenCalledTimes(2)
 })
+
+it('stops a stalled video read without publishing late verification progress',async()=>{
+  vi.useFakeTimers()
+  const clip=new File(['local clip'],'source.webm')
+  const progress=vi.fn()
+  let release!:(bytes:ArrayBuffer)=>void
+  const slice=new Blob(['local clip'])
+  slice.arrayBuffer=()=>new Promise(resolve=>{release=resolve})
+  clip.slice=()=>slice
+  try {
+    const pending=expect(pictureIdentity(clip,new AbortController().signal,progress)).rejects.toThrow(/timed out/)
+    await vi.advanceTimersByTimeAsync(15000)
+    await pending
+    release(new ArrayBuffer(clip.size))
+    await vi.advanceTimersByTimeAsync(1)
+    expect(progress).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  }finally{vi.useRealTimers()}
+})

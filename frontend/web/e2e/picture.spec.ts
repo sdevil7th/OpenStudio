@@ -10,12 +10,12 @@ test('a muted local picture follows the ruler and unlinks on reload',async({page
   await expect(page.locator('.audio-clip')).toHaveCount(1)
   await button('Session options').click()
   const video=page.getByLabel('Muted reference picture')
+  const supports=await page.evaluate(()=>document.createElement('video').canPlayType('video/webm; codecs="vp8"'))
   // Synthetic silent 3-second blue VP8 frame sequence, 64x64 at 10 fps.
   await page.getByLabel('Link video at playhead').setInputFiles(fileURLToPath(new URL('./fixtures/blue.webm',import.meta.url)))
-  await expect(video).toBeVisible()
-  await expect(video).toHaveJSProperty('muted',true)
-  const supports=await video.evaluate((v:HTMLVideoElement)=>v.canPlayType('video/webm; codecs="vp8"'))
   if(supports){
+    await expect(video).toBeVisible()
+    await expect(video).toHaveJSProperty('muted',true)
     await expect.poll(()=>video.evaluate((v:HTMLVideoElement)=>v.readyState)).toBeGreaterThan(0)
     await page.locator('.ruler').click({position:{x:80,y:8}})
     await expect.poll(()=>video.evaluate((v:HTMLVideoElement)=>v.currentTime)).toBeGreaterThan(0)
@@ -75,7 +75,10 @@ test('a muted local picture follows the ruler and unlinks on reload',async({page
     })
     await expect(video).toHaveAttribute('data-seeks','1')
     await button('Compact').click()
-  }else await expect(page.getByRole('alert')).toContainText('cannot read')
+  }else{
+    await expect(page.getByRole('alert')).toContainText('No picture was linked',{timeout:15000})
+    await expect(video).toHaveCount(0)
+  }
   await page.reload()
   await expect(button('Session options')).toBeEnabled()
   await expect(video).toHaveCount(0)
@@ -84,6 +87,7 @@ test('a muted local picture follows the ruler and unlinks on reload',async({page
 test('opt-in picture metadata recalls a signed offset, rejects a mismatched file and forgets on unlink',async({page})=>{
   await page.setViewportSize({width:360,height:720})
   await page.goto('/')
+  test.skip(!await page.evaluate(()=>!!document.createElement('video').canPlayType('video/webm; codecs="vp8"')),'Requires the local VP8 decoder.')
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
   await page.getByLabel('Import audio file').setInputFiles({name:'Audio.wav',mimeType:'audio/wav',buffer:Buffer.from(wav([new Float32Array(144000)]))})
   await expect(page.locator('.audio-clip')).toHaveCount(1)
@@ -327,4 +331,19 @@ test('continuous playback keeps a late fractional picture in step without replay
   expect(report.longest).toBeLessThan(1500)
   expect(report.p95).toBeLessThanOrEqual(120)
   await expect(video).toHaveJSProperty('muted',true)
+})
+
+test('rejects a first audio-only picture without remembering it and permits a valid retry',async({page})=>{
+  await page.goto('/')
+  await page.getByRole('button',{name:'Session options',exact:true}).click()
+  const picker=page.getByLabel('Link video at playhead')
+  await picker.setInputFiles({name:'audio.mp4',mimeType:'audio/wav',buffer:Buffer.from(wav([new Float32Array(4800)]))})
+  await expect(page.getByRole('alert')).toContainText('No picture was linked',{timeout:5000})
+  await expect(page.getByLabel('Muted reference picture')).toHaveCount(0)
+  await expect(page.getByLabel('Remember picture link on this device')).toHaveCount(0)
+  await expect(picker).toBeEnabled()
+  if(await page.evaluate(()=>!!document.createElement('video').canPlayType('video/webm; codecs="vp8"'))){
+    await picker.setInputFiles(fileURLToPath(new URL('./fixtures/blue.webm',import.meta.url)))
+    await expect(page.getByLabel('Muted reference picture')).toHaveJSProperty('muted',true)
+  }
 })

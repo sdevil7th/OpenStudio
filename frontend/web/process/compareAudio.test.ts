@@ -58,3 +58,54 @@ it('never schedules an abandoned read, including after a successful output resum
   expect(started).toEqual([])
   expect(close).toHaveBeenCalledOnce()
 })
+
+it.each(['file','resume'])('a stalled %s cannot play a late take or retire a new comparison',async source=>{
+  vi.useFakeTimers()
+  let release!:()=>void
+  const held=new Promise<void>(resolve=>{release=resolve})
+  try {
+    const {player,started,close}=setup()
+    if(source==='resume')AudioContext.prototype.resume=()=>held
+    const sound=[new Float32Array(100)]
+    const first=expect(player.beginPrepared(async()=>{
+      if(source==='file')await held
+      return {sound}
+    },vi.fn())).rejects.toThrow(/timed out/)
+    await vi.advanceTimersByTimeAsync(12000)
+    await first
+    expect(close).toHaveBeenCalledOnce()
+    const retry=setup()
+    expect(await retry.player.beginPrepared(async()=>({sound}),vi.fn())).toBe(true)
+    release()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(started).toEqual([])
+    expect(retry.started).toEqual([5.015])
+    expect(retry.close).not.toHaveBeenCalled()
+    retry.player.close()
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {vi.useRealTimers()}
+})
+
+it('allows the backing worker its render budget without extending output startup',async()=>{
+  vi.useFakeTimers()
+  try{
+    const {player,started}=setup()
+    const mix=player.beginPrepared(async()=>{
+      await new Promise(resolve=>setTimeout(resolve,30000))
+      return {sound:[new Float32Array(100)]}
+    },vi.fn(),'backing')
+    await vi.advanceTimersByTimeAsync(30001)
+    expect(await mix).toBe(true)
+    expect(started).toHaveLength(1)
+    player.close()
+    const pending=setup()
+    AudioContext.prototype.resume=()=>new Promise(()=>{})
+    const stuck=expect(pending.player.beginPrepared(async()=>({sound:[new Float32Array(100)]}),
+      vi.fn(),'backing')).rejects.toThrow(/timed out/)
+    await vi.advanceTimersByTimeAsync(12001)
+    await stuck
+    expect(pending.started).toHaveLength(0)
+    expect(pending.close).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  }finally{vi.useRealTimers()}
+})

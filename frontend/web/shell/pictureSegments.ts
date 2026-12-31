@@ -1,4 +1,4 @@
-import {awaitTask} from '../awaitTask'
+import {readWithDeadline} from '../readWithDeadline'
 import type {CommandManager} from '../../src/store/commands/CommandManager'
 import {linkMetadata,recall,remember,validSegments,type PictureLink,type PictureSegment} from './pictureSync'
 
@@ -22,6 +22,8 @@ export function segmentAt(rows:readonly PictureSegment[],frame:number){
 // Local source identity for edit lists. Hash the ordered 4 MiB page digests
 // rather than attempting to hold a whole movie in a phone's address space.
 export async function pictureIdentity(file:Blob,signal:AbortSignal,progress?:(percent:number)=>void) {
+  const check=<T>(read:()=>Promise<T>)=>readWithDeadline(read,15000,
+    ()=>Error('Video verification timed out. Reopen the local file and try again.'),signal)
   const page=4*1024*1024,count=Math.ceil(file.size/page)
   if(!Number.isSafeInteger(file.size)||file.size<=0||count>262144)
     throw Error('Choose a local video up to 1 TiB to edit segments.')
@@ -30,16 +32,16 @@ export async function pictureIdentity(file:Blob,signal:AbortSignal,progress?:(pe
   for(let i=0;i<count;i++){
     signal.throwIfAborted()
     const start=i*page,end=Math.min(start+page,file.size)
-    const bytes=await awaitTask(file.slice(start,end).arrayBuffer(),signal)
+    const bytes=await check(()=>file.slice(start,end).arrayBuffer())
     signal.throwIfAborted()
     if(bytes.byteLength!==end-start)throw Error('Video changed. Choose the original again.')
-    hashes.set(new Uint8Array(await awaitTask(crypto.subtle.digest('SHA-256',bytes),signal)),i*32)
+    hashes.set(new Uint8Array(await check(()=>crypto.subtle.digest('SHA-256',bytes))),i*32)
     signal.throwIfAborted()
     const percent=Math.floor(100*(i+1)/count)
     if(percent!==shown){shown=percent;progress?.(percent)}
   }
   signal.throwIfAborted()
-  const index=await awaitTask(crypto.subtle.digest('SHA-256',hashes),signal)
+  const index=await check(()=>crypto.subtle.digest('SHA-256',hashes))
   signal.throwIfAborted()
   return Array.from(new Uint8Array(index),b=>b.toString(16).padStart(2,'0')).join('')
 }

@@ -497,6 +497,8 @@ test('guided dialogue captures muted candidates, returns to review and keeps ret
   await button('Redo').click()
   await expect(page.locator('.audio-clip')).toHaveCount(3)
   await page.reload()
+  // Separate boot time on a cold WebKit process from restored take count.
+  await expect(page.getByRole('region',{name:'Opening OpenStudio'})).toHaveCount(0,{timeout:15000})
   await expect(page.locator('.audio-clip')).toHaveCount(3)
   await button('Export').click()
   const pending=page.waitForEvent('download')

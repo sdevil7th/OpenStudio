@@ -1,4 +1,5 @@
 import { RATE, type Sound } from '../session'
+import {readWithDeadline} from '../readWithDeadline'
 import { PreviewOutput } from '../live/previewOutput'
 
 interface Voice { sound:Sound; gain:AudioParam; node:AudioBufferSourceNode }
@@ -15,27 +16,45 @@ export function silencePreview(node:AudioBufferSourceNode){
 // so rapid comparisons and phrase loops retain the same source position.
 export class ClipComparison {
   private readonly output:PreviewOutput
+  private readonly lifetime=new AbortController()
   private ctx?:AudioContext
   private voices:Voice[]=[]
   private start=0
   constructor(interrupted:()=>void) { this.output=new PreviewOutput(interrupted) }
   close(){
+    this.lifetime.abort()
     const playing=this.voices.length>0
     for(const v of this.voices)silencePreview(v.node)
     this.voices=[]
     this.ctx=undefined
     this.output.close(playing)
   }
+  private async admit<T>(read:()=>Promise<T>,limit=12000) {
+    const {signal}=this.lifetime
+    try {
+      return await readWithDeadline(read,limit,()=>Error('Preview timed out. Check the source and output, then try again.'),signal)
+    } catch(error) {
+      if(signal.aborted)return
+      this.close()
+      throw error
+    }
+  }
   async begin(sound:Sound,other:Sound|undefined,from:number,to:number,loop:boolean,ended:()=>void) {
-    const ctx=await this.output.resume()
-    if(!ctx) return false
+    const ctx=await this.admit(()=>this.output.resume())
+    if(!ctx || !this.output.active()) return false
     return this.startVoices(ctx,sound,other,from,to,loop,ended)
   }
   // Request the output in the gesture, before waiting for Blob-backed
   // sources. Closing during the read must not start either voice later.
-  async beginPrepared(prepare:()=>Promise<{sound:Sound;other?:Sound}>,ended:()=>void){
-    const [ctx,{sound,other}]=await Promise.all([this.output.resume(),prepare()])
-    if(!ctx || !this.output.active()) return false
+  async beginPrepared(prepare:()=>Promise<{sound:Sound;other?:Sound}>,ended:()=>void,mode:'take'|'backing'='take'){
+    // Backing needs source collection plus its existing 30s render budget.
+    // Giving it extra time must never extend permission to start the output.
+    const [ctx,pair]=await Promise.all([
+      this.admit(()=>this.output.resume()),
+      this.admit(prepare,mode==='backing'?45000:12000),
+    ])
+    if(!ctx || !pair || !this.output.active()) return false
+    const {sound,other}=pair
     return this.startVoices(ctx,sound,other,0,sound[0].length,false,ended)
   }
   private startVoices(ctx:AudioContext,sound:Sound,other:Sound|undefined,from:number,to:number,loop:boolean,ended:()=>void){

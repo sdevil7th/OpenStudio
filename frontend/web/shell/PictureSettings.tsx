@@ -1,4 +1,5 @@
 import {useLayoutEffect,useRef,useState} from 'react'
+import {readWithDeadline} from '../readWithDeadline'
 import {AudioLines} from 'lucide-react'
 import {rangeSeconds} from '../stream/range'
 import {RATE} from '../session'
@@ -8,27 +9,25 @@ import {pictureIdentity,rememberEdit,splitPicture} from './pictureSegments'
 import {validSegments,type PictureSegment} from './pictureSync'
 import {alignPicture,pictureStep,pictureGrids,linkMetadata,matches,pictureOffset,recall,remember,sourceTrim,validTrim,type PictureLink} from './pictureSync'
 
-// Only replace a working reference after this device has read the new
-// file's metadata. Never attach this temporary decoder to a media output.
-async function checkReplacement(file:File,signal:AbortSignal){
+// Check even the first selection and a matching relink before persisting it.
+// Never attach this temporary decoder to a media output.
+async function checkPicture(file:File,signal:AbortSignal,previous:boolean){
   const video=document.createElement('video')
   const url=URL.createObjectURL(file)
   try{
-    return await new Promise<number>((resolve,reject)=>{
-      const fail=()=>reject(Error('Cannot read that video here. The previous link was kept.'))
-      const timer=setTimeout(fail,12000)
-      signal.addEventListener('abort',()=>{clearTimeout(timer);fail()},{once:true})
+    const outcome=previous?'The previous link was kept.':'No picture was linked.'
+    return await readWithDeadline(()=>new Promise<number>((resolve,reject)=>{
+      const fail=()=>reject(Error('Cannot read that video here. '+outcome))
       video.onloadedmetadata=()=>{
-        clearTimeout(timer)
         const length=Math.round(video.duration*RATE)
         if(video.videoWidth>0&&video.videoHeight>0&&Number.isSafeInteger(length)&&length>0) resolve(length)
         else fail()
       }
-      video.onerror=()=>{clearTimeout(timer);fail()}
+      video.onerror=fail
       video.preload='metadata'
       video.muted=true
       video.src=url
-    })
+    }),12000,()=>Error('Video check timed out. '+outcome),signal)
   }finally{
     video.onloadedmetadata=video.onerror=null
     video.removeAttribute('src')
@@ -96,13 +95,12 @@ export function PictureSettings({project,frame,link,set,close,history,selectedCo
     const replace=()=>confirm('The file changed. Replace this device link, keep the saved picture start and clear any source trim or segments?')
     if(changed&&!compareCuts&&!replace())return
     const next:PictureLink={file,at:previous?.at??frame,...(!changed&&previous?.trim&&{trim:previous.trim})}
-    if(!link&&!changed&&!previous?.segments)return apply(next)
     const ctl=pending.current=new AbortController()
     progress(undefined)
     check(true)
     warn('')
     try{
-      const length=await checkReplacement(file,ctl.signal)
+      const length=await checkPicture(file,ctl.signal,!!previous)
       if(ctl.signal.aborted)return
       if(next.trim&&!validTrim(next.trim,length))throw Error('Saved trim exceeds this file. Reset the source trim before replacing.')
       if(compareCuts&&previous?.segments){
