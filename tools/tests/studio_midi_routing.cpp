@@ -147,6 +147,63 @@ void zones(Compare& test)
     test.on(3,63); test.wheel(15,8191); bank.bend(3,2);
     test.check("Upper zone expansion claims only its member channels");
 }
+
+void resetControllers(Compare& test, int manager)
+{
+    auto& bank = test.reference;
+    const int member = manager == 0 ? 1 : 14;
+    // Ordinary MIDI retains the channel mix and sound controls. Compare
+    // against individual commands, not another pass through CC121.
+    test.cc(member,7,0);
+    test.cc(member,74,113);
+    test.cc(member,11,0);
+    test.cc(member,1,97);
+    test.wheel(member,8191);
+    test.cc(member,121,0);
+    bank.control(member,7,0);
+    bank.control(member,74,113);
+    test.on(member,64);
+    test.check("Controller reset unmuted ordinary MIDI",false);
+    test.cc(member,7,41);
+    bank.control(member,7,41);
+    test.check("Controller reset lost ordinary brightness or retained expression");
+
+    // A channel changing ownership must start clean even if it was muted.
+    test.rpn(manager,6,1);
+    bank.control(member,120,0);
+    bank.control(member,7,127);
+    bank.control(member,74,64);
+    test.on(member,64);
+    test.check("Member inherited a retired channel's controls");
+    test.cc(manager,7,81);
+    test.cc(member,7,65);
+    test.cc(manager,74,87);
+    test.cc(member,74,110);
+    test.cc(member,11,0);
+    test.wheel(member,8191);
+    test.cc(member,121,0);
+    bank.control(member,7,(81*65+63)/127);
+    bank.control(member,74,87);
+    test.check("Local reset lost zone volume or manager brightness");
+    test.cc(manager,11,0);
+    test.wheel(manager,8191);
+    test.cc(member,74,106);
+    test.cc(manager,121,0);
+    bank.control(member,74,64);
+    test.check("Manager reset lost combined volume or retained a gesture");
+    test.cc(manager,7,115);
+    bank.control(member,7,(115*65+63)/127);
+    test.check("Manager reset lost the member's volume");
+    test.cc(member,7,43);
+    bank.control(member,7,(115*43+63)/127);
+    test.check("Member reset lost the manager's volume");
+    test.cc(manager,74,108);
+    test.rpn(manager,6,0);
+    bank.control(member,120,0);
+    bank.control(member,7,127);
+    test.on(member,64);
+    test.check("Ordinary MIDI inherited a retired zone's volume or brightness");
+}
 }
 
 int main()
@@ -155,6 +212,7 @@ int main()
         for (int manager : {0,15})
             portableFile(*std::make_unique<Compare>(model),manager);
     zones(*std::make_unique<Compare>(4));
+    for (int manager : {0,15}) resetControllers(*std::make_unique<Compare>(4),manager);
     for (int cc : {124,125,126,127})
     {
         auto mode = std::make_unique<Compare>(13);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "StudioControlSmoothing.h"
+#include "StudioSaw.h"
 #include <algorithm>
 #include <cmath>
 
@@ -18,14 +20,7 @@ class Voice
     }
     static float unit(float x) noexcept { return clip(x, 0.f, 1.f); }
 
-    // Wrapped cycles, not radians. Reduce the cosine to an odd polynomial
-    // on [-pi/2, pi/2]. This also keeps long, moving pitches phase continuous.
-    static float cosine(float phase) noexcept
-    {
-        const float a = turn * (std::abs(phase - .5f) - .25f);
-        const float b = a * a;
-        return a * (1.f + b * (-1.f/6.f + b * (1.f/120.f + b * (-1.f/5040.f + b/362880.f))));
-    }
+    static float cosine(float phase) noexcept { return StudioSaw::cosine(phase); }
     static float advance(float& phase, float delta) noexcept
     {
         const float previous = phase;
@@ -125,6 +120,41 @@ class Voice
         return sum;
     }
 
+    // The first four piano modes include all the unisons. Only the central
+    // motion couples to the bridge. Deposit energy in that existing mode,
+    // keeping its phase, damping, tuning and stereo placement intact.
+    static constexpr int receivingModes = 4;
+    struct Coupling
+    {
+        float pending = 0.f, ringing = 0.f;
+    };
+    Coupling sympathetic[receivingModes] {};
+    int pianoStrings = 1;
+    unsigned coupled = 0;
+    float transferRate = 0.f;
+
+    void transfer() noexcept
+    {
+        for (int i = 0; i < receivingModes; ++i)
+        {
+            if (!(coupled & (1u << i))) continue;
+            auto& energy = sympathetic[i];
+            auto& mode = partials[i*pianoStrings];
+            // The ringing amount follows the same pole as the actual mode.
+            // This lets repeated strikes share a bounded excitation budget.
+            const float feed = energy.pending*transferRate;
+            energy.pending -= feed;
+            energy.ringing = energy.ringing*mode.damping + feed;
+            mode.level += feed;
+            if (energy.pending < 1.e-10f) energy.pending = 0.f;
+            if (energy.ringing < 1.e-9f && energy.pending == 0.f)
+            {
+                energy.ringing = 0.f;
+                coupled &= ~(1u << i);
+            }
+        }
+    }
+
     void strikePiano(float v) noexcept
     {
         const float bass = 1.f / (1.f + noteHz*.009f);
@@ -149,7 +179,8 @@ class Voice
         const float point = .119f + .004f*noise() + .019f*treble;
         const float life = 2.25f / (1.f + noteHz*.00115f);
         const float spread = .00069f / (1.f + noteHz*.0006f);
-        const int strings = noteHz < 56.f ? 1 : (noteHz < 115.f ? 2 : 3);
+        pianoStrings = noteHz < 56.f ? 1 : (noteHz < 115.f ? 2 : 3);
+        transferRate = 1.f-pole(.011f+.006f*bass);
         const int harmonics = noteHz < 155.f ? 20 : (noteHz < 530.f ? 15 : 10);
         for (int k = 1; k <= harmonics; ++k)
         {
@@ -166,11 +197,11 @@ class Voice
             const float phase = .75f + noise()*(.03f+.16f*unit((n-1.f)*.125f));
             // The common motion loses energy to the bridge first. The residual
             // unison motion beats slowly and survives the initial bright attack.
-            if (k <= 4 && strings > 1)
+            if (k <= receivingModes && pianoStrings > 1)
             {
                 add(ratio, .62f*amplitude, lifetime*(.57f-.075f*(n-1.f)), tint, phase);
-                add(ratio*(1.f-spread), (strings == 2 ? .38f : .215f)*amplitude, lifetime*1.17f, tint, phase+.022f);
-                if (strings == 3)
+                add(ratio*(1.f-spread), (pianoStrings == 2 ? .38f : .215f)*amplitude, lifetime*1.17f, tint, phase+.022f);
+                if (pianoStrings == 3)
                     add(ratio*(1.f+spread*.83f), .165f*amplitude, lifetime*1.33f, tint, phase-.022f);
             }
             else add(ratio, amplitude, lifetime*(k <= 3 ? 1.f : 2.45f/n), tint, phase);
@@ -187,6 +218,7 @@ class Voice
         const float edge = sweepDepth*decay(sweep,sweepPole);
         const float tone = colour-.5f + pressure*.28f + edge;
         const float strings = ring(hz*invRate,tone);
+        if (coupled) transfer();
         // Very high keys can exhaust every string while the pedal is
         // still down. Retire each spent filter before it reaches denormals.
         if (strings == 0.f && burst == 0.f)
@@ -489,24 +521,6 @@ class Voice
         return level*signal;
     }
 
-    // A band-limited edge at each saw reset. Subtracting two such ramps
-    // produces a zero-mean, continuously variable pulse at the second pitch.
-    static float saw(float phase, float step) noexcept
-    {
-        const float ramp = 2.f*phase-1.f;
-        if (phase < step)
-        {
-            const float distance = 1.f-phase/step;
-            return ramp + distance*distance;
-        }
-        if (phase > 1.f-step)
-        {
-            const float distance = 1.f-(1.f-phase)/step;
-            return ramp - distance*distance;
-        }
-        return ramp;
-    }
-
     void startSynth(float v) noexcept
     {
         const bool solo = model == lead;
@@ -532,7 +546,7 @@ class Voice
         // Glide connects to the next touch without a new VCA or VCF
         // attack. Keep this sample unchanged at the control boundary.
         const float v = gain;
-        gain += (solo ? .25f : .14f)*smoothing*(targetVelocity-gain);
+        StudioControl::slew(gain,targetVelocity,(solo ? .25f : .14f)*smoothing);
         const float env = 1.f-decay(attack,attackPole);
         const float sweepLevel = decay(burst,burstPole);
         const float contour = (1.f-decay(sweep,sweepPole))*sweepLevel;
@@ -540,13 +554,13 @@ class Voice
         const float step = clip(hz*invRate,.000001f,.42f);
         const float stepA = step*(1.f-.38f*detune);
         const float stepB = step*(1.f+.62f*detune+drift*.00024f);
-        const float a = saw(advance(oscillatorA,stepA),stepA);
+        const float a = StudioSaw::saw(advance(oscillatorA,stepA),stepA);
         const float bPhase = advance(oscillatorB,stepB);
-        const float b = saw(bPhase,stepB);
+        const float b = StudioSaw::saw(bPhase,stepB);
         float opposite = bPhase + .48f + drift*(solo ? .074f : .117f)
                        + .038f*pressure + (solo ? .087f*v*contour : 0.f);
         if (opposite >= 1.f) opposite -= 1.f;
-        const float pulse = .5f*(b-saw(opposite,stepB));
+        const float pulse = .5f*(b-StudioSaw::saw(opposite,stepB));
         // B and the pulse share a phase. Together they used to cancel A
         // on a slow beat, leaving the octave below stronger than the root.
         // Keep the lead centred and let the poly pair beat more freely.
@@ -560,10 +574,63 @@ class Voice
         body.tune(filterHz*invRate,solo ? .85f-.09f*pressure : 1.03f+.065f*drift);
         body.band(shape);
         const float level = (.77f+.23f*sweepLevel)*(.9f+.17f*pressure);
-        return v*(.76f+.24f*v)*env*level*body.low;
+        const float envelope = v*(.76f+.24f*v)*env*level;
+        if (!solo)
+        {
+            // Both oscillators pass through matched filters. Vary the
+            // balance in opposite directions without moving the sub.
+            air.a = body.a; air.b = body.b; air.c = body.c;
+            air.band(.100f*a-.089f*b-.068f*pulse);
+            spread = envelope*air.low*unit((hz-51.f)/72.f);
+        }
+        return envelope*body.low;
     }
 
+    float spread = 0;
+
 public:
+    float side() const noexcept { return spread; }
+    // Call only at a fresh hammer strike while this key's damper is open.
+    // Each list is sorted. The comparison visits at most 4+8 modes and
+    // excludes soundboard poles, unison copies and ultrasonic harmonics.
+    void resonate(const Voice& hammer, float openHz, float struckHz) noexcept
+    {
+        if (model != grand || hammer.model != grand || this == &hammer ||
+            !(gain > 0.f && hammer.gain > 0.f && openHz > 0.f && struckHz > 0.f)) return;
+        if (std::abs(openHz-struckHz) < .02f*openHz) return;
+        const float ceiling = std::min(6000.f,.4f/invRate);
+        int i = 0, j = 0;
+        while (i < receivingModes && j < 8)
+        {
+            const float target = openHz*partials[i*pianoStrings].ratio;
+            const int index = j + std::min(j,receivingModes)*(hammer.pianoStrings-1);
+            const auto& source = hammer.partials[index];
+            const float input = struckHz*source.ratio;
+            if (target > ceiling || input > ceiling) break;
+            const float width = .17f+.006f*target;
+            if (input < target-width) { ++j; continue; }
+            if (target < input-width) { ++i; continue; }
+
+            // The transfer falls away continuously with mistuning and is
+            // strongest in the middle register. Scale with hammer motion,
+            // independently of how softly the receiving key was opened.
+            const float error = (input-target)/width;
+            const float match = unit(1.f-error*error);
+            const float bridge = target / ((target+64.f)*(1.f+.00047f*target));
+            const float drive = .049f*std::abs(source.level)*hammer.gain*bridge*match*match;
+            auto& energy = sympathetic[i];
+            const float scale = 1.f / ((1.f+.36f*i)*std::max(.003f,gain));
+            const float available = .008f*scale-energy.pending-energy.ringing;
+            if (available > 0.f && drive > 0.f)
+            {
+                energy.pending += std::min(available,drive*scale);
+                coupled |= 1u << i;
+            }
+            ++i;
+            ++j;
+        }
+    }
+
     void connect(float velocity) noexcept
     {
         if (model == poly || model == lead) targetVelocity = unit(velocity);
@@ -593,9 +660,9 @@ public:
 
     float next(float hz, float force, float tone, float vibrato) noexcept
     {
-        pressure += smoothing*(unit(force)-pressure);
-        colour += smoothing*(unit(tone)-colour);
-        modulation += smoothing*(unit(vibrato)-modulation);
+        StudioControl::slew(pressure,unit(force),smoothing);
+        StudioControl::slew(colour,unit(tone),smoothing);
+        StudioControl::slew(modulation,unit(vibrato),smoothing);
         const float motion = cosine(advance(pitchPhase,5.46f*invRate));
         const float frequency = clip(hz,1.f,.48f/invRate)*(1.f + motion*modulation*.018f);
         float value = 0.f;
@@ -607,7 +674,20 @@ public:
             default: break;
         }
         // Unity small-signal gain and a smooth knee on coincident transients.
-        return value/std::sqrt(1.f + 2.f*value*value);
+        const float limited = value/std::sqrt(1.f + 2.f*value*value);
+        if ((model == poly || model == lead) && frequency*invRate > .12f)
+        {
+            // At these pitches even soft saturation after the filter would
+            // fold a new third harmonic. Match the usual level by touch
+            // instead, keeping a knee only for exceptional transient peaks.
+            float linear = value*(1.f-.06f*gain*gain);
+            const float excess = std::abs(linear)-.58f;
+            if (excess > 0.f)
+                linear = std::copysign(.58f + excess/(1.f+8.f*excess),linear);
+            const float mix = StudioSaw::crossfade(unit((frequency*invRate-.12f)*25.f));
+            return limited + mix*(linear-limited);
+        }
+        return limited;
     }
 };
 }

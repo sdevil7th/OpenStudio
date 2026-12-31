@@ -129,6 +129,37 @@ void registerResponse()
     }
 }
 
+void upperRegister(int kind)
+{
+    // A bent note can be far above the acoustic playing range. Inspect
+    // a band around the first folded harmonic to include vibrato, drift
+    // and the section's independent tunings. Bow and air noise remain.
+    constexpr int frames = 2048;
+    for (int bin : {380,756})
+    {
+        const float hz = float(bin * rate)/frames;
+        Voice v;
+        v.start(kind, rate, hz, .94f, 17);
+        render(v, hz, kind == Voice::spiccato ? rate/50 : rate/8, 0, .8f);
+        const auto x = render(v, hz, frames, 0, .8f);
+        const auto band = [&](int centre) {
+            double power = 0;
+            for (int i = centre-12; i <= centre+12; ++i)
+            {
+                const double level = at(x, double(i * rate)/frames);
+                power += level*level;
+            }
+            return power;
+        };
+        const double root = band(bin);
+        check(root > 1.e-6, "upper register lost the fundamental");
+        if (bin == 380)
+            check(band(2*bin) > .001*root, "upper register lost in-band second harmonic");
+        const int folded = frames - (bin == 380 ? 3 : 2)*bin;
+        check(band(folded) < .001*root, "bow or reed folded a harmonic into the upper register");
+    }
+}
+
 void shortStrokes()
 {
     for (int kind : {Voice::pizzicato, Voice::spiccato})
@@ -149,6 +180,7 @@ int main()
 {
     for (int kind = Voice::violin; kind <= Voice::spiccato; ++kind) controls(kind);
     for (int kind : {Voice::violin, Voice::section, Voice::flute, Voice::tenor}) connected(kind);
+    for (int kind : {Voice::violin, Voice::section, Voice::spiccato, Voice::tenor}) upperRegister(kind);
     registerResponse();
     shortStrokes();
 }

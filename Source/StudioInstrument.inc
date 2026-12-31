@@ -65,6 +65,7 @@ bool StudioInstrument::process(juce::AudioBuffer<float>& audio,const juce::MidiB
     bank.configure(rate,{mode,colour.load(),vibrato.load(),glide.load(),releaseMs.load(),
                          std::isfinite(outputGain) ? juce::jlimit(-36.f,0.f,outputGain) : -6.f,attackMs.load()});
     auto* samples = audio.getWritePointer(0);
+    auto* right = channels>1 && audio.getNumChannels()>1 ? audio.getWritePointer(1) : nullptr;
     int cursor = 0;
     for (const auto meta : midi)
     {
@@ -75,7 +76,7 @@ bool StudioInstrument::process(juce::AudioBuffer<float>& audio,const juce::MidiB
         const int a = meta.data[1], b = meta.numBytes == 3 ? meta.data[2] : 0;
         if (a > 127 || b > 127) continue;
         const int frame = juce::jlimit(cursor,audio.getNumSamples(),meta.samplePosition);
-        bank.render(samples+cursor,frame-cursor);
+        bank.render(samples+cursor,frame-cursor,right ? right+cursor : nullptr);
         cursor = frame;
         const unsigned cleared = state->midi.message(status,a,b);
         if (cleared)
@@ -83,7 +84,6 @@ bool StudioInstrument::process(juce::AudioBuffer<float>& audio,const juce::MidiB
                 if (cleared & (1u << ch)) telemetry.observe(juce::MidiMessage::allSoundOff(ch+1));
         telemetry.observe(meta.getMessage());
     }
-    bank.render(samples+cursor,audio.getNumSamples()-cursor);
-    if (channels > 1 && audio.getNumChannels() > 1) audio.copyFrom(1,0,audio,0,0,audio.getNumSamples());
+    bank.render(samples+cursor,audio.getNumSamples()-cursor,right ? right+cursor : nullptr);
     return true;
 }

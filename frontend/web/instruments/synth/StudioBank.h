@@ -14,11 +14,12 @@ extern "C" StudioEvent* studioData(unsigned count)
     return count <= 1792 ? events : nullptr;
 }
 extern "C" const float* studioRender(int model, float colour, float vibrato, float glide,
-                                    float release, float gain, unsigned frames, unsigned count, float attack)
+                                    float release, float gain, unsigned frames, unsigned count, float attack, unsigned stereo)
 {
     if (!studioData(count) || model<1 || model>18 || !(colour>=0 && colour<=1 &&
         vibrato>=0 && vibrato<=1 && glide>=0 && glide<=400 && release>=20 &&
-        release<=(model>=16?10000:1800) && (model<16 || (attack>=10 && attack<=8000)) && gain>=-36 && gain<=0) || !reserveVoice(frames)) return nullptr;
+        release<=(model>=16?10000:1800) && (model<16 || (attack>=10 && attack<=8000)) && gain>=-36 && gain<=0) || stereo>1 || !reserveVoice(frames,1+stereo)) return nullptr;
+    auto* right = stereo ? samples+frames : nullptr;
     studioBank.reset();
     studioBank.configure(rate,{model,colour,vibrato,glide,release,gain,attack});
     unsigned cursor = 0;
@@ -34,7 +35,7 @@ extern "C" const float* studioRender(int model, float colour, float vibrato, flo
                 e.pitch!=67 && e.pitch!=74) ||
             ((e.type==3 || e.type==4 || e.type==6) && (e.value!=std::floor(e.value) || e.value<(e.type==4 ? 1.f : 0.f)))) return nullptr;
         const unsigned frame = unsigned(e.frame);
-        studioBank.render(samples+cursor,int(frame-cursor));
+        studioBank.render(samples+cursor,int(frame-cursor),right ? right+cursor : nullptr);
         cursor=frame;
         const int key = int(e.pitch);
         switch (int(e.type))
@@ -48,10 +49,14 @@ extern "C" const float* studioRender(int model, float colour, float vibrato, flo
             case 5: studioBank.gesture(0,key,e.value,e.pressure,e.slide); break;
         }
     }
-    studioBank.render(samples+cursor,int(frames-cursor));
+    studioBank.render(samples+cursor,int(frames-cursor),right ? right+cursor : nullptr);
     // No unbounded tail beyond a portable pattern's fixed duration.
     const auto fade=std::min(frames,rate/500);
-    for (unsigned j=0;j<fade;++j) samples[frames-1-j]*=float(j)/fade;
+    for (unsigned j=0;j<fade;++j)
+    {
+        samples[frames-1-j]*=float(j)/fade;
+        if (right) right[frames-1-j]*=float(j)/fade;
+    }
     return samples;
 }
 
@@ -69,10 +74,10 @@ extern "C" int studioLiveStart(float sr,int model,float colour,float vibrato,flo
     {
         // A live instance must never alias an offline voice's sample arena.
         if (samples) return 0;
-        constexpr unsigned bytes=sizeof(StudioPerformance::Bank)+quantum*sizeof(float);
+        constexpr unsigned bytes=sizeof(StudioPerformance::Bank)+2*quantum*sizeof(float);
         auto* arena=reserveVoice((bytes+sizeof(float)-1)/sizeof(float));
         if (!arena) return 0;
-        live=new (arena+quantum) StudioPerformance::Bank();
+        live=new (arena+2*quantum) StudioPerformance::Bank();
         liveOnly=true;
     }
     live->reset();
@@ -104,7 +109,12 @@ extern "C" void studioMidi(int status,int a,int b,int bendRange)
         case 8: live->noteOff(ch,a); break;
         case 9: live->noteOn(ch,a,b); break;
         case 10: live->touch(ch,a,b/127.f); break;
-        case 11: live->control(ch,a,b); break;
+        case 11:
+            live->control(ch,a,b);
+            // The portable recorder explicitly centers its timbre lane
+            // on reset. Ordinary desktop MIDI can retain CC74 instead.
+            if (a==121) live->control(ch,74,64);
+            break;
         case 13: live->pressure(ch,a/127.f); break;
         case 14:
         {
@@ -114,9 +124,9 @@ extern "C" void studioMidi(int status,int a,int b,int bendRange)
         }
     }
 }
-extern "C" const float* studioBlock(unsigned frames)
+extern "C" const float* studioBlock(unsigned frames, unsigned stereo)
 {
-    if (!live || frames==0 || frames>quantum) return nullptr;
-    live->render(samples,int(frames));
+    if (!live || frames==0 || frames>quantum || stereo>1) return nullptr;
+    live->render(samples,int(frames),stereo ? samples+quantum : nullptr);
     return samples;
 }

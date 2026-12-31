@@ -1,10 +1,11 @@
 #pragma once
 
+#include "StudioSaw.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 
-// Original mono pad voices for the desktop and portable Studio banks.
+// Original pad voices for the desktop and portable Studio banks.
 // The bank supplies smoothed controls, note releases and the final mix.
 namespace StudioAtmosphere
 {
@@ -70,8 +71,11 @@ struct Voice
         if (kind == velvet) result = horizon(f,light,movement,a,c,d);
         else if (kind == glass) result = aurora(f,light,movement,a,b,c,d);
         else result = ocean(f,light,movement,a,b,c,presence);
+        spread *= gain*swell*breath;
         return result*gain*swell*breath;
     }
+
+    float side() const noexcept { return spread; }
 
 private:
     // Double accumulators keep the slowest LFO moving at 768 kHz. No
@@ -81,6 +85,7 @@ private:
     float dt = 1.f/48000.f, level = 0, gain = 0, attackStep = 1, settlingStep = 1, pace = 1;
     float noiseGain = 0, airLow = 0, airHigh = 0;
     float low = 0, high = 0, filter1 = 0, filter2 = 0;
+    float spread = 0, side1 = 0, side2 = 0;
     std::uint32_t random = 1, age = 0, tailAge = 0;
     Model kind = velvet;
 
@@ -115,12 +120,8 @@ private:
     }
     float saw(unsigned index, float step) noexcept
     {
-        const float p = advance(index,step);
-        // Quadratic BLEP at both sides of the reset.
-        float x = 1.f-2.f*p;
-        if (p < step) x -= square(1.f-p/step);
-        else if (p > 1.f-step) x += square(1.f-(1.f-p)/step);
-        return x;
+        // Pads use the opposite polarity from the lead synth.
+        return -StudioSaw::saw(advance(index,step),step);
     }
     float noise() noexcept
     {
@@ -144,6 +145,9 @@ private:
     float filter(float sample, float cutoff) noexcept
     {
         const float k = pole(cutoff);
+        side1 += k*(spread-side1);
+        side2 += k*(side1-side2);
+        spread = side2;
         filter1 += k*(sample-filter1);
         filter2 += k*(filter1-filter2);
         return filter2;
@@ -155,10 +159,15 @@ private:
         // Keep the centre outside the moving low-pass for pitch definition.
         const float body = .181f*partial(0,f);
         const float width = .61f+.67f*depth;
-        const float inner = .071f*saw(1,f*(1.f+width*(.00135f+.00054f*a)))
-                          + .063f*saw(2,f*(1.f-width*(.00171f+.00057f*d)));
-        const float outer = .048f*saw(3,f*(1.f+width*(.00376f+.00083f*c)))
-                          + .046f*saw(4,f*(1.f-width*(.00447f-.00111f*a)));
+        const float innerA = .071f*saw(1,f*(1.f+width*(.00135f+.00054f*a)));
+        const float innerB = .063f*saw(2,f*(1.f-width*(.00171f+.00057f*d)));
+        const float outerA = .048f*saw(3,f*(1.f+width*(.00376f+.00083f*c)));
+        const float outerB = .046f*saw(4,f*(1.f-width*(.00447f-.00111f*a)));
+        const float inner = innerA + innerB, outer = outerA + outerB;
+        // Place opposing detuned strands on each side of the central pitch.
+        // Low fundamentals stay central. No delay or phase inversion.
+        const float high = unit((f/dt-55.f)/90.f);
+        spread = high*(.46f*(innerA-innerB)+(.53f+.22f*light)*(outerB-outerA));
         // Open the upper bow independently of the wider saw voices. Partial
         // key tracking keeps some of the bow above the middle register.
         const float stroke = light*(1.f+.39f*depth*c);
@@ -179,16 +188,20 @@ private:
         const float glint = square(square(.5f+.5f*d));
         const float sparkle = (.54f+.52f*level)*(.42f+.77f*depth);
         const float base = .164f*partial(0,f) + .048f*partial(1,f*(.9992f+.00057f*d));
-        const float pair = .082f*partial(2,f*(1.9991f+.0016f*a))
-                         + .049f*partial(3,f*(2.0015f-.0018f*b));
-        const float ring = (.043f+.032f*a)*partial(4,f*3.002f)
-                         + (.054f+.031f*b)*partial(5,f*4.008f);
+        const float pairA = .082f*partial(2,f*(1.9991f+.0016f*a));
+        const float pairB = .049f*partial(3,f*(2.0015f-.0018f*b));
+        const float pair = pairA+pairB;
+        const float ringA = (.043f+.032f*a)*partial(4,f*3.002f);
+        const float ringB = (.054f+.031f*b)*partial(5,f*4.008f);
+        const float ring = ringA+ringB;
         const float flecks = (.022f+.105f*shimmer*(1.f+level*(shimmer-.5f)))*partial(6,f*5.031f)
                            + (.018f+.081f*glint*(1.f+level*(glint-.5f)))*partial(7,f*6.019f)
                            + .052f*square(.5f-.5f*c)*partial(8,f*8.073f);
         // Taper the high modes above the middle register so a bright
         // setting does not turn a high melody into a piercing whistle.
         const float veil = 1.f-.59f*unit((f-540.f*dt)/(1400.f*dt));
+        spread = (.24f+.78f*light)*(.45f*pairA-.69f*pairB)
+               + light*veil*(.61f*ringB-.67f*ringA-.23f*sparkle*flecks);
         return base + (.24f+.78f*light)*pair + light*(veil*(ring + sparkle*flecks)
                          + (.006f+.023f*glint)*air());
     }
@@ -203,14 +216,17 @@ private:
         const float octave = unit((f-53.f*dt)/(45.f*dt))*(1.f-.41f*registerBlend)*(.59f+.41f*presence);
         const float body = (.183f-.038f*octave)*partial(0,f)
                          + (.108f+.026f*a)*octave*partial(1,f*.5f);
-        const float pull = .081f*saw(2,f*(.9984f+.00096f*c))
-                         + .068f*saw(3,f*(1.0028f-.00127f*b));
+        const float pullA = .081f*saw(2,f*(.9984f+.00096f*c));
+        const float pullB = .068f*saw(3,f*(1.0028f-.00127f*b));
+        const float pull = pullA+pullB;
         const float edge = .057f*partial(4,f*(2.001f+.002f*a))
                          + .043f*partial(5,f*(2.992f+.005f*c))
                          + .022f*partial(6,f*5.016f);
         const float wavefront = depth*(.5f+.5f*c);
         const float grit = air()*(.039f+.017f*depth+.13f*wavefront)*(.24f+.76f*presence);
         const float bow = .9f*pull + light*(.86f+.63f*wavefront)*edge + grit*(.54f+.74f*light);
+        spread = (.49f+.20f*wavefront)*unit((f/dt-58.f)/80.f)*(pullB-pullA)
+               + (.26f+.33f*c)*light*edge - .28f*grit;
         return body + filter(bow,335.f+2630.f*square(light)+760.f*wavefront) + .08f*grit;
     }
 };

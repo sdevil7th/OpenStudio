@@ -1,4 +1,5 @@
 #pragma once
+#include "StudioControlSmoothing.h"
 #include "StudioWinds.h"
 #include "StudioStrings.h"
 #include "StudioKeys.h"
@@ -29,7 +30,7 @@ struct HeldKey
 struct Channel
 {
     float bend = 0, pressure = 0, slide = 0, wheel = 0, expression = 1, volume = 1;
-    float stolen = 0;
+    float stolen = 0, stolenSide = 0;
     int damper = 0;
     bool sustain = false, soft = false, sostenuto = false;
     std::array<HeldKey,128> held {};
@@ -59,7 +60,7 @@ struct Slot
     // Only a piano key release can be caught again with the pedal. Steals,
     // hard gates, retriggers and transport stops never reopen a damper.
     bool damping = false;
-    float last = 0, fadeBase = 1;
+    float last = 0, lastSide = 0, pan = 0, fadeBase = 1;
     int slideFrames = 0, fade = 0, release = 0;
     float bend = 0, pressure = 0, colour = .5f, vibrato = 0, level = 1;
     float noteBend = 0, notePressure = 0, noteSlide = 0;
@@ -98,6 +99,31 @@ struct Slot
         target = frequency;
         slideFrames = std::max(1, frames);
         increment = std::exp2(std::log2(target / hz) / slideFrames);
+    }
+    static float seat(int model, int key) noexcept
+    {
+        // Player's perspective, positive towards the right. Keep bass,
+        // kick and snare close to centre and spread the treble across
+        // the soundboard. Drum locations stay fixed on every strike.
+        if (model == 12) return std::clamp((key-58)*.008f,-.18f,.28f);
+        if (model == drumKit) switch (key)
+        {
+            case 22: case 26: case 42: case 44: case 46: return -.24f;
+            case 41: case 43: return .29f;
+            case 45: case 47: return .09f;
+            case 48: case 50: return -.17f;
+            case 49: case 55: return -.33f;
+            case 52: case 57: return .35f;
+            case 51: case 53: case 59: return .24f;
+        }
+        return 0;
+    }
+    float side(int model, float mid, float amplitude) const noexcept
+    {
+        if (model >= 16) return atmosphere.side()*amplitude;
+        if (model == 2) return winds.side()*amplitude;
+        if (model == 13) return keys.side()*amplitude;
+        return pan*mid;
     }
     void strike(int model, float sr, float velocity, unsigned seed, float attack) noexcept
     {
@@ -237,6 +263,7 @@ class VoiceBank
         // Only the stolen voice's channel owns this dezipper. CC120 on a
         // different channel must leave its residual untouched.
         channels[slot->channel].stolen += slot->last;
+        channels[slot->channel].stolenSide += slot->lastSide;
         return *slot;
     }
 
@@ -272,7 +299,8 @@ class VoiceBank
         s.channel = channel; s.note = key; s.serial = held.serial;
         s.firstFrame = previous == nullptr;
         s.down = true; s.damping = s.latched = false; s.fade = s.release = s.slideFrames = 0;
-        s.hz = pitch; s.last = 0; s.fadeBase = 1;
+        s.hz = pitch; s.last = s.lastSide = 0; s.fadeBase = 1;
+        s.pan = Slot::seat(preset.model,key);
         s.life = kit() ? unsigned(ms(float(drumDuration(key)-20))) : 0;
         s.apply(held);
         s.bend = bendAtStart;
@@ -328,7 +356,7 @@ public:
         int count = 0;
         for (const auto& s : slots) count += s.note >= 0;
         if (!count)
-            for (const auto& c : channels) if (c.stolen != 0) return 1;
+            for (const auto& c : channels) if (c.stolen != 0 || c.stolenSide != 0) return 1;
         return count;
     }
 
@@ -456,11 +484,13 @@ public:
                         s.damping = false;
                     }
                 }
-                if (cc == 120) c.stolen = 0;
+                if (cc == 120) c.stolen = c.stolenSide = 0;
                 break;
             case 121:
-                c.bend = c.pressure = c.slide = c.wheel = 0;
-                c.soft = c.sostenuto = false; c.expression = c.volume = 1;
+                // RP-015 retains channel volume and sound controls, including
+                // brightness. MPE resets the per-finger slide separately.
+                c.bend = c.pressure = c.wheel = 0;
+                c.soft = c.sostenuto = false; c.expression = 1;
                 for (auto& held : c.held) held.bend = held.pressure = held.slide = 0;
                 for (auto& s : slots) if (s.note >= 0 && s.channel == ch)
                 {
@@ -483,17 +513,41 @@ public:
     }
 
     // Render up to the next event. Targets are constant across the span.
-    void render(float* output,int frames) noexcept
+    // The optional right buffer first collects the side signal. No
+    // intermediate allocation is needed, even for sample-accurate MIDI.
+    void render(float* output,int frames,float* right = nullptr) noexcept
     {
         if (!output || frames <= 0) return;
+        if (output == right) right = nullptr;
+        if (preset.model == 12)
+        {
+            // Resolve same-sample gestures before matching the hammer to
+            // already-open strings. Exclude this frame's whole chord so
+            // event ordering cannot change which strings are receptive.
+            for (const auto& hammer : slots)
+            {
+                if (hammer.note < 0 || !hammer.firstFrame || hammer.fade) continue;
+                const auto bend = (hammer.noteBend+channels[hammer.channel].bend)/12.f;
+                const auto struck = std::clamp(float(hammer.hz)*std::exp2(bend),8.f,.4f*rate);
+                for (auto& open : slots)
+                    if (open.note >= 0 && open.channel == hammer.channel && open.note != hammer.note
+                        && !open.firstFrame && !open.fade && !open.slideFrames)
+                        open.keys.resonate(hammer.keys, std::clamp(float(open.hz)*open.bend,8.f,.4f*rate), struck);
+            }
+        }
         std::fill_n(output,frames,0.f);
-        for (auto& c : channels) if (c.stolen != 0)
+        if (right) std::fill_n(right,frames,0.f);
+        for (auto& c : channels) if (c.stolen != 0 || c.stolenSide != 0)
         {
             for (int i=0;i<frames;++i)
             {
                 output[i] += c.stolen;
+                if (right) right[i] += c.stolenSide;
                 c.stolen *= stealDecay;
-                if (std::abs(c.stolen) < 1.e-10f) { c.stolen = 0; break; }
+                c.stolenSide *= stealDecay;
+                if (std::abs(c.stolen) < 1.e-10f) c.stolen = 0;
+                if (std::abs(c.stolenSide) < 1.e-10f) c.stolenSide = 0;
+                if (c.stolen == 0 && c.stolenSide == 0) break;
             }
         }
         for (auto& s : slots)
@@ -517,22 +571,25 @@ public:
             {
                 if (s.slideFrames) s.hz = --s.slideFrames ? s.hz*s.increment : s.target;
                 s.bend += smooth*(pitch-s.bend);
-                s.colour += smooth*(tone-s.colour);
-                s.pressure += smooth*(press-s.pressure);
-                s.vibrato += smooth*(depth-s.vibrato);
-                s.level += smooth*(volume-s.level);
+                StudioControl::slew(s.colour,tone,smooth);
+                StudioControl::slew(s.pressure,press,smooth);
+                StudioControl::slew(s.vibrato,depth,smooth);
+                StudioControl::slew(s.level,volume,smooth);
                 const auto frequencyHz = std::clamp(float(s.hz)*s.bend,8.f,.4f*rate);
                 float x = s.sample(preset.model,frequencyHz)*s.level;
+                float side = right ? s.side(preset.model,x,s.level) : 0;
+                float envelope = s.fadeBase;
                 if (s.life && --s.life == 0) s.releaseIn(ms(20));
                 if (s.fade)
                 {
                     const float k = float(--s.fade)/s.release;
-                    x *= s.fadeBase*k*k;
+                    envelope *= k*k;
                     if (s.fade == 0) s.note = -1;
                 }
-                else x *= s.fadeBase;
-                s.last = x;
-                output[i] += x;
+                s.last = x*envelope;
+                s.lastSide = side*envelope;
+                output[i] += s.last;
+                if (right) right[i] += s.lastSide;
                 if (s.note < 0) break;
             }
         }
@@ -540,6 +597,18 @@ public:
         {
             const float x = output[i], a = std::abs(x);
             if (a > .75f) output[i] = std::copysign(1.f-.25f/(1.f+4.f*(a-.75f)),x);
+            if (right)
+            {
+                // Reserve equal peak headroom on both sides. Rounding only
+                // the difference keeps (L+R)/2 equal to the mono performance.
+                const float mid = output[i], head = 1.f-std::abs(mid);
+                const float amount = std::abs(right[i]);
+                float side = right[i];
+                if (amount > .75f*head)
+                    side = std::copysign(head - .25f*head*head/(4.f*amount-2.f*head),side);
+                output[i] = mid - side;
+                right[i] = mid + side;
+            }
         }
     }
 };

@@ -112,6 +112,10 @@ class StudioMidiRouting
                 // selection so another Data Entry can resize its zone.
                 bank.control(i,120,0);
                 bank.control(i,121,0);
+                // A new owner must not inherit the mix or brightness that
+                // normally survives a controller reset on the same channel.
+                bank.control(i,7,127);
+                bank.control(i,74,64);
                 channel.controls = {};
                 channel.key = -1;
                 if (i != ch) channel.msb = channel.lsb = 127;
@@ -163,10 +167,17 @@ class StudioMidiRouting
                 auto& target = channels[i];
                 if (cc == 121)
                 {
+                    const int volume = target.controls.volume;
                     target.controls = {};
+                    target.controls.volume = volume;
                     target.msb = target.lsb = 127;
-                    // A local reset must honor any inherited pedal hold.
-                    if (ch == manager) bank.control(i,121,0);
+                    // A local reset honors inherited controls. A zone reset
+                    // centers CC74 expression without changing its CC7 mix.
+                    if (ch == manager)
+                    {
+                        bank.control(i,121,0);
+                        bank.control(i,74,64);
+                    }
                     else inherit(i);
                 }
                 else

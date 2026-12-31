@@ -1,5 +1,8 @@
 #pragma once
 
+#include "StudioControlSmoothing.h"
+#include "StudioSaw.h"
+#include <algorithm>
 #include <cmath>
 
 // Shared by the native processor and the freestanding portable renderer.
@@ -122,12 +125,12 @@ struct Voice
         if (level == 0.0f || amplitude < .000001f) return 0.0f;
         if (level != targetLevel)
         {
-            level += slurRate*(targetLevel-level);
+            StudioControl::slew(level,targetLevel,slurRate);
             gain = level * (.58f + .42f * level);
         }
-        force += smoothing * (unit(pressure) - force);
-        tone += smoothing * (unit(colour) - tone);
-        depth += smoothing * (unit(vibrato) - depth);
+        StudioControl::slew(force,unit(pressure),smoothing);
+        StudioControl::slew(tone,unit(colour),smoothing);
+        StudioControl::slew(depth,unit(vibrato),smoothing);
         const float air = noise();
         wander += pitchDrift * (air * driftScale - wander);
         hiss += breathPole * (air - hiss);
@@ -175,7 +178,7 @@ struct Voice
             // Reed closure occupies a larger part of a loud cycle. Shift
             // the edge continuously and taper harmonics near Nyquist.
             const float aperture = .28f + .14f*bite + .014f*cycle + .032f*vent;
-            const float reed = -(ramp(phase, step) + .23f*ramp(wrap(phase + aperture), step));
+            const float reed = -(StudioSaw::saw(phase, step) + .23f*StudioSaw::saw(wrap(phase + aperture), step));
             const float core = (.88f - .68f*bite) * sine(phase)
                 + bite*(.44f*harmonic(phase,step,2) + .22f*bite*harmonic(phase,step,3));
             // A soft bottom note has more turbulent air relative to reed
@@ -225,11 +228,11 @@ struct Voice
                 const float bottom = 1.f - smooth(unit((hz-220.f) / 190.f));
                 const float position = contactPoint - .046f*tone - .009f*force + .009f*bottom
                     + .012f*motion + .027f*wander + .008f*cycle;
-                const float slip = ramp(wrap(phase + std::fmax(.025f, position)), step);
+                const float slip = StudioSaw::saw(wrap(phase + std::fmax(.025f, position)), step);
                 const float scrape = (.029f + .071f*force + (.27f+.23f*level)*transient)
                                    * (1.f+.33f*slip) * texture;
-                string = ramp(phase, step) - (.26f + .25f*energy + .025f*motion) * slip
-                    + unsettled * ramp(wrap(phase+.48f),step) + scrape;
+                string = StudioSaw::saw(phase, step) - (.26f + .25f*energy + .025f*motion) * slip
+                    + unsettled * StudioSaw::saw(wrap(phase+.48f),step) + scrape;
                 if (kind == spiccato)
                 {
                     // As the bow lifts, the driven saw gives way to a brief
@@ -258,6 +261,12 @@ struct Voice
             }
             const float volume = kind == pizzicato ? .28f : kind == section ? .31f : .374f;
             sample = volume * attack * amplitude * shade(body, energy * edge);
+            if (kind == section)
+            {
+                const float toneRate = std::min(.85f, inverseRate*(7600.f + 19000.f*energy*edge));
+                wide += toneRate*(spread-wide);
+                spread = wide * volume * attack * amplitude * gain * (1+.19f*force) * (1-contactDip);
+            }
         }
         if (transient > .000001f) transient *= transientLoss;
         const float value = gain * (1 + .19f * force) *
@@ -277,7 +286,10 @@ struct Voice
         return excess <= 0 ? value : std::copysign(.41f + excess / (1 + 6.25f * excess), value);
     }
 
+    float side() const noexcept { return spread; }
+
 private:
+    float spread = 0, wide = 0;
     static constexpr float pi = 3.14159265359f;
     struct Resonance
     {
@@ -349,22 +361,6 @@ private:
             - (.02f + (.41f + .32f*bottom) * focus) * weight(3) * h3
             + edge * (.31f * weight(4) * h4 - .18f * weight(5) * h5 - .08f * weight(6) * h6);
     }
-    // Two-sample polynomial correction at the oscillator discontinuity.
-    static float ramp(float phase, float step) noexcept
-    {
-        float value = 2 * phase - 1;
-        if (phase < step)
-        {
-            const float t = phase / step - 1;
-            value += t * t;
-        }
-        else if (phase > 1 - step)
-        {
-            const float t = (phase - 1) / step + 1;
-            value -= t * t;
-        }
-        return value;
-    }
     float plucked(float phase, float step, float energy) const noexcept
     {
         const float fundamental = sine(phase);
@@ -386,14 +382,19 @@ private:
         // Keep a central player. Each desk around it has a separate bow
         // position, entry and vibrato clock rather than pitching as one.
         constexpr float detune[] = { -.0064f, .0053f, -.0025f, .0029f };
-        float sum = .78f * ramp(phase, step);
+        float sum = .78f * StudioSaw::saw(phase, step);
+        spread = 0;
         for (unsigned i = 0; i < 4; ++i)
         {
             const float wobble = sine(advance(vibratos[i], (4.9f + .42f * i + .23f * motion) * inverseRate));
             const float delta = pitch * (1 + detune[i] + (.007f*swell + .012f*depth)*wobble);
             const float join = smooth(unit((seconds - .010f * i) * 22));
             const float p = advance(players[i + 1], delta);
-            const float bow = ramp(p, delta) - .34f * ramp(wrap(p + .055f + .024f*i), delta);
+            const float bow = StudioSaw::saw(p, delta) - .34f * StudioSaw::saw(wrap(p + .055f + .024f*i), delta);
+            // The principal bow stays in the centre. Each supporting
+            // player keeps the same seat while its vibrato evolves.
+            constexpr float seat[4] {-.65f, .37f, .66f, -.39f};
+            spread += .30f * seat[i] * join * bow;
             sum += .30f * join * bow;
         }
         return sum;

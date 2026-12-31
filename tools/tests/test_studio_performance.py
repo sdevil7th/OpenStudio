@@ -10,6 +10,15 @@ class StudioPerformanceTest(unittest.TestCase):
     def test_voice_bank(self):
         self.run_probe("studio_performance.cpp")
 
+    def test_stereo_placement_and_mono_fold(self):
+        self.run_probe("studio_stereo.cpp")
+
+    def test_control_smoothing_settles(self):
+        self.run_probe("studio_denormals.cpp")
+
+    def test_open_strings_resonate(self):
+        self.run_probe("studio_sympathetic.cpp")
+
     def test_synth_connected_notes(self):
         self.run_probe("studio_synth.cpp")
 

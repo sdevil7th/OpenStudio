@@ -130,6 +130,66 @@ void transitions(int model)
         }
     }
 }
+
+// The two oscillators beat and the pulse width moves. Measure a narrow
+// neighbourhood around each expected partial rather than one exact bin.
+double band(const Buffer& out, int centre)
+{
+    const int n = int(out.size());
+    double energy = 0.;
+    for (int bin = centre-9; bin <= centre+9; ++bin)
+    {
+        double real = 0., imag = 0.;
+        for (int i = 0; i < n; ++i)
+        {
+            const double phase = 6.283185307179586*i/n;
+            const double sample = out[i]*(.5-.5*std::cos(phase));
+            real += sample*std::cos(bin*phase);
+            imag += sample*std::sin(bin*phase);
+        }
+        energy += real*real + imag*imag;
+    }
+    return energy/(n*n);
+}
+
+void highRegister(int model)
+{
+    constexpr int frames = 2048;
+    for (int root : {380,756})
+    {
+        const float hz = float(rate*root)/frames;
+        Voice voice;
+        voice.start(model,rate,hz,.94f,19);
+        for (int i=0;i<rate/8;++i) voice.next(hz,0,.8f,0);
+        Buffer out(frames);
+        for(float& sample : out) sample = voice.next(hz,0,.8f,0);
+        const double fundamental = band(out,root);
+        check(fundamental > .0001, "upper register lost its fundamental");
+        if (root==380)
+        {
+            check(band(out,2*root) > .0001*fundamental, "in-band second harmonic lost");
+            check(band(out,frames-3*root) < 1.e-6*fundamental, "third harmonic folded into output");
+        }
+        else
+        {
+            check(band(out,frames-2*root) < 1.e-6*fundamental, "second harmonic folded into output");
+            check(band(out,3*root-frames) < 1.e-6*fundamental, "soft knee reintroduced folded third");
+        }
+    }
+    // Sweep across both blend regions. Two copies sharing the oscillator
+    // phase should not diverge abruptly on opposite sides of either edge.
+    Voice voice;
+    voice.start(model,rate,8000.f,.95f,29);
+    for (int i=0;i<rate/12;++i) voice.next(8000.f,0,.7f,0);
+    for (int i=0;i<=6400;++i)
+    {
+        const float hz = 5560.f+i;
+        auto other = voice;
+        const float a = voice.next(hz,0,.7f,0);
+        const float b = other.next(hz+1.f,0,.7f,0);
+        check(std::abs(a-b)<.0005f,"upper-register transition jumped");
+    }
+}
 }
 
 int main()
@@ -139,5 +199,6 @@ int main()
         glide(model);
         beating(model - 12);
         transitions(model - 12);
+        highRegister(model - 12);
     }
 }

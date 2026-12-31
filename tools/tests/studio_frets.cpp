@@ -189,6 +189,59 @@ void drive()
     check(strong[0] > soft[0] * 3, "preamp flattened velocity response");
     check(ghost[1] < accent[1] * .4 && accent[1] < strong[1] * .2, "palm damping");
 }
+
+double strongest(const Buffer& x, double centre, int bins)
+{
+    // Search both sides of the nominal frequency. Tension and the second
+    // polarization shift a folded harmonic away from the exact bin.
+    double peak = 0;
+    for (int i=-bins; i<=bins; ++i)
+        peak = std::max(peak,4. * at(x,centre + double(i*rate)/x.size()));
+    return peak;
+}
+
+void driveBends(int model)
+{
+    // At these large member bends, folded harmonics land in the cabinet
+    // passband well below the played note. Exercise the shared bank with
+    // the bend and finger pressure applied at the attack.
+    constexpr int key = 95;
+    for (int bend : {23,27,34,38})
+    {
+        const auto window = [=](int velocity)
+        {
+            Bank bank;
+            bank.configure(rate,{model,1,0,0,400,0});
+            bank.noteOn(0,key,velocity);
+            bank.gesture(0,key,float(bend),1,0);
+            render(bank,model==8 ? 4800 : 680);
+            auto samples = render(bank,4096);
+            for (size_t i=0;i<samples.size();++i)
+                samples[i] *= float(.5-.5*std::cos(6.283185307179586*i/(samples.size()-1)));
+            return samples;
+        };
+        const auto out = window(127);
+        const double root = 440.*std::exp2((key-69+bend)/12.);
+        const int harmonic = bend == 23 ? 6 : bend == 27 ? 5 : 3;
+        const double image = std::abs(rate-harmonic*root);
+        const double fundamental = strongest(out,root,8);
+        const double fold = strongest(out,image,18);
+        check(fundamental > 2.e-6, "drive lost its high bent note");
+        check(fundamental > 3.*strongest(window(24),root,8), "drive lost touch sensitivity on a bend");
+        check(fold < 2.e-5 && fold < .5*fundamental, "drive folded an overtone below its note");
+    }
+
+    Voice v;
+    v.start(model-7,rate,1975.f,1,39);
+    for (int i=0;i<4800;++i)
+    {
+        const float hz = 3600.f+i;
+        auto clone = v;
+        const float a = v.next(hz,1,1,0);
+        const float b = clone.next(hz+1.f,1,1,0);
+        check(std::abs(a-b)<.0005f,"drive transition jumped during a bend");
+    }
+}
 }
 
 int main()
@@ -201,4 +254,6 @@ int main()
     }
     releaseDuringSlide();
     drive();
+    driveBends(8);
+    driveBends(11);
 }

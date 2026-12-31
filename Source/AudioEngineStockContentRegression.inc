@@ -61,10 +61,12 @@ juce::var AudioEngine::runStockContentRegression()
             // neither kill this attack nor leak into the next rate change.
             for (const int rate : {44100,48000,96000,384000})
             {
-                const int key = voice.controls[0] == 14 ? 38 : 60;
+                const int model = static_cast<int>(voice.controls[0]);
+                const int key = model == 14 ? 49 : 60;
+                const bool wide = model == 2 || model == 12 || model == 13 || model == 14 || model >= 16;
                 processor->prepareToPlay(rate,128);
                 bool ok = true;
-                double signal = 0;
+                double leftEnergy = 0, rightEnergy = 0, sideEnergy = 0, onset = 0, beforePanic = 0;
                 for (int block = 0; block < 16; ++block)
                 {
                     buffer.clear();
@@ -77,13 +79,21 @@ juce::var AudioEngine::runStockContentRegression()
                     processor->processBlock(buffer,midi);
                     for (int i=0;i<128;++i)
                     {
-                        const auto sample = buffer.getSample(0,i);
-                        ok = ok && std::isfinite(sample) && std::abs(sample)<=1 && sample==buffer.getSample(1,i);
-                        if ((block==0 && i<83) || block>13 || (block==13 && i>=101)) ok = ok && sample==0;
-                        if (block>=1 && block<13) signal += double(sample)*sample;
+                        const double l = buffer.getSample(0,i), r = buffer.getSample(1,i);
+                        ok = ok && std::isfinite(l) && std::isfinite(r) && std::abs(l)<=1 && std::abs(r)<=1;
+                        if ((block==0 && i<83) || block>13 || (block==13 && i>=101)) ok = ok && l==0 && r==0;
+                        if (block==0 && i>=83) onset += l*l+r*r;
+                        if (block==13 && i<101) beforePanic += l*l+r*r;
+                        if (block>=1 && block<13)
+                        {
+                            leftEnergy += l*l;
+                            rightEnergy += r*r;
+                            sideEnergy += (l-r)*(l-r);
+                        }
                     }
                 }
-                check(prefix+"studio_midi_at_"+juce::String(rate),ok && signal > 1.e-12);
+                check(prefix+"studio_midi_at_"+juce::String(rate),ok && leftEnergy > 1.e-12
+                    && rightEnergy > 1.e-12 && onset > 0 && beforePanic > 0 && (wide ? sideEnergy > 0 : sideEnergy == 0));
                 processor->releaseResources();
             }
         }

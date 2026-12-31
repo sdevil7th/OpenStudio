@@ -278,11 +278,25 @@ struct Voice
                               * std::clamp(1.08f - 1.55f * step, .1f, 1.f);
             const float x = signal * drive;
             const float root = std::sqrt(1.f + x * x);
-            const float clipped = (x + previous) / (root + previousRoot);
+            const float pair = x + previous;
+            const float clipped = pair / (root + previousRoot);
             previous = x;
             previousRoot = root;
-            // Slight asymmetry, DC rejection and a closed cabinet response.
-            const float asym = clipped + .077f * clipped * clipped;
+            float asym = clipped + .077f * clipped * clipped;
+            // The clipper's upper harmonics can fold below the cabinet
+            // cutoff. Between 10% and 15% of the sample rate, retain the
+            // half-sample phase but move compression onto the fundamental's
+            // envelope. Step is measured in half cycles.
+            if (step > .20f)
+            {
+                const float t = std::min(1.f, (step-.20f)*10.f);
+                const float mix = t*t*(3.f-2.f*t);
+                const float peak = modesBank[0].gain * level * drive
+                                 * (.26f+1.3f*brightness+.26f*push) * (1.f+.19f*push);
+                const float linear = .5f * pair / std::sqrt(1.f+.55f*peak*peak);
+                asym += mix * (linear-asym);
+            }
+            // Both paths share DC rejection and the same closed cabinet.
             biasLow += dcPole * (asym - biasLow);
             const float amp = asym - biasLow;
             const float cab = .79f * amp + .34f * body[0].band(amp) + .31f * body[1].band(amp);

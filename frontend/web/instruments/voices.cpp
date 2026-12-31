@@ -25,8 +25,9 @@ float drum(unsigned note, unsigned age, float velocity, std::array<float, 4>& ph
                                             noise, velocity, 0.f, .5f);
 }
 
-float* reserveVoice(unsigned frames) {
-    if (liveOnly || !frames || frames > capacity) return nullptr;
+float* reserveVoice(unsigned frames, unsigned channels = 1) {
+    if (liveOnly || !frames || frames > capacity || !channels || channels > 2) return nullptr;
+    frames *= channels; // bounded per channel above, before multiplication
     // This freestanding module has a single arena above its static memory.
     // Refuse to extend if another owner has grown the arena. No libc heap or
     // growth factor, at most one partial page beyond the longest requested note.
