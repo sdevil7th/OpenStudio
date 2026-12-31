@@ -192,6 +192,86 @@ test("kit pad releases its own note and does not offer melodic controls", async 
     .toEqual(notes.flatMap(note => [{ note, on: true }, { note, on: false }]));
 });
 
+for (const instrument of ["piano", "drums"] as const)
+  test(`${instrument} previews latch velocity on strike without editing the preset`, async ({ page }, info) => {
+    await page.setViewportSize({ width: 640, height: 480 });
+    const editor = await mountFreeSuiteEditor(page, instrument);
+    const velocity = editor.getByRole("combobox", { name: "Audition velocity" });
+    const note = instrument === "piano" ? 60 : 38;
+    const key = editor.getByRole("button", { name: instrument === "piano" ? "Audition C4, MIDI 60" : "Audition Snare, MIDI input 38" });
+    await expect(velocity).toHaveValue("100");
+    const log = await page.evaluateHandle(async () => {
+      const url = "/src/services/NativeBridge.ts";
+      const { nativeBridge } = await import(/* @vite-ignore */ url) as typeof import("../src/services/NativeBridge");
+      const events: number[][] = [];
+      nativeBridge.sendBuiltInPreview = async (_address, _session, note, on, velocity) => {
+        if (note >= 0) events.push([note, Number(on), velocity ?? 0]);
+        return true;
+      };
+      return events;
+    });
+    await key.press("Enter");
+    await velocity.selectOption("48");
+    const bounds = (await key.boundingBox())!;
+    await page.mouse.move(bounds.x + bounds.width * .5, bounds.y + bounds.height * .84);
+    await page.mouse.down();
+    await expect(key).toHaveAttribute("aria-pressed", "true");
+    await velocity.focus();
+    await velocity.selectOption("127");
+    await expect(key).toHaveAttribute("aria-pressed", "true");
+    await page.mouse.up();
+    await expect(key).toHaveAttribute("aria-pressed", "false");
+    await key.press("Enter");
+    await expect.poll(() => log.evaluate(events => events)).toEqual([
+      [note, 1, 100], [note, 0, 0], [note, 1, 48], [note, 0, 0], [note, 1, 127], [note, 0, 0],
+    ]);
+    // Click-only activation must sound the selected key then release it
+    // without requiring a hardware pointer, key-up or a second click.
+    await key.evaluate(node => (node as HTMLButtonElement).click());
+    await expect(key).toHaveAttribute("aria-pressed", "true");
+    await expect(key).toHaveAttribute("aria-pressed", "false");
+    await expect.poll(() => log.evaluate(events => events.slice(6))).toEqual([[note, 1, 127], [note, 0, 0]]);
+    // Blur within the same task invalidates an audition still in the queue.
+    await key.evaluate(node => {
+      (node as HTMLButtonElement).click();
+      window.dispatchEvent(new Event("blur"));
+    });
+    await expect(key).toHaveAttribute("aria-pressed", "false");
+    expect(await log.evaluate(events => events.length)).toBe(8);
+    await log.dispose();
+    expect(await page.evaluate(() => window.freeSuiteQA.writes)).toEqual([]);
+    if (instrument === "piano") {
+      await page.evaluate(() => {
+        window.freeSuiteQA.schema.visualization = { instrumentPerformance: {
+          scope: "received-keys-and-pedals", sustain: [0, 63 / 127], soft: [64 / 127], sostenuto: [0, 1],
+          notes: [{ channel: 1, note: 60, velocity: 90 / 127, held: true }],
+        } };
+      });
+      const pedals = editor.getByRole("group", { name: "Piano pedals" });
+      await expect(pedals.getByText("Damper partial · 63")).toBeVisible();
+      await expect(pedals.getByText("Soft on")).toBeVisible();
+      await expect(pedals.getByText("Sostenuto on")).toBeVisible();
+      await page.evaluate(() => {
+        const input = window.freeSuiteQA.schema.visualization!.instrumentPerformance!;
+        input.sustain = [64 / 127]; input.soft = [0]; input.sostenuto = [0];
+      });
+      await expect(pedals.getByText("Damper held · 64")).toBeVisible();
+      await expect(pedals.getByText("Soft off")).toBeVisible();
+      await expect(pedals.getByText("Sostenuto off")).toBeVisible();
+    }
+    for (const [width, height] of [[640, 480], [1040, 720], [1920, 1080]]) {
+      await page.setViewportSize({ width, height });
+      await expect(velocity).toBeInViewport({ ratio: 1 });
+      await expect(key).toBeInViewport({ ratio: 1 });
+      await expect(editor.getByRole("spinbutton", { name: "Output · dB value" })).toBeInViewport({ ratio: 1 });
+      const overflow = await editor.evaluate(root => [...root.querySelectorAll<HTMLElement>(
+        ".instrument-keyboard-section, .instrument-keyboard-bar, .studio-playing-input, .studio-pedals > span",
+      )].some(node => node.scrollWidth > node.clientWidth + 1));
+      expect(overflow).toBe(false);
+      await page.screenshot({ path: info.outputPath(`${instrument}-${width}.png`) });
+    }
+  });
+
 async function mountSwitchableSynth(page: Page, values?: Record<string, number>) {
   const enhanced = schema(studioVoices[0]);
   const original = { ...enhanced, parameters: [descriptor("brightness", "Brightness", .5),

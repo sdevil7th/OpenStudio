@@ -2821,12 +2821,17 @@ juce::var checkPreviewOwnership()
     kit->studio.model = 14;
     kit->prepareToPlay(48000,256);
     const auto drums = [] { return std::make_unique<OpenStudioDrumInstrument>(); };
-    bool kitMatch = preview.send("crash",kit,49,true,48000,drums);
+    constexpr int softStrike = 48, accent = 127;
+    const bool invalidStrike = !preview.send("crash",kit,49,true,48000,drums,{},0)
+        && !preview.send("crash",kit,49,true,48000,drums,{},128) && !preview.mayRender();
+    bool kitMatch = preview.send("crash",kit,49,true,48000,drums,{},softStrike);
+    // A second contact on the held pad cannot overwrite the pending strike.
+    kitMatch = kitMatch && preview.send("crash",kit,49,true,48000,drums,{},accent);
     bool attack = false, tail = false;
     for (int i=0; i<730; ++i)
     {
         midi.clear(); original.clear(); buffer.clear();
-        if (i==0) midi.addEvent(juce::MidiMessage::noteOn(1,49,juce::uint8(100)),0);
+        if (i==0) midi.addEvent(juce::MidiMessage::noteOn(1,49,juce::uint8(softStrike)),0);
         if (i==1 || i==2 || i==4)
         {
             if (i!=4) preview.send("crash",kit,49,false,48000,drums);
@@ -2835,9 +2840,10 @@ juce::var checkPreviewOwnership()
         // Re-strike between blocks, then tap entirely within a single block.
         if (i==1 || i==3)
         {
-            preview.send("crash",kit,49,true,48000,drums);
-            if (i==3) preview.send("crash",kit,49,false,48000,drums);
-            midi.addEvent(juce::MidiMessage::noteOn(1,49,juce::uint8(100)),0);
+            const int velocity = i==1 ? BuiltInInstrumentPreview::defaultVelocity : accent;
+            preview.send("crash",kit,49,true,48000,drums,{},velocity);
+            if (i==3) preview.send("crash",kit,49,false,48000,drums,{},0);
+            midi.addEvent(juce::MidiMessage::noteOn(1,49,juce::uint8(velocity)),0);
         }
         kit->processBlock(original,midi);
         preview.render(buffer.getArrayOfWritePointers(),2,256,48000);
@@ -2877,7 +2883,25 @@ juce::var checkPreviewOwnership()
             for (int j=0; j<256; ++j)
                 noStaleStrike &= std::abs(buffer.getSample(ch,j)-original.getSample(ch,j)) < 1.e-6f;
     }
-    passed = passed && studioBindings && padTail && kitMatch && mono && noStaleStrike;
+    // One-shots ignore note-off. Restarting after a rendered hit must also
+    // clear the old kit tail before the new first sample.
+    for (auto why : {Restart::stop, Restart::panic})
+    {
+        BuiltInInstrumentPreview restarted;
+        noStaleStrike &= restarted.send("tail",kit,38,true,48000,drums);
+        buffer.clear();
+        restarted.render(buffer.getArrayOfWritePointers(),2,256,48000);
+        noStaleStrike &= buffer.getMagnitude(0,256) > .0001f;
+        if (why==Restart::panic) restarted.stopAll();
+        else noStaleStrike &= restarted.send("tail",kit,-1,false,48000,drums);
+        noStaleStrike &= restarted.send("tail",kit,49,true,48000,drums);
+        buffer.clear();
+        restarted.render(buffer.getArrayOfWritePointers(),2,256,48000);
+        for (int ch=0; ch<2; ++ch)
+            for (int j=0; j<256; ++j)
+                noStaleStrike &= std::abs(buffer.getSample(ch,j)-original.getSample(ch,j)) < 1.e-6f;
+    }
+    passed = passed && studioBindings && padTail && kitMatch && mono && noStaleStrike && invalidStrike;
     passed = passed && previewEnergy > 0 && sourceEnergy == 0 && secondSurvives && stopped;
     passed = passed && bindingsMatch && previewRoutesIsolated && activityLifecycle;
     auto* result = new juce::DynamicObject(); result->setProperty("plugin", "Isolated preview leases"); result->setProperty("pass", passed);
@@ -2886,6 +2910,7 @@ juce::var checkPreviewOwnership()
     result->setProperty("studioKitFromFirstImpactThroughRetirement",kitMatch);
     result->setProperty("previewMonoFold",mono);
     result->setProperty("previewRestartsWithoutStaleStrike",noStaleStrike);
+    result->setProperty("previewVelocityLatchedPerStrike",invalidStrike && kitMatch);
     result->setProperty("sourceRemainsSilent", sourceEnergy == 0); result->setProperty("otherEditorSurvivesStop", secondSurvives); result->setProperty("panicClears", stopped); result->setProperty("liveParameterBindings", bindingsMatch);result->setProperty("previewRoutesStayStereo",previewRoutesIsolated);
     result->setProperty("activityLifecycle", activityLifecycle);
     return result;

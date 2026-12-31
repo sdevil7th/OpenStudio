@@ -66,7 +66,8 @@
   .studio-voice-family:is([data-family="Guitars"], [data-family="Bass"]) > div { flex: 1; }
 }
 .studio-playing-input {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: baseline;
   justify-content: space-between;
   gap: 6px;
@@ -79,8 +80,36 @@
   font-variant-numeric: tabular-nums;
 }
 .studio-playing-input > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.studio-playing-input > span:not(:first-child) { flex: none; }
-.studio-playing-input > span[data-active=true] { color: var(--instrument-accent); font-weight: 700; }
+.studio-playing-input > span:last-child { min-width: 9em; text-align: right; }
+.studio-playing-input > span:last-child:nth-child(2) { grid-column: 3; }
+.studio-playing-input span[data-active=true] { color: var(--instrument-accent); font-weight: 700; }
+.studio-pedals {
+  display: grid;
+  grid-template-columns: 4em 7.25em 10.25em;
+  flex: none;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.instrument-audition-velocity {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--instrument-muted);
+}
+.instrument-audition-velocity select {
+  min-height: 28px;
+  min-width: 106px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  border: 1px solid var(--instrument-line);
+  background-color: #202b33;
+  color: #eef3f7;
+  font-variant-numeric: tabular-nums;
+}
+.instrument-audition-velocity select:focus-visible { outline: 2px solid var(--instrument-accent); }
+.studio-kit-preview .instrument-output-control { display: grid; gap: 8px; min-width: 144px; }
+.studio-kit-preview .instrument-slider label > span:first-child { white-space: nowrap; }
 .studio-voice-summary, .studio-voice-mode, .studio-voice-guide {
   font-size: clamp(12px, 1.1cqi, 17px);
   line-height: 1.5;
@@ -111,6 +140,15 @@
   .studio-kit-pads { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
 @container instrument (max-width: 700px) {
+  .studio-pedals { grid-column: 1 / -1; grid-row: 2; justify-content: space-between; }
+  .instrument-keyboard-bar[data-studio=true] { flex-wrap: wrap; }
+  .instrument-keyboard-bar[data-studio=true] .instrument-keyboard { order: -1; flex-basis: 100%; }
+  .instrument-keyboard-bar[data-studio=true] .instrument-keyboard-actions {
+    flex-direction: row;
+    align-items: center;
+    gap: 12px;
+  }
+  .instrument-keyboard-bar[data-studio=true] .instrument-output-control { width: min(42%, 200px); }
   .studio-voice .instrument-help { margin-top: 6px; }
   .studio-voice .instrument-controls { gap: 6px; }
   .studio-kit-pads .drums-pad { padding-inline: 2px; }
@@ -123,5 +161,5 @@
 }
 @container instrument (max-width: 540px) {
   .studio-kit-preview { flex-direction: column; align-items: stretch; gap: 4px; }
-  .studio-kit-preview .instrument-output-control { width: 100%; }
+  .studio-kit-preview .instrument-output-control { width: 100%; grid-template-columns: auto 1fr; }
 }

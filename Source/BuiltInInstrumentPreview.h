@@ -5,12 +5,26 @@
 // recording, or offline export. Four fixed leases permit independent editors.
 class BuiltInInstrumentPreview
 {
+    // Publish velocity in the same atomic word as the strike generation.
+    // Releasing between blocks changes only bit 0, so even a short tap
+    // reaches the processor with its original velocity. Bit 1 cancels it.
+    static constexpr unsigned downBit = 1u, cancelBit = 2u, velocityShift = 2u;
+    static constexpr unsigned velocityMask = 127u, generationShift = velocityShift + 7u;
+    static constexpr unsigned nextGeneration = 1u << generationShift;
+    static unsigned strikeWord(unsigned prior, int velocity) noexcept
+    {
+        const unsigned generation = (prior & ~(nextGeneration - 1u)) + nextGeneration;
+        return generation | (static_cast<unsigned>(velocity) << velocityShift) | downBit;
+    }
 public:
+    static constexpr int defaultVelocity = 100;
     bool send(const juce::String& session, const std::shared_ptr<juce::AudioProcessor>& source,
               int note, bool on, double rate,
               const std::function<std::unique_ptr<juce::AudioProcessor>()>& create,
-              const std::function<std::function<void()>(juce::AudioProcessor&)>& bind = {})
+              const std::function<std::function<void()>(juce::AudioProcessor&)>& bind = {},
+              int velocity = defaultVelocity)
     {
+        if (on && (note < 0 || note >= 128 || velocity < 1 || velocity > 127)) return false;
         const juce::ScopedLock lock(controlLock);
         for (auto& slot : slots)
             if (slot.session == session && slot.state.load() > 0)
@@ -33,18 +47,20 @@ public:
                     // before the callback runs. Invalidate every old strike
                     // before the new session is audible. Keep generations
                     // so even a re-press of the same key is observable.
-                    for (auto& value : slot.notes) value.store((value.load() & ~1u) | 2u);
+                    for (auto& value : slot.notes) value.store((value.load() & ~downBit) | cancelBit);
+                    // Notes already rendered can outlive a key-up, especially
+                    // cymbals and long pad releases. Silence those as well.
+                    slot.restart.store(true);
                     slot.stop.store(false);
                 }
                 slot.heartbeat.store(juce::Time::getMillisecondCounter());
                 if (note >= 0 && note < 128)
                 {
-                    // Bits 0 and 1 mean down and cancelled. Higher bits
-                    // preserve a strike even if the key comes up between
-                    // two callbacks. There is only one control writer.
+                    // There is only one control writer. A second contact on a
+                    // held key must not change the velocity of that strike.
                     auto& key = slot.notes[static_cast<size_t>(note)];
                     const unsigned current = key.load();
-                    key.store(on ? (current & 1u ? current : (current & ~3u) + 5u) : current & ~1u);
+                    key.store(on ? (current & downBit ? current : strikeWord(current, velocity)) : current & ~downBit);
                     if (on)
                     {
                         // A tail may have finished while this key was being
@@ -88,8 +104,10 @@ public:
             slot.synchronize = bind ? bind(*slot.processor) : std::function<void()>();
             slot.audio.setSize(2, 256); slot.midi.ensureSize(4096);
             for (auto& value : slot.notes) value.store(0);
-            slot.playing.fill(0); slot.channel = 1; slot.notes[static_cast<size_t>(note)].store(5u);
+            slot.playing.fill(0); slot.channel = 1;
+            slot.notes[static_cast<size_t>(note)].store(strikeWord(0, velocity));
             slot.session = session; slot.source = source; slot.rate = rate; slot.stop.store(false);
+            slot.restart.store(false);
             slot.heartbeat.store(juce::Time::getMillisecondCounter()); slot.gain = slot.studio ? 1.f : 0.f; slot.quietSamples = 0;
             slot.state.store(1);
             return true;
@@ -133,26 +151,35 @@ public:
                     if (synth->mpeEnabled.load() >= .5f)
                         previewChannel = synth->mpeLowerMembers.load() > 0 ? 2 : synth->mpeUpperMembers.load() > 0 ? 15 : 1;
                 const bool moved = previewChannel != slot.channel;
-                if (moved)
+                const bool restarted = !stop && slot.restart.load() && slot.restart.exchange(false);
+                if (moved || restarted)
                 {
                     slot.midi.addEvent(juce::MidiMessage::allSoundOff(slot.channel), 0);
-                    for (auto& key : slot.playing) key &= ~1u;
+                    for (auto& key : slot.playing) key &= ~downBit;
                     slot.channel = previewChannel;
+                    if (restarted && slot.studio) slot.gain = 1.f;
                 }
                 for (size_t note = 0; note < 128; ++note)
                 {
                     const unsigned key = slot.notes[note].load();
                     const unsigned previous = slot.playing[note];
-                    const bool strike = !stop && !(key & 2u) && (previous >> 2) != (key >> 2);
-                    const bool down = !stop && ((key & 1u) || strike);
+                    const bool strike = !stop && !(key & cancelBit)
+                        && (previous >> generationShift) != (key >> generationShift);
+                    const bool down = !stop && ((key & downBit) || strike);
                     held = held || down;
-                    if ((previous & 1u) && (!down || strike))
+                    if ((previous & downBit) && (!down || strike))
                         slot.midi.addEvent(juce::MidiMessage::noteOff(slot.channel, static_cast<int>(note)),0);
-                    if (down && (!(previous & 1u) || strike))
-                        slot.midi.addEvent(juce::MidiMessage::noteOn(slot.channel, static_cast<int>(note), juce::uint8(100)),0);
+                    if (down && (!(previous & downBit) || strike))
+                    {
+                        // A restart published mid-scan must precede its first
+                        // strike. Leave that strike for the next segment.
+                        if (slot.restart.load()) break;
+                        const auto velocity = static_cast<juce::uint8>((key >> velocityShift) & velocityMask);
+                        slot.midi.addEvent(juce::MidiMessage::noteOn(slot.channel, static_cast<int>(note), velocity),0);
+                    }
                     // A strike arriving after the stop snapshot belongs
                     // to the next block. Do not acknowledge it here.
-                    slot.playing[note] = ((stop ? previous : key) & ~1u) | unsigned(down);
+                    slot.playing[note] = ((stop ? previous : key) & ~downBit) | unsigned(down);
                 }
                 float* pointers[] = { slot.audio.getWritePointer(0), slot.audio.getWritePointer(1) };
                 juce::AudioBuffer<float> segment(pointers, 2, length);
@@ -184,6 +211,7 @@ private:
     {
         std::atomic<int> state { 0 }; // 0 free, -1 preparing, 1 ready, 2 rendering, 3 rendering with new input
         std::atomic<bool> stop { false };
+        std::atomic<bool> restart { false };
         std::array<std::atomic<unsigned>, 128> notes {};
         std::array<unsigned, 128> playing {};
         std::atomic<juce::uint32> heartbeat { 0 };

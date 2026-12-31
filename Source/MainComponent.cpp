@@ -11499,7 +11499,10 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                         }
                     })
                     .withNativeFunction ("sendBuiltInPreview", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
-                        completion(args.size() == 6 && audioEngine.sendBuiltInPreview(args[0].toString(), args[1].toString(), static_cast<int>(args[2]), args[3].toString(), static_cast<int>(args[4]), static_cast<bool>(args[5])));
+                        const int velocity = args.size() == 7 ? static_cast<int>(args[6]) : BuiltInInstrumentPreview::defaultVelocity;
+                        completion((args.size() == 6 || args.size() == 7)
+                            && audioEngine.sendBuiltInPreview(args[0].toString(), args[1].toString(), static_cast<int>(args[2]),
+                                args[3].toString(), static_cast<int>(args[4]), static_cast<bool>(args[5]), velocity));
                     })
                     .withNativeFunction ("sendMidiNote", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         if (args.size() == 4 && args[0].isString()) {

@@ -112,13 +112,25 @@ export function InstrumentSlider({ props, id, label, disabled = false }: { props
       onDoubleClick={() => { props.onGestureStart(parameter.id); set(parameter.defaultValue); props.onGestureEnd(); }} /></div>;
 }
 
+const auditionVelocities = { Soft: 48, Medium: 80, Firm: 100, Accent: 127 } as const;
+
 /** An audition clone owns its model for the lifetime of the native session. */
 export function useInstrumentPreview(address: BuiltInPluginAddress, model?: number) {
+  const [velocity, setVelocity] = useState<number>(auditionVelocities.Firm);
   const [pressed, setPressed] = useState<ReadonlySet<number>>(new Set());
   const [error, setError] = useState("");
-  const active = useRef(new Map<number, Set<number | "key">>()), queue = useRef(Promise.resolve());
+  type Owner = number | "key" | "click";
+  const active = useRef(new Map<number, Set<Owner>>()), queue = useRef(Promise.resolve());
   const session = useRef("");
-  const send = (note: number, on: boolean, owner: number | "key" = "key") => {
+  const generation = useRef(0);
+  const clickTimers = useRef(new Map<number, number>());
+  const clearContacts = () => {
+    ++generation.current;
+    active.current.clear();
+    for (const timer of clickTimers.current.values()) window.clearTimeout(timer);
+    clickTimers.current.clear();
+  };
+  const send = (note: number, on: boolean, owner: Owner = "key") => {
     if (!address.trackId) return;
     // A captured finger keeps playing when another key gains focus. Share
     // one native strike until the last contact on that pitch is released.
@@ -131,15 +143,17 @@ export function useInstrumentPreview(address: BuiltInPluginAddress, model?: numb
       active.current.delete(note);
     }
     setPressed(new Set(active.current.keys()));
-    const token = session.current;
+    const token = session.current, epoch = generation.current;
     queue.current = queue.current.then(async () => {
-      if (on && session.current !== token) return;
-      const accepted = await nativeBridge.sendBuiltInPreview(address, token, note, on);
+      if (on && (session.current !== token || generation.current !== epoch)) return;
+      // Capture the strength at key-down, even if the bridge is still
+      // delivering the previous strike. Never retrigger held notes.
+      const accepted = await nativeBridge.sendBuiltInPreview(address, token, note, on, on && model !== undefined ? velocity : undefined);
       if (!accepted && session.current === token) setError("Audition unavailable for this instance.");
     }).catch(() => { if (session.current === token) setError("Audition unavailable for this instance."); });
   };
   const stopAll = () => {
-    active.current.clear(); setPressed(new Set());
+    clearContacts(); setPressed(new Set());
     const token = session.current;
     queue.current = queue.current.then(() => nativeBridge.sendBuiltInPreview(address, token, -1, false)).then(() => undefined).catch(() => undefined);
   };
@@ -151,7 +165,7 @@ export function useInstrumentPreview(address: BuiltInPluginAddress, model?: numb
     setPressed(previous => previous.size ? new Set<number>() : previous);
     setError("");
     const stop = () => {
-      notes.clear();
+      clearContacts();
       if (session.current === token) setPressed(new Set());
       queue.current = queue.current.then(() => nativeBridge.sendBuiltInPreview(address, token, -1, false)).then(() => undefined).catch(() => undefined);
     };
@@ -161,10 +175,31 @@ export function useInstrumentPreview(address: BuiltInPluginAddress, model?: numb
     return () => { session.current = ""; window.clearInterval(heartbeat); window.removeEventListener("blur", stop); document.removeEventListener("visibilitychange", visibility); stop(); };
   }, [address.trackId, address.chain, address.fxIndex, address.instanceId, model]);
   return {
-    pressed, error, stopAll,
+    pressed, error, stopAll, velocity, setVelocity,
+    // Assistive activation can dispatch just a click, with no corresponding
+    // pointer or keyboard release. Give that contact a short bounded hold.
+    click: (note: number, detail: number) => {
+      if (detail || clickTimers.current.has(note) || !address.trackId) return;
+      send(note, true, "click");
+      clickTimers.current.set(note, window.setTimeout(() => {
+        clickTimers.current.delete(note);
+        send(note, false, "click");
+      }, 750));
+    },
     start: (note: number, pointerId?: number) => send(note, true, pointerId),
     stop: (note: number, pointerId?: number) => send(note, false, pointerId),
   };
+}
+
+export function AuditionVelocity({ preview }: { preview: ReturnType<typeof useInstrumentPreview> }) {
+  return <label className="instrument-audition-velocity">
+    Audition velocity
+    <select value={preview.velocity} onChange={event => preview.setVelocity(Number(event.currentTarget.value))}
+      aria-label="Audition velocity" title="Sets the strength of the next preview. Recorded notes are unchanged.">
+      {Object.entries(auditionVelocities).map(([name, value]) =>
+        <option key={value} value={value}>{name} · {value}</option>)}
+    </select>
+  </label>;
 }
 
 const noteNames = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
@@ -193,12 +228,16 @@ export function InstrumentKeyboard({ address, piano = false, baseNote = 48, mode
     }}
     onPointerUp={event => preview.stop(midi, event.pointerId)} onPointerCancel={event => preview.stop(midi, event.pointerId)}
     onLostPointerCapture={event => preview.stop(midi, event.pointerId)} onBlur={() => preview.stop(midi)}
+    onClick={event => preview.click(midi, event.detail)}
     onKeyDown={event => { if (["Enter", " "].includes(event.key)) { event.preventDefault(); if (!event.repeat) preview.start(midi); } }}
     onKeyUp={event => { if (["Enter", " "].includes(event.key)) { event.preventDefault(); preview.stop(midi); } }}>
     {!black && midi % 12 === 0 ? instrumentNoteName(midi) : ""}</button>;
   return <div className="instrument-keyboard-section shrink-0 px-4 py-2">
-    <div className="instrument-keyboard-bar flex min-w-0 items-center gap-3">
-      <div className="instrument-keyboard-actions flex shrink-0 flex-col gap-1 text-xs"><span>Audition</span><button className="instrument-text-button" type="button" aria-expanded={!hidden} onClick={() => { preview.stopAll(); setHidden(!hidden); }}>{hidden ? "Show keys" : "Hide keys"}</button></div>
+    <div className="instrument-keyboard-bar flex min-w-0 items-center gap-3" data-studio={model !== undefined}>
+      <div className="instrument-keyboard-actions flex shrink-0 flex-col gap-1 text-xs">
+        {model !== undefined && !hidden ? <AuditionVelocity preview={preview} /> : <span>Audition</span>}
+        <button className="instrument-text-button" type="button" aria-expanded={!hidden} onClick={() => { preview.stopAll(); setHidden(!hidden); }}>{hidden ? "Show keys" : "Hide keys"}</button>
+      </div>
       {!hidden && <div className="instrument-keyboard flex min-w-0 flex-1" aria-label="Audition keyboard">{cells.map(cell => <div key={cell.white} className="instrument-key-cell relative min-w-0 flex-1">{key(cell.white, false)}{cell.black !== undefined && key(cell.black, true)}</div>)}</div>}
       {output && <div className="instrument-output-control ml-auto shrink-0">{output}</div>}
     </div>

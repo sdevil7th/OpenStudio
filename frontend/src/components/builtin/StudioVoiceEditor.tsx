@@ -3,7 +3,7 @@ import { studioVoices, type StudioVoice } from "../../data/studioVoices";
 import { createEffectParameterRenderer, type ApprovedEffectEditorProps } from "./ApprovedEffectEditor";
 import { useInstrumentPresets } from "./EQToolbar";
 import {
-  InstrumentControls, InstrumentHelp, InstrumentKeyboard, InstrumentSection,
+  AuditionVelocity, InstrumentControls, InstrumentHelp, InstrumentKeyboard, InstrumentSection,
   InstrumentShell, InstrumentSlider, instrumentNoteName, instrumentValue, useInstrumentPage,
   useInstrumentPerformance, useInstrumentPreview,
 } from "./InstrumentEditorParts";
@@ -54,22 +54,29 @@ function StudioVoicePicker({ voice, props }: { voice: StudioVoice; props: Approv
 }
 
 // Only this readout subscribes to the native performance feed.
-function PlayingInput({ drums }: { drums: boolean }) {
+function PlayingInput({ drums, grand }: { drums: boolean; grand: boolean }) {
   const performance = useInstrumentPerformance()?.instrumentPerformance;
   if (!performance) return null;
   const notes = performance.notes.filter(note => note.held);
-  const sustain = performance.sustain.some(value => value >= .5);
+  const damper = Math.round(127 * Math.max(0, ...performance.sustain));
+  const sustain = damper >= 64;
+  const sostenuto = performance.sostenuto.some(value => value >= .5);
+  const soft = performance.soft.some(value => value >= .5);
   return <div className="studio-playing-input" role="group" aria-label="MIDI input">
     <span>{notes.length ? notes.slice(0, 5).map(note => drums
       ? kitPads.find(([key]) => key === note.note)?.[1] ?? `MIDI ${note.note}`
       : instrumentNoteName(note.note)).join(" · ") + (notes.length > 5 ? ` +${notes.length - 5}` : "") : "No keys held"}</span>
-    {!drums && <span data-active={sustain}>Sustain {sustain ? "on" : "off"}</span>}
+    {grand ? <div className="studio-pedals" role="group" aria-label="Piano pedals">
+      <span data-active={soft}>Soft {soft ? "on" : "off"}</span>
+      <span data-active={sostenuto}>Sostenuto {sostenuto ? "on" : "off"}</span>
+      <span data-active={damper > 0}>Damper {sustain ? "held" : damper ? "partial" : "off"} · {damper}</span>
+    </div> : !drums && <span data-active={sustain}>Sustain {sustain ? "on" : "off"}</span>}
     <span>Peak velocity {notes.length ? Math.round(notes.reduce((peak, note) => Math.max(peak, note.velocity), 0) * 127) : "—"}</span>
   </div>;
 }
 
 function StudioKitPreview({ props }: { props: ApprovedEffectEditorProps }) {
-  const preview = useInstrumentPreview(props.address);
+  const preview = useInstrumentPreview(props.address, instrumentValue(props.schema, "studioModel"));
   return <div className="instrument-keyboard-section shrink-0 px-4 py-2">
     <div className="studio-kit-preview flex items-center gap-3">
       <div className="studio-kit-pads grid min-w-0 flex-1 grid-cols-4 gap-1.5" role="group" aria-label="Audition kit">
@@ -86,6 +93,7 @@ function StudioKitPreview({ props }: { props: ApprovedEffectEditorProps }) {
               preview.start(note, event.pointerId);
             }}
             onPointerUp={lift} onPointerCancel={lift} onLostPointerCapture={lift} onBlur={() => preview.stop(note)}
+            onClick={event => preview.click(note, event.detail)}
             onKeyDown={event => {
               if (event.key !== "Enter" && event.key !== " ") return;
               event.preventDefault();
@@ -97,6 +105,7 @@ function StudioKitPreview({ props }: { props: ApprovedEffectEditorProps }) {
         })}
       </div>
       <div className="instrument-output-control shrink-0">
+        <AuditionVelocity preview={preview} />
         <InstrumentSlider props={props} id="outputGain" label="Output · dB" />
       </div>
     </div>
@@ -140,7 +149,7 @@ export function StudioVoiceEditor(props: ApprovedEffectEditorProps) {
           {control("studioRelease", true, "Release")}
         </>}
       </InstrumentControls>
-      <PlayingInput drums={drums} />
+      <PlayingInput drums={drums} grand={model === 12} />
       <p className="studio-voice-mode" role="status">
         {drums ? "Use the pads to audition the kit. Select Default in Preset for individual drum controls and routing."
           : fretted && glide && travel <= 25 ? "Overlap notes to hammer on going up or pull off going down. Raise Glide above 25 ms for slides."

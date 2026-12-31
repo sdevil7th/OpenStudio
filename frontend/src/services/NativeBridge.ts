@@ -2907,7 +2907,7 @@ declare global {
         getAudioDebugSnapshot?: () => Promise<AudioDebugSnapshot>;
         getRealtimeAudioTelemetry?: () => Promise<AudioDebugSnapshot>;
         setNAMTunerActive?: (trackId: string, active: boolean, subscriberId: string) => Promise<boolean>;
-        sendBuiltInPreview?: (trackId: string, chain: string, fxIndex: number, session: string, note: number, on: boolean) => Promise<boolean>;
+        sendBuiltInPreview?: (trackId: string, chain: string, fxIndex: number, session: string, note: number, on: boolean, velocity?: number) => Promise<boolean>;
       sendMidiNote?: (
           trackId: string,
           note: number,
@@ -7062,9 +7062,16 @@ class NativeBridge {
   }
 
   // MIDI
-  async sendBuiltInPreview(address: BuiltInPluginAddress, session: string, note: number, on: boolean): Promise<boolean> {
+  async sendBuiltInPreview(address: BuiltInPluginAddress, session: string, note: number, on: boolean, velocity?: number): Promise<boolean> {
+    if (on && velocity !== undefined && (!Number.isInteger(velocity) || velocity < 1 || velocity > 127)) return false;
     if (note >= 0) address = await this.resolveBuiltInAddress(address);
-    if (this.isNative) return await window.__JUCE__?.backend.sendBuiltInPreview?.(address.trackId ?? "", address.chain, address.fxIndex ?? -1, session, note, on) ?? false;
+    if (this.isNative) {
+      const args = [address.trackId ?? "", address.chain, address.fxIndex ?? -1, session, note, on] as const;
+      const backend = window.__JUCE__?.backend;
+      return await (on && velocity !== undefined
+        ? backend?.sendBuiltInPreview?.(...args, velocity)
+        : backend?.sendBuiltInPreview?.(...args)) ?? false;
+    }
     return true;
   }
 

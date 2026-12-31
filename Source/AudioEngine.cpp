@@ -8667,7 +8667,7 @@ juce::var AudioEngine::prepareIRAudition(const juce::var& request,BuiltInIRPrevi
 }
 
 bool AudioEngine::sendBuiltInPreview(const juce::String& trackId, const juce::String& chain, int index,
-    const juce::String& session, int note, bool on)
+    const juce::String& session, int note, bool on, int velocity)
 {
     if (session.isEmpty() || session.length() > 128) return false;
     const auto owner = getPublishedBuiltInProcessor(trackId, chain, index);
@@ -8679,7 +8679,7 @@ bool AudioEngine::sendBuiltInPreview(const juce::String& trackId, const juce::St
         return {};
     };
     const auto bind = [source = owner.processor](juce::AudioProcessor& clone) { return bindBuiltInPreviewControls(source, clone); };
-    return instrumentPreview.send(session, owner.processor, note, on, currentSampleRate, make, bind);
+    return instrumentPreview.send(session, owner.processor, note, on, currentSampleRate, make, bind, velocity);
 }
 
 bool AudioEngine::sendMidiNote(const juce::String& trackId, int note, int velocity, bool isNoteOn)
