@@ -1,3 +1,5 @@
+import java.nio.file.Files
+
 plugins {
     id("com.android.application") version "8.13.2"
 }
@@ -28,11 +30,41 @@ android {
     // Never launch code from writable model storage or a user-selected file.
     providers.gradleProperty("studioAcePack").orNull?.let { path ->
         val pack = file(path)
-        require(pack.resolve("jni/arm64-v8a/libstudio_ace.so").isFile &&
-            pack.resolve("jni/arm64-v8a/libstudio_acedot.so").isFile &&
-            pack.resolve("assets/ACE-NOTICES.txt").isFile) { "Incomplete Android ACE-Step engine pack" }
-        sourceSets["main"].jniLibs.srcDir(pack.resolve("jni"))
-        sourceSets["main"].assets.srcDir(pack.resolve("assets"))
+        val engines = listOf("libstudio_ace.so", "libstudio_acedot.so")
+        val notice = "ACE-NOTICES.txt"
+        // Never expose the whole pack as an asset or native source root.
+        // Only three ordinary files from the engine builder may be staged.
+        val contents = mapOf(
+            "" to listOf("jni", "assets"),
+            "jni" to listOf("arm64-v8a"),
+            "jni/arm64-v8a" to engines,
+            "assets" to listOf(notice)
+        )
+        for ((relative, names) in contents) {
+            val dir = pack.resolve(relative)
+            require(!Files.isSymbolicLink(dir.toPath()) && dir.list()?.toSet() == names.toSet()) {
+                "Unexpected or missing Android ACE-Step pack entries in $dir"
+            }
+            for (name in names) {
+                val item = dir.resolve(name)
+                require(!Files.isSymbolicLink(item.toPath()) &&
+                    (item.isDirectory && item.relativeTo(pack).invariantSeparatorsPath in contents ||
+                     item.isFile && item.length() > 0)) { "Invalid Android ACE-Step pack entry $item" }
+            }
+        }
+        val stageAceJni = tasks.register<Sync>("stageAceJni") {
+            from(pack.resolve("jni/arm64-v8a")) { include(engines); into("arm64-v8a") }
+            into(layout.buildDirectory.dir("generated/aceJni"))
+        }
+        val stageAceNotice = tasks.register<Sync>("stageAceNotice") {
+            from(pack.resolve("assets")) { include(notice) }
+            into(layout.buildDirectory.dir("generated/aceNotice"))
+        }
+        sourceSets["main"].jniLibs.srcDir(stageAceJni)
+        sourceSets["main"].assets.srcDir(stageAceNotice)
+        // Android merges source directories by path. Ensure both producers
+        // run even on the very first build with this optional pack enabled.
+        tasks.named("preBuild").configure { dependsOn(stageAceJni, stageAceNotice) }
         packaging.jniLibs.useLegacyPackaging = true
     }
     buildFeatures { prefab = true }

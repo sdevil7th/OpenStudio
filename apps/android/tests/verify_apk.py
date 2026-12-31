@@ -27,16 +27,44 @@ def verify_quick_service(job):
           "Quick recording must be private and microphone-only")
 
 
-def verify_elf(data, name):
+ABIS = ("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+LIBRARIES = ("studio_recorder", "oboe", "c++_shared")
+NOTICES = ("OPENSTUDIO-LICENSE", "OBOE-LICENSE", "NDK-NOTICE")
+ENGINES = ("lib/arm64-v8a/libstudio_ace.so", "lib/arm64-v8a/libstudio_acedot.so")
+
+
+def verify_inventory(names, editor, ace):
+    expected = set(editor)
+    expected.update(f"lib/{abi}/lib{lib}.so" for abi in ABIS for lib in LIBRARIES)
+    expected.update(f"assets/{notice}.txt" for notice in NOTICES)
+    if ace:
+        expected.update(ENGINES)
+        expected.add("assets/ACE-NOTICES.txt")
+    actual = {name for name in names if name.startswith(("assets/", "lib/"))}
+    check(actual == expected, f"APK asset or library mismatch: {sorted(actual ^ expected)}")
+
+
+def verify_elf(data, name, engine=False):
     # All loadable segments in a 64-bit native library need 16 KiB alignment.
-    check(data[:6] == b"\x7fELF\x02\x01", name)
+    check(len(data) >= 64 and data[:6] == b"\x7fELF\x02\x01", name)
+    kind, machine = struct.unpack_from("<HH", data, 16)
+    entry, = struct.unpack_from("<Q", data, 24)
+    if engine:
+        check(machine == 183 and kind == 3 and entry != 0, f"{name} requires an ARM64 PIE")
     offset, = struct.unpack_from("<Q", data, 32)
     stride, count = struct.unpack_from("<HH", data, 54)
+    check(stride >= 56 and offset + stride * count <= len(data), f"{name} program headers")
+    executable = False
     alignments = []
     for i in range(count):
         pos = offset + i * stride
         if struct.unpack_from("<I", data, pos)[0] == 1:
-            alignments.append(struct.unpack_from("<Q", data, pos + 48)[0])
+            flags, start, base, _, size, _, align = struct.unpack_from("<I6Q", data, pos + 4)
+            alignments.append(align)
+            if flags & 1 and start + size <= len(data) and base <= entry < base + size:
+                executable = True
+    if engine:
+        check(executable, f"{name} entry outside executable segment")
     check(alignments and min(alignments) >= 16384, f"{name} alignment {alignments}")
 
 
@@ -99,31 +127,27 @@ def main():
     with zipfile.ZipFile(apk) as bundle:
         names = set(bundle.namelist())
         check(len(names) == len(bundle.namelist()), "duplicate APK paths")
-        for abi in ["armeabi-v7a", "arm64-v8a", "x86", "x86_64"]:
-            for lib in ["studio_recorder", "oboe", "c++_shared"]:
+        for abi in ABIS:
+            for lib in LIBRARIES:
                 name = f"lib/{abi}/lib{lib}.so"
                 check(name in names, name)
                 if abi in ("arm64-v8a", "x86_64"):
                     verify_elf(bundle.read(name), name)
-        engine = "lib/arm64-v8a/libstudio_ace.so"
-        if options.ace:
-            check(engine in names, "missing requested ACE-Step engine")
-        if engine in names:
-            verify_elf(bundle.read(engine), engine)
-            fast = "lib/arm64-v8a/libstudio_acedot.so"
-            check(fast in names, "missing optimized ACE-Step engine")
-            verify_elf(bundle.read(fast), fast)
-            check(bundle.read("assets/ACE-NOTICES.txt"), "missing ACE-Step license")
         check(not any(n.lower().endswith((".gguf", ".pt", ".ckpt")) for n in names), "unexpected model weights")
         dist = project / "frontend/dist-web"
         check((dist / "index.html").is_file(), "missing editor build")
         files = {f"assets/{p.relative_to(dist).as_posix()}": p for p in dist.rglob("*")
                  if p.is_file() and p.name not in ("sw.js", "_headers")}
+        verify_inventory(names, files, options.ace)
+        if options.ace:
+            for engine in ENGINES:
+                verify_elf(bundle.read(engine), engine, engine=True)
+            check(bundle.read("assets/ACE-NOTICES.txt"), "missing ACE-Step license")
         for name, path in files.items():
             check(bundle.read(name) == path.read_bytes(), name)
         check(any(n.endswith(".wasm") for n in files), "missing WASM")
         check("assets/sw.js" not in names, "unexpected worker")
-        for license_file in ("OPENSTUDIO-LICENSE", "OBOE-LICENSE", "NDK-NOTICE"):
+        for license_file in NOTICES:
             check(bundle.read(f"assets/{license_file}.txt"), license_file)
 
     print(f"PASS  signature, alignment, package, permissions, 4 ABIs, {len(files)} editor files and licenses")

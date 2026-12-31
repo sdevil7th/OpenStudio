@@ -1,3 +1,4 @@
+import {androidOrigin} from './androidOrigin'
 import {readFile} from 'node:fs/promises'
 import {expect,test,type Page} from '@playwright/test'
 import {RATE} from '../session'
@@ -254,11 +255,7 @@ test('mono AIFF queue keeps odd-frame padding, format and name after reload',asy
 })
 
 test('a cancelled Android picker leaves the verified file ready to save again',async({page:p,baseURL})=>{
-  const origin='https://appassets.androidplatform.net'
-  await p.route(origin+'/**',async route=>{
-    const response=await route.fetch({url:route.request().url().replace(origin,baseURL!)})
-    await route.fulfill({response})
-  })
+  const origin=await androidOrigin(p,baseURL)
   await p.addInitScript(()=>{
     let cancel=true
     const port={

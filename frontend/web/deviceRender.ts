@@ -28,7 +28,7 @@ const reasons:Record<string,string>={
   busy:'Another local job is running. Wait for it to finish.',
   picker:'Could not open Android Files. Check available file providers.',
   selection:'Select the three model files together in Android Files.',
-  installation:'Check the three model versions and leave 3 GB free. Existing files are preserved.',
+  installation:'Check all three model versions and leave 3 GB free. Review the installation status before retrying.',
   extra:'Unexpected files in the private model folder. Check your installation.',
   file:'A model file is missing or linked. Reinstall from the original files.',
   digest:'Model verification failed. Choose the matching Turbo files.',

@@ -1,3 +1,4 @@
+import {androidOrigin} from './androidOrigin'
 import {test,expect} from '@playwright/test'
 import {requestJob} from '../textJob'
 import {wav} from '../wav'
@@ -5,11 +6,7 @@ import {wav} from '../wav'
 // Use the packaged origin with intercepted assets and a fixture message port.
 // Real-engine checks run separately on Android.
 test('a cancelled local render does not mutate an imported random seed and a retry is reversible',async({page,baseURL})=>{
-  const origin='https://appassets.androidplatform.net'
-  await page.route(origin+'/**',async route=>{
-    const response=await route.fetch({url:route.request().url().replace(origin,baseURL!)})
-    await route.fulfill({response})
-  })
+  const origin=await androidOrigin(page,baseURL)
   await page.setViewportSize({width:360,height:720})
   await page.addInitScript(audio=>{
     const seeds:number[]=[]
@@ -82,11 +79,7 @@ test('a cancelled local render does not mutate an imported random seed and a ret
 })
 
 test('Android narration rechecks voice identity and speed, requires review and inserts reversibly',async({page,baseURL})=>{
-  const origin='https://appassets.androidplatform.net'
-  await page.route(origin+'/**',async route=>{
-    const response=await route.fetch({url:route.request().url().replace(origin,baseURL!)})
-    await route.fulfill({response})
-  })
+  const origin=await androidOrigin(page,baseURL)
   await page.setViewportSize({width:320,height:640})
   await page.addInitScript(audio=>{
     const v={name:'en-local-1',tag:'en-GB',engine:'test.engine'}
@@ -138,4 +131,47 @@ test('Android narration rechecks voice identity and speed, requires review and i
   await expect(page.locator('.audio-clip')).toHaveCount(2)
   await button('Undo').click()
   await expect(page.locator('.audio-clip')).toHaveCount(1)
+})
+
+test('a failed Android model change refreshes partial files, offers removal and recovers a failed check',async({page,baseURL})=>{
+  const origin=await androidOrigin(page,baseURL)
+  await page.setViewportSize({width:320,height:680})
+  await page.addInitScript(()=>{
+    let pack='missing',failStatus=false
+    const port={
+      onmessage:null as null|((message:{data:string})=>void),
+      postMessage(raw:string){
+        const {id,op}=JSON.parse(raw)
+        const send=(body:object)=>queueMicrotask(()=>port.onmessage?.({data:JSON.stringify({...body,id})}))
+        if(op==='status'){
+          send(failStatus?{error:'busy'}:{pack})
+          failStatus=false
+        }
+        if(op==='install'){
+          pack='partial'
+          send({error:'installation'})
+        }
+        if(op==='remove'){
+          pack='missing'
+          failStatus=true
+          send({error:'remove'})
+        }
+      },
+    }
+    Object.assign(window,{OpenStudioRender:port})
+  })
+  await page.goto(origin+'/')
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await button('Session options').click()
+  await button('On-device & desktop renders').click()
+  await page.getByLabel('Render task').selectOption('music')
+  await button('Select three model files').click()
+  await expect(page.getByRole('alert')).toContainText('Check all three')
+  await expect(page.getByText(/Model installation is incomplete/)).toBeVisible()
+  await expect(button('Generate on this device')).toHaveCount(0)
+  await button('Remove model files').click()
+  await button('Retry model check').click()
+  await expect(button('Select three model files')).toBeEnabled()
+  await expect(button('Remove model files')).toHaveCount(0)
+  expect(await page.locator('dialog[open]').evaluate(d=>d.scrollWidth-d.clientWidth)).toBeLessThanOrEqual(1)
 })

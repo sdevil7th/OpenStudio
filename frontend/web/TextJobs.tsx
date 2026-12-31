@@ -23,7 +23,8 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
 }){
   const [busy,working]=useState(false)
   const port=renderPort()
-  const [pack,setPack]=useState<Pack>()
+  const [pack,setPack]=useState<Pack|'unavailable'>()
+  const [packCheck,recheckPack]=useState(0)
   const [local,status]=useState('')
   const picking=useRef(false)
   const feedback=useRef<HTMLParagraphElement>(null)
@@ -113,10 +114,21 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
   useEffect(()=>{
     if(!port||mode!=='music')return
     const controller=new AbortController()
-    nativeJob(port,'status',{},controller.signal).then(data=>setPack(data.pack))
-      .catch(()=>{if(!controller.signal.aborted)setPack('unsupported')})
-    return ()=>controller.abort()
-  },[port,mode])
+    setPack(undefined)
+    function checkVisible(){
+      if(document.hidden||!port)return
+      document.removeEventListener('visibilitychange',checkVisible)
+      nativeJob(port,'status',{},controller.signal).then(data=>{
+        if(!controller.signal.aborted)setPack(data.pack)
+      }).catch(()=>{if(!controller.signal.aborted)setPack('unavailable')})
+    }
+    document.addEventListener('visibilitychange',checkVisible)
+    checkVisible()
+    return ()=>{
+      document.removeEventListener('visibilitychange',checkVisible)
+      controller.abort()
+    }
+  },[port,mode,packCheck])
   useEffect(()=>{
     const leave=()=>{if(!picking.current)reader.current?.abort();show(false);stop()}
     const hide=()=>{if(document.hidden)leave()}
@@ -156,12 +168,22 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
       restore({...linked,...next})
     }
   }
-  async function install(){
+  async function updateModels(action:'install'|'remove'){
     if(!port)return
-    picking.current=true
-    status('Choose all three files. Keep Studio open while it verifies them.')
-    await nativeJob(port,'install',{},readSignal())
-    setPack('installed')
+    if(action==='install'){
+      picking.current=true
+      status('Choose all three files. Keep Studio open while it verifies them.')
+    }
+    try {
+      const result=await nativeJob(port,action,{},readSignal())
+      setPack(result.installed?'installed':result.pack)
+    } catch(error) {
+      // A verified file can move successfully before a later file fails.
+      // Refresh after returning from Files, even on a cancelled selection.
+      setPack(undefined)
+      recheckPack(n=>n+1)
+      throw error
+    }
   }
   function draftBrief():Brief{
     return original??{kind:mode,project:doc.id,start:begin,text:text.trim(),seconds,tempo,...pair,
@@ -416,21 +438,20 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
       text={mode==='translation' && reply?.text ? translation?.cue?.text??'' : text}
       language={mode==='speech'?voice||undefined:reply?.text?target:source}/>}
     {port&&mode==='music'&&<>
-      {pack==='unsupported'||pack==='inactive'?<p>Local music requires an Android 9+ arm64 build with the ACE-Step engine. Desktop handoff remains available.</p>:<>
+      {!pack?<p role="status">Checking model files…</p>:pack==='unavailable'?
+        <button className="action secondary" onClick={()=>recheckPack(n=>n+1)}>Retry model check</button>:
+        pack==='unsupported'||pack==='inactive'?<p>Local music requires an Android 9+ arm64 build with the ACE-Step engine. Desktop handoff remains available.</p>:<>
         <p>{deviceModel} · {pack==='installed'?'Model files present. Verified before every render.':'Select all three GGUF files together. Keep 3 GB free for a private copy.'}</p>
         {pack==='installed'&&<button className="action primary" disabled={!text.trim()||!!issue} onClick={()=>void run(renderHere)}>Generate on this device</button>}
         <details open={pack==='missing'||pack==='partial'}>
           <summary className="min-h-11 cursor-pointer py-3">Install or replace local model files</summary>
           <p className="break-all">Serveurperso/ACE-Step-1.5-GGUF · 2.57 GB</p>
           <ul className="break-all py-2">{['vae-BF16.gguf','Qwen3-Embedding-0.6B-Q8_0.gguf','acestep-v15-turbo-Q4_K_M.gguf'].map(name=><li key={name}>{name}</li>)}</ul>
-          <button className="action secondary" disabled={!pack} onClick={()=>void run(install)}>Select three model files</button>
+          <button className="action secondary" onClick={()=>void run(()=>updateModels('install'))}>Select three model files</button>
         </details>
       </>}
       {pack==='partial'&&<p>Model installation is incomplete. Replace or remove the remaining files.</p>}
-      {(pack==='installed'||pack==='partial'||pack==='inactive')&&<button className="action secondary" onClick={()=>void run(async()=>{
-        const result=await nativeJob(port,'remove',{},readSignal())
-        setPack(result.pack)
-      })}>Remove model files</button>}
+      {(pack==='installed'||pack==='partial'||pack==='inactive')&&<button className="action secondary" onClick={()=>void run(()=>updateModels('remove'))}>Remove model files</button>}
     </>}
     {original && !reply?.local && <p role="status">{original.cue?'Linked cue':current?'Saved request':'Current settings'} · {clock(original.start)} · {original.tempo} BPM. {original.cue?'Changing the language keeps this link. Editing the source text detaches it.':original.kind==='music'?'Editing settings keeps the saved start until you choose another position.':'Editing settings starts a new request at the playhead.'}</p>}
     {linkedIssue&&<p role="alert" className="text-amber-300">{linkedIssue}</p>}
