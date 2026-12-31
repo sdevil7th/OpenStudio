@@ -7854,7 +7854,8 @@ void AudioEngine::processDeviceAudioBlock(const float* const* inputChannelData, 
     {
         for (int channel = 0; channel < 2; ++channel)
             reusablePitchScrubBuffer.clear(channel, 0, numSamples);
-        instrumentPreview.render(reusablePitchScrubBuffer.getArrayOfWritePointers(), 2, numSamples, currentSampleRate);
+        instrumentPreview.render(reusablePitchScrubBuffer.getArrayOfWritePointers(),
+                                 numOutputChannels == 1 ? 1 : 2, numSamples, currentSampleRate);
         for (int ch = 0; ch < juce::jmin(2, numOutputChannels); ++ch)
             for (int i = 0; i < numSamples; ++i)
                 if (useHybrid64Summing) reusableMasterBufferDouble.addSample(ch, i, reusablePitchScrubBuffer.getSample(ch, i));

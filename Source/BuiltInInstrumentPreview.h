@@ -15,16 +15,36 @@ public:
         for (auto& slot : slots)
             if (slot.session == session && slot.state.load() > 0)
             {
-                if (note == -1 || slot.source.lock() != source || slot.rate != rate) { for (auto& value : slot.notes) value.store(0); slot.stop.store(true); return true; }
-                if (on && note >= 0) slot.stop.store(false);
+                if (note == -1 || slot.source.lock() != source || slot.rate != rate)
+                {
+                    slot.stop.store(true);
+                    if (on && note >= 0)
+                    {
+                        // Let this lease retire independently. The new
+                        // source/rate needs a fresh clone for this strike.
+                        slot.session.clear();
+                        break;
+                    }
+                    return true;
+                }
+                if (on && note >= 0 && note < 128 && slot.stop.load())
+                {
+                    // Stop and panic can both be followed by another tap
+                    // before the callback runs. Invalidate every old strike
+                    // before the new session is audible. Keep generations
+                    // so even a re-press of the same key is observable.
+                    for (auto& value : slot.notes) value.store((value.load() & ~1u) | 2u);
+                    slot.stop.store(false);
+                }
                 slot.heartbeat.store(juce::Time::getMillisecondCounter());
                 if (note >= 0 && note < 128)
                 {
-                    // One control writer. Keep the strike generation even if
-                    // the key comes up again between two audio callbacks.
+                    // Bits 0 and 1 mean down and cancelled. Higher bits
+                    // preserve a strike even if the key comes up between
+                    // two callbacks. There is only one control writer.
                     auto& key = slot.notes[static_cast<size_t>(note)];
                     const unsigned current = key.load();
-                    key.store(on ? (current & 1u ? current : current + 3u) : current & ~1u);
+                    key.store(on ? (current & 1u ? current : (current & ~3u) + 5u) : current & ~1u);
                     if (on)
                     {
                         // A tail may have finished while this key was being
@@ -68,7 +88,7 @@ public:
             slot.synchronize = bind ? bind(*slot.processor) : std::function<void()>();
             slot.audio.setSize(2, 256); slot.midi.ensureSize(4096);
             for (auto& value : slot.notes) value.store(0);
-            slot.playing.fill(0); slot.channel = 1; slot.notes[static_cast<size_t>(note)].store(3u);
+            slot.playing.fill(0); slot.channel = 1; slot.notes[static_cast<size_t>(note)].store(5u);
             slot.session = session; slot.source = source; slot.rate = rate; slot.stop.store(false);
             slot.heartbeat.store(juce::Time::getMillisecondCounter()); slot.gain = slot.studio ? 1.f : 0.f; slot.quietSamples = 0;
             slot.state.store(1);
@@ -95,9 +115,12 @@ public:
                 continue;
             int ready = 1;
             if (!slot.state.compare_exchange_strong(ready, 2)) continue;
+            // Read the published timestamp before sampling the clock so
+            // concurrent UI activity cannot underflow the unsigned age.
+            const auto heartbeat = slot.heartbeat.load();
             bool stop = slot.stop.load() || slot.source.expired() || slot.rate != rate
                 || ((!slot.studio || slot.quietSamples == 0)
-                    && static_cast<juce::uint32>(juce::Time::getMillisecondCounter() - slot.heartbeat.load()) > 5000);
+                    && static_cast<juce::uint32>(juce::Time::getMillisecondCounter() - heartbeat) > 5000);
             if (!stop && slot.synchronize) slot.synchronize();
             const bool expired = slot.quietSamples > rate * (slot.studio ? 10.1 : 2.);
             bool held = false;
@@ -113,20 +136,23 @@ public:
                 if (moved)
                 {
                     slot.midi.addEvent(juce::MidiMessage::allSoundOff(slot.channel), 0);
-                    slot.playing.fill(0); slot.channel = previewChannel;
+                    for (auto& key : slot.playing) key &= ~1u;
+                    slot.channel = previewChannel;
                 }
                 for (size_t note = 0; note < 128; ++note)
                 {
                     const unsigned key = slot.notes[note].load();
                     const unsigned previous = slot.playing[note];
-                    const bool strike = !stop && !moved && key >= 2u && (previous >> 1) != (key >> 1);
+                    const bool strike = !stop && !(key & 2u) && (previous >> 2) != (key >> 2);
                     const bool down = !stop && ((key & 1u) || strike);
                     held = held || down;
                     if ((previous & 1u) && (!down || strike))
                         slot.midi.addEvent(juce::MidiMessage::noteOff(slot.channel, static_cast<int>(note)),0);
                     if (down && (!(previous & 1u) || strike))
                         slot.midi.addEvent(juce::MidiMessage::noteOn(slot.channel, static_cast<int>(note), juce::uint8(100)),0);
-                    slot.playing[note] = (key & ~1u) | unsigned(down);
+                    // A strike arriving after the stop snapshot belongs
+                    // to the next block. Do not acknowledge it here.
+                    slot.playing[note] = ((stop ? previous : key) & ~1u) | unsigned(down);
                 }
                 float* pointers[] = { slot.audio.getWritePointer(0), slot.audio.getWritePointer(1) };
                 juce::AudioBuffer<float> segment(pointers, 2, length);
@@ -134,7 +160,9 @@ public:
                 for (int i = 0; i < length; ++i)
                 {
                     slot.gain = juce::jlimit(0.0f, 1.0f, slot.gain + (stop || (expired && !held) ? -1.0f : 1.0f) / static_cast<float>(rate * .01));
-                    for (int ch = 0; ch < juce::jmin(2, channels); ++ch)
+                    if (channels == 1)
+                        output[0][start+i] += (slot.audio.getSample(0,i)+slot.audio.getSample(1,i)) * (.5f*slot.gain);
+                    else for (int ch = 0; ch < juce::jmin(2, channels); ++ch)
                         output[ch][start + i] += slot.audio.getSample(ch, i) * slot.gain;
                 }
             }

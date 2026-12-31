@@ -183,11 +183,14 @@ inline juce::var checkSynthMPE()
         chase = chase && noteCount == 1 && chased.members(false) == 7 && chased.members(true) == 7;
     }
     for (bool upper : {false, true})
+    for (bool quickTap : {false, true})
     {
         auto source = std::make_shared<OpenStudioBasicSynthInstrument>(); source->mpeEnabled.store(1);
         source->mpeLowerMembers.store(upper ? 0.0f : 15.0f); source->mpeUpperMembers.store(upper ? 15.0f : 0.0f);
         source->prepareToPlay(48000, 256); BuiltInInstrumentPreview preview;
         previewPass = previewPass && preview.send("mpe", source, 60, true, 48000, [] { return std::make_unique<OpenStudioBasicSynthInstrument>(); });
+        if (quickTap)
+            previewPass = previewPass && preview.send("mpe", source, 60, false, 48000, {});
         juce::AudioBuffer<float> audio(2, 256); double energy = 0;
         for (int i = 0; i < 5; ++i) { audio.clear(); preview.render(audio.getArrayOfWritePointers(), 2, 256, 48000); energy += audio.getMagnitude(0, 256); }
         previewPass = previewPass && energy > .01;

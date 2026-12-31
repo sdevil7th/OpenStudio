@@ -2843,17 +2843,49 @@ juce::var checkPreviewOwnership()
         preview.render(buffer.getArrayOfWritePointers(),2,256,48000);
         if (i==0) attack = original.getMagnitude(0,256)>.0001f;
         if (i==395) tail = original.getMagnitude(0,256)>1.e-7f;
-        for (int j=0; j<256; ++j)
-            kitMatch = kitMatch && std::abs(buffer.getSample(0,j)-original.getSample(0,j)) < 1.e-6f;
+        for (int ch=0; ch<2; ++ch)
+            for (int j=0; j<256; ++j)
+                kitMatch = kitMatch && std::abs(buffer.getSample(ch,j)-original.getSample(ch,j)) < 1.e-6f;
     }
     kitMatch = kitMatch && attack && tail && !preview.mayRender();
-    passed = passed && studioBindings && padTail && kitMatch;
+    bool mono = preview.send("mono",kit,49,true,48000,drums);
+    auto direct = drums();
+    direct->studio.model = 14;
+    direct->prepareToPlay(48000,256);
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::noteOn(1,49,juce::uint8(100)),0);
+    original.clear(); buffer.clear();
+    direct->processBlock(original,midi);
+    preview.render(buffer.getArrayOfWritePointers(),1,256,48000);
+    for (int j=0; j<256; ++j)
+        mono = mono && std::abs(buffer.getSample(0,j)-.5f*(original.getSample(0,j)+original.getSample(1,j))) < 1.e-6f;
+    preview.stopAll();
+    bool noStaleStrike = true;
+    enum class Restart { stop, panic, rate, source };
+    for (auto why : {Restart::stop, Restart::panic, Restart::rate, Restart::source})
+    {
+        BuiltInInstrumentPreview restarted;
+        const auto prior = why==Restart::source ? std::make_shared<OpenStudioDrumInstrument>() : kit;
+        noStaleStrike &= restarted.send("restart",prior,38,true,why==Restart::rate ? 44100 : 48000,drums);
+        if (why==Restart::panic) restarted.stopAll();
+        if (why==Restart::stop) noStaleStrike &= restarted.send("restart",kit,-1,false,48000,drums);
+        noStaleStrike &= restarted.send("restart",kit,49,true,48000,drums);
+        noStaleStrike &= restarted.send("restart",kit,49,false,48000,drums);
+        buffer.clear();
+        restarted.render(buffer.getArrayOfWritePointers(),2,256,48000);
+        for (int ch=0; ch<2; ++ch)
+            for (int j=0; j<256; ++j)
+                noStaleStrike &= std::abs(buffer.getSample(ch,j)-original.getSample(ch,j)) < 1.e-6f;
+    }
+    passed = passed && studioBindings && padTail && kitMatch && mono && noStaleStrike;
     passed = passed && previewEnergy > 0 && sourceEnergy == 0 && secondSurvives && stopped;
     passed = passed && bindingsMatch && previewRoutesIsolated && activityLifecycle;
     auto* result = new juce::DynamicObject(); result->setProperty("plugin", "Isolated preview leases"); result->setProperty("pass", passed);
     result->setProperty("studioBindings", studioBindings);
     result->setProperty("padTail", padTail);
     result->setProperty("studioKitFromFirstImpactThroughRetirement",kitMatch);
+    result->setProperty("previewMonoFold",mono);
+    result->setProperty("previewRestartsWithoutStaleStrike",noStaleStrike);
     result->setProperty("sourceRemainsSilent", sourceEnergy == 0); result->setProperty("otherEditorSurvivesStop", secondSurvives); result->setProperty("panicClears", stopped); result->setProperty("liveParameterBindings", bindingsMatch);result->setProperty("previewRoutesStayStereo",previewRoutesIsolated);
     result->setProperty("activityLifecycle", activityLifecycle);
     return result;
