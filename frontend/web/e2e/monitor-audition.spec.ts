@@ -1,3 +1,4 @@
+import {installSyntheticMicrophone} from './syntheticMicrophone'
 import { expect, test } from '@playwright/test'
 
 test('compares the same trimmed source with no microphone, cancels on a route change, and requires new confirmation',async({page})=>{
@@ -66,9 +67,9 @@ test('compares the same trimmed source with no microphone, cancels on a route ch
 })
 
 test('live FX bypass survives only one take and never re-enables muted output',async({page,browserName})=>{
-  test.skip(browserName==='webkit','WebKit has no controlled microphone fixture.')
   await page.setViewportSize({width:340,height:770})
   await page.goto('/')
+  if(browserName==='webkit')await page.evaluate(installSyntheticMicrophone)
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
   await button('Set up input monitoring').click()
   await page.getByLabel(/wearing wired headphones/).check()

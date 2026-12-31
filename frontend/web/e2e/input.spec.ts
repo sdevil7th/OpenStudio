@@ -1,3 +1,4 @@
+import {installSyntheticMicrophone} from './syntheticMicrophone'
 import { expect, test, type Page } from '@playwright/test'
 
 for(const separate of [false,true]) test('interrupted pair recovers as '+(separate?'two mono takes':'distinct stereo channels through export'), async ({page}) => {
@@ -91,7 +92,19 @@ async function preparePair(page:Page,separate:boolean,recorderClock=false) {
       if(!sameClock)await context.resume()
       const track = dest.stream.getAudioTracks()[0]
       window.addEventListener('lose-mic',event => {
-        track.dispatchEvent(new Event((event as CustomEvent<string>).detail))
+        const reason=(event as CustomEvent<string>).detail
+        // Firefox ignores untrusted events on a MediaStreamTrack. Simulate
+        // the resulting track state there to exercise the silent-loss check.
+        let delivered=false
+        const observe=()=>{delivered=true}
+        track.addEventListener(reason,observe)
+        track.dispatchEvent(new Event(reason))
+        track.removeEventListener(reason,observe)
+        if(!delivered){
+          if(reason==='ended')track.stop()
+          else if(reason==='mute')Object.defineProperty(track,'muted',{value:true})
+          else throw Error('Unexpected input interruption')
+        }
       },{once:true})
       const settings = track.getSettings()
       track.getSettings = () => ({ ...settings, channelCount:2 })
@@ -101,8 +114,7 @@ async function preparePair(page:Page,separate:boolean,recorderClock=false) {
   return button
 }
 
-for(const separate of [false,true]) test('stereo routing stores '+(separate?'two mono tracks in one command':'independent planes in one track'),async ({page,browserName}) => {
-  test.skip(browserName !== 'chromium','This controlled MediaStream fixture requires Chromium.')
+for(const separate of [false,true]) test('stereo routing stores '+(separate?'two mono tracks in one command':'independent planes in one track'),async ({page}) => {
   const button = await preparePair(page,separate)
   await button('Record take').click()
   await expect(button('Stop recording')).toBeVisible()
@@ -146,8 +158,7 @@ for(const separate of [false,true]) test('stereo routing stores '+(separate?'two
   await expect(page.locator('.audio-clip')).toHaveCount(separate?2:1)
 })
 
-for(const loss of ['ended','mute','quota','close','unplug','pagehide'] as const) test('keeps one split pair after '+loss+' during capture',async ({page,context,browserName})=>{
-  test.skip(browserName !== 'chromium','This controlled MediaStream fixture requires Chromium.')
+for(const loss of ['ended','mute','quota','close','unplug','pagehide'] as const) test('keeps one split pair after '+loss+' during capture',async ({page,context})=>{
   const button = await preparePair(page,true,true)
   // Fail the fourth chunk only after the first three have been durably stored.
   // With a closing tab, use that same boundary as the earliest safe recovery point.
@@ -236,8 +247,7 @@ test('record-safe survives reload and participates in undo and redo',async({page
   await expect(page.getByLabel('Recording destination').locator('option').nth(1)).toContainText('Record-safe')
 })
 
-test('assigns two mono inputs to separate tracks, replaces one interval and restores the entire pair with Undo',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','This controlled MediaStream fixture requires Chromium.')
+test('assigns two mono inputs to separate tracks, replaces one interval and restores the entire pair with Undo',async({page})=>{
   const {wav}=await import('../wav')
   const button = await preparePair(page,true)
   for(const [index,name] of ['Keys','Guitar'].entries()){
@@ -272,12 +282,12 @@ test('assigns two mono inputs to separate tracks, replaces one interval and rest
 })
 
 test('punch uses a single armed track, locks its boundaries and preserves source trims for undo',async({page,browserName})=>{
-  test.skip(browserName==='webkit','This WebKit runner has no simulated microphone.')
   const {wav}=await import('../wav')
   const {readFile}=await import('node:fs/promises')
   const {unpack}=await import('../archive')
   await page.setViewportSize({width:390,height:844})
   await page.goto('/')
+  if(browserName==='webkit')await page.evaluate(installSyntheticMicrophone)
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
   await page.getByLabel('Import audio file').setInputFiles({name:'Keys.wav',mimeType:'audio/wav',buffer:Buffer.from(wav([new Float32Array(192000).fill(.15)]))})
   await button('Range, loop and punch').click()
@@ -357,8 +367,7 @@ async function fourPinInterface(page:Page,extra:number[]) {
   return button
 }
 
-for(const extra of [[],[3,1]]) test('maps hardware inputs '+[4,2,...extra].join(', ')+' through worklet, split journal and cold recovery',async({page,context,browserName})=>{
-  test.skip(browserName!=='chromium','Uses a controlled four-pin source upstream of Chromium’s capture worklet.')
+for(const extra of [[],[3,1]]) test('maps hardware inputs '+[4,2,...extra].join(', ')+' through worklet, split journal and cold recovery',async({page,context})=>{
   const button=await fourPinInterface(page,extra)
   await button('Record take').click()
   await page.locator('body[data-safe="yes"]').waitFor()
@@ -420,8 +429,7 @@ test('selecting a duplicate input swaps pins and a mono route resets the patch',
   await expect(right).toHaveValue('2')
 })
 
-test('first recording block rejection reports zero saved audio and leaves no draft lock',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Controlled input uses the synthetic Chromium fixture.')
+test('first recording block rejection reports zero saved audio and leaves no draft lock',async({page})=>{
   const button=await preparePair(page,true)
   await page.evaluate(()=>{
     const add=IDBObjectStore.prototype.add
@@ -440,8 +448,7 @@ test('first recording block rejection reports zero saved audio and leaves no dra
   await expect(page.getByRole('alert')).toHaveCount(0)
 })
 
-test('failed live seal protects the journal and reports the same prefix on recovery',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Controlled input uses the synthetic Chromium fixture.')
+test('failed live seal protects the journal and reports the same prefix on recovery',async({page})=>{
   const button=await preparePair(page,true)
   await page.evaluate(()=>{
     const put=IDBObjectStore.prototype.put
@@ -483,8 +490,7 @@ test('failed live seal protects the journal and reports the same prefix on recov
   await expect(alert).toHaveCount(0)
 })
 
-test('a stale recording redo cannot consume a different draft or publish over it',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Controlled input uses the synthetic Chromium fixture.')
+test('a stale recording redo cannot consume a different draft or publish over it',async({page})=>{
   const button=await preparePair(page,true)
   await button('Record take').click()
   await expect(page.locator('[data-local-recording]')).toContainText('block ')
@@ -516,8 +522,7 @@ test('a stale recording redo cannot consume a different draft or publish over it
   await expect(page.locator('.audio-clip')).toHaveCount(1)
 })
 
-for(const mode of ['replace','layer']) test('routes three pins to existing and new tracks, '+mode+' and undo together',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Uses a synthetic four-pin channel merger.')
+for(const mode of ['replace','layer']) test('routes three pins to existing and new tracks, '+mode+' and undo together',async({page})=>{
   const button=await fourPinInterface(page,[3])
   const {wav}=await import('../wav')
   for(const [i,name] of ['Keys','Guitar'].entries()){
@@ -578,8 +583,7 @@ for(const fault of ['short','missing','invalid','mismatched'] as const) test('re
   }
 })
 
-test('a silent device fallback stops capture, preserves a paired prefix and clears the route',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Uses the controlled pair fixture.')
+test('a silent device fallback stops capture, preserves a paired prefix and clears the route',async({page})=>{
   const button=await preparePair(page,true)
   await page.evaluate(()=>{
     const get=navigator.mediaDevices.getUserMedia
@@ -599,8 +603,7 @@ test('a silent device fallback stops capture, preserves a paired prefix and clea
   await expect(page.getByRole('button',{name:'Monitor next take'})).toBeDisabled()
 })
 
-test('rehearse four selected input pins without playback, journal writes or a stale permission grant',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Uses the controlled four-pin fixture.')
+test('rehearse four selected input pins without playback, journal writes or a stale permission grant',async({page})=>{
   const button=await fourPinInterface(page,[3,1])
   await page.setViewportSize({width:320,height:680})
   await page.evaluate(()=>{
@@ -665,11 +668,13 @@ test('rehearse four selected input pins without playback, journal writes or a st
   })).toBe(0)
 })
 
-test('shrinking storage stops a split recording early and preserves one editable aligned take',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Uses a synthetic two-pin interface.')
+test('shrinking storage stops a split recording early and preserves one editable aligned take',async({page})=>{
   const button=await preparePair(page,true)
   await page.evaluate(()=>{
-    Object.defineProperty(navigator.storage,'estimate',{value:async()=>({
+    // Keep the mocked StorageManager wrapper alive across WebKit collections.
+    const storage=navigator.storage
+    Object.defineProperty(navigator,'storage',{value:storage})
+    Object.defineProperty(storage,'estimate',{value:async()=>({
       quota:128*1024*1024,usage:document.body.dataset.pressure?125*1024*1024:0,
     })})
   })
@@ -689,8 +694,7 @@ test('shrinking storage stops a split recording early and preserves one editable
 })
 
 for(const fault of ['removed stream track','missing transfer','changed frame count','invalid second channel'] as const)
-test('keeps only consecutive split blocks after '+fault,async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Controlled input uses a synthetic MediaStream and the actual recording clock.')
+test('keeps only consecutive split blocks after '+fault,async({page})=>{
   const button=await preparePair(page,true,true)
   await button('Recording setup').click()
   await button('Delay').click()
@@ -746,8 +750,7 @@ test('keeps only consecutive split blocks after '+fault,async({page,browserName}
   await expect(alert).toHaveCount(0)
 })
 
-test('a shorter readback never publishes over an intact recording journal',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Controlled input uses the synthetic Chromium fixture.')
+test('a shorter readback never publishes over an intact recording journal',async({page})=>{
   const button=await preparePair(page,true,true)
   await page.evaluate(()=>{
     const get=IDBObjectStore.prototype.getAll
@@ -790,8 +793,7 @@ test('a shorter readback never publishes over an intact recording journal',async
 })
 
 for(const fault of ['invalid-tail','null-message','messageerror'] as const)
-test('reports '+fault+' between Stop and the final recording message',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Uses the synthetic two-input worklet fixture.')
+test('reports '+fault+' between Stop and the final recording message',async({page})=>{
   const button=await preparePair(page,true,true)
   await page.evaluate(fault=>{
     const Native=window.AudioWorkletNode
@@ -822,8 +824,7 @@ test('reports '+fault+' between Stop and the final recording message',async({pag
   await expect(page.locator('.audio-clip')).toHaveCount(2)
 })
 
-test('a phone checks browser processing before capture and swaps a monitored pin with a separate source',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Controlled four-pin source on a shared recording clock.')
+test('a phone checks browser processing before capture and swaps a monitored pin with a separate source',async({page})=>{
   const button=await fourPinInterface(page,[3,1])
   await page.setViewportSize({width:320,height:680})
   await page.evaluate(()=>{
@@ -890,8 +891,7 @@ test('a phone checks browser processing before capture and swaps a monitored pin
   expect(first).toEqual([.75,-.25,.125,.5])
 })
 
-test('a default sink change with no new sink ID retires playback and preserves the paired capture prefix',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Uses a controlled recording context.')
+test('a default sink change with no new sink ID retires playback and preserves the paired capture prefix',async({page})=>{
   const button=await preparePair(page,true,true)
   await page.evaluate(()=>{
     const create=AudioContext.prototype.createMediaStreamSource
@@ -910,8 +910,7 @@ test('a default sink change with no new sink ID retires playback and preserves t
   await expect(button('Monitor next take')).toBeDisabled()
 })
 
-test('a queued processor error from a retired take cannot stop its successor',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Synthetic MediaStreamTrack sources with two real worklet runs.')
+test('a queued processor error from a retired take cannot stop its successor',async({page})=>{
   const button=await preparePair(page,true)
   await page.evaluate(()=>{
     const get=navigator.mediaDevices.getUserMedia
@@ -961,8 +960,7 @@ test('a queued processor error from a retired take cannot stop its successor',as
   await expect(page.locator('.audio-clip')).toHaveCount(4)
 })
 
-test('denying a microphone prompt leaves the manual correction intact, losing the route clears it',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Uses a synthetic microphone prompt.')
+test('denying a microphone prompt leaves the manual correction intact, losing the route clears it',async({page})=>{
   const button=await preparePair(page,true,true)
   await button('Recording setup').click()
   await button('Delay').click()
@@ -984,8 +982,7 @@ test('denying a microphone prompt leaves the manual correction intact, losing th
   }
 })
 
-test('a swapped split block is never published and leaves its verified prefix recoverable across restarts',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Uses a synthetic paired interface and real IndexedDB.')
+test('a swapped split block is never published and leaves its verified prefix recoverable across restarts',async({page})=>{
   const button=await preparePair(page,true,true)
   await page.evaluate(()=>{
     const add=IDBObjectStore.prototype.add
@@ -1040,8 +1037,7 @@ test('a swapped split block is never published and leaves its verified prefix re
 })
 
 for(const loss of ['render graph width','final track identity'] as const)
-test('a change in '+loss+' without devicechange retires the route and correction',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Uses the synthetic pair and actual Web Audio recording clock.')
+test('a change in '+loss+' without devicechange retires the route and correction',async({page})=>{
   const button=await preparePair(page,true,true)
   await button('Recording setup').click()
   await button('Delay').click()
@@ -1095,8 +1091,7 @@ test('a change in '+loss+' without devicechange retires the route and correction
   await expect(page.locator('.audio-clip')).toHaveCount(2)
 })
 
-test('repeated layer arming stays on chosen input pins and clears without rearming from history',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Uses a controlled two-channel stream upstream of Chromium’s worklet.')
+test('repeated layer arming stays on chosen input pins and clears without rearming from history',async({page})=>{
   const button=await preparePair(page,true)
   await page.setViewportSize({width:320,height:700})
   await page.evaluate(()=>{

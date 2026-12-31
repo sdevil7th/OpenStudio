@@ -47,8 +47,7 @@ test('phone recalls musical controls only and retires tuning checks on pagehide'
   expect(await page.locator('body').getAttribute('data-mic')).toBeNull()
 })
 
-test('meter shows the dry note in a tuned take, clears on silence and leaves both monitor controls reachable',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Synthetic AudioWorklet graph with disconnected private sink.')
+test('meter shows the dry note in a tuned take, clears on silence and leaves both monitor controls reachable',async({page})=>{
   await page.setViewportSize({width:320,height:680})
   await page.goto('/')
   await page.evaluate(()=>{
@@ -62,7 +61,13 @@ test('meter shows the dry note in a tuned take, clears on silence and leaves bot
       gain.gain.value=.25
       tone.connect(gain)
       tone.start()
-      window.addEventListener('quiet',()=>{gain.gain.value=0},{once:true})
+      window.addEventListener('quiet',()=>{
+        // Firefox may prune a zero-gain branch, which simulates a missing
+        // microphone. Sum opposite signals to deliver actual silent frames.
+        const inverse=this.createGain()
+        inverse.gain.value=-1
+        tone.connect(inverse).connect(gain)
+      },{once:true})
       return gain as unknown as MediaStreamAudioSourceNode
     }
     const Node=window.AudioWorkletNode

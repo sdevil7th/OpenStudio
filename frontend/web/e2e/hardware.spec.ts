@@ -1,3 +1,4 @@
+import {installSyntheticMicrophone} from './syntheticMicrophone'
 import {expect,test,type Page} from '@playwright/test'
 import {readFile} from 'node:fs/promises'
 import {unpack} from '../archive'
@@ -331,9 +332,9 @@ test('per-note pressure, pitch and slide survive local history and reopening a p
 })
 
 test('Follow journals a microphone take, honors external Stop and recovers a second interrupted take',async({page:p,browserName})=>{
-  test.skip(browserName==='webkit','No synthetic microphone in WebKit.')
   await p.setViewportSize({width:360,height:790})
   await p.goto('/')
+  if(browserName==='webkit')await p.evaluate(installSyntheticMicrophone)
   await p.evaluate(()=>{
     const input=Object.assign(new EventTarget(),{id:'in',name:'Drum machine',state:'connected',open:async()=>{},close:async()=>{}})
     Object.defineProperty(navigator,'requestMIDIAccess',{value:async()=>({inputs:new Map([['in',input]])})})

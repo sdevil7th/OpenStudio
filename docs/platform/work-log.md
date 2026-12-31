@@ -271,3 +271,9 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - Reproduced visible listening codes and a hidden page that could continue preparing a copy. Staff caught a further WebKit source retirement hazard. Added an explicit disconnect and stop and verified playback had advanced before hiding the page. Added picker cancellation and retry after the file handoff.
 - Staff approved the 105 initial artist browser passes and 12 final focused passes including the new picker case. 48 community tests and six browser/temporary-host cases passed. No external traffic. See `listen-red`, `listen-stop-red`, `listen-final`, `p5`, `community` and `room`.
+
+### 31 December 2026 · Follow-up on capture, monitoring and tuner coverage
+
+- Revisited the conditional browser skips in #02–05, #53 and #59. Firefox ignored synthetic track events. The affected test now exercises the live polling guard when the probe event does not reach its observer. Pinned the test StorageManager wrapper across WebKit collection. Kept the exact 44 CSS pixel threshold with DOM measurements after the Firefox driver reported 43.9999847.
+- Kept the recorder's lost-input guard intact. For the vocal meter, summing opposite signals keeps the worklet supplied with silent frames in Firefox. The live tuner and vocal suite passed all 36 cases over two runs. Input delay passed 60 over two runs. Punch, monitor and MIDI-follow capture in WebKit now use a private synthetic microphone and sink after navigation. Installing the stub earlier produced three permission denials. All six WebKit repeats passed after correction. These cases supplement prior tests, and counts overlap.
+- Staff reviewed the fixtures, assertions and failure evidence. See `delay-more`, `delay-final`, `pins-more`, `pins-focus`, `voice-more`, `allpins-final`, `webkit-mic` and `webkit-repeat`. No hardware or subjective listening result is implied.

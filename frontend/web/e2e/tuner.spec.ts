@@ -47,8 +47,7 @@ test('an unavailable audio context does not request a microphone and allows a ne
   await expect(page.locator('.audio-clip')).toHaveCount(0)
 })
 
-test('live reference, retuning and stream release',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Controlled MediaStream audio graph')
+test('live reference, retuning and stream release',async({page})=>{
   await page.goto('/')
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
   await button('Session options').click()
@@ -80,8 +79,7 @@ test('live reference, retuning and stream release',async({page,browserName})=>{
   await expect(page.locator('.audio-clip')).toHaveCount(0)
 })
 
-test('silence clears a held pitch and a removed source releases the original track',async({page,browserName},info)=>{
-  test.skip(browserName!=='chromium','Synthetic Web Audio MediaStream')
+test('silence clears a held pitch and a removed source releases the original track',async({page},info)=>{
   await page.setViewportSize({width:320,height:620})
   await page.goto('/')
   const button=(name:string)=>page.getByRole('button',{name,exact:true})

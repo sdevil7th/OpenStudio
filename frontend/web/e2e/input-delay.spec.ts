@@ -50,8 +50,7 @@ async function setup(page:Page,width=360,height=760){
   return button
 }
 
-test('calibration remembers explicit pins, records to the measured sample, then invalidates on a rate change',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Uses a controlled AudioWorklet and MediaStream fixture.')
+test('calibration remembers explicit pins, records to the measured sample, then invalidates on a rate change',async({page})=>{
   const button=await setup(page)
   await button('Find inputs · requests mic access').click()
   const input=page.getByLabel('Recording input',{exact:true})
@@ -117,8 +116,7 @@ test('calibration remembers explicit pins, records to the measured sample, then 
   await expect(details).toHaveCount(0)
 })
 
-test('default-route results stay readable through rotation and manual replacement on a narrow phone',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Uses a controlled AudioWorklet and MediaStream fixture.')
+test('default-route results stay readable through rotation and manual replacement on a narrow phone',async({page})=>{
   const button=await setup(page,320,568)
   await button('Delay').click()
   const manual=page.getByLabel('Manual delay (ms)',{exact:true})
@@ -132,8 +130,9 @@ test('default-route results stay readable through rotation and manual replacemen
     for(const control of [button('Apply 48.15 ms'),button('Use manual delay'),manual]) {
       await control.scrollIntoViewIfNeeded()
       await expect(control).toBeInViewport({ratio:.99})
-      const size=await control.boundingBox()
-      expect(size!.height).toBeGreaterThanOrEqual(44)
+      // Measure in CSS pixels. Firefox can lose precision when Playwright
+      // reconstructs a box from fractional screen coordinates after rotation.
+      expect(await control.evaluate(node=>node.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44)
     }
     expect(await results.evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBe(true)
     expect(await page.getByRole('dialog').evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBe(true)
@@ -153,8 +152,7 @@ test('default-route results stay readable through rotation and manual replacemen
   await expect(results).toHaveCount(0)
 })
 
-test('clipped returns and an input rate change during the probe offer no correction and release the mic',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Uses a controlled AudioWorklet and MediaStream fixture.')
+test('clipped returns and an input rate change during the probe offer no correction and release the mic',async({page})=>{
   const button=await setup(page)
   await button('Delay').click()
   await page.getByLabel('Line loopback is connected').check()
@@ -195,8 +193,7 @@ test('manual delay works without microphone access and rejects invalid values',a
   await expect(page.getByText('No delay applied')).toBeVisible()
 })
 
-test('analysis failure preserves manual compensation while pagehide retires pending results and consent',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Uses a controlled AudioWorklet and MediaStream fixture.')
+test('analysis failure preserves manual compensation while pagehide retires pending results and consent',async({page})=>{
   const button=await setup(page)
   await button('Delay').click()
   await page.getByLabel('Manual delay (ms)').fill('29')
@@ -217,8 +214,7 @@ test('analysis failure preserves manual compensation while pagehide retires pend
   await expect(page.getByLabel('Manual delay (ms)')).toHaveValue('0')
 })
 
-test('a calibrated take stops and keeps the committed prefix on a silent base latency change',async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Uses a controlled AudioWorklet and MediaStream fixture.')
+test('a calibrated take stops and keeps the committed prefix on a silent base latency change',async({page})=>{
   const button=await setup(page,320,660)
   await page.evaluate(()=>{
     Object.defineProperty(AudioContext.prototype,'baseLatency',{configurable:true,
@@ -242,8 +238,7 @@ test('a calibrated take stops and keeps the committed prefix on a silent base la
   await expect(page.locator('.audio-clip')).toHaveCount(1)
 })
 
-for(const missing of ['audioinput','audiooutput'])test('a rescan retires stale consent and loopback correction without a devicechange · '+missing,async({page,browserName})=>{
-  test.skip(browserName!=='chromium','Uses a synthetic WebAudioContext and loopback return.')
+for(const missing of ['audioinput','audiooutput'])test('a rescan retires stale consent and loopback correction without a devicechange · '+missing,async({page})=>{
   const button=await setup(page,320,680)
   const find=button('Find inputs · requests mic access')
   const headphones=page.getByLabel(/wearing wired headphones/)
