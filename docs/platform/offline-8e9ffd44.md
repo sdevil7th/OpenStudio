@@ -37,3 +37,11 @@ Checked sample compensation, lost base latency, manual settings and simulated me
 Exercised input change, page hide, interrupted recording and recovery, including host-side Android lifecycle tests.
 
 **Still needed** — Actual USB and Bluetooth changes, calls, process death and permission withdrawal.
+
+## Priority 3a workspace
+
+### 27 Keyboard focus
+
+Expanding the compact layout reused the title button for a different command. Closing nested Input settings now returns to Session options across layout changes. Reproduced in Chromium first. Both resize directions passed in Chromium, Firefox and WebKit.
+
+**Still needed** — Physical keyboard, screen reader, tablet split view and OS dialogs.

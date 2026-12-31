@@ -347,10 +347,19 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
   // transition. The intermediate buttons may have unmounted on dismissal.
   const origin=useRef<HTMLElement|null>(null)
   const hadSheet=useRef(false)
+  const sessionOpener=useRef<HTMLElement|null>(null)
   useLayoutEffect(()=>{
+    // The compact title becomes Project settings on a wide layout. Follow
+    // the original command across nested sheets, even if its DOM node stays.
+    if(sheet && !hadSheet.current){
+      const prior=origin.current
+      sessionOpener.current=prior?.getAttribute('aria-label')==='Session options'?prior:null
+    }
     const restore=hadSheet.current && !sheet
     hadSheet.current=!!sheet
     if (!restore) return
+    const session=sessionOpener.current
+    sessionOpener.current=null
     const requested=laneFocus.current
     laneFocus.current=''
     const destination=navigationFocus.current
@@ -358,7 +367,12 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
     const id=requestAnimationFrame(()=>{
       if(destination&&!document.querySelector('dialog[open]')&&focusWorkspaceTarget(workspace.current,destination))return
       if(requested&&!document.querySelector('dialog[open]')&&focusLaneClip(workspace.current,requested))return
-      if (document.activeElement!==document.body || document.querySelector('dialog[open]')) return
+      if (document.querySelector('dialog[open]')) return
+      if (session && (document.activeElement===document.body || document.activeElement===session)) {
+        document.querySelector<HTMLElement>('.studio [aria-label="Session options"]')?.focus({preventScroll:true})
+        return
+      }
+      if (document.activeElement!==document.body) return
       const prior=origin.current
       if (prior?.isConnected && prior.getClientRects().length && !prior.matches(':disabled')) prior.focus({preventScroll:true})
       else document.querySelector<HTMLElement>('.studio [aria-label="Session options"]')?.focus({preventScroll:true})

@@ -242,3 +242,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - Reproduced a stuck browser output check. The previous test saw zero close calls after five seconds. Bounded silent driver verification and preserved the prior choice.
 - Staff approved. 176 focused units, 20 Android host tests and 175 three-engine browser cases passed. 86 browser cases skipped, including capture cases limited to the controlled Chromium harness. Evidence in `p2-red`, `p2-unit`, `p2-browser` and `android-host`. No hardware used.
+
+### 31 December 2026 · Priority 3a workspace
+
+- Staff reviewed keyboard origin tracking and focus priorities. Verified the nested input dialog in both directions across the compact and wide layouts. 130 browser tests passed and two conditional cases skipped, including the related header FX, Android Back simulation, transport and timeline suites. Evidence in `p3a-red` and `p3a`.
+- Storage follow-up on the rebuilt editor passed all four intercepted Drive and Hugging Face transfers in WebKit and Firefox. See `p1-repeat`.
