@@ -1,3 +1,4 @@
+import { awaitRoute } from '../live/output'
 import { PreviewOutput } from '../live/previewOutput'
 import { silencePreview } from '../process/compareAudio'
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
@@ -131,9 +132,17 @@ export function ListeningDesk({source,lock}:{source:ListeningSource;lock:(value:
     const job=new AbortController()
     active.current={job,interruptible}
     lock(true);busy(label);report('');tell('')
-    try {await task(job.signal)}
-    catch(error){report(job.signal.aborted?'Cancelled.':describe(error))}
-    finally {active.current=undefined;lock(false);busy('')}
+    try {
+      // Local reads can outlive Cancel. Each task checks its signal before
+      // publishing, and the picker takes over cancellation after handoff.
+      const pending=task(job.signal)
+      if(interruptible)await awaitRoute(pending,job.signal)
+      else await pending
+    } catch(error) {
+      if(active.current?.job===job)report(job.signal.aborted?'Cancelled.':describe(error))
+    } finally {
+      if(active.current?.job===job){active.current=undefined;lock(false);busy('')}
+    }
   }
 
   function reset() {
@@ -150,8 +159,8 @@ export function ListeningDesk({source,lock}:{source:ListeningSource;lock:(value:
     if(!file) return
     const {content,key}=await openListening(file,code,signal)
     signal.throwIfAborted()
-    enter('');select(undefined)
     if('audio' in content) {
+      enter('');select(undefined)
       place(rangeSeconds(content.ref.from))
       show({mode:'listen',copy:content,key})
       return
@@ -164,6 +173,8 @@ export function ListeningDesk({source,lock}:{source:ListeningSource;lock:(value:
       signal.throwIfAborted()
       show({mode:'reply',response:content,warning:describe(error)})
     }
+    // Keep React and the file chooser in sync if comparison is cancelled.
+    enter('');select(undefined)
   }
   function edit(next:Proposal[]) {update(next);approve(false);report('');tell('')}
   function add() {
@@ -180,7 +191,7 @@ export function ListeningDesk({source,lock}:{source:ListeningSource;lock:(value:
     signal.throwIfAborted()
     // Opening the native file picker can itself hide Studio. Once the file
     // has been handed off, only the picker can cancel that write.
-    if(document.hidden || !active.current)throw Error('Cancelled. Check the excerpt before sharing.')
+    if(document.hidden || active.current?.job.signal!==signal)throw Error('Cancelled. Check the excerpt before sharing.')
     active.current.interruptible=false
     await source.save(file,view.mode==='preview'?'listening-copy.osjob':'listening-reply.osjob')
     approve(false)

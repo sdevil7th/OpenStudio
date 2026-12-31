@@ -1,3 +1,4 @@
+import {androidOrigin} from './androidOrigin'
 import { test, expect, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { wav } from '../wav'
@@ -78,8 +79,28 @@ test('private excerpt excludes adjacent material, receives a timed region and sa
     await expect(peer.getByText(/Read only/)).toBeVisible()
     await expect(button(peer,'Add feedback as markers')).toBeDisabled()
 
+    // Hold the owner's comparison after decryption. Cancelling must keep
+    // the same file and code available for a retry without another picker.
+    await page.evaluate(()=>{
+      const digest=crypto.subtle.digest.bind(crypto.subtle)
+      crypto.subtle.digest=async(...args)=>{
+        if(args[1].byteLength>100000){
+          crypto.subtle.digest=digest
+          await new Promise<void>(resolve=>{
+            window.addEventListener('resume-compare',()=>resolve(),{once:true})
+            document.documentElement.dataset.waitingForCompare='1'
+          })
+        }
+        return digest(...args)
+      }
+    })
     await open(page,reply,code)
+    await expect(page.locator('html')).toHaveAttribute('data-waiting-for-compare','1')
+    await button(page,'Cancel').click()
+    await expect(button(page,'Open private file')).toBeEnabled()
+    await button(page,'Open private file').click()
     await expect(page.getByText(/Original excerpt matches/)).toBeVisible()
+    await page.evaluate(()=>window.dispatchEvent(new Event('resume-compare')))
     await page.getByRole('checkbox',{name:/Check transition/}).check()
     await button(page,'Add feedback as markers').click()
     await expect(button(page,'Jump to Check transition')).toBeVisible()
@@ -184,14 +205,8 @@ test('a hidden page cancels excerpt preparation before file handoff and can retr
   expect(saved).toEqual(['listening-copy.osjob'])
 })
 
-test('the Android file picker can hide the page and cancel or finish after handoff',async({page,baseURL,request})=>{
-  const origin='https://appassets.androidplatform.net'
-  await page.route('**/*',async route=>{
-    const req=route.request(),url=new URL(req.url())
-    if(url.origin!==origin||req.method()!=='GET'||url.search)return route.abort()
-    const response=await request.get(baseURL+url.pathname,{maxRedirects:0})
-    try{await route.fulfill({response})}finally{await response.dispose()}
-  })
+test('the Android file picker can hide the page and cancel or finish after handoff',async({page,baseURL})=>{
+  const origin=await androidOrigin(page,baseURL)
   try {
     await page.addInitScript(()=>{
       let first=true
@@ -221,4 +236,37 @@ test('the Android file picker can hide the page and cancel or finish after hando
     await expect(page.locator('html')).toHaveAttribute('data-file-steps',/^begin,abort,begin,(data,)+finish$/)
     await expect(write).toBeDisabled()
   } finally {await page.unrouteAll({behavior:'wait'})}
+})
+
+test('cancel a stalled private file read and reopen before the old bytes arrive',async({page})=>{
+  await previewPrivateCopy(page)
+  await button(page,'Show code').click()
+  const code=await page.getByLabel('Listening code').inputValue()
+  await page.getByRole('checkbox',{name:/permission/}).check()
+  const file=await save(page,'Save encrypted copy')
+  await button(page,'Clear listening session').click()
+  await page.getByLabel('Listening file').setInputFiles(file)
+  await page.getByLabel('Listening code').fill(code)
+  await page.evaluate(()=>{
+    const read=Blob.prototype.arrayBuffer
+    Blob.prototype.arrayBuffer=async function(this:Blob){
+      Blob.prototype.arrayBuffer=read
+      await new Promise<void>(resolve=>{
+        window.addEventListener('resume-read',()=>resolve(),{once:true})
+        document.documentElement.dataset.waitingForRead='1'
+      })
+      return read.call(this)
+    }
+  })
+  await button(page,'Open private file').click()
+  await expect(page.locator('html')).toHaveAttribute('data-waiting-for-read','1')
+  await button(page,'Cancel').click()
+  await expect(page.getByRole('alert')).toContainText('Cancelled')
+  await expect(button(page,'Close artist preview')).toBeEnabled()
+  await button(page,'Open private file').click()
+  await expect(button(page,'Play excerpt')).toBeVisible()
+  await page.getByLabel('Feedback',{exact:true}).fill('New review')
+  await page.evaluate(()=>window.dispatchEvent(new Event('resume-read')))
+  await expect(page.getByLabel('Feedback',{exact:true})).toHaveValue('New review')
+  await expect(page.getByRole('alert')).toHaveCount(0)
 })
