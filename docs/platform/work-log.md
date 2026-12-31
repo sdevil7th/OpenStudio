@@ -493,3 +493,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - An audio file renamed to MP4, a held picture read and two delayed take starts all failed their new regressions first. Verified metadata before linking and retired timed-out reads and output preparation. Preserved a separate preparation budget for the backing worker after staff review.
 - [Picture and dialogue verification](pr44-e30f1f50.md#check-76) passed 72 browser cases, including independent FFmpeg checks. One earlier WebKit boot timeout is recorded there. Staff re-review approved. No recordings from a physical input.
+
+### 2027-01-01 · 94 · Retire late private excerpt playback
+
+- Reproduced a stalled decoder preventing a timely retry. Bounded preparation and release on Pause, unmount and navigation. Staff approved the replay and ownership checks. 87 artist, private room and listening cases passed with fixtures. Updated the private preview manual.
+- The local web suite passed all 1,718 tests and the Node runtime check. All 25 Android host tests passed. [All twenty rows now have distinct evidence](pr44-e30f1f50.md). Device, listening and long-running checks stay separate.

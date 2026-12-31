@@ -1,3 +1,4 @@
+import {readWithDeadline} from '../readWithDeadline'
 import { useOnLeave } from '../live/useOnLeave'
 import { awaitRoute } from '../live/output'
 import { PreviewOutput } from '../live/previewOutput'
@@ -26,6 +27,7 @@ const describe=(error:unknown)=>error instanceof Error?error.message:'Could not 
 
 function Player({audio,span,mark,locked}:{locked:boolean;audio:Blob;span:Span;mark?:(frame:number)=>void}) {
   const player=useRef<PreviewOutput|undefined>(undefined)
+  const startup=useRef<AbortController|undefined>(undefined)
   const voice=useRef<AudioBufferSourceNode|undefined>(undefined)
   const [position,locate]=useState(span.from)
   const [playing,play]=useState(false)
@@ -33,13 +35,15 @@ function Player({audio,span,mark,locked}:{locked:boolean;audio:Blob;span:Span;ma
   const timer=useRef<number|undefined>(undefined)
 
   function release() {
+    startup.current?.abort()
+    startup.current=undefined
     window.clearInterval(timer.current)
     if(voice.current)silencePreview(voice.current)
     voice.current=undefined
     player.current?.close()
     player.current=undefined
   }
-  useEffect(()=>release,[])
+  useLayoutEffect(()=>release,[])
   function stop() { release(); play(false) }
   useOnLeave(stop)
   // A locked form cannot expose Pause. Retire even an initializing player.
@@ -48,6 +52,7 @@ function Player({audio,span,mark,locked}:{locked:boolean;audio:Blob;span:Span;ma
   async function start() {
     if(player.current || document.hidden) return
     const at=position===span.to?span.from:position
+    const timeout=Error('Excerpt preview timed out. Check the output and try again.')
     let preview:PreviewOutput|undefined
     try {
       preview=player.current=new PreviewOutput(()=>{
@@ -55,12 +60,19 @@ function Player({audio,span,mark,locked}:{locked:boolean;audio:Blob;span:Span;ma
       })
       play(true)
       report('')
-      const ctx=await preview.resume()
-      if(!ctx) return
-      const bytes=await audio.arrayBuffer()
-      if(!preview.active()) return
-      const data=await ctx.decodeAudioData(bytes)
-      if(!preview.active()) return
+      const output=preview
+      const {signal}=startup.current=new AbortController()
+      const result=await readWithDeadline(async()=>{
+        const ctx=await output.resume()
+        if(!ctx || signal.aborted)return
+        const bytes=await audio.arrayBuffer()
+        if(signal.aborted || !output.active())return
+        return {ctx,data:await ctx.decodeAudioData(bytes)}
+      },12000,()=>timeout,signal)
+      if(preview!==player.current || signal.aborted)return
+      if(!result || document.hidden || !output.active()){stop();return}
+      const {ctx,data}=result
+      startup.current=undefined
       const source=voice.current=ctx.createBufferSource()
       source.buffer=data
       const gain=ctx.createGain()
@@ -71,8 +83,11 @@ function Player({audio,span,mark,locked}:{locked:boolean;audio:Blob;span:Span;ma
       source.start(now,(at-span.from)/RATE)
       locate(at)
       timer.current=window.setInterval(()=>locate(Math.min(span.to,at+Math.round((ctx.currentTime-now)*RATE))),50)
-    } catch {
-      if(preview===player.current) {stop();report('Cannot play this excerpt on this device.')}
+    } catch(error) {
+      if(preview===player.current) {
+        stop()
+        report(error===timeout?timeout.message:'Cannot play this excerpt on this device.')
+      }
     }
   }
 

@@ -2,6 +2,17 @@
 
 ## Private development changes
 
+### Recovery and reconnecting
+
+- If a cloud project is unavailable, try another project from the same account. When simultaneous edits fill the remote history, compare the versions and keep a private export before making further changes.
+- If a storage check times out before recording, retry Record. If it happens during a take, Studio stops recording so it can save the captured audio. Check the new clips before recording again.
+- Render queue checks storage again when a job starts or resumes. Free device space and retry. You can still use **Save result** on a finished job. Verify the downloaded copy before removing the job.
+- If the tuner or a MIDI permission request times out, check device permissions and try again. Reconnect the MIDI input after leaving the editor. A late grant cannot select a different controller on return.
+- When linking a picture, wait for Studio to verify its video track. If the file fails the check, the previous link stays in place. Use **Cancel video check** to leave a slow check.
+- If a dialogue or private excerpt preview times out, check the source and output, then press Play again. If a private job history copy was interrupted before saving, keep Studio open and retry **Keep encrypted request** or **Keep encrypted candidate**.
+
+### Other private changes
+
 - In Recording setup, run the ten-second input check to see individual selected channels. It does not monitor to speakers or store a take. A device change clears the reading. A low-space stop can preserve the completed portion of a recording.
 - **Drum kit → Independent drum pieces → Enable 12 pieces** adds Stick, Pedal, High tom and Bell. The extra shortcuts are **9**, **0**, **-** and **=**. The editor, audition and two recording velocities follow the selected kit. The eight-piece kit remains the default.
 - In the sampler, hold up to four notes on the playable octave. The current velocity selects sample layers. Sequence follow actions expand into editable steps before insertion.

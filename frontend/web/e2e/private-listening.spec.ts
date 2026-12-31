@@ -288,3 +288,34 @@ test('cancel a stalled private file read and reopen before the old bytes arrive'
   await expect(page.getByLabel('Feedback',{exact:true})).toHaveValue('New review')
   await expect(page.getByRole('alert')).toHaveCount(0)
 })
+
+test('a stalled private decoder cannot start after a retry or stop the new player',async({page})=>{
+  await page.clock.install()
+  await previewPrivateCopy(page)
+  await page.evaluate(()=>{
+    const decode=AudioContext.prototype.decodeAudioData
+    AudioContext.prototype.decodeAudioData=function(bytes){
+      AudioContext.prototype.decodeAudioData=decode
+      const silent=this.createBuffer(1,48000,48000)
+      document.body.dataset.held=String(bytes.byteLength>0)
+      return new Promise(resolve=>window.addEventListener('retired',()=>resolve(silent),{once:true}))
+    }
+    const start=AudioBufferSourceNode.prototype.start
+    AudioBufferSourceNode.prototype.start=function(...args){
+      document.body.dataset.played=String(Number(document.body.dataset.played??0)+1)
+      start.apply(this,args)
+    }
+  })
+  await button(page,'Play excerpt').click()
+  await expect(page.locator('body')).toHaveAttribute('data-held','true')
+  await page.clock.fastForward(13000)
+  await expect(page.getByText(/Excerpt preview timed out/)).toBeVisible({timeout:2000})
+  expect(await page.locator('body').getAttribute('data-played')).toBeNull()
+  await button(page,'Play excerpt').click()
+  await expect(page.locator('body')).toHaveAttribute('data-played','1')
+  await page.evaluate(()=>window.dispatchEvent(new Event('retired')))
+  await page.clock.runFor(100)
+  await expect(button(page,'Pause excerpt')).toBeEnabled()
+  await expect(page.locator('body')).toHaveAttribute('data-played','1')
+  await button(page,'Pause excerpt').click()
+})
