@@ -86,7 +86,7 @@ void sampleClocks()
 void replay()
 {
     Bank bank;
-    for (int model = 1; model <= 15; ++model)
+    for (int model = 1; model <= 18; ++model)
     {
         const auto phrase = [&](int block) {
             bank.reset();
@@ -257,6 +257,38 @@ void retriggerAndSteal()
     require(!bank.active(), "All Notes Off did not finish under sustain");
 }
 
+void sostenuto()
+{
+    Bank bank;
+    bank.configure(rate, Settings{12});
+    bank.noteOn(0, 48, 95);
+    bank.control(0, 66, 127);
+    bank.noteOn(0, 60, 75);
+    bank.control(0, 66, 90);
+    bank.noteOn(1, 67, 95);
+    bank.noteOff(0, 48);
+    bank.noteOff(0, 60);
+    bank.noteOff(1, 67);
+    render(bank, rate / 2);
+    require(bank.active() == 1, "Sostenuto must capture only keys down at the first pedal edge");
+    bank.control(0, 64, 127);
+    bank.control(0, 66, 0);
+    render(bank, rate / 2);
+    require(bank.active() == 1, "Damper did not retain a released sostenuto key");
+    bank.control(0, 64, 0);
+    render(bank, rate / 2);
+    require(!bank.active(), "Damper release left a sostenuto key sounding");
+    for (int cc : {120,121,123})
+    {
+        bank.noteOn(0, 56, 92);
+        bank.control(0, 66, 127);
+        bank.noteOff(0, 56);
+        bank.control(0, cc, 0);
+        render(bank, rate / 2);
+        require(!bank.active(), "Channel mode message left a sostenuto key sounding");
+    }
+}
+
 void hats()
 {
     Bank bank;
@@ -291,5 +323,6 @@ int main()
     independentGestures();
     glide();
     retriggerAndSteal();
+    sostenuto();
     hats();
 }

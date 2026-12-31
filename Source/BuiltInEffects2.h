@@ -3580,6 +3580,7 @@ public:
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override
     {
+        if (studio.model.load()) return 3.85;
         // Longest Legacy crash: tau=1.55s, velocity multiplier<=1.24,
         // shutdown at exp(-t/tau)<0.0002: 16.38s before piece decay scaling.
         double maximum = 1;

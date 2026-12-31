@@ -21,13 +21,13 @@ export const starters: Record<string, Starter> = {
 for (const studio of studioVoices) {
   const {name,role,family,model,colour,vibrato,glide,release,gain}=studio
   starters[name]={family,voice:role==='guitar'?'pluck':role,studio,
-    controls:[model,colour,vibrato,glide,release,gain,0,0]}
+    controls:[model,colour,vibrato,glide,release,gain,'attack' in studio?studio.attack:0,0]}
 }
 export function factoryStudio(name:string):StudioSettings {
   const entry=Object.prototype.hasOwnProperty.call(starters,name)&&starters[name].studio
   if (!entry) throw Error('Choose a Studio voice first.')
   const {colour,vibrato,glide,release,gain}=entry
-  return {colour,vibrato,glide,release,gain}
+  return {colour,vibrato,glide,release,gain,...('attack' in entry&&{attack:entry.attack})}
 }
 
 // Called on a freshly rendered mono note, before summing voices. Do not retain

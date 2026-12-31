@@ -32,7 +32,7 @@ it.each(studioVoices)('matches $name held notes, releases, bend and expression b
   const pcm=bank.renderPattern({...emptyPattern(),voice,starter:name,notes:[{...note,pitch,length:voice==='drums'?1:4}],
     ...(voice!=='drums'&&{controls:[{lane:'bend' as const,step:1,value:8191},{lane:'expression' as const,step:2,value:78}]})})
   const k=instance()
-  expect(k.studioLiveStart(48000,model,colour,vibrato,glide,release,gain)).toBe(1)
+  expect(k.studioLiveStart(48000,model,colour,vibrato,glide,release,gain,'attack' in profile?profile.attack:0)).toBe(1)
   const memory=k.memory.buffer
   k.studioMidi(0x91,pitch,110,2)
   let maxDelta=0,peak=0
@@ -42,7 +42,7 @@ it.each(studioVoices)('matches $name held notes, releases, bend and expression b
     if(i===24000)k.studioMidi(0x81,pitch,0,2)
     const audio=new Float32Array(memory,k.studioBlock(120),120)
     for(let j=0;j<audio.length;j++){
-      maxDelta=Math.max(maxDelta,Math.abs(audio[j]-pcm[i+j]))
+      maxDelta=Math.max(maxDelta,Math.abs(audio[j]*Math.min(1,(pcm.length-i-j-1)/96)-pcm[i+j]))
       peak=Math.max(peak,Math.abs(audio[j]))
     }
   }

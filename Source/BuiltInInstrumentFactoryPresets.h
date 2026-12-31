@@ -14,9 +14,9 @@ struct Voice
     const char* category;
     const char* description;
     std::array<float, 8> controls;
-    bool studio = false; // Model, tone, vibrato, glide, release, gain, reserved, reserved.
+    bool studio = false; // Model, tone, vibrato, glide, release, gain, ambient rise, reserved.
 };
-inline constexpr std::array<Voice, 27> voices {{
+inline constexpr std::array<Voice, 30> voices {{
     { "OpenStudio Basic Synth", "Factory - Starter Round bass", "Bass", "Short filtered bass with a sub oscillator", { 4, 180, .55f, 100, 850, .35f, .38f, .2f } },
     { "OpenStudio Basic Synth", "Factory - Starter Soft pad", "Pad", "Slow amplitude envelope and a dark low-pass filter", { 450, 600, .8f, 1100, 2300, .45f, .08f, .5f } },
     { "OpenStudio Basic Synth", "Factory - Starter Glass pluck", "Pluck", "Short decay with a low sustain level", { 2, 230, .12f, 160, 6500, .8f, 0, .65f } },
@@ -43,7 +43,10 @@ inline constexpr std::array<Voice, 27> voices {{
     { "OpenStudio Piano", "Factory - Starter Concert grand", "Keys", "Detuned piano strings with velocity-sensitive hammer attack", { 12, 0.53f, 0, 0, 320, -6, 0, 0 }, true },
     { "OpenStudio Basic Synth", "Factory - Starter Analogue poly", "Synth", "Wide detuned oscillators with a warm filter", { 13, 0.49f, 0, 0, 400, -7, 0, 0 }, true },
     { "OpenStudio Drums", "Factory - Starter Acoustic kit", "Drums", "Tuned shells, snare wires and metallic cymbals", { 14, 0.55f, 0, 0, 120, -3, 0, 0 }, true },
-    { "OpenStudio Basic Synth", "Factory - Starter Analogue lead", "Synth", "Focused lead oscillator with legato portamento", { 15, 0.57f, 0.07f, 105, 195, -6, 0, 0 }, true }
+    { "OpenStudio Basic Synth", "Factory - Starter Analogue lead", "Synth", "Focused lead oscillator with legato portamento", { 15, 0.57f, 0.07f, 105, 195, -6, 0, 0 }, true },
+    { "OpenStudio Basic Synth", "Factory - Starter Velvet horizon", "Ambient", "Warm strings with a slowly opening analogue layer", { 16, 0.42f, 0.41f, 0, 4400, -6, 900, 0 }, true },
+    { "OpenStudio Basic Synth", "Factory - Starter Glass aurora", "Ambient", "Airy glass overtones with shifting highlights", { 17, 0.59f, 0.55f, 0, 5100, -6, 550, 0 }, true },
+    { "OpenStudio Basic Synth", "Factory - Starter Distant tide", "Ambient", "Low bowed textures with a slow wash of filtered air", { 18, 0.37f, 0.47f, 0, 6200, -7, 1450, 0 }, true }
 }};
 inline const Voice* find(const juce::String& plugin, const juce::String& name)
 {
@@ -75,6 +78,7 @@ inline bool buildState(const juce::String& plugin, const juce::String& name, juc
             instrument->studio.glide = c[3];
             instrument->studio.releaseMs = c[4];
             instrument->outputGain = c[5];
+            if (c[0]>=16) instrument->studio.attackMs = c[6];
             instrument->getStateInformation(state);
         };
         if (plugin == "OpenStudio Basic Synth") capture(std::make_unique<OpenStudioBasicSynthInstrument>());

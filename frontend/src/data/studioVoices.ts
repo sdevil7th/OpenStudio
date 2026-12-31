@@ -61,5 +61,17 @@ export const studioVoices = [
     description: "Focused lead oscillator with legato portamento",
     tip: "Overlap notes for a continuous slide. Use the wheel to sustain vibrato.",
     colour: 0.57, vibrato: 0.07, glide: 105, release: 195, gain: -6 },
+  { model: 16, name: "Velvet horizon", family: "Basic Synth", category: "Ambient", role: "pad",
+    description: "Warm strings with a slowly opening analogue layer",
+    tip: "Hold a chord under dialogue. Lower Colour to leave space for the voice.",
+    colour: 0.42, vibrato: 0.41, glide: 0, release: 4400, gain: -6, attack: 900 },
+  { model: 17, name: "Glass aurora", family: "Basic Synth", category: "Ambient", role: "pad",
+    description: "Airy glass overtones with shifting highlights",
+    tip: "Hold a high note and raise Motion for shifting overtones.",
+    colour: 0.59, vibrato: 0.55, glide: 0, release: 5100, gain: -6, attack: 550 },
+  { model: 18, name: "Distant tide", family: "Basic Synth", category: "Ambient", role: "pad",
+    description: "Low bowed textures with a slow wash of filtered air",
+    tip: "Try a low sustained note with a long Rise for a gradual entrance.",
+    colour: 0.37, vibrato: 0.47, glide: 0, release: 6200, gain: -7, attack: 1450 },
 ] as const
 export type StudioVoice = typeof studioVoices[number]

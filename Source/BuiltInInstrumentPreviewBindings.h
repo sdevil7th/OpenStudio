@@ -6,9 +6,20 @@ inline std::function<void()> bindBuiltInPreviewControls(const std::shared_ptr<ju
 {
     std::vector<std::pair<std::atomic<float>*, std::atomic<float>*>> controls;
     const auto add = [&](std::atomic<float>& from, std::atomic<float>& to) { controls.emplace_back(&from, &to); };
+    const auto addStudio = [&](StudioInstrument& from, StudioInstrument& to)
+    {
+        // Model changes start a new session. Continuous controls follow the
+        // source even while the previous note's release is still audible.
+        add(from.colour, to.colour);
+        add(from.vibrato, to.vibrato);
+        add(from.glide, to.glide);
+        add(from.releaseMs, to.releaseMs);
+        add(from.attackMs, to.attackMs);
+    };
     if (auto* original = dynamic_cast<OpenStudioBasicSynthInstrument*>(source.get()))
         if (auto* copy = dynamic_cast<OpenStudioBasicSynthInstrument*>(&clone))
         {
+            addStudio(original->studio, copy->studio);
             add(original->attackMs, copy->attackMs);
             add(original->releaseMs, copy->releaseMs);
             add(original->decayMs, copy->decayMs);
@@ -25,6 +36,7 @@ inline std::function<void()> bindBuiltInPreviewControls(const std::shared_ptr<ju
     if (auto* original = dynamic_cast<OpenStudioPianoInstrument*>(source.get()))
         if (auto* copy = dynamic_cast<OpenStudioPianoInstrument*>(&clone))
         {
+            addStudio(original->studio, copy->studio);
             add(original->tone, copy->tone);
             add(original->body, copy->body);
             add(original->hammer, copy->hammer);
@@ -39,6 +51,7 @@ inline std::function<void()> bindBuiltInPreviewControls(const std::shared_ptr<ju
     if (auto* original = dynamic_cast<OpenStudioCleanGuitarInstrument*>(source.get()))
         if (auto* copy = dynamic_cast<OpenStudioCleanGuitarInstrument*>(&clone))
         {
+            addStudio(original->studio, copy->studio);
             add(original->model, copy->model);
             add(original->tone, copy->tone);
             add(original->body, copy->body);
@@ -55,6 +68,7 @@ inline std::function<void()> bindBuiltInPreviewControls(const std::shared_ptr<ju
     if (auto* original = dynamic_cast<OpenStudioDrumInstrument*>(source.get()))
         if (auto* copy = dynamic_cast<OpenStudioDrumInstrument*>(&clone))
         {
+            addStudio(original->studio, copy->studio);
             add(original->kit, copy->kit);
             add(original->tuning, copy->tuning);
             add(original->ambience, copy->ambience);

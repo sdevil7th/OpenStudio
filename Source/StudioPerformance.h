@@ -2,6 +2,7 @@
 #include "StudioWinds.h"
 #include "StudioStrings.h"
 #include "StudioKeys.h"
+#include "StudioAtmosphere.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -16,7 +17,7 @@ constexpr int drumKit = 14;
 struct Settings
 {
     int model = 0;
-    float colour = .5f, vibrato = 0, glide = 0, release = 150, gain = -6;
+    float colour = .5f, vibrato = 0, glide = 0, release = 150, gain = -6, attack = 0;
 };
 struct HeldKey
 {
@@ -29,7 +30,7 @@ struct Channel
 {
     float bend = 0, pressure = 0, slide = 0, wheel = 0, expression = 1, volume = 1;
     float stolen = 0;
-    bool sustain = false, soft = false;
+    bool sustain = false, soft = false, sostenuto = false;
     std::array<HeldKey,128> held {};
 
     int newestKey() const noexcept
@@ -46,10 +47,11 @@ struct Slot
     StudioWinds::Voice winds;
     StudioStrings::Voice strings;
     StudioKeys::Voice keys;
+    StudioAtmosphere::Voice atmosphere;
     int channel = 0, note = -1;
     std::uint64_t serial = 0;
     unsigned life = 0;
-    bool down = false;
+    bool down = false, latched = false;
     // Double precision keeps cents-per-frame steps accurate on long, slow
     // slides at high sample rates. Each voice advances its own glide clock.
     double hz = 0, target = 0, increment = 1;
@@ -88,16 +90,18 @@ struct Slot
         slideFrames = std::max(1, frames);
         increment = std::exp2(std::log2(target / hz) / slideFrames);
     }
-    void strike(int model, float sr, float velocity, unsigned seed) noexcept
+    void strike(int model, float sr, float velocity, unsigned seed, float attack) noexcept
     {
         if (model <= 6) winds.start(model-1,sr,hz,velocity,seed);
         else if (model <= 11) strings.start(model-7,sr,hz,velocity,seed);
-        else keys.start(model-12,sr,hz,velocity,seed);
+        else if (model <= 15) keys.start(model-12,sr,hz,velocity,seed);
+        else atmosphere.start(model-16,sr,hz,velocity,seed,attack);
     }
     float sample(int model, float frequency) noexcept
     {
         if (model <= 6) return winds.next(frequency, pressure, colour, vibrato);
         if (model <= 11) return strings.next(frequency, pressure, colour, vibrato);
+        if (model >= 16) return atmosphere.next(frequency, pressure, colour, vibrato);
         return keys.next(frequency, pressure, colour, vibrato);
     }
 };
@@ -129,7 +133,7 @@ class VoiceBank
     {
         switch (preset.model)
         {
-            case 1: case 2: case 4: case 5: case 13: case 15: return true;
+            case 1: case 2: case 4: case 5: case 13: case 15: case 16: case 17: case 18: return true;
             default: return false;
         }
     }
@@ -213,7 +217,7 @@ class VoiceBank
         if (previous) previous->releaseIn(ms(8));
         auto& s = allocate();
         s.channel = channel; s.note = key; s.serial = held.serial;
-        s.down = true; s.fade = s.release = s.slideFrames = 0;
+        s.down = true; s.latched = false; s.fade = s.release = s.slideFrames = 0;
         s.hz = pitch; s.last = 0; s.fadeBase = 1;
         s.life = kit() ? unsigned(ms(float(drumDuration(key)-20))) : 0;
         s.apply(held);
@@ -225,7 +229,7 @@ class VoiceBank
         // A strike advances the variation of this key alone. Adding a drum
         // or changing chord ordering does not change another key's phase.
         const auto seed = (unsigned(key)+1u)*2654435761u ^ unsigned(++held.strikes)*2246822519u;
-        s.strike(preset.model,rate,held.velocity/127.f * (c.soft ? .68f : 1.f),seed);
+        s.strike(preset.model,rate,held.velocity/127.f * (c.soft ? .68f : 1.f),seed,preset.attack);
         if (previous)
         {
             s.hz = from;
@@ -244,11 +248,12 @@ public:
     void configure(float sampleRate, Settings settings) noexcept
     {
         const float nextRate = checked(sampleRate,8000.f,768000.f,48000.f);
-        if (settings.model < 1 || settings.model > 15) settings.model = 0;
+        if (settings.model < 1 || settings.model > 18) settings.model = 0;
         settings.colour = checked(settings.colour,0,1,.5f);
         settings.vibrato = checked(settings.vibrato,0,1);
         settings.glide = checked(settings.glide,0,400);
-        settings.release = checked(settings.release,20,1800,150);
+        settings.release = checked(settings.release,20,settings.model>=16?10000:1800,150);
+        settings.attack = checked(settings.attack,0,8000);
         settings.gain = checked(settings.gain,-36,0,-6);
         const bool wasMono = mono();
         const bool changed = nextRate != rate || preset.model != settings.model;
@@ -313,7 +318,7 @@ public:
             }
             s.down = false;
             if (gate) s.releaseIn(ms(5));
-            else if (!c.sustain) lift(s);
+            else if (!c.sustain && !s.latched) lift(s);
         }
     }
     void gesture(int channel, int key, float bend, float pressure, float slide) noexcept
@@ -355,7 +360,19 @@ public:
             case 11: c.expression = value/127.f; break;
             case 67: c.soft = value >= 64; break;
             case 74: c.slide = (value-64)/128.f; break;
+            case 66:
+                // A sostenuto pedal captures only the keys held on its
+                // rising edge. Notes played later still damp independently.
+                if (preset.model != 12 || c.sostenuto == (value >= 64)) break;
+                c.sostenuto = value >= 64;
+                for (auto& s : slots) if (s.note >= 0 && s.channel == ch)
+                {
+                    s.latched = c.sostenuto && s.down;
+                    if (!c.sustain && !s.latched && !s.down && !s.fade) lift(s);
+                }
+                break;
             case 120: case 123:
+                c.sostenuto = c.sustain = false;
                 for (auto& held : c.held) held.presses = 0;
                 for (auto& s : slots) if (s.note >= 0 && s.channel == ch)
                 {
@@ -366,16 +383,19 @@ public:
                 break;
             case 121:
                 c.bend = c.pressure = c.slide = c.wheel = 0;
-                c.soft = false; c.expression = c.volume = 1;
+                c.soft = c.sostenuto = false; c.expression = c.volume = 1;
                 for (auto& held : c.held) held.bend = held.pressure = held.slide = 0;
                 for (auto& s : slots) if (s.note >= 0 && s.channel == ch)
+                {
+                    s.latched = false;
                     s.noteBend = s.notePressure = s.noteSlide = 0;
+                }
                 value = 0;
                 [[fallthrough]];
             case 64:
                 c.sustain = value >= 64;
                 if (!c.sustain && !kit()) for (auto& s : slots)
-                    if (s.note >= 0 && s.channel == ch && !s.down && !s.fade) lift(s);
+                    if (s.note >= 0 && s.channel == ch && !s.down && !s.latched && !s.fade) lift(s);
                 break;
         }
     }

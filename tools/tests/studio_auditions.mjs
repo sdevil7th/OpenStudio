@@ -17,7 +17,7 @@ function render(profile,pitch,name,events,seconds=2,glide=profile.glide){
   const data=new Float32Array(k.memory.buffer,k.studioData(events.length),6*events.length)
   for(const [i,[ms,kind,key,value]] of events.entries())data.set([48*ms,kind,key,value,0,0],6*i)
   const n=seconds*rate
-  const ptr=k.studioRender(model,colour,vibrato,glide,release,gain,n,events.length)
+  const ptr=k.studioRender(model,colour,vibrato,glide,release,gain,n,events.length,profile.attack??0)
   if(!ptr)throw Error(name)
   const samples=new Float32Array(k.memory.buffer,ptr,n)
   const wav=Buffer.alloc(44+n*2)
@@ -45,6 +45,10 @@ function render(profile,pitch,name,events,seconds=2,glide=profile.glide){
   results.push({filename,pitch,peak,rms:Math.sqrt(sum/n)})
 }
 for(const p of studioVoices){
+  if(p.model>=16){
+    render(p,48,'swell and tail',[[0,4,48,92],[10000,0,48,0]],17)
+    continue
+  }
   if (p.model===14){
     for(const [key,label] of [[36,'kick'],[38,'snare'],[42,'closed hat'],[46,'open hat'],[41,'floor tom'],[45,'tom'],
       [49,'crash'],[51,'ride'],[37,'stick'],[44,'pedal hat'],[50,'high tom'],[53,'ride bell']])

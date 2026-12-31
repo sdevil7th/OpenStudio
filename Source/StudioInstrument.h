@@ -12,7 +12,7 @@ public:
     StudioInstrument();
     ~StudioInstrument();
     std::atomic<int> model {0};
-    std::atomic<float> colour {.5f}, vibrato {0}, glide {0}, releaseMs {150};
+    std::atomic<float> colour {.5f}, vibrato {0}, glide {0}, releaseMs {150}, attackMs {900};
     void prepare(double rate);
     void reset() noexcept;
     int active() const noexcept;

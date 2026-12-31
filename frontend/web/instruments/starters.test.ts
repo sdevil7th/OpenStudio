@@ -14,7 +14,7 @@ const bank = new VoiceBank(wasm)
 const context = {frame:0,commit:async()=>{},state:{doc:blank(),media:new Map()},budget:67108864}
 it('keeps all original and Studio preset names and controls aligned with the approved desktop header',()=>{
   const entries=[...native.matchAll(/\{ "OpenStudio ([^"]+)", "Factory - Starter ([^"]+)", "[^"]+", "[^"]+", \{ ([^}]+) \}(?:, true)? \}/g)]
-  expect(entries.length).toBe(27)
+  expect(entries.length).toBe(30)
   expect(Object.keys(starters)).toEqual(entries.map(m=>m[2]))
   for (const [,family,key,values] of entries) {
     expect(starters[key].family).toBe(family)

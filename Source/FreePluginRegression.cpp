@@ -2783,9 +2783,43 @@ juce::var checkPreviewOwnership()
     checkBindings(std::make_shared<OpenStudioPianoInstrument>(), std::make_unique<OpenStudioPianoInstrument>());
     checkBindings(std::make_shared<OpenStudioDrumInstrument>(), std::make_unique<OpenStudioDrumInstrument>());
     checkBindings(std::make_shared<OpenStudioCleanGuitarInstrument>(), std::make_unique<OpenStudioCleanGuitarInstrument>());
+    const auto verify = [](auto copy)
+    {
+        auto current = std::make_shared<typename decltype(copy)::element_type>();
+        const auto sync = bindBuiltInPreviewControls(current, *copy);
+        current->studio.colour = .67f;
+        current->studio.vibrato = .38f;
+        current->studio.glide = 33.f;
+        current->studio.releaseMs = 466.f;
+        current->studio.attackMs = 361.f;
+        sync();
+        return copy->studio.colour.load() == .67f && copy->studio.vibrato.load() == .38f
+            && copy->studio.glide.load() == 33.f && copy->studio.releaseMs.load() == 466.f
+            && copy->studio.attackMs.load() == 361.f;
+    };
+    const bool studioBindings = verify(make()) && verify(std::make_unique<OpenStudioPianoInstrument>())
+        && verify(std::make_unique<OpenStudioDrumInstrument>()) && verify(std::make_unique<OpenStudioCleanGuitarInstrument>());
+    source->studio.model = 18;
+    source->studio.attackMs = 100;
+    source->studio.releaseMs = 4400;
+    const auto bind = [&](juce::AudioProcessor& clone) { return bindBuiltInPreviewControls(source, clone); };
+    const auto playBlocks = [&](int blocks) {
+        for (int i = 0; i < blocks; ++i)
+        {
+            buffer.clear();
+            preview.render(buffer.getArrayOfWritePointers(), 2, 256, 48000);
+        }
+        return buffer.getMagnitude(0, 256) > 1.e-6f;
+    };
+    const bool padTail = preview.send("pad", source, 48, true, 48000, make, bind) && playBlocks(75)
+        && preview.send("pad", source, 48, false, 48000, make, bind) && playBlocks(525)
+        && !playBlocks(350) && !preview.mayRender();
+    passed = passed && studioBindings && padTail;
     passed = passed && previewEnergy > 0 && sourceEnergy == 0 && secondSurvives && stopped;
     passed = passed && bindingsMatch && previewRoutesIsolated && activityLifecycle;
     auto* result = new juce::DynamicObject(); result->setProperty("plugin", "Isolated preview leases"); result->setProperty("pass", passed);
+    result->setProperty("studioBindings", studioBindings);
+    result->setProperty("padTail", padTail);
     result->setProperty("sourceRemainsSilent", sourceEnergy == 0); result->setProperty("otherEditorSurvivesStop", secondSurvives); result->setProperty("panicClears", stopped); result->setProperty("liveParameterBindings", bindingsMatch);result->setProperty("previewRoutesStayStereo",previewRoutesIsolated);
     result->setProperty("activityLifecycle", activityLifecycle);
     return result;

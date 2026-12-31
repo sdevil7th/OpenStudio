@@ -65223,9 +65223,11 @@ static juce::var describeBuiltInProcessorUnchecked(juce::AudioProcessor* process
         addContinuousParam(params,"studioColour","Colour",bank.colour.load(),0,1,.5f,{},"performance",false);
         if (model != 14)
         {
-            addContinuousParam(params,"studioVibrato","Vibrato",bank.vibrato.load(),0,1,0,{},"performance",false);
+            if (model>=16)
+                addContinuousParam(params,"studioAttack","Rise",bank.attackMs.load(),10,8000,900,"ms","performance",false);
+            addContinuousParam(params,"studioVibrato",model>=16?"Motion":"Vibrato",bank.vibrato.load(),0,1,0,{},"performance",false);
             addContinuousParam(params,"studioGlide","Glide",bank.glide.load(),0,400,0,"ms","performance",false);
-            addContinuousParam(params,"studioRelease","Release",bank.releaseMs.load(),20,1800,150,"ms","performance",false);
+            addContinuousParam(params,"studioRelease","Release",bank.releaseMs.load(),20,model>=16?10000:1800,150,"ms","performance",false);
         }
         addContinuousParam(params,"outputGain","Output",studio.gain->load(),-36,0,-6,"dB","output");
         return makeBuiltInSchemaObject(processor->getName(),"Instrument",chainType,fxIndex,params);
@@ -66569,9 +66571,10 @@ static bool setBuiltInProcessorParam(juce::AudioProcessor* processor, const juce
         auto& bank = *studio.voice;
         if (paramId == "studioColour") return storeClamped(bank.colour,value,0,1);
         if (bank.model.load() == 14) return false;
+        if (paramId == "studioAttack" && bank.model.load()>=16) return storeClamped(bank.attackMs,value,10,8000);
         if (paramId == "studioVibrato") return storeClamped(bank.vibrato,value,0,1);
         if (paramId == "studioGlide") return storeClamped(bank.glide,value,0,400);
-        if (paramId == "studioRelease") return storeClamped(bank.releaseMs,value,20,1800);
+        if (paramId == "studioRelease") return storeClamped(bank.releaseMs,value,20,bank.model.load()>=16?10000:1800);
         return false;
     }
 

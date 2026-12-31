@@ -14,13 +14,13 @@ extern "C" StudioEvent* studioData(unsigned count)
     return count <= 1792 ? events : nullptr;
 }
 extern "C" const float* studioRender(int model, float colour, float vibrato, float glide,
-                                    float release, float gain, unsigned frames, unsigned count)
+                                    float release, float gain, unsigned frames, unsigned count, float attack)
 {
-    if (!studioData(count) || model<1 || model>15 || !(colour>=0 && colour<=1 &&
+    if (!studioData(count) || model<1 || model>18 || !(colour>=0 && colour<=1 &&
         vibrato>=0 && vibrato<=1 && glide>=0 && glide<=400 && release>=20 &&
-        release<=1800 && gain>=-36 && gain<=0) || !reserveVoice(frames)) return nullptr;
+        release<=(model>=16?10000:1800) && (model<16 || (attack>=10 && attack<=8000)) && gain>=-36 && gain<=0) || !reserveVoice(frames)) return nullptr;
     studioBank.reset();
-    studioBank.configure(rate,{model,colour,vibrato,glide,release,gain});
+    studioBank.configure(rate,{model,colour,vibrato,glide,release,gain,attack});
     unsigned cursor = 0;
     for (unsigned i=0;i<count;++i)
     {
@@ -59,9 +59,9 @@ namespace {
 StudioPerformance::Bank* live = nullptr;
 constexpr unsigned quantum = 2048;
 }
-extern "C" int studioLiveStart(float sr,int model,float colour,float vibrato,float glide,float release,float gain)
+extern "C" int studioLiveStart(float sr,int model,float colour,float vibrato,float glide,float release,float gain,float attack)
 {
-    if (!(sr>=8000 && sr<=768000) || model<1 || model>15) return 0;
+    if (!(sr>=8000 && sr<=768000) || model<1 || model>18) return 0;
     if (!live)
     {
         // A live instance must never alias an offline voice's sample arena.
@@ -73,7 +73,7 @@ extern "C" int studioLiveStart(float sr,int model,float colour,float vibrato,flo
         liveOnly=true;
     }
     live->reset();
-    live->configure(sr,{model,colour,vibrato,glide,release,gain});
+    live->configure(sr,{model,colour,vibrato,glide,release,gain,attack});
     return 1;
 }
 extern "C" void studioGesture(int ch,int key,int delta,int pressure,int slide)

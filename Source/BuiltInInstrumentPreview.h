@@ -22,6 +22,7 @@ public:
                 return true;
             }
         if (!on || note < 0) return true;
+        if (note >= 128) return false;
         if (!source || !std::isfinite(rate) || rate <= 0) return false;
         for (auto& slot : slots)
         {
@@ -36,6 +37,8 @@ public:
             // when the project routes a drum piece exclusively to an auxiliary bus.
             if(auto* drums=dynamic_cast<OpenStudioDrumInstrument*>(slot.processor.get()))
                 for(auto& output:drums->pieceOutput)output.store(0);
+            const auto* synth = dynamic_cast<const OpenStudioBasicSynthInstrument*>(slot.processor.get());
+            slot.pad = synth && synth->studio.model.load() >= 16 ? &synth->studio : nullptr;
             slot.processor->setRateAndBufferSizeDetails(rate, 256);
             slot.processor->prepareToPlay(rate, 256);
             slot.synchronize = bind ? bind(*slot.processor) : std::function<void()>();
@@ -69,7 +72,8 @@ public:
             int ready = 1;
             if (!slot.state.compare_exchange_strong(ready, 2)) continue;
             bool stop = slot.stop.load() || slot.source.expired() || slot.rate != rate
-                || static_cast<juce::uint32>(juce::Time::getMillisecondCounter() - slot.heartbeat.load()) > 5000;
+                || ((!slot.pad || slot.quietSamples == 0)
+                    && static_cast<juce::uint32>(juce::Time::getMillisecondCounter() - slot.heartbeat.load()) > 5000);
             if (!stop && slot.synchronize) slot.synchronize();
             bool held = false;
             for (int start = 0; start < count; start += 256)
@@ -109,7 +113,12 @@ public:
             slot.quietSamples = held ? 0 : slot.quietSamples + count;
             // Bound tails and recover crashed/closed editors even without a
             // final browser message. Retirement/destruction stays off callback.
-            if (slot.quietSamples > rate * 2) { slot.stop.store(true); stop = true; }
+            // Released pads require no UI heartbeat. Retire after the actual
+            // envelope, with a hard ceiling even if a voice fails to finish.
+            const bool finished = slot.pad
+                ? (!held && !slot.pad->active()) || slot.quietSamples > rate * 10.1
+                : slot.quietSamples > rate * 2;
+            if (finished) { slot.stop.store(true); stop = true; }
             slot.state.store(stop && slot.gain == 0 ? 0 : 1);
         }
     }
@@ -123,6 +132,7 @@ private:
         std::array<int, 128> playing {};
         std::atomic<juce::uint32> heartbeat { 0 };
         std::unique_ptr<juce::AudioProcessor> processor;
+        const StudioInstrument* pad = nullptr; // owned by processor for this lease
         std::function<void()> synchronize;
         std::weak_ptr<juce::AudioProcessor> source;
         juce::String session;

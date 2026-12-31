@@ -20,7 +20,8 @@ export const studioFields={
   colour:control('Colour'), vibrato:control('Vibrato'), glide:control('Glide',0,400,1,'ms'),
   release:control('Release',20,1800,1,'ms'), gain:control('Gain',-36,0,.1,'dB'),
 }
-export type StudioSettings=Record<keyof typeof studioFields,number>
+export const atmosphereFields={...studioFields,vibrato:control('Motion'),attack:control('Rise',10,8000,1,'ms'),release:control('Release',20,10000,1,'ms')}
+export type StudioSettings=Record<keyof typeof studioFields,number>&{attack?:number}
 export interface Pattern { version: 1; studio?:StudioSettings; rhythm?:{swing:number;seed:number}; starter?:string; synth?:Synth; kit?:Kit; acoustic?:Acoustic; origin?: number; voice: Voice; tempo: number; bars: typeof patternSizes[number]; notes: Note[]; controls?: Control[] }
 
 export { lanes, pads }
@@ -77,7 +78,7 @@ export function validatePattern(input: unknown): Pattern {
   if (notes.length > noteLimit(bars)) throw Error('This pattern holds up to '+noteLimit(bars)+' notes.')
   const defaults=typeof starter==='string' && starters[starter].studio ? factoryStudio(starter) : undefined
   if(has('studio')&&!defaults)throw Error('Choose a Studio voice before editing its controls.')
-  const studio=has('studio')?readValues('Studio',studioFields,(input as Pattern).studio):undefined
+  const studio=has('studio')?readValues('Studio',defaults?.attack ? atmosphereFields : studioFields,(input as Pattern).studio):undefined
   if(studio && defaults && voice==='drums' && (studio.release!==defaults.release || studio.glide!==0 || studio.vibrato!==0))
     throw Error('Use Colour and Gain with the acoustic kit.')
   const automation: Control[] = []

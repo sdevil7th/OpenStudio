@@ -122,19 +122,30 @@ export class VoiceBank {
   }
 
   private studio(starter:string,settings:Pattern['studio'],events:StudioEvent[],frames:number) {
-    const {colour,vibrato,glide,release,gain}=settings??factoryStudio(starter)
+    const {colour,vibrato,glide,release,gain,attack=0}=settings??factoryStudio(starter)
     const ptr=this.studioData(events.length)
     if(!ptr)throw Error('Too many expression events.')
     const data=new Float32Array(this.memory.buffer,ptr,events.length*6)
     events.forEach((e,i)=>data.set(e,i*6))
-    const address=this.studioRender(starters[starter].studio!.model,colour,vibrato,glide,release,gain,frames,events.length)
+    const address=this.studioRender(starters[starter].studio!.model,colour,vibrato,glide,release,gain,frames,events.length,attack)
     if(!address)throw Error('Invalid Studio voice settings.')
     return new Float32Array(this.memory.buffer,address,frames).slice()
   }
 
-  audition(voice: Voice, pitch: number, velocity: number, starter?:string, synth?:Synth, kit?:Kit, acoustic?:Acoustic, studio?:Pattern['studio']) {
-    if (starter && starters[starter]?.studio)
-      return this.studio(starter,studio,[[0,4,pitch,velocity,0,0],[21600,0,pitch,0,0,0]],voice==='drums'?60000:38400)
+  audition(voice: Voice, pitch: number, velocity: number, starter?:string, synth?:Synth, kit?:Kit, acoustic?:Acoustic, studio?:Pattern['studio'], short=false) {
+    if (starter && starters[starter]?.studio) {
+      const settings=studio??factoryStudio(starter)
+      const rise=settings.attack
+      // Unsupported live hosts get a bounded feedback hit. Keep the
+      // saved envelope and full browser/Tone previews independent.
+      if (short && rise)
+        return this.studio(starter,{...settings,attack:Math.min(rise,200),release:Math.min(settings.release,300)},
+          [[0,4,pitch,velocity,0,0],[21600,0,pitch,0,0,0]],38400)
+      // Preview the swell and part of the tail, including a custom slow rise.
+      const gate=rise?Math.round(sampleRate*(1.4+rise/1000)):21600
+      return this.studio(starter,studio,[[0,4,pitch,velocity,0,0],[gate,0,pitch,0,0,0]],
+        voice==='drums'?60000:rise?gate+sampleRate*2:38400)
+    }
     if (kit || (voice==='drums' && articulation(pitch)))
       return limit(this.hit(kit?readKit(kit):defaultKit,pitch,velocity,sampleRate)).slice()
     if (synth || acoustic) {
