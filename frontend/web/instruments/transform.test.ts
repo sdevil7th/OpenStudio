@@ -70,3 +70,39 @@ it('replaces chord release timing only when explicitly changing the length',()=>
   expect(note).not.toHaveProperty('releaseTrim')
   expect(pattern.notes[0].releaseTrim).toBe(96)
 })
+
+it('strums a range in both directions, preserving loose releases, velocity and a lone pickup',()=>{
+  const p={...emptyPattern(),tempo:120,notes:[
+    {step:0,length:3,pitch:40,velocity:96},
+    {step:0,length:2,pitch:47,velocity:93,releaseTrim:5},
+    {step:0,length:2,pitch:56,velocity:72},
+    {step:3,length:1,pitch:45,velocity:44},
+    {step:4,length:3,pitch:40,velocity:100,delay:17},
+    {step:4,length:3,pitch:52,velocity:110,delay:17},
+  ]}
+  const next=transform(p,{operation:'strum',first:0,last:5,steps:0,semitones:0,copy:false,velocity:0,
+    strum:{direction:'alternate',spreadMs:50,velocityDrop:12}}).next
+  expect(next.notes.map(n=>n.delay??0)).toEqual([0,25,48,0,65,17])
+  expect(next.notes.map(n=>n.velocity)).toEqual([96,87,60,44,88,110])
+  expect(next.notes.map(n=>(n.step+n.length)*120-(n.releaseTrim??0))).toEqual([360,235,240,480,840,840])
+  expect(p.notes[1].delay).toBeUndefined()
+})
+
+it('moves a long stroke over a step boundary, keeping releases and trimming expired gestures',()=>{
+  const p={...emptyPattern(),tempo:250,notes:[{step:0,pitch:64,length:4,velocity:90},
+    {step:0,pitch:77,length:4,velocity:90,mpe:[0,4,9].map(at=>({at,bend:0,pressure:88,slide:64}))}]}
+  const next=transform(p,{operation:'strum',first:0,last:0,steps:0,semitones:0,copy:false,velocity:0,
+    strum:{direction:'down',spreadMs:120,velocityDrop:0}}).next
+  expect(next.notes[1]).toMatchObject({step:2,length:2,pitch:77,velocity:90})
+  expect(next.notes[1].delay).toBeUndefined()
+  expect(next.notes[1].mpe?.map(p=>p.at)).toEqual([0,4])
+})
+
+it('does not collapse a fast stroke into a single tick, truncate an attack, or move lone notes',()=>{
+  const plan={first:1,last:1,steps:0,semitones:0,copy:false,velocity:0,operation:'strum' as const}
+  const notes=[{...chord.notes[0],pitch:56},...chord.notes]
+  expect(()=>transform({...chord,notes},{...plan,strum:{direction:'down',spreadMs:1,velocityDrop:0}})).toThrow(/Increase/)
+  expect(()=>transform(chord,{...plan,pitch:65})).toThrow(/start together/)
+  expect(()=>transform({...chord,tempo:200},{...plan,strum:{direction:'down',spreadMs:110,velocityDrop:0}})).toThrow(/release/)
+  expect(()=>transform(chord,{...plan,strum:{direction:'up',spreadMs:10,velocityDrop:-1}})).toThrow()
+})

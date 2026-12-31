@@ -2,6 +2,7 @@ import type { ModelSetupTarget } from "../services/aiSetup";
 import { hasLinkedVideoAudio } from "../utils/linkedVideo";
 import { emptyProductionDocument, type ProductionDocument, type LyricCue } from "../utils/productionDocument";
 import type { StemRecord } from "../utils/stemWorkflow";
+import type { StrumOptions } from "../utils/strum";
 import { createAIStatusRefresher } from "../utils/aiStatusRefresh";
 import type { PitchEditSession } from "../utils/pitchEditSession";
 import { aiModelReadiness, audioRuntimeSetup, canUpdateAudioRuntime } from "../utils/aiReadiness";
@@ -3024,6 +3025,7 @@ export interface DAWActions {
   resetMIDIQuantize: (trackId: string, clipId: string) => boolean;
   freezeMIDIQuantize: (trackId: string, clipId: string) => boolean;
   humanizeSelectedMIDINotes: (trackId: string, clipId: string, options?: { timingMs?: number; velocity?: number }) => string[];
+  strumSelectedMIDINotes: (trackId: string, clipId: string, options: StrumOptions) => string[];
   setSelectedMIDINoteVelocity: (trackId: string, clipId: string, velocity: number) => string[];
   scaleSelectedMIDINoteVelocity: (trackId: string, clipId: string, factor: number) => string[];
   randomizeSelectedMIDINoteVelocity: (trackId: string, clipId: string, amount?: number) => string[];

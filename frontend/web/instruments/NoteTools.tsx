@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
+import { defaultStrum, type StrumOptions } from '../../src/utils/strum'
 import { X } from 'lucide-react'
 import { noteKeys, type Meter } from './grid'
+import { starters } from './starters'
 import { performed, tripletHits } from './drumTiming'
 import { validatePattern, pitchName, type Note, type Pattern } from './pattern'
 import { transform, type Transform } from './transform'
@@ -21,11 +23,11 @@ export function NoteTools({ pattern, chosen, meter, close, apply }: {
   const drums = pattern.voice === 'drums'
   const steps = 16 * pattern.bars
   const number = (title:string, name:string, min:number, max:number, value = 0) =>
-    <label>{title}<input type="number" name={name} required min={min} max={max} step={1} defaultValue={value}/></label>
+    <label key={name}>{title}<input type="number" name={name} required min={min} max={max} step={1} defaultValue={value}/></label>
   return <dialog ref={dialog} className="os-note-tools" aria-label="Edit notes"
     onKeyDown={e => e.stopPropagation()} onCancel={e => { e.preventDefault(); e.stopPropagation(); close() }}>
     <div className="os-title"><h2>Edit notes</h2><button aria-label="Close note tools" onClick={close}><X size={17}/></button></div>
-    <form onSubmit={e => {
+    <form onChange={()=>warn('')} onSubmit={e => {
       e.preventDefault()
       const form = new FormData(e.currentTarget)
       try {
@@ -56,6 +58,8 @@ export function NoteTools({ pattern, chosen, meter, close, apply }: {
           last: whole ? Number(form.get('last'))-1 : Math.max(...chosen.map(n=>n.step+n.length-1)),
           selection:whole ? undefined : noteKeys(chosen),
           meter, steps:Number(form.get('move')),
+          strum:operation==='strum'?{direction:form.get('direction') as StrumOptions['direction'],
+            spreadMs:Number(form.get('spread')),velocityDrop:Number(form.get('drop'))}:undefined,
           ramp:operation==='ramp' ? {from:Number(form.get('from')),to:Number(form.get('to'))} : undefined,
           semitones:Number(form.get('transpose')), velocity:Number(form.get('velocity')),
           copy:form.has('copy'), operation, length:Number(form.get('length')),
@@ -71,8 +75,10 @@ export function NoteTools({ pattern, chosen, meter, close, apply }: {
         {number('First step','first',1,steps,1)}
         {number('Last step','last',1,steps,steps)}
       </>}
-      <label>Operation<select aria-label="Operation" value={operation} onChange={event =>
-        action(event.currentTarget.value as typeof operation)}>
+      <label>Operation<select aria-label="Operation" value={operation} onChange={event =>{
+        warn('')
+        action(event.currentTarget.value as typeof operation)
+      }}>
         <option value="move">Move or adjust</option>
         <option value="reverse">Reverse range</option>
         <option value="accent">Accent beats</option>
@@ -80,13 +86,24 @@ export function NoteTools({ pattern, chosen, meter, close, apply }: {
         {drums && <option value="triplets">Eighth-note triplets</option>}
         {drums && <option value="rhythm">Swing, chance and gate</option>}
         {!drums && <>
+          <option value="strum">Strum chords</option>
           <option value="legato">Legato</option><option value="length">Set length</option>
           <option value="invert">Invert pitches</option>
           <option value="major">Major chord</option><option value="minor">Minor chord</option>
           <option value="fifth">Add fifth</option>
         </>}
       </select></label>
-      {operation==='triplets'?<p>Expand each chosen hit into three evenly spaced attacks over a quarter note. Use an on-grid hit with two empty steps after it. This adds two editable hits per selection.</p>:operation==='rhythm'?<>
+      {operation==='strum'?<>
+        <p>Choose notes starting together. The first pitch stays on the beat. The others enter later and release at their original times.</p>
+        <label>Direction<select name="direction" defaultValue={defaultStrum.direction}>
+          <option value="down">Down · low to high</option>
+          <option value="up">Up · high to low</option>
+          <option value="alternate">Alternate · start down</option>
+        </select></label>
+        {number('Stroke time (ms)','spread',1,120,defaultStrum.spreadMs)}
+        {number('Velocity drop','drop',0,40,defaultStrum.velocityDrop)}
+        <p>Stroke time spans the whole chord. Set the drop to 0 to keep all velocities.{!drums && pattern.starter && starters[pattern.starter]?.studio && ' For ringing chords, set Glide to 0 in Tone.'}</p>
+      </>:operation==='triplets'?<p>Expand each chosen hit into three evenly spaced attacks over a quarter note. Use an on-grid hit with two empty steps after it. This adds two editable hits per selection.</p>:operation==='rhythm'?<>
         <p>Swing and seed apply to the pattern. Repeating a saved loop repeats the same hits.</p>
         {number('Swing (%)','swing',0,100,pattern.rhythm?.swing??0)}
         {number('Chance seed','seed',1,2147483647,pattern.rhythm?.seed??1)}

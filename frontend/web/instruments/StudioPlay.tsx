@@ -44,7 +44,7 @@ export function StudioPlay({sound,pattern,player,change,record,close}:{
   return <dialog ref={ref} aria-label="Play instrument" className="os-play-deck"
     onCancel={e=>{e.preventDefault();e.stopPropagation();close()}} onKeyDown={e=>e.stopPropagation()}>
     <header>
-      <button type="button" aria-label="Back to grid" onClick={close}><Grid3X3 size={16}/>Grid</button>
+      <button type="button" aria-label="Back to grid" onClick={close}><Grid3X3 size={16}/><span>Grid</span></button>
       <div><strong>{sound.name}</strong>
         <small aria-live="polite">{monitor||status}</small></div>
       <button aria-label="Stop all notes" title="Stop all notes" onClick={()=>{player.stop();restart(x=>x+1)}}><VolumeX size={17}/></button>
@@ -116,12 +116,14 @@ function LiveDeck({pattern,player,kit,frets,technique,dynamic,octave,sound,descr
     send(224,(value+8192)&127,(value+8192)>>7)
   }
   const voice=sound.model
+  const touch=!kit && voice!==12 && input
   const pressureLabel=voice===4||voice===5?'Breath':voice<=6?'Bow pressure':voice===8||voice===11?'Drive':'Pressure'
   const status=problem|| (loading?'Preparing sound… Hold a key to play when ready.':!input?'Short previews only. Reopen Play to retry live controls.':'')
   return <>
     <div className="os-play-readout" role="status">
       <strong>{active.length?active.map(key=>pitchName(key,kit)).join(' · '):'Ready'}</strong>
       <span>{status||(frets?fretHints[technique]:
+        touch ? (dynamic?'Drag up or down on a held key for pressure.':'Tap low for a firmer attack. Drag vertically for pressure.') :
         !dynamic?'Touch near the bottom for a firmer hit, near the top for a softer one.':sound.tip)}</span>
     </div>
     {!frets&&!kit&&<div className="os-play-wheels">
@@ -143,6 +145,7 @@ function LiveDeck({pattern,player,kit,frets,technique,dynamic,octave,sound,descr
     </div>}
     {frets?<PerformanceStrings technique={technique} showNotes={show} bass={sound.model===9} velocity={dynamic||88} send={send}/>:
       <Performance drums={kit} fullKit dynamic={!dynamic} base={octave} active={active}
+        pressure={touch?(key,value)=>send(160,key,value):undefined}
         play={(key,vel)=>send(144,key,dynamic||vel||96)} release={key=>send(128,key,0)}/>}
   </>
 }

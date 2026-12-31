@@ -2270,6 +2270,7 @@ export function getRegisteredActions(): ActionDef[] {
     activeScopedComponentAction("midi.configureControllerLanes", "Configure MIDI Controller Lanes...", "MIDI", "piano_roll"),
     activeScopedComponentAction("midi.toggleGhostReference", "Toggle Ghost / Reference Notes", "MIDI", "piano_roll"),
     activeScopedComponentAction("midi.openQuantizePanel", "Open MIDI Quantize Panel", "MIDI", "piano_roll"),
+    activeScopedComponentAction("midi.strumChords", "Strum Chords...", "MIDI", "piano_roll"),
     activeScopedComponentAction("midi.quantizeLength", "Quantize Selected MIDI Note Lengths", "MIDI", "piano_roll"),
     activeScopedComponentAction("midi.controllerLine", "Draw Controller Ramp / Step / Curve...", "MIDI Controller", "piano_roll"),
     activeScopedComponentAction("midi.controllerSineLfo", "Generate Controller Sine LFO...", "MIDI Controller", "piano_roll"),

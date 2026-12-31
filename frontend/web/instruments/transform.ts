@@ -1,3 +1,4 @@
+import {planStrum,defaultStrum,type StrumOptions} from '../../src/utils/strum'
 import { noteKey, position, type Meter } from './grid'
 import {trimGesture} from './mpe'
 import { validatePattern, type Pattern, type Note } from './pattern'
@@ -5,7 +6,8 @@ import { validatePattern, type Pattern, type Note } from './pattern'
 export interface Transform {
   first: number; last: number; pitch?: number; steps: number; semitones: number
   velocity: number; copy: boolean
-  operation?: 'move' | 'reverse' | 'legato' | 'invert' | 'major' | 'minor' | 'fifth' | 'length' | 'accent' | 'ramp'
+  strum?: StrumOptions
+  operation?: 'strum' | 'move' | 'reverse' | 'legato' | 'invert' | 'major' | 'minor' | 'fifth' | 'length' | 'accent' | 'ramp'
   length?: number
   selection?: ReadonlySet<string>
   ramp?: {from:number; to:number}
@@ -40,10 +42,23 @@ export function transform(pattern: Pattern, change: Transform) {
     if (!ramp || ![ramp.from,ramp.to].every(v=>Number.isInteger(v) && v>=1 && v<=127))
       throw Error('Use velocities from 1 to 127.')
   }
+  const stroke=operation==='strum'?planStrum(selected.map(n=>({
+    pitch:n.pitch,velocity:n.velocity,start:n.step*120+(n.delay??0),
+    duration:n.length*120-(n.delay??0)-(n.releaseTrim??0),
+  })),pattern.tempo*8,change.strum??defaultStrum):undefined
   const pitches=selected.map(n=>n.pitch)
   const mirror=Math.min(...pitches)+Math.max(...pitches)
-  const changed = selected.flatMap(n => {
+  const changed = selected.flatMap((n,i) => {
     const note={...n}
+    if(stroke){
+      const offset=(note.delay??0)+stroke[i].delay
+      const stepsLater=Math.floor(offset/120)
+      note.step+=stepsLater
+      note.length-=stepsLater
+      note.velocity=stroke[i].velocity
+      if(offset%120)note.delay=offset%120
+      else delete note.delay
+    }
     switch (operation) {
       case 'reverse': note.step=first+last+1-n.step-n.length; break
       case 'invert': note.pitch=mirror-n.pitch; break

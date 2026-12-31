@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { noteKey, position, type Meter } from './grid'
 import { lanes, pads, pitchName, pitches, type Note, type Pattern } from './pattern'
 
@@ -7,13 +7,51 @@ const digits=pads.map((_,i)=>'Digit'+(i+1))
 const expanded=[...digits,'Digit9','Digit0','Minus','Equal']
 const padShortcuts='1234567890-='
 
-export function Performance({ drums, kit, fullKit=false, base, play, active, release, second, dynamic=false }: {
+export function Performance({ drums, kit, fullKit=false, base, play, active, release, second, dynamic=false, pressure }: {
+  pressure?(pitch:number,value:number):void
   second?:boolean; dynamic?:boolean; fullKit?:boolean; kit?:Pattern['kit']; drums: boolean; base: number; play(pitch: number, velocity?:number): void; active: number[]; release?(pitch:number):void
 }) {
   // Map each press to its original pitch. A second finger or a physical
   // key sharing a note must not release another player's held take early.
   const presses=useRef(new Map<string|number,number>())
   const [held,update]=useState<number[]>([])
+  // Strike position controls velocity. Movement from that position adds
+  // pressure to this key alone. Cache the distance once per pointer and
+  // update only the held key's meter, outside the React render loop.
+  const touches=useRef(new Map<number,{key:HTMLButtonElement;y:number;travel:number;value:number}>())
+  function showTouch(key:HTMLButtonElement,value:number) {
+    if(value)key.style.setProperty('--key-pressure',value*100/127+'%')
+    else key.style.removeProperty('--key-pressure')
+  }
+  // The same buttons are reused across octave changes. A captured finger
+  // still sounds its original key, but must not paint over the new one.
+  useLayoutEffect(()=>{
+    const values=new Map<HTMLButtonElement,number>()
+    for(const [owner,t] of touches.current){
+      const visible=Number(t.key.dataset.pitch)===presses.current.get(owner)
+      values.set(t.key,Math.max(values.get(t.key)??0,visible?t.value:0))
+    }
+    for(const [key,value] of values)showTouch(key,value)
+  },[base])
+  function aftertouch(id:number,y?:number) {
+    const touch=touches.current.get(id),pitch=presses.current.get(id)
+    if(!touch||pitch===undefined)return
+    const value=y===undefined?0:Math.round(127*Math.min(1,Math.max(0,(Math.abs(y-touch.y)-6)/touch.travel)))
+    const previous=touch.value
+    if(y===undefined)touches.current.delete(id)
+    if(previous===value)return
+    touch.value=value
+    // Two fingers sharing a pitch own a single note. When one lifts
+    // the other finger keeps its own pressure and gate.
+    let other=0
+    for(const [owner,t] of touches.current) if(owner!==id && presses.current.get(owner)===pitch)
+      other=Math.max(other,t.value)
+    const next=Math.max(other,value)
+    if(next===Math.max(other,previous))return
+    if(Number(touch.key.dataset.pitch)===pitch)showTouch(touch.key,next)
+    if(y!==undefined || [...presses.current].some(([owner,n])=>owner!==id && n===pitch))
+      pressure?.(pitch,next)
+  }
   const full=drums&&(fullKit||kit?.pieces.length===lanes.length)
   const pieces=full?lanes:pads
   const bindings=drums?(full?expanded:digits):keys
@@ -29,6 +67,7 @@ export function Performance({ drums, kit, fullKit=false, base, play, active, rel
     const down=presses.current
     const pitch=down.get(id)
     if(pitch===undefined) return
+    if(typeof id==='number')aftertouch(id)
     down.delete(id)
     update([...down.values()])
     if(![...down.values()].includes(pitch)) release?.(pitch)
@@ -72,10 +111,13 @@ export function Performance({ drums, kit, fullKit=false, base, play, active, rel
         e.preventDefault()
         e.currentTarget.focus({preventScroll:true})
         e.currentTarget.setPointerCapture(e.pointerId)
-        const r=dynamic?e.currentTarget.getBoundingClientRect():undefined
+        const r=dynamic||pressure?e.currentTarget.getBoundingClientRect():undefined
+        if(pressure && r)touches.current.set(e.pointerId,{key:e.currentTarget,y:e.clientY,
+          travel:Math.max(42,Math.min(110,r.height*.48)),value:0})
         const position=r?Math.min(1,Math.max(0,(e.clientY-r.top)/Math.max(1,r.height))):0
         start(e.pointerId,pitch,dynamic?Math.round(32+95*position):undefined)
       },
+      onPointerMove:pressure?(e:React.PointerEvent)=>aftertouch(e.pointerId,e.clientY):undefined,
       onPointerUp(e:React.PointerEvent){lift(e.pointerId)},
       onPointerCancel(e:React.PointerEvent){lift(e.pointerId)},
       onLostPointerCapture(e:React.PointerEvent){lift(e.pointerId)},
@@ -95,7 +137,7 @@ export function Performance({ drums, kit, fullKit=false, base, play, active, rel
     {pitches.map((label, i) => {
       const pitch = base + i, black = label.endsWith('♯'), left = natural / 7 * 100
       if (!black) natural++
-      return <button type="button" key={i} {...hit(pitch)} className={black ? 'black' : 'white'}
+      return <button type="button" key={i} {...hit(pitch)} data-pitch={pitch} className={black ? 'black' : 'white'}
         data-active={active.includes(pitch)||held.includes(pitch)} aria-label={'Play ' + pitchName(pitch, false)}
         style={black ? { left: left + '%' } : undefined}>
         {black ? '' : pitchName(pitch, false)}
@@ -162,7 +204,8 @@ export function Roll({ pattern, snap, toggleSnap, base, count, first, playing, c
           return <button key={step} aria-label={name + ' step ' + (step + 1)}
             aria-pressed={!!note}
             aria-description={note ? (multi && selection.has(noteKey(note))?'Selected · ':'')+
-              'Velocity '+note.velocity+' · '+Number((note.length-((note.releaseTrim??0)+(note.delay??0))/120).toFixed(3))+' steps' : 'Empty'}
+              'Velocity '+note.velocity+' · '+Number((note.length-((note.releaseTrim??0)+(note.delay??0))/120).toFixed(3))+' steps'+
+              (note.delay?' · Starts '+Number((note.delay/(pattern.tempo*8)*1000).toFixed(1))+' ms after the grid':'') : 'Empty'}
             data-playing={step === playing} data-beat={onBeat} data-bar={downbeat}
             data-selected={!!note && selection.has(noteKey(note))}
             onClick={e=>{

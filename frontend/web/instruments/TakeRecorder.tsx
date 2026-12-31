@@ -89,6 +89,8 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
   const stopped=useRef(false)
   const {input,loading}=useStudioInput(player,playing,!result&&!error,zone==='lower'?0:zone==='upper'?15:-1,false,take)
   const glide=pattern.studio?.glide??(pattern.starter ? starters[pattern.starter]?.studio?.glide : 0)??0
+  const pressure=studio && studio.model!==12 && studio.model!==14
+    ? (pitch:number,value:number)=>send(160,pitch,value) : undefined
   const mixedTechniques=solo&&(playing.studio?.glide!==glide||pattern.notes.some(usesMembers))
   const drums=pattern.voice==='drums'
   const steps=pattern.bars*16
@@ -228,10 +230,10 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
       <progress aria-label="Recording progress" max={steps} value={step}/>
       {frets&&<PerformanceStrings key={technique} technique={technique} recording bass={pattern.voice==='bass'} velocity={startVelocity||96} send={send}/>}
       {!frets&&!zone&&<Performance drums={drums} kit={pattern.kit} fullKit={pattern.starter==='Acoustic kit'} base={lower+12} active={active}
-        dynamic={startVelocity===0}
+        dynamic={startVelocity===0} pressure={pressure}
         play={(pitch,v)=>send(144,pitch,startVelocity||v||(drums?60:96))} release={pitch=>send(128,pitch,0)} second/>}
       {!frets&&!zone&&<Performance drums={drums} kit={pattern.kit} fullKit={pattern.starter==='Acoustic kit'} base={lower} active={active}
-        dynamic={startVelocity===0}
+        dynamic={startVelocity===0} pressure={pressure}
         play={(pitch,v)=>send(144,pitch,startVelocity||v||96)} release={pitch=>send(128,pitch,0)}/>}
       {!drums && !frets && !zone && <>
         <label>Expression · CC11<input type="range" aria-label="Record expression" min={0} max={127}
@@ -253,6 +255,7 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
       <p>{input && !loading ? drums ? 'Live drum monitoring. Play a closed hat to cut off an open hat.'
         : solo ? 'Live monitoring. Play one string at a time.'
         : frets ? 'Live monitoring. Lift a finger to release its string.'
+        : pressure&&!zone ? 'Live monitoring. Drag up or down on a held key to record its pressure.'
         : 'Live monitoring. Hold notes to hear bends, expression and sustain.'
         : loading ? 'Preparing live monitoring. Hold a key to play when ready.'
         : 'Keys preview short hits. Hold to record duration. Hear bends and expression with Loop after keeping the take.'}</p>

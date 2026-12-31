@@ -191,6 +191,9 @@
   color: #091b28;
   box-shadow: inset 0 -2px #3589d1;
 }
+.os-instrument .os-keys button[data-active="true"] {
+  background-image: linear-gradient(to top, #73e7ca var(--key-pressure, 0%), transparent var(--key-pressure, 0%));
+}
 .os-commit { padding-block: 10px; background: #191a1d; position: sticky; bottom: 0; z-index: 2; }
 .os-commit button { min-width: 92px; }
 .os-commit span { color: #a8b0be; font-size: 12px; }

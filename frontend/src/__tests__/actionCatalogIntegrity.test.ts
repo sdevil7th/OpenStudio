@@ -186,6 +186,7 @@ const auditedVisibleCommandSurfaces: ReadonlyArray<{
     scope: "piano_roll",
     actionIds: [
       "midi.openQuantizePanel",
+      "midi.strumChords",
       "midi.quantizeLength",
       "midi.controllerLine",
       "midi.controllerSineLfo",
@@ -427,6 +428,7 @@ describe("action catalog integrity", () => {
           "midi.noteProperties",
           "midi.toggleGhostReference",
           "midi.openQuantizePanel",
+          "midi.strumChords",
           "midi.quantizeLength",
           "midi.controllerLine",
           "midi.controllerSineLfo",

@@ -30,6 +30,7 @@ import {
   transformControllerEvents,
 } from "../utils/midiControllerLanes";
 import { getMIDIClipSourceLoopLength } from "../utils/midiClipSerialization";
+import { defaultStrum, type StrumOptions } from "../utils/strum";
 import {
   applyNoteMetadataValueToEvents,
   noteIdFor,
@@ -251,6 +252,7 @@ type QuantizeMode = "start" | "ends" | "both" | "length";
 type TransformDialogState =
   | { type: "quantize"; value: number; gridSize: GridSize; strength: number; mode: QuantizeMode; swing: number; groovePreset: QuantizeGroovePreset; tupletDivisions: number; catchRangeTicks: number; safeRangeTicks: number; roughTicks: number; fixedLength: number; fixedLengthGridSize: GridSize | "quantize_link"; moveControllers: boolean; autoApply: boolean }
   | { type: "humanize"; timingMs: number; velocity: number }
+  | { type: "strum"; direction: StrumOptions["direction"]; spreadMs: string; velocityDrop: string; error?: string }
   | { type: "velocity"; value: number }
   | { type: "randomVelocity"; amount: number }
   | { type: "length"; value: number }
@@ -361,6 +363,7 @@ const PIANO_SHORTCUT_ACTION_IDS = [
   "midi.toggleGhostReference",
   "midi.configureControllerLanes",
   "midi.openQuantizePanel",
+  "midi.strumChords",
   "midi.quantizeLength",
   "midi.controllerLine",
   "midi.controllerSineLfo",
@@ -797,6 +800,7 @@ export function PianoRoll({ clipId, trackId, sessionId, additionalClipIds = [], 
     resetMIDIQuantize,
     freezeMIDIQuantize,
     humanizeSelectedMIDINotes,
+    strumSelectedMIDINotes,
     setSelectedMIDINoteVelocity,
     scaleSelectedMIDINoteVelocity,
     randomizeSelectedMIDINoteVelocity,
@@ -872,6 +876,7 @@ export function PianoRoll({ clipId, trackId, sessionId, additionalClipIds = [], 
       resetMIDIQuantize: state.resetMIDIQuantize,
       freezeMIDIQuantize: state.freezeMIDIQuantize,
       humanizeSelectedMIDINotes: state.humanizeSelectedMIDINotes,
+      strumSelectedMIDINotes: state.strumSelectedMIDINotes,
       setSelectedMIDINoteVelocity: state.setSelectedMIDINoteVelocity,
       scaleSelectedMIDINoteVelocity: state.scaleSelectedMIDINoteVelocity,
       randomizeSelectedMIDINoteVelocity: state.randomizeSelectedMIDINoteVelocity,
@@ -2165,6 +2170,11 @@ export function PianoRoll({ clipId, trackId, sessionId, additionalClipIds = [], 
     }
     if (actionId === "midi.openQuantizePanel") {
       openQuantizePanel();
+      return "handled";
+    }
+    if (actionId === "midi.strumChords") {
+      if (selectedNoteIds.length < 2) return "claimed_noop";
+      openStrumDialog();
       return "handled";
     }
     if (actionId === "midi.quantizeLength") {
@@ -3643,6 +3653,7 @@ export function PianoRoll({ clipId, trackId, sessionId, additionalClipIds = [], 
   const handleNoteMouseDown = useCallback((event: KonvaEvent, pair: NotePair) => {
     event.cancelBubble = true;
     const nativeEvent = event.evt as MouseEvent;
+    if (nativeEvent.button === 2) return; // The context menu owns secondary clicks, even with Erase selected.
     const id = noteIdFor(clipId, pair.startTime, pair.noteNumber, pair.noteOn.notePairId);
     const pos = getPointer(event);
     const noteX = PIANO_WIDTH + pair.startTime * pixelsPerSecond - scrollX;
@@ -3877,6 +3888,7 @@ export function PianoRoll({ clipId, trackId, sessionId, additionalClipIds = [], 
 
   const handleStageMouseDown = useCallback((event: KonvaEvent) => {
     clearNoteHover();
+    if (event.evt.button === 2) return; // Preserve the selected chord while opening the grid menu.
     const pos = getPointer(event);
     if (!pos) return;
     const hitTarget = hitTestPianoRoll(pos.x, pos.y, {
@@ -4662,6 +4674,7 @@ export function PianoRoll({ clipId, trackId, sessionId, additionalClipIds = [], 
 
   const handleAdditionalClipNoteMouseDown = useCallback((event: KonvaEvent, pair: MultiClipNotePair) => {
     event.cancelBubble = true;
+    if (event.evt.button === 2) return;
     const localStartTime = Math.max(0, pair.startTime - pair.timeOffset);
     openPianoRoll(trackId, pair.clipId);
     useDAWStore.getState().setSelectedNoteIds([
@@ -5382,6 +5395,13 @@ export function PianoRoll({ clipId, trackId, sessionId, additionalClipIds = [], 
     setContextMenu(null);
   };
 
+  const openStrumDialog = () => openTransformDialog({
+    type: "strum",
+    direction: defaultStrum.direction,
+    spreadMs: String(defaultStrum.spreadMs),
+    velocityDrop: String(defaultStrum.velocityDrop),
+  });
+
   const openQuantizePanel = useCallback((overrides: Partial<Extract<TransformDialogState, { type: "quantize" }>> = {}) => {
     const preset = activeQuantizePreset;
     const panelGridSize = overrides.gridSize ?? preset.gridSize;
@@ -5544,6 +5564,7 @@ export function PianoRoll({ clipId, trackId, sessionId, additionalClipIds = [], 
       { divider: true, label: "" },
       { label: "Quantize...", disabled: !hasSelection, onClick: () => openQuantizePanel() },
       { label: "Humanize...", disabled: !hasSelection, onClick: () => openTransformDialog({ type: "humanize", timingMs: 10, velocity: 5 }) },
+      { label: "Strum Chords...", disabled: !midiTargetEditable || selectedPairs.length < 2, shortcut: shortcut("midi.strumChords", ""), onClick: openStrumDialog },
       {
         label: "Transpose",
         disabled: !hasSelection,
@@ -5624,6 +5645,18 @@ export function PianoRoll({ clipId, trackId, sessionId, additionalClipIds = [], 
       applyQuantizeDialogSettings(transformDialog);
     } else if (transformDialog.type === "humanize") {
       humanizeSelectedMIDINotes(trackId, clipId, { timingMs: transformDialog.timingMs, velocity: transformDialog.velocity });
+    } else if (transformDialog.type === "strum") {
+      try {
+        const ids = strumSelectedMIDINotes(trackId, clipId, {
+          direction: transformDialog.direction,
+          spreadMs: Number(transformDialog.spreadMs),
+          velocityDrop: transformDialog.velocityDrop === "" ? NaN : Number(transformDialog.velocityDrop),
+        });
+        if (!ids.length) throw Error("Select at least two notes in an editable MIDI clip.");
+      } catch (error) {
+        setTransformDialog({ ...transformDialog, error: error instanceof Error ? error.message : "Could not strum this selection." });
+        return;
+      }
     } else if (transformDialog.type === "velocity") {
       setSelectedMIDINoteVelocity(trackId, clipId, transformDialog.value);
     } else if (transformDialog.type === "randomVelocity") {
@@ -6457,10 +6490,34 @@ export function PianoRoll({ clipId, trackId, sessionId, additionalClipIds = [], 
           <div
             className="piano-roll-transform-dialog"
             onContextMenu={guardModalContextMenu}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={`pr-transform-${shortcutSessionId}`}
+            style={transformDialog.type === "strum" ? { minWidth: 0, width: "min(400px, 96%)", maxHeight: "96%", overflowY: "auto" } : undefined}
+            onKeyDown={(event) => {
+              if (transformDialog.type !== "strum") return;
+              event.stopPropagation();
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setTransformDialog(null);
+              } else if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
+                event.preventDefault();
+                applyTransformDialog();
+              } else if (event.key === "Tab") {
+                const controls = event.currentTarget.querySelectorAll<HTMLElement>("select,input,button");
+                const first = controls[0];
+                const last = controls[controls.length - 1];
+                if (event.target === (event.shiftKey ? first : last)) {
+                  event.preventDefault();
+                  (event.shiftKey ? last : first).focus();
+                }
+              }
+            }}
           >
-            <div className="piano-roll-transform-dialog-title">
+            <div className="piano-roll-transform-dialog-title" id={`pr-transform-${shortcutSessionId}`}>
               {transformDialog.type === "quantize" && "Quantize Notes"}
               {transformDialog.type === "humanize" && "Humanize Notes"}
+              {transformDialog.type === "strum" && "Strum Chords"}
               {transformDialog.type === "velocity" && "Set Velocity"}
               {transformDialog.type === "randomVelocity" && "Randomize Velocity"}
               {transformDialog.type === "length" && "Set Note Length"}
@@ -6579,6 +6636,29 @@ export function PianoRoll({ clipId, trackId, sessionId, additionalClipIds = [], 
                 <input type="number" step="1" min="0" value={transformDialog.timingMs} onChange={(event) => setTransformDialog({ ...transformDialog, timingMs: Number(event.target.value) })} />
                 <label>Velocity</label>
                 <input type="number" step="1" min="0" value={transformDialog.velocity} onChange={(event) => setTransformDialog({ ...transformDialog, velocity: Number(event.target.value) })} />
+              </>
+            )}
+            {transformDialog.type === "strum" && (
+              <>
+                <p style={{ gridColumn: "1 / -1", fontSize: 12 }}>
+                  Spread selected notes that start together. The first stays in place and all notes keep their end times. For ringing Studio chords, set Glide to 0.
+                </p>
+                <label htmlFor={`pr-stroke-${shortcutSessionId}`}>Direction</label>
+                <select autoFocus className="piano-roll-select" id={`pr-stroke-${shortcutSessionId}`} value={transformDialog.direction}
+                  onChange={(event) => setTransformDialog({ ...transformDialog, direction: event.target.value as StrumOptions["direction"], error: undefined })}>
+                  <option value="down">Down · low to high</option>
+                  <option value="up">Up · high to low</option>
+                  <option value="alternate">Alternate · down first</option>
+                </select>
+                <label htmlFor={`pr-spread-${shortcutSessionId}`}>Total spread (ms)</label>
+                <input id={`pr-spread-${shortcutSessionId}`} type="number" step="1" min="1" max="120" value={transformDialog.spreadMs}
+                  onChange={(event) => setTransformDialog({ ...transformDialog, spreadMs: event.target.value, error: undefined })} />
+                <label htmlFor={`pr-drop-${shortcutSessionId}`}>Velocity drop</label>
+                <input id={`pr-drop-${shortcutSessionId}`} type="number" step="1" min="0" max="40" value={transformDialog.velocityDrop}
+                  onChange={(event) => setTransformDialog({ ...transformDialog, velocityDrop: event.target.value, error: undefined })} />
+                {transformDialog.error && (
+                  <div role="alert" style={{ gridColumn: "1 / -1", color: "#ffb87a", fontSize: 12 }}>{transformDialog.error}</div>
+                )}
               </>
             )}
             {transformDialog.type === "velocity" && (
