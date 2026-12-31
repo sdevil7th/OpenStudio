@@ -81,7 +81,67 @@ saved musical edit or Undo format changes.
   made. Existing item 1 deadline failures and items 2–3 capacity limits remain
   open. Subjective audio quality and exact-artifact listening are not asserted.
 
-## Evidence and reproduction
+## Starting playback inside an MPE performance
+
+An explicit MIDI 1.0 RPN 6 message assigns the lower or upper zone. Before
+that message, pedals and expression stay on their individual channels. During
+schedule preparation and on seek, a member inherits its manager's sustain
+and sostenuto pedals. Releasing one pedal source leaves the other in effect.
+Sostenuto captures the notes down at the first effective press. The chase
+replays the original pedal senders so a later physical release can lift the
+hold. A zone resize retires reassigned voices, including channels that change
+ownership when one zone expands into the other.
+
+On a seek, a retired member no longer replays the bend range from its old
+zone. A later explicit range on that channel still takes effect. A manager's
+Reset All Controllers (CC121) clears the parameter selection on its members
+while preserving their established ranges. An isolated Data Entry after that
+reset therefore leaves the range alone. Other channels keep their selections.
+
+A released member can still sound under a pedal when a second finger takes
+over the channel. The seek scan keeps the last pitch wheel, pressure and CC74
+for each of the 32 most recent retained releases, plus the current or pending
+gesture on each member. It restores each gesture before the corresponding
+Note On. No extra per-event state is stored in the published schedule.
+
+The release history matches the Studio bank's 32-voice limit. With more
+simultaneous releases, the host can still send the older notes to other
+instruments but cannot reconstruct all their earlier gestures. The chase
+restores MIDI controller values. It does not rewind oscillator phase, acoustic
+decay or changes to pitch-bend sensitivity during an already sustained note.
+Only explicit zone setup in the scheduled MIDI stream establishes ownership
+for seeking. Hardware configuration outside the timeline is unavailable.
+
+Run the following with the built executable and a writable report path.
+
+```sh
+OpenStudio --midi-clap-review-headless --report /absolute/path/midi-clap.json
+```
+
+The [first ten MPE chase checks](../Source/PreparedMPEChaseRegression.h) cover both
+zones, pedal handover, member reuse, gesture history, pending input, reset,
+sample-clock boundaries, resizing, ended clips, duplicate ordinary notes and
+NRPN isolation. Nine failed on the earlier implementation. All ten passed in
+isolated optimized and sanitizer runs using JUCE 9.0.1 MIDI buffers and the
+actual schedule and seek methods. A separate comparison of 1,620 ordinary
+MIDI seeks produced identical note lifetimes and all 83,553 restored messages.
+A controller-state comparison found no differences across 3,900 synthetic
+seeks with mixed pedal and expression events. These are device-free checks.
+Physical controllers and audio quality remain unverified by these results.
+
+Two additional checks feed the chased messages through the desktop
+[Studio MIDI adapter](../Source/StudioMidiRouting.h). They compare the
+resulting pitch bend against a linear pass through the same events in both
+lower and upper zones. Each checks a full wheel movement and a subsequent
+Data Entry with no intervening selection. Both cases failed on the prior
+parameter chase. A thirteenth check covers volume on a controller reset.
+Both volume bytes survive CC121. Ordinary brightness survives too, while an
+MPE reset centers its timbre. Reassigning a member starts a fresh voice
+with the default volume. All thirteen passed in the isolated JUCE 9.0.1 run with
+optimization and again with AddressSanitizer and UndefinedBehaviorSanitizer
+on the schedule, chase and test code.
+
+## Original review evidence and reproduction
 
 All 63 final review assertions pass in each of three Release runs and one Debug
 run, as do the nine existing MIDI/CLAP cases on both configurations. The broader Release export (436), streaming (51)

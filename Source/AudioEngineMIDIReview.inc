@@ -1,3 +1,5 @@
+#include "PreparedMPEChaseRegression.h"
+
 // Exercises the actual device callback and control routes with an in-process
 // MIDI receiver. No driver, native window or physical port is opened.
 juce::var AudioEngine::runMIDIRoutingReview()
@@ -61,6 +63,7 @@ juce::var AudioEngine::runMIDIRoutingReview()
         auto* row = new juce::DynamicObject(); row->setProperty("name", name); row->setProperty("pass", ok);
         checks.add(row); pass = pass && ok;
     };
+    PreparedMPEChaseRegression::run(check);
     check("midi_input_disconnect_rebind_and_retry", MIDIManager::runInputReconnectRegression());
     auto engine = std::make_unique<AudioEngine>(DeviceStartup::offline);
     engine->requestedRealtimeWorkers = 0; engine->audioDeviceAboutToStart(&device);
