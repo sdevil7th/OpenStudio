@@ -504,3 +504,9 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 - Verified that the isolated build matches every changed frontend file through `386d6707`. Desktop source, CMake entry points and the five pre-existing untracked documents were unchanged. All 99 rows and 20 separate current and prior result links verified.
 - Built the Mac sync helper locally and passed both isolated fresh-process provider tests. Android debug assembly, 25 host tests and package verification passed, with zero lint errors and seven warnings. No APK installation. [Package digest, format checks and remaining limits](pr44-e30f1f50.md#combined-qualification).
 - Staff reviewed the integrated checkpoint. Clarified the two earlier short Android ACE-Step runs and the outstanding device endurance check.
+
+### 2027-01-01 · 77 · Desktop placement and offline delivery
+
+- A portable dialogue ZIP with an alternate and two overlapping lines passed desktop placement, duplicate prevention, Undo, Redo and delivery selection using the desktop store and a simulated bridge. A separate native Mac Debug scene passed independent decoding and rejected all three source hash mismatches. Staff approved. [Scope and results](pr44-e30f1f50.md#check-77).
+- All 1,719 portable tests, the Node 26 runtime check and web type checks passed. Desktop tests passed 4,760 cases. The 57 selected Chromium cases passed after adding the tracked third-party notice to the partial QA copy.
+- [Additional results](pr44-e30f1f50.md#additional-checks-on-the-integrated-build) cover playback and picture timing, offline sync and the Windows certification report. No device, real provider or release action.
