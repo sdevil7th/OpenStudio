@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { requestInputs } from '../instruments/controllerInput'
+import type { Follow } from './follow'
 import {quarterFrames} from './timecode'
-import { connectClock } from './clockPort'
-import { awaitRoute } from '../live/output'
+import { connectClock, findClocks, selectedClock } from './clockPort'
 import { frameAt, QUARTER, tempoMap } from '../metronome/tempoMap'
 import { clock, end, type Session } from '../session'
 
@@ -16,7 +15,7 @@ export function locateFrame(doc:Session,bytes:Uint8Array|null) {
   return {frame,position}
 }
 
-export function Locate({doc,id,seek}:{doc:Session;id:string;seek?:(frame:number)=>void}) {
+export function Locate({doc,source,seek}:{doc:Session;source:Follow;seek?:(frame:number)=>void}) {
   const owner=useRef<AbortController|undefined>(undefined)
   const [status,show]=useState('')
   const [active,arm]=useState(false)
@@ -50,10 +49,9 @@ export function Locate({doc,id,seek}:{doc:Session;id:string;seek?:(frame:number)
     const timeout=setTimeout(expire,30000)
     signal.addEventListener('abort',()=>clearTimeout(timeout),{once:true})
     try {
-      const inputs=await awaitRoute(requestInputs(signal,true),signal)
+      const inputs=await findClocks(signal)
       signal.throwIfAborted()
-      const input=inputs.inputs.get(id)
-      if (!input || input.state!=='connected') throw Error('Sequencer unavailable.')
+      const input=selectedClock(inputs,source)
       await connectClock(inputs,input,signal,(bytes,time)=>{
         if (signal.aborted) return
         if (document.hidden) return stop('')

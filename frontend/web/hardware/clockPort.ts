@@ -1,6 +1,30 @@
 import type { ControllerPort, PortList } from '../instruments/androidMidi'
-import { connectInput } from '../instruments/controllerInput'
+import { connectInput, requestInputs } from '../instruments/controllerInput'
 import { awaitRoute } from '../live/output'
+
+// Discovery can stall before the port-open timeout even starts. This is
+// especially important during Record, when the microphone is already open.
+export async function findClocks(owner:AbortSignal) {
+  owner.throwIfAborted()
+  let timer:ReturnType<typeof setTimeout>|undefined
+  try {
+    return await awaitRoute(Promise.race([
+      requestInputs(owner,true),
+      new Promise<never>((_,reject)=>{
+        timer=setTimeout(()=>reject(Error('MIDI discovery timed out. Check permissions and try again.')),12000)
+      }),
+    ]),owner)
+  }finally{clearTimeout(timer)}
+}
+
+export function selectedClock(access:PortList,selected:{id:string;name:string}) {
+  const port=access.inputs.get(selected.id)
+  if(!port || port.state!=='connected') throw Error('Clock source unavailable. Check Hardware routing.')
+  // A generated “Input 1” label is never part of a port's identity.
+  if((port.name??'')!==selected.name)
+    throw Error('Clock input changed. Open Hardware routing → Follow and find sync inputs again.')
+  return port
+}
 
 // A MIDIInput can disappear from MIDIAccess without changing its own state
 // first. A replacement using the same ID must wait for an explicit new arm.

@@ -293,6 +293,18 @@ test('clock follow waits at cursor, plays external notes, stops and fails closed
   await expect(p.getByText(/clock input disconnected or replaced/)).toBeVisible()
   await expect(button(p,'Play')).toBeEnabled()
   await go(p,'Play')
+  await expect(p.getByText(/Clock input changed/)).toBeVisible()
+  await expect(button(p,'Play')).toBeEnabled()
+  await go(p,'Active hardware routing')
+  await go(p,'Follow')
+  await go(p,'Locate from sequencer')
+  await expect(p.getByRole('dialog').getByText(/Clock input changed/)).toBeVisible()
+  await go(p,'Find sync inputs')
+  await expect(p.getByLabel('Follow MIDI input').locator('option:checked')).toContainText('Sequencer')
+  await go(p,'Use Replacement')
+  await expect(p.getByLabel('Follow MIDI input').locator('option:checked')).toHaveText('Replacement')
+  await go(p,'Apply routing')
+  await go(p,'Play')
   await expect(p.getByText(/Waiting for MIDI Start/)).toBeVisible()
   await go(p,'Stop')
   await expect(button(p,'Play')).toBeEnabled()
@@ -717,4 +729,47 @@ test('single-voice standard receiver needs explicit selection, matched bend rang
   await go(p,'MIDI panic')
   expect(await events(p)).toContainEqual([211,0])
   expect(await events(p)).toContainEqual([179,74,64])
+})
+
+test('a stalled clock search releases the armed microphone and ignores a late grant and renamed input',async({page:p})=>{
+  await p.goto('/')
+  await p.evaluate(installSyntheticMicrophone)
+  await p.evaluate(()=>{
+    const get=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+    const tracks:MediaStreamTrack[]=[]
+    navigator.mediaDevices.getUserMedia=async constraints=>{
+      const stream=await get(constraints)
+      tracks.push(...stream.getTracks())
+      return stream
+    }
+    let requests=0,opens=0,grant=()=>{}
+    const input=Object.assign(new EventTarget(),{
+      id:'in',name:'',state:'connected',open:async()=>{opens++},close:async()=>{},
+    })
+    const access={inputs:new Map([['in',input]])}
+    Object.defineProperty(navigator,'requestMIDIAccess',{value:async()=>{
+      if(++requests===2)await new Promise<void>(resolve=>{grant=resolve})
+      return access
+    }})
+    Object.assign(window,{lateClock:()=>{grant();input.name='Other'},
+      probeClock:()=>({opens,tracks:tracks.map(t=>t.readyState)})})
+  })
+  await go(p,'Session options')
+  await go(p,'Hardware routing')
+  await go(p,'Follow')
+  await go(p,'Find sync inputs')
+  await p.getByLabel('Follow MIDI input').selectOption({label:'Input 1'})
+  await go(p,'Apply routing')
+  await go(p,'Record take')
+  const probe=()=>p.evaluate(()=>(window as unknown as {probeClock():unknown}).probeClock())
+  await expect.poll(probe).toEqual({opens:0,tracks:['live']})
+  await expect(p.getByText(/MIDI discovery timed out/)).toBeVisible({timeout:18000})
+  await expect.poll(probe).toEqual({opens:0,tracks:['ended']})
+  await p.evaluate(()=>(window as unknown as {lateClock():void}).lateClock())
+  await go(p,'Record take')
+  await expect(p.getByText(/Clock input changed/)).toBeVisible()
+  await expect.poll(probe).toEqual({opens:0,tracks:['ended','ended']})
+  await p.reload()
+  await expect(button(p,'Record take')).toBeEnabled()
+  await expect(p.locator('.audio-clip')).toHaveCount(0)
 })

@@ -1,14 +1,12 @@
-import {requestInputs} from '../instruments/controllerInput'
-import {connectClock} from './clockPort'
+import {connectClock,findClocks,selectedClock} from './clockPort'
 import {ClockTracker,type Follow} from './follow'
 import {origin} from './transport'
 
 export async function listen(input:Follow,ctx:AudioContext,output:MessagePort,signal:AbortSignal,
   stop:(message?:string)=>void,status:(message:string)=>void){
-  const ports=await requestInputs(signal,true)
+  const ports=await findClocks(signal)
   signal.throwIfAborted()
-  const port=ports.inputs.get(input.id)
-  if(!port || port.state!=='connected') throw Error('Clock source unavailable. Check Hardware routing.')
+  const port=selectedClock(ports,input)
   const tracker=new ClockTracker(input.start)
   const timeout='No MIDI clock received. Press Play to rearm.'
   const waitMs=30000
