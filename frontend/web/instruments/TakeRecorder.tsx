@@ -4,6 +4,7 @@ import {Backing} from './backing'
 import type {ArrangementContext} from './arrange'
 import {end} from '../session'
 import { MidiTake,overdub } from './take'
+import { PerformanceStrings } from './PerformanceStrings'
 import { Performance } from './Surfaces'
 import { pitchName, type Pattern } from './pattern'
 import { useStudioInput } from './studioLive'
@@ -11,7 +12,9 @@ import { starters } from './starters'
 import type { Player } from './player'
 
 export type Receiver=(data:Uint8Array|null,time:number)=>void
-export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,connected,octave,members,player}:{
+export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,connected,octave,members,player,startFrets=false,startVelocity}:{
+  startVelocity?:number
+  startFrets?:boolean
   context?:ArrangementContext
   player:Player
   snap:boolean
@@ -29,12 +32,14 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
     backing.current=null
   }
   useLayoutEffect(()=>silence,[player])
-  const [take]=useState(()=>Object.assign(new MidiTake(pattern),{quantize:snap}))
+  const fretted=pattern.starter && starters[pattern.starter]?.studio?.family==='Clean Guitar'
+  const [frets,showFrets]=useState(!!fretted&&startFrets)
+  const [take]=useState(()=>Object.assign(new MidiTake(pattern),{quantize:snap,...(frets&&{zone:'lower' as const})}))
   const [quantize,setQuantize]=useState(snap)
   const [lower,move]=useState(Math.min(72,octave))
   const [mergeError,conflict]=useState('')
   useLayoutEffect(()=>()=>members(false),[members])
-  const [zone,selectZone]=useState('')
+  const [zone,selectZone]=useState(frets?'lower':'')
   const [step,update]=useState(0)
   const [active,held]=useState<number[]>([])
   const [result,finish]=useState<Pattern>()
@@ -42,7 +47,7 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
   const stopped=useRef(false)
   const [armedAt]=useState(()=>performance.now())
   const [startedConnected]=useState(connected)
-  const {input,loading}=useStudioInput(player,pattern,!result&&!error,zone==='lower'?0:zone==='upper'?15:-1)
+  const {input,loading}=useStudioInput(player,pattern,!result&&!error,zone==='lower'?0:zone==='upper'?15:-1,false,true)
   const glide=pattern.studio?.glide??(pattern.starter ? starters[pattern.starter]?.studio?.glide : 0)??0
   const drums=pattern.voice==='drums'
   const steps=pattern.bars*16
@@ -95,31 +100,45 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
         else fail(Error('Recording cancelled while Studio was hidden.'))
       }
     }
-    receiver.current=(data,time)=>{
+    const receive=(data:Uint8Array|null,time:number)=>{
       if (stopped.current || document.hidden || time<armedAt || (backing.current&&!take.started)) return
       try {
         const hit=take.receive(data,time)
         const monitored=time>=begin.current && take.position(time)<steps && input?.send(data,time,!!hit)
         if (hit && !monitored) preview(hit.pitch,hit.velocity)
-        if (data && ([8,9].includes(data[0]>>>4) || data[0]>>>4===11 && [64,120,121,123].includes(data[1])))
+        if (data && ([8,9].includes(data[0]>>>4) || data[0]>>>4===11 && [64,66,120,121,123].includes(data[1])))
           held(take.held)
       } catch (reason) { fail(reason) }
     }
+    // The fretboard reserves lower-zone member channels for its strings.
+    receiver.current=frets?null:receive
+    local.current=receive
     document.addEventListener('visibilitychange',hidden)
     frame=requestAnimationFrame(tick)
     return ()=>{
       document.removeEventListener('visibilitychange',hidden)
       cancelAnimationFrame(frame)
-      receiver.current=null
+      receiver.current=local.current=null
     }
-  },[armedAt,take,receiver,preview,steps,input])
+  },[armedAt,take,receiver,preview,steps,input,frets])
 
-  const send=(...data:number[])=>receiver.current?.(new Uint8Array(data),performance.now())
+  const local=useRef<Receiver|null>(null)
+  const send=(...data:number[])=>local.current?.(new Uint8Array(data),performance.now())
   return <fieldset className="os-take-keys">
     <div className="os-title"><h2>Record MIDI</h2><button onClick={close}>Cancel</button></div>
     {!result && !error && <>
-      <p>{connected ? 'Play your controller or the keys below.' : 'Play the keys below, or connect Web MIDI first.'}
-        {' '}Play to start at {pattern.tempo} BPM or use the backing when available.</p>
+      {fretted&&<div className="os-play-segment" role="group" aria-label="Record with">
+        {[false,true].map(on=><button key={String(on)} disabled={take.started||preparing} aria-pressed={frets===on}
+          onClick={()=>{
+            if(take.started||on===frets)return
+            showFrets(on)
+            selectZone(on?'lower':'')
+            take.zone=on?'lower':undefined
+            members(false)
+          }}>{on?'Fretboard':'Keyboard'}</button>)}
+      </div>}
+      {frets?<p>Play one finger per string. Slide sideways or bend vertically. Each string records its own pitch curve.</p>:<p>{connected ? 'Play your controller or the keys below.' : 'Play the keys below, or connect Web MIDI first.'}
+        {' '}Play to start at {pattern.tempo} BPM or use the backing when available.</p>}
       <div className="os-rec-choice">
         <button disabled={take.started} aria-pressed={quantize} aria-label="Quantize MIDI recordings"
           onClick={()=>{if(!take.started){take.quantize=!quantize;setQuantize(!quantize)}}}>
@@ -130,7 +149,7 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
           <button disabled={lower>=72||take.started} onClick={()=>move(lower+12)} aria-label="Raise keyboard">+</button>
         </>}
       </div>
-      {!drums && connected && <label>Expression input
+      {!drums && connected && !frets && <label>Expression input
         <select aria-label="Expression input" disabled={take.started} value={zone} onChange={e=>{selectZone(e.target.value);members(!!e.target.value);take.zone=e.target.value as typeof take.zone||undefined}}>
           <option value="">Standard MIDI</option>
           <option value="lower">MPE · Lower zone</option>
@@ -148,10 +167,13 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
         <Circle size={12} fill="currentColor"/>{lead?'Count-in · '+lead+' s':step ? 'Step '+step+' of '+steps : 'Waiting for first note'}
       </div>
       <progress aria-label="Recording progress" max={steps} value={step}/>
+      {frets&&<PerformanceStrings recording bass={pattern.voice==='bass'} velocity={startVelocity||96} send={send}/>}
       {!zone&&<Performance drums={drums} kit={pattern.kit} fullKit={pattern.starter==='Acoustic kit'} base={lower+12} active={active}
-        play={pitch=>send(144,pitch,drums?60:96)} release={pitch=>send(128,pitch,0)} second/>}
+        dynamic={startVelocity===0}
+        play={(pitch,v)=>send(144,pitch,startVelocity||v||(drums?60:96))} release={pitch=>send(128,pitch,0)} second/>}
       {!zone&&<Performance drums={drums} kit={pattern.kit} fullKit={pattern.starter==='Acoustic kit'} base={lower} active={active}
-        play={pitch=>send(144,pitch,96)} release={pitch=>send(128,pitch,0)}/>}
+        dynamic={startVelocity===0}
+        play={(pitch,v)=>send(144,pitch,startVelocity||v||96)} release={pitch=>send(128,pitch,0)}/>}
       {!drums && !zone && <>
         <label>Expression · CC11<input type="range" aria-label="Record expression" min={0} max={127}
           defaultValue={127} onChange={e=>send(176,11,e.target.valueAsNumber)}/></label>
@@ -160,12 +182,16 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
             const value=e.target.valueAsNumber+8192
             send(224,value&127,value>>>7)
           }}/></label>
+        {pattern.starter==='Concert grand' && <label className="os-seq-confirm"><input type="checkbox"
+          onChange={e=>send(176,66,e.target.checked?127:0)}/>Sostenuto · hold current keys</label>}
         <label className="os-seq-confirm"><input type="checkbox" onChange={e=>send(176,64,e.target.checked?127:0)}/>Sustain pedal</label>
       </>}
-      {drums&&<p>Top pads play softly. Lower pads accent the same kit.</p>}
-      <p>{input ? drums ? 'Live drum monitoring. Play a closed hat to cut off an open hat.'
+      {startVelocity!==undefined?<p>{startVelocity?'Velocity '+startVelocity:'Touch near the bottom for a stronger attack.'}</p>:
+        drums&&<p>Top pads play softly. Lower pads accent the same kit.</p>}
+      <p>{input && !loading ? drums ? 'Live drum monitoring. Play a closed hat to cut off an open hat.'
+        : frets ? 'Live monitoring. Slide along a string. Drag up or down to bend the note.'
         : 'Live monitoring. Hold notes to hear bends, expression and sustain.'
-        : loading ? 'Preparing live monitoring. Keys preview short hits until ready.'
+        : loading ? 'Preparing live monitoring. Hold a key to play when ready.'
         : 'Keys preview short hits. Hold to record duration. Hear bends and expression with Loop after keeping the take.'}</p>
       <button className="primary os-stop-take" disabled={!take.started} onClick={stop}><Square size={15}/>Stop take</button>
     </>}

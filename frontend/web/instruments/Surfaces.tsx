@@ -7,8 +7,8 @@ const digits=pads.map((_,i)=>'Digit'+(i+1))
 const expanded=[...digits,'Digit9','Digit0','Minus','Equal']
 const padShortcuts='1234567890-='
 
-export function Performance({ drums, kit, fullKit=false, base, play, active, release, second }: {
-  second?:boolean; fullKit?:boolean; kit?:Pattern['kit']; drums: boolean; base: number; play(pitch: number): void; active: number[]; release?(pitch:number):void
+export function Performance({ drums, kit, fullKit=false, base, play, active, release, second, dynamic=false }: {
+  second?:boolean; dynamic?:boolean; fullKit?:boolean; kit?:Pattern['kit']; drums: boolean; base: number; play(pitch: number, velocity?:number): void; active: number[]; release?(pitch:number):void
 }) {
   // Map each press to its original pitch. A second finger or a physical
   // key sharing a note must not release another player's held take early.
@@ -17,13 +17,13 @@ export function Performance({ drums, kit, fullKit=false, base, play, active, rel
   const full=drums&&(fullKit||kit?.pieces.length===lanes.length)
   const pieces=full?lanes:pads
   const bindings=drums?(full?expanded:digits):keys
-  function start(id:string|number,pitch:number) {
+  function start(id:string|number,pitch:number,velocity?:number) {
     const down=presses.current
     if(down.has(id)) return
     const first=![...down.values()].includes(pitch)
     down.set(id,pitch)
     update([...down.values()])
-    if(first) play(pitch)
+    if(first) play(pitch,velocity)
   }
   function lift(id:string|number) {
     const down=presses.current
@@ -72,7 +72,9 @@ export function Performance({ drums, kit, fullKit=false, base, play, active, rel
         e.preventDefault()
         e.currentTarget.focus({preventScroll:true})
         e.currentTarget.setPointerCapture(e.pointerId)
-        start(e.pointerId,pitch)
+        const r=dynamic?e.currentTarget.getBoundingClientRect():undefined
+        const position=r?Math.min(1,Math.max(0,(e.clientY-r.top)/Math.max(1,r.height))):0
+        start(e.pointerId,pitch,dynamic?Math.round(32+95*position):undefined)
       },
       onPointerUp(e:React.PointerEvent){lift(e.pointerId)},
       onPointerCancel(e:React.PointerEvent){lift(e.pointerId)},
@@ -93,7 +95,7 @@ export function Performance({ drums, kit, fullKit=false, base, play, active, rel
     {pitches.map((label, i) => {
       const pitch = base + i, black = label.endsWith('♯'), left = natural / 7 * 100
       if (!black) natural++
-      return <button type="button" key={pitch} {...hit(pitch)} className={black ? 'black' : 'white'}
+      return <button type="button" key={i} {...hit(pitch)} className={black ? 'black' : 'white'}
         data-active={active.includes(pitch)||held.includes(pitch)} aria-label={'Play ' + pitchName(pitch, false)}
         style={black ? { left: left + '%' } : undefined}>
         {black ? '' : pitchName(pitch, false)}

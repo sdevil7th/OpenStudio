@@ -22,6 +22,7 @@ async function open(page:Page,fallback=false) {
       this.disconnect()
       const data=document.documentElement.dataset
       data.hits=String(1+Number(data.hits??0))
+      data.hitFrames=String(this.buffer?.length)
       start.apply(this,args)
     }
     if (fallback) {
@@ -40,6 +41,15 @@ async function open(page:Page,fallback=false) {
         probe.connect(sink)
         sink.connect(ctx.destination)
         const data=document.documentElement.dataset
+        const post=this.port.postMessage.bind(this.port)
+        const sent:number[][]=[]
+        Object.defineProperty(this.port,'postMessage',{value:(packet:number)=>{
+          if (packet>=0 && sent.length<64) {
+            sent.push([packet&255,(packet>>8)&127,(packet>>16)&127])
+            data.sent=JSON.stringify(sent)
+          }
+          post(packet)
+        }})
         const samples=new Float32Array(probe.fftSize)
         const bins=new Float32Array(probe.frequencyBinCount)
         let done=false
@@ -175,7 +185,45 @@ test('on unsupported systems short previews and take capture still work',async({
   await expect(page.locator('.os-take-review li')).toHaveCount(1)
 })
 
-test('cancellation cannot resurrect an unresolved worklet and pagehide retires held keys',async({page})=>{
+test('ordinary recording shares pitch and expression with controller channels and keeps pedals local',async({page})=>{
+  const {click,peak,pitch,send}=await open(page)
+  for (const action of ['MIDI','Find MIDI inputs','Connect input','Close MIDI','Record performance']) await click(action)
+  await expect(page.getByText(/^Live monitoring\./)).toBeVisible()
+  await send(145,60,102)
+  await expect.poll(async()=>Math.abs(await pitch()-262)).toBeLessThan(12)
+  await page.getByLabel('Record pitch bend').fill('8191')
+  await expect.poll(async()=>Math.abs(await pitch()-294)).toBeLessThan(12)
+  await page.getByLabel('Record expression').fill('0')
+  await expect.poll(peak).toBeLessThan(.0001)
+  await send(178,121,0)
+  await expect.poll(peak).toBeGreaterThan(.005)
+  await expect.poll(async()=>Math.abs(await pitch()-262)).toBeLessThan(12)
+  await page.getByLabel('Sustain pedal').check()
+  await send(129,60,0)
+  await expect.poll(peak).toBe(0)
+  await click('Stop take')
+  await expect(page.locator('.os-take-review li')).toHaveCount(1)
+})
+
+test('an eight-second Rise is previewed in full in Tone and bounded for unsupported live hosts',async({page})=>{
+  const {click}=await open(page,true)
+  await page.getByLabel('Starter sound',{exact:true}).selectOption('Distant tide')
+  await click('Distant tide controls')
+  const tone=page.getByRole('dialog',{name:'Distant tide tone'})
+  await tone.getByLabel('Rise',{exact:true}).fill('8000')
+  await tone.getByRole('button',{name:'Play C4',exact:true}).click()
+  await expect(page.locator('html')).toHaveAttribute('data-hit-frames',String(48000*11.4))
+  await click('Apply tone')
+  await click('Record performance')
+  await expect(page.getByText(/^Keys preview short hits/)).toBeVisible()
+  await keys(page).focus()
+  await page.keyboard.press('a')
+  await expect(page.locator('html')).toHaveAttribute('data-hit-frames','38400')
+  await click('Stop take')
+  await expect(page.locator('.os-take-review li')).toHaveCount(1)
+})
+
+async function delayWorklet(page:Page) {
   await page.addInitScript(()=>{
     const add=Worklet.prototype.addModule
     const released=new Promise(resolve=>window.addEventListener('allow-worklet',resolve,{once:true}))
@@ -184,10 +232,44 @@ test('cancellation cannot resurrect an unresolved worklet and pagehide retires h
       return add.apply(this,args)
     }
   })
+}
+
+test('cold start preserves only held keys and the first sostenuto edge after panic',async({page})=>{
+  await delayWorklet(page)
+  const {click,send,peak}=await open(page)
+  await page.getByLabel('Starter sound',{exact:true}).selectOption('Concert grand')
+  for (const name of ['MIDI','Find MIDI inputs','Connect input','Close MIDI','Record performance']) await click(name)
+  await expect(page.getByText(/^Preparing live monitoring/)).toBeVisible()
+  await send(145,48,81)
+  await send(177,123,0)
+  await send(145,51,98)
+  await send(129,51,0)
+  await send(145,60,111)
+  await send(177,66,127)
+  await send(145,67,94)
+  await send(177,66,120)
+  await page.evaluate(()=>window.dispatchEvent(new Event('allow-worklet')))
+  await expect.poll(peak).toBeGreaterThan(.005)
+  const sent=await page.evaluate(()=>JSON.parse(document.documentElement.dataset.sent??'[]'))
+  expect(sent).toEqual([[177,123,0],[145,60,111],[177,66,127],[145,67,94]])
+  await send(129,60,0)
+  await send(129,67,0)
+  await page.waitForTimeout(550)
+  expect(await peak()).toBeGreaterThan(.001)
+  await send(177,66,0)
+  await expect.poll(peak).toBe(0)
+  await expect(page.locator('html')).not.toHaveAttribute('data-hits',/./)
+})
+
+test('cancellation cannot resurrect an unresolved worklet and pagehide retires held keys',async({page})=>{
+  await delayWorklet(page)
   const {click,peak}=await open(page)
   await click('Record performance')
   await expect(page.getByText(/^Preparing live monitoring/)).toBeVisible()
+  await keys(page).focus()
+  await page.keyboard.down('d')
   await click('Cancel')
+  await page.keyboard.up('d')
   await page.evaluate(()=>window.dispatchEvent(new Event('allow-worklet')))
   await click('Record performance')
   await expect(page.getByText(/^Live monitoring\./)).toBeVisible()

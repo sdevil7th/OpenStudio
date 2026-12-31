@@ -1,0 +1,133 @@
+import {useEffect,useRef,useState} from 'react'
+import {ChevronLeft,ChevronRight,Circle,Grid3X3,Guitar,Piano,VolumeX} from 'lucide-react'
+import {studioVoices,type StudioVoice} from '../../src/data/studioVoices'
+import {Performance} from './Surfaces'
+import {PerformanceStrings} from './PerformanceStrings'
+import {useStudioInput} from './studioLive'
+import {pitchName,type Pattern} from './pattern'
+import type {Player} from './player'
+import './studioPlay.css'
+
+const layouts=[
+  {models:[1,2,3,6],names:['Solo','Section','Pizzicato','Spiccato']},
+  {models:[7,10,8,11],names:['Acoustic','Clean','Drive','Muted']},
+  {models:[4,5],names:['Flute','Tenor sax']},
+  {models:[13,15],names:['Poly','Lead']},
+  {models:[16,17,18],names:['Velvet','Glass','Tide']},
+]
+const dynamics=[['Soft',46],['Medium',88],['Firm',121],['Touch',0]] as const
+export function StudioPlay({sound,pattern,player,change,record,close}:{
+  sound:StudioVoice;pattern:Pattern;player:Player;change:(name:string)=>void
+  record:(frets:boolean,octave:number,velocity:number)=>void;close:()=>void
+}) {
+  const ref=useRef<HTMLDialogElement>(null)
+  const [mode,setMode]=useState<'keys'|'frets'>(sound.family==='Clean Guitar'?'frets':'keys')
+  const [octave,move]=useState(sound.model===9?36:sound.family==='Clean Guitar'||sound.model===5?48:60)
+  const [dynamic,setDynamic]=useState(sound.family==='Clean Guitar'?88:0)
+  const [session,restart]=useState(0)
+  const [monitor,describe]=useState('Preparing…')
+  const group=layouts.find(g=>g.models.includes(sound.model))
+  const kit=sound.model===14
+  const fretted=sound.family==='Clean Guitar'
+  const frets=fretted && mode==='frets'
+  const chosen=pattern.studio??sound
+  useEffect(()=>{
+    const el=ref.current!
+    el.showModal()
+    return ()=>{el.close();player.stop()}
+  },[player])
+  return <dialog ref={ref} aria-label="Play instrument" className="os-play-deck"
+    onCancel={e=>{e.preventDefault();e.stopPropagation();close()}} onKeyDown={e=>e.stopPropagation()}>
+    <header>
+      <button type="button" aria-label="Back to grid" onClick={close}><Grid3X3 size={16}/>Grid</button>
+      <div><strong>{sound.name}</strong>
+        <small aria-live="polite">{monitor||(kit?'12 pads':frets?'String bends':chosen.glide?'Mono · '+chosen.glide+' ms glide':'Polyphonic')}</small></div>
+      <button aria-label="Stop all notes" title="Stop all notes" onClick={()=>{player.stop();restart(x=>x+1)}}><VolumeX size={17}/></button>
+      <button className="os-arm" aria-label="Record this instrument" onClick={()=>record(frets,octave,frets?dynamic||88:dynamic)}>
+        <Circle fill="currentColor" size={12}/><span>Record</span></button>
+    </header>
+    <div className="os-play-options">
+      {group&&<div className="os-play-segment" role="group" aria-label="Playing style">
+        {group.models.map((model,i)=>{
+          const voice=studioVoices.find(v=>v.model===model)!
+          return <button key={model} aria-label={voice.name} aria-pressed={model===sound.model}
+            onClick={()=>{if(model!==sound.model){player.stop();change(voice.name)}}}>{group.names[i]}</button>
+        })}
+      </div>}
+      {fretted&&<div className="os-play-segment" role="group" aria-label="Playing surface">
+        <button aria-pressed={frets} onClick={()=>setMode('frets')}><Guitar size={16}/>Frets</button>
+        <button aria-pressed={!frets} onClick={()=>setMode('keys')}><Piano size={16}/>Keys</button>
+      </div>}
+    </div>
+    <div className="os-play-actions">
+      <div className="os-play-segment" role="group" aria-label="Playing velocity">
+        {dynamics.map(([label,value])=>frets&&!value?null:
+          <button key={label} aria-pressed={(frets?dynamic||88:dynamic)===value} onClick={()=>setDynamic(value)}>{label}</button>)}
+      </div>
+      {!kit&&!frets&&<div className="os-register">
+        <button aria-label="Down one octave" disabled={octave<=24} onClick={()=>move(octave-12)}><ChevronLeft size={19}/></button>
+        <span>{pitchName(octave,false)} – {pitchName(octave+11,false)}</span>
+        <button aria-label="Up one octave" disabled={octave>=84} onClick={()=>move(octave+12)}><ChevronRight size={19}/></button>
+      </div>}
+    </div>
+    <LiveDeck key={[sound.model,mode,session].join('-')} {...{pattern,player,kit,frets,dynamic,octave,sound,describe}}/>
+  </dialog>
+}
+
+function LiveDeck({pattern,player,kit,frets,dynamic,octave,sound,describe}:{
+  describe(message:string):void
+  pattern:Pattern;player:Player;kit:boolean;frets:boolean;dynamic:number;octave:number;sound:StudioVoice
+}){
+  const {input,loading}=useStudioInput(player,pattern,true,frets?0:-1)
+  // Short landscape screens fold the large readout away. Keep monitor
+  // readiness visible next to the instrument name in both orientations.
+  useEffect(()=>describe(loading?'Preparing…':!input?'Short previews':''),[loading,input,describe])
+  const [problem,report]=useState('')
+  const [active,show]=useState<number[]>([])
+  const [bend,setBend]=useState(0)
+  const [pressure,setPressure]=useState(0)
+  const [volume,setVolume]=useState(127)
+  const [pedal,setPedal]=useState(false)
+  const [latch,setLatch]=useState(false)
+  function send(...data:number[]){
+    const kind=data[0]>>4,key=data[1],strike=kind===9&&data[2]>0
+    const live=input?.send(Uint8Array.from(data),performance.now(),strike)
+    if(strike){
+      if(!frets)show(prev=>[...prev.filter(n=>n!==key),key])
+      if(!live)void player.trySound(pattern,key,data[2]).catch(()=>report('Check your audio output.'))
+    }
+    if(!frets&&kind===8)show(prev=>prev.filter(n=>n!==key))
+  }
+  function wheel(value:number){
+    setBend(value)
+    send(224,(value+8192)&127,(value+8192)>>7)
+  }
+  const voice=sound.model
+  const pressureLabel=voice===4||voice===5?'Breath':voice<=6?'Bow pressure':voice===8||voice===11?'Drive':'Pressure'
+  const status=problem|| (loading?'Preparing sound… Hold a key to play when ready.':!input?'Short previews only. Reopen Play to retry live controls.':'')
+  return <>
+    <div className="os-play-readout" role="status">
+      <strong>{active.length?active.map(key=>pitchName(key,kit)).join(' · '):'Ready'}</strong>
+      <span>{status||(frets?'Drag along a string to slide. Drag up or down to bend.':
+        !dynamic?'Touch near the bottom for a firmer hit, near the top for a softer one.':sound.tip)}</span>
+    </div>
+    {!frets&&!kit&&<div className="os-play-wheels">
+      <label><span>Bend <output>{(bend/4096).toFixed(2)} st</output></span>
+        <input aria-label="Pitch bend" type="range" min={-8192} max={8191} value={bend} disabled={!input}
+          onChange={e=>wheel(e.target.valueAsNumber)} onPointerUp={()=>wheel(0)}
+          onPointerCancel={()=>wheel(0)} onKeyUp={()=>wheel(0)} onBlur={()=>wheel(0)}/></label>
+      {voice!==12&&<label><span>{pressureLabel}<output>{Math.round(pressure*100/127)}%</output></span>
+        <input aria-label={pressureLabel} type="range" min={0} max={127} disabled={!input}
+          value={pressure} onChange={e=>{setPressure(e.target.valueAsNumber);send(208,e.target.valueAsNumber)}}/></label>}
+      <label><span>Expression<output>{Math.round(volume*100/127)}%</output></span>
+        <input aria-label="Expression" type="range" min={0} max={127} disabled={!input}
+          value={volume} onChange={e=>{setVolume(e.target.valueAsNumber);send(176,11,e.target.valueAsNumber)}}/></label>
+      {voice===12&&<button aria-pressed={latch} disabled={!input} title="Sustain only the keys held now"
+        onClick={()=>{setLatch(!latch);send(176,66,latch?0:127)}}>Sostenuto</button>}
+      <button aria-pressed={pedal} disabled={!input} onClick={()=>{setPedal(!pedal);send(176,64,pedal?0:127)}}>Sustain</button>
+    </div>}
+    {frets?<PerformanceStrings showNotes={show} bass={sound.model===9} velocity={dynamic||88} send={send}/>:
+      <Performance drums={kit} fullKit dynamic={!dynamic} base={octave} active={active}
+        play={(key,vel)=>send(144,key,dynamic||vel||96)} release={key=>send(128,key,0)}/>}
+  </>
+}

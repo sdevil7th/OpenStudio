@@ -20,6 +20,8 @@ interface Props {
   complete(): void
   open: boolean
   direct:boolean
+  startFrets?:boolean
+  startVelocity?:number
   snap:boolean
   disabled: boolean
   enter: boolean
@@ -48,7 +50,7 @@ function previewFile(song: MidiSong, excerpt: Excerpt) {
   catch (reason) { return { pattern: undefined, error: message(reason) } }
 }
 
-export function MidiExchange({ context, complete, direct, snap, pattern, save, replace, close, open, disabled, preview, connected, octave, applyControls, applyMpe, player, monitor, ...controller }: Props) {
+export function MidiExchange({ context, complete, direct, startFrets, startVelocity, snap, pattern, save, replace, close, open, disabled, preview, connected, octave, applyControls, applyMpe, player, monitor, ...controller }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const [file,setFile]=useState<File>()
@@ -109,7 +111,7 @@ export function MidiExchange({ context, complete, direct, snap, pattern, save, r
     {arranging && context && <SequencePane context={context} pattern={pattern} song={song}
       back={() => arrange(false)} close={close} complete={complete} lock={setBusy}/>}
     {panel==='switches' && <SwitchExport {...{pattern,busy,error}} close={()=>{report('');show(undefined)}} save={download} file={save} lock={setBusy}/>}
-    {open && panel==='take' && <TakeRecorder player={player} context={context} snap={snap} members={allMembers} pattern={pattern} close={()=>direct?close():show(undefined)}
+    {open && panel==='take' && <TakeRecorder startFrets={startFrets} startVelocity={startVelocity} player={player} context={context} snap={snap} members={allMembers} pattern={pattern} close={()=>direct?close():show(undefined)}
       apply={replace} {...{receiver,preview,connected,octave}}/>}
     {panel==='mpe' && <ExpressionEditor initial={pattern.notes} close={()=>show(undefined)} apply={applyMpe}/>}
     {panel==='controls' && <ControlEditor pattern={pattern} close={()=>show(undefined)} apply={applyControls}/>}

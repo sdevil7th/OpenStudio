@@ -28,25 +28,29 @@ export interface StudioInput {
   send(bytes:Uint8Array|null,time:number,attack:boolean):boolean
 }
 
-// A negative manager is ordinary MIDI. The recorder remains the authority
-// for accepting strikes. Never buffer events while waiting for permission,
-// WASM compilation or a new output device. Short previews cover that gap.
-export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,manager=-1,connected=false) {
+// A negative manager is ordinary MIDI. A take has two global controller
+// lanes, whereas plain audition keeps all of its channels independent.
+export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,manager=-1,connected=false,capture=false) {
   const preset=pattern.starter ? starters[pattern.starter]?.studio : undefined
   const model=preset?.model
   const {colour,vibrato,glide,release,gain}=pattern.studio??preset??{}
+  const attack=pattern.studio?.attack??(preset&&'attack' in preset?preset.attack:0)
   const [input,setInput]=useState<StudioInput>()
   const [loading,wait]=useState(false)
   useLayoutEffect(()=>{
     setInput(undefined)
-    if (!enabled || !model || document.hidden) { wait(false);return }
+    if (!enabled || !model) { wait(false);return }
+    if (document.hidden || typeof AudioWorkletNode==='undefined') { wait(false);return player.shortPreviews() }
     wait(true)
     let ended=false,ready=false,pending=0
+    let clearFallback:(()=>void)|undefined
     let node:AudioWorkletNode|undefined
     let context:AudioContext|undefined
+    const held=new Map<number,number>()
     const timer=setTimeout(stop,5000)
     function close() {
       ended=true
+      held.clear()
       clearTimeout(timer)
       window.removeEventListener('pagehide',stop)
       document.removeEventListener('visibilitychange',check)
@@ -64,6 +68,7 @@ export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,man
     function stop() {
       if (ended) return
       close()
+      clearFallback=player.shortPreviews()
       setInput(undefined)
       wait(false)
     }
@@ -77,16 +82,53 @@ export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,man
     // releases its predecessor even if the controller omitted that key-up.
     const memberKeys=new Int16Array(16).fill(-1)
     const owners=new Int16Array(128).fill(-1)
-    function submit(status:number,a:number,b:number) {
+    function post(packet:number) {
       // Bound outstanding work if a device floods the port or rendering
       // stalls. Disconnect the entire node rather than lose a key-up.
       if (!node || pending>=256) { stop();return false }
-      node.port.postMessage(status|(a<<8)|(b<<16))
+      node.port.postMessage(packet)
       pending++
       return true
     }
+    function submit(status:number,a:number,b:number) {
+      const packet=status|(a<<8)|(b<<16)
+      if (ready) return post(packet)
+      // Cold startup retains only the current hand position. Never replay
+      // a tap, a finished gesture, a previous take or a burst of wheel data.
+      const ch=status&15,kind=status>>4
+      if (kind===8 || kind===9 && !b) {
+        held.delete(144|ch|(a<<8))
+        held.delete(160|ch|(a<<8))
+        if (manager>=0) {
+          held.delete(224|ch)
+          held.delete(208|ch)
+          held.delete(176|ch|(74<<8))
+        }
+        return true
+      }
+      if (kind===11 && (a===120 || a===121 || a===123)) {
+        for (const key of held.keys()) {
+          if (ch!==manager && (key&15)!==ch) continue
+          const type=(key>>4)&15
+          if (type===11 && (key>>8)===66) held.delete(key)
+          if (a===121) continue
+          if (type===9 || type===10 || manager>=0 && (key&15)!==manager &&
+              (type===13 || type===14 || type===11 && key>>8===74)) held.delete(key)
+        }
+      }
+      // Replace in chronological order so later resets and split-channel
+      // CC11/bend values win. Channel pressure and bend use both data bytes.
+      const key=kind===13 || kind===14 ? status : status|(a<<8)
+      // Sostenuto latches only notes down at its first rising edge. Keep
+      // that edge before later key presses when a pedal repeats its value.
+      if (kind===11 && a===66 && b>=64 && ((held.get(key)??0)>>16)>=64) return true
+      held.delete(key)
+      if (held.size>=192) { stop();return false }
+      held.set(key,packet)
+      return true
+    }
     const listener:StudioInput={send(data,time,attack) {
-      if (ended || !ready || !data || !Number.isFinite(time) || time<armed) return false
+      if (ended || !data || !Number.isFinite(time) || time<armed) return false
       check()
       if (ended) return false
       const status=data[0],kind=status>>4,ch=status&15,a=data[1],b=data[2]??0
@@ -98,22 +140,29 @@ export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,man
           if (!attack) return false
           if (member && memberKeys[ch]>=0) {
             if (!submit(128|ch,memberKeys[ch],0)) return false
-            owners[memberKeys[ch]]=-1
           }
           // A repeated pitch replaces its previous take note. Explicitly
           // lift it so a single matching release never leaves a stuck key.
-          if (owners[a]>=0 && !submit(128|owners[a],a,0)) return false
-          owners[a]=ch
-          memberKeys[ch]=a
+          // Two different strings can sound the same note. MPE note-off
+          // belongs to the finger's channel even when the pitch is shared.
+          if (member) memberKeys[ch]=a
+          else {
+            if (owners[a]>=0 && !submit(128|owners[a],a,0)) return false
+            owners[a]=ch
+          }
         } else {
-          if (owners[a]!==ch) return false
-          owners[a]=-1
-          if (member) memberKeys[ch]=-1
+          if (member) {
+            if (memberKeys[ch]!==a) return false
+            memberKeys[ch]=-1
+          } else {
+            if (owners[a]!==ch) return false
+            owners[a]=-1
+          }
         }
       } else if (kind===11) {
         // Standard modulation, colour and pressure are monitor-only. The
         // recorder independently stores its normal lanes and MPE points.
-        if (a!==64 && a!==120 && a!==121 && a!==123 && a!==1 &&
+        if (a!==64 && a!==66 && a!==120 && a!==121 && a!==123 && a!==1 &&
             !(a===11 && !member) && !(a===74 && ch!==manager)) return false
         if (a===120 || a===123) {
           if (ch===manager) memberKeys.fill(-1)
@@ -121,7 +170,7 @@ export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,man
           for (let i=0;i<owners.length;i++) if (ch===manager || owners[i]===ch) owners[i]=-1
         }
       } else if (kind!==14 && !(kind===13 && ch!==manager) &&
-          !(kind===10 && ch!==manager && owners[a]===ch)) return false
+          !(kind===10 && ch!==manager && (member?memberKeys[ch]===a:owners[a]===ch))) return false
       return submit(status,a,b)
     }}
     async function start() {
@@ -135,22 +184,26 @@ export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,man
       if (ended) return
       const live=node=new AudioWorkletNode(ctx,'studio-live',{
         numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[1],
-        processorOptions:{wasm,model,colour,vibrato,glide,release,gain,manager},
+        processorOptions:{wasm,model,colour,vibrato,glide,release,gain,manager,attack,capture},
       })
       live.onprocessorerror=stop
       live.port.onmessage=({data})=>{
         if (ended) return
         if (data===32 && pending>=32) { pending-=32;return }
         if (data!==0 || ready) { stop();return }
+        check()
+        if (ended) return
         clearTimeout(timer)
         ready=true
-        setInput(listener)
+        for (const packet of held.values()) if (!post(packet)) return
+        held.clear()
         wait(false)
       }
       live.connect(ctx.destination)
     }
+    setInput(listener)
     void start().catch(stop)
-    return close
-  },[player,enabled,model,colour,vibrato,glide,release,gain,manager,connected])
+    return ()=>{close();clearFallback?.()}
+  },[player,enabled,model,colour,vibrato,glide,release,gain,manager,connected,attack,capture])
   return {input,loading}
 }

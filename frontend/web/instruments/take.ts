@@ -9,7 +9,8 @@ export class MidiTake {
   private first?:number
   private last=0
   private steps:number
-  private voices=new Map<number,{note:Note;channel:number;released:boolean}>()
+  private voices=new Map<number,{note:Note;channel:number;released:boolean;latched?:boolean}>()
+  private sostenuto=new Set<number>()
   private pedals=new Set<number>()
   private points=new Map<number,Control>()
   private notes:Note[]=[]
@@ -44,15 +45,26 @@ export class MidiTake {
   // key-up frees that member immediately for a new note or pre-note bend.
   private control(ch:number,cc:number,value:number,edge:number) {
     if (cc===64 && value>=64) { this.pedals.add(ch);return }
-    this.pedals.delete(ch)
+    if (cc===66 && value>=64) {
+      if (this.sostenuto.has(ch)) return
+      this.sostenuto.add(ch)
+      for (const item of this.voices.values())
+        if (item.channel===ch && !item.released) item.latched=true
+      return
+    }
+    if (cc!==66) this.pedals.delete(ch)
+    if (cc!==64) this.sostenuto.delete(ch)
     const panic=cc===120 || cc===123
     if (panic || cc===121) this.values.delete(ch)
     if (cc===121) {
       const voice=this.members.get(ch)
       if (voice) stamp(voice,{...neutral,at:Math.max(0,Math.round((this.position(this.last)-voice.step)*4))})
     }
-    for (const [key,item] of this.voices)
-      if (item.channel===ch && (item.released || panic)) this.release(key,edge)
+    for (const [key,item] of this.voices) {
+      if (item.channel!==ch) continue
+      if (cc!==64) item.latched=false
+      if (panic || (item.released && !item.latched && !this.pedals.has(ch))) this.release(key,edge)
+    }
   }
   receive(data: Uint8Array|null,time:number) {
     if (!this.armed || (this.first!==undefined&&time<this.first) || !Number.isFinite(time) || time<0 || !data ||
@@ -97,7 +109,7 @@ export class MidiTake {
     if (kind===8 || kind===9 && !value) {
       const old=this.voices.get(pitch)
       if (old?.channel===channel) {
-        if (this.pedals.has(channel)) {
+        if (this.pedals.has(channel) || old.latched) {
           old.released=true
           if (this.members.get(channel)===old.note) {
             this.members.delete(channel)
@@ -107,7 +119,7 @@ export class MidiTake {
         else this.release(pitch,edge)
       }
     }
-    if (kind===11 && [64,120,121,123].includes(pitch)) {
+    if (kind===11 && ([64,120,121,123].includes(pitch) || (pitch===66 && this.pattern.starter==='Concert grand'))) {
       if (this.zone && !member) {
         for (let ch=0;ch<16;ch++) if (ch!==channel) this.control(ch,pitch,value,edge)
       } else this.control(channel,pitch,value,edge)

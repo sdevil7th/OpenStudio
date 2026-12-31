@@ -18,6 +18,7 @@ import { MidiExchange } from './MidiExchange'
 import { Player } from './player'
 import { PatchEditor } from './PatchEditor'
 import { useStudioInput } from './studioLive'
+import { StudioPlay } from './StudioPlay'
 import { StudioControls } from './StudioControls'
 import { Performance, Roll } from './Surfaces'
 import './instruments.css'
@@ -44,7 +45,7 @@ const wide = '(min-width: 730px)'
 const sounds = Object.entries(starters)
 const quickSounds: Partial<Record<Voice,string>> = {
   keys:'Concert grand', pluck:'Steel acoustic', drums:'Acoustic kit',
-  bass:'Fingerstyle bass', pad:'Analogue poly', lead:'Analogue lead',
+  bass:'Fingerstyle bass', pad:'Velvet horizon', lead:'Analogue lead',
 }
 const studioSounds = sounds.filter(([,sound])=>sound.studio)
 
@@ -83,6 +84,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
   const [startTempo]=useState(()=>context?tempoAtPosition(context.state.doc,context.frame):120)
   const [pattern, setPattern] = useState(() => initial ? validatePattern(initial) :
     validatePattern({ ...emptyPattern(), tempo:Math.max(tempoRange.min,startTempo),
+      bars:starters[starter].studio?.category==='Ambient'?4:1,
       starter,voice:starters[starter].voice }))
   const original = useRef(pattern)
   const [manager] = useState(() => new CommandManager(64))
@@ -94,7 +96,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
   const [selection, select] = useState(()=>new Set<string>())
   const [multi,setMulti] = useState(false)
   const [velocity, setVelocity] = useState(96)
-  const [length, setLength] = useState(1)
+  const [length, setLength] = useState(pattern.starter&&starters[pattern.starter].studio?.category==='Ambient'?16:1)
   const [enter, setEnter] = useState(false)
   const [playing, play] = useState(-1)
   const [error, report] = useState(startTempo<tempoRange.min ?
@@ -103,7 +105,9 @@ export default function Instruments({ starter='Concert grand',context, meter=com
   const [midiActive, setMidiActive] = useState(false)
   const [tools, openTools] = useState(false)
   const [patch, showPatch] = useState(false)
-  const [midi, showMidi] = useState<boolean|'take'>(false)
+  const [midi, showMidi] = useState<boolean|'take'|'frets'>(false)
+  const [perform,openPlay]=useState(false)
+  const [fromPlay,setFromPlay]=useState<{octave:number;velocity:number}>()
   const [snap,setSnap]=useState(true)
   const [browse,openBrowse]=useState(false)
   const [saving, save] = useState(false)
@@ -112,7 +116,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
   const drums = voice === 'drums'
   const acoustic=pattern.starter && acousticPresets.includes(pattern.starter)
   const studio=pattern.starter ? starters[pattern.starter].studio : undefined
-  const {input:surface}=useStudioInput(player,pattern,!midi&&!saving&&!browse&&!patch&&!tools&&!prompt,-1,midiActive)
+  const {input:surface,loading:preparingKeys}=useStudioInput(player,pattern,!perform&&!midi&&!saving&&!browse&&!patch&&!tools&&!prompt,-1,midiActive)
   const device=studio ? studio.name+' controls' : drums?'Drum kit':acoustic?starters[pattern.starter!].family+' controls':'Basic Synth'
   const chosen = notes.filter(n=>selection.has(noteKey(n)))
   const selected = chosen[0]
@@ -184,6 +188,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
   function importPattern(next: Pattern) {
     const note = next.notes[0]
     showMidi(false)
+    setFromPlay(undefined)
     manager.execute({
       type: 'instrument.midi', description: 'Import MIDI', timestamp: Date.now(),
       execute: () => { publish(next); seek(note.step); setBase(Math.floor(note.pitch / 12) * 12) },
@@ -200,8 +205,14 @@ export default function Instruments({ starter='Concert grand',context, meter=com
     if (next === voice && pattern.starter === starter) return
     const swap = drums !== (next === 'drums')
     const apply = () => {
-      edit('Change instrument', { voice: next, starter, synth:undefined, kit:undefined, acoustic:undefined, studio:undefined, notes: swap ? [] : notes, controls: swap ? undefined : pattern.controls })
+      // Leave room for the first swell and decay. Never resize an existing
+      // clip, a custom grid or an explicitly chosen bar count.
+      const ambient = starter && starters[starter].studio?.category==='Ambient'
+      const expand = ambient && !initial && !notes.length && pattern===original.current && bars===1
+      edit('Change instrument', { voice: next, bars:expand?4:bars, starter, synth:undefined, kit:undefined, acoustic:undefined, studio:undefined, notes: swap ? [] : notes, controls: swap ? undefined : pattern.controls })
       if (swap) seek(0)
+      if (!notes.length && ambient) setLength(bars===1 && !expand ? 8 : 16)
+      else if (!notes.length && studio?.category==='Ambient') setLength(1)
       if (swap || !notes.length) setBase(next === 'bass' ? 36 : 60)
     }
     if (swap && (notes.length || pattern.controls)) {
@@ -305,7 +316,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
   return <dialog ref={dialog} aria-label="Instruments" className="os-instrument"
     onCancel={e => { e.preventDefault(); if (midi) return; if (prompt) ask(undefined); else close() }}
     onKeyDown={e => {
-      if (saving || prompt || tools || midi || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return
+      if (saving || prompt || tools || midi || perform || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase()==='a' && notes.length) {
         e.preventDefault()
         e.stopPropagation()
@@ -338,7 +349,10 @@ export default function Instruments({ starter='Concert grand',context, meter=com
       </div>
       <div className="os-performance-tools">
         <button aria-label="Browse instruments" onClick={()=>{stop();openBrowse(true)}}>{pattern.starter??'Find a sound'} ▾</button>
-        <button onClick={()=>{stop();report('');showMidi('take')}}>Record performance</button>
+        {studio&&<button aria-label="Play instrument" className="os-open-deck" onClick={()=>{stop();openPlay(true)}}>
+          {studio.family==='Clean Guitar'?<Guitar size={16}/>:<Piano size={16}/>}Play</button>}
+        <button aria-label="Record performance" onClick={()=>{stop();report('');showMidi('take')}}>
+          Record<span className="os-rec-long"> performance</span></button>
       </div>
       <div className="os-options">
         <div className="os-voices" role="group" aria-label="Instrument sound">
@@ -424,6 +438,8 @@ export default function Instruments({ starter='Concert grand',context, meter=com
           setEnter(!enter)
         }}>Step input</button>
       </div>
+      {studio && (preparingKeys || !surface) && !perform && !midi && !saving && !browse && !patch && !tools && !prompt &&
+        <small className="os-monitor-status" data-warming={preparingKeys} role="status">{preparingKeys?'Preparing sound… Hold a key.':'Short previews only. Open Play to retry.'}</small>}
       <Performance drums={drums} kit={pattern.kit} fullKit={!!studio} base={base} active={active}
         play={pitch=>input(pitch,velocity,surface?.send(Uint8Array.of(144,pitch,velocity),performance.now(),true))}
         release={pitch=>surface?.send(Uint8Array.of(128,pitch,0),performance.now(),false)}/>
@@ -441,6 +457,9 @@ export default function Instruments({ starter='Concert grand',context, meter=com
         </button>
       </div>
     </fieldset>
+    {perform&&studio&&<StudioPlay sound={studio} pattern={pattern} player={player}
+      change={name=>choose(starters[name].voice,name)} close={()=>openPlay(false)}
+      record={(frets,octave,velocity)=>{openPlay(false);setFromPlay({octave,velocity});showMidi(frets?'frets':'take')}}/>}
     {patch && studio && <StudioControls starter={studio.name} pattern={pattern} pitch={selected?.pitch ?? (drums?36:base)}
       player={player} close={()=>showPatch(false)} apply={settings=>{
         if (edit('Apply '+device,{studio:settings},chosen)) showPatch(false)
@@ -470,15 +489,15 @@ export default function Instruments({ starter='Concert grand',context, meter=com
         return player.audition(sound.voice,pitch,88,name,undefined,undefined,undefined,
           name===pattern.starter ? pattern.studio : undefined)
       }}/>}
-    <MidiExchange context={context} complete={onClose} open={!!midi} direct={midi==='take'} snap={snap} pattern={pattern} save={saveFile} replace={importPattern} close={() => showMidi(false)}
-      player={player} monitor={surface} octave={base} preview={audition} connected={midiActive}
+    <MidiExchange context={context} complete={onClose} open={!!midi} direct={midi==='take'||midi==='frets'} startFrets={midi==='frets'} snap={snap} pattern={pattern} save={saveFile} replace={importPattern} close={()=>{showMidi(false);setFromPlay(undefined)}}
+      player={player} monitor={surface} octave={fromPlay?.octave??base} startVelocity={fromPlay?.velocity} preview={audition} connected={midiActive}
       applyMpe={notes=>{
         if(edit('Edit per-note expression',{notes},chosen)) showMidi(false)
       }}
       applyControls={points=>{
         if (edit('Edit MIDI controllers',{controls:points.length ? points : undefined},chosen)) showMidi(false)
       }}
-      disabled={saving || !!prompt || tools || patch || browse} prepare={() => player.prepareInput()} note={input} enter={enter} onActive={setMidiActive}/>
+      disabled={perform || saving || !!prompt || tools || patch || browse} prepare={() => player.prepareInput()} note={input} enter={enter} onActive={setMidiActive}/>
     {error && !prompt && <div className="os-warning" role="alert">{error}
       <button aria-label="Dismiss instrument message" onClick={() => report('')}><X size={16}/></button>
     </div>}

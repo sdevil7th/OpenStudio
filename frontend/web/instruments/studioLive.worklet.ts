@@ -3,11 +3,11 @@ import type { StudioSettings } from './pattern'
 declare class AudioWorkletProcessor { port:MessagePort }
 declare function registerProcessor(name:string,processor:typeof StudioLive):void
 declare const sampleRate:number
-type Options = StudioSettings & { wasm:WebAssembly.Module; model:number; manager:number }
+type Options = StudioSettings & { wasm:WebAssembly.Module; model:number; manager:number; capture:boolean }
 interface Kernel extends WebAssembly.Exports {
   memory:WebAssembly.Memory
   _initialize():void
-  studioLiveStart(rate:number,model:number,colour:number,vibrato:number,glide:number,release:number,gain:number):number
+  studioLiveStart(rate:number,model:number,colour:number,vibrato:number,glide:number,release:number,gain:number,attack:number):number
   studioMidi(status:number,a:number,b:number,range:number):void
   studioBend(channel:number,memberDelta:number,managerDelta:number):void
   studioGesture(channel:number,key:number,bendDelta:number,pressure:number,slide:number):void
@@ -23,6 +23,7 @@ class StudioLive extends AudioWorkletProcessor {
   private invalidBlock=new Error('Cannot render the voice output.')
   private count=0
   private manager:number
+  private capture:boolean
   private keys=new Int16Array(16).fill(-1)
   private bends=new Int16Array(16)
   private pressures=new Uint8Array(16)
@@ -31,11 +32,12 @@ class StudioLive extends AudioWorkletProcessor {
   private expression=127
   constructor({processorOptions}: {processorOptions:Options}) {
     super()
-    const {wasm,model,colour,vibrato,glide,release,gain,manager}=processorOptions
+    const {wasm,model,colour,vibrato,glide,release,gain,manager,attack=0}=processorOptions
     this.manager=manager
+    this.capture=processorOptions.capture
     const kernel=this.kernel=new WebAssembly.Instance(wasm).exports as Kernel
     kernel._initialize()
-    if (!kernel.studioLiveStart(sampleRate,model,colour,vibrato,glide,release,gain))
+    if (!kernel.studioLiveStart(sampleRate,model,colour,vibrato,glide,release,gain,attack))
       throw Error('Cannot prepare the Studio voice.')
     const address=kernel.studioBlock(1)
     if (!address) throw Error('Cannot prepare the voice output.')
@@ -78,7 +80,25 @@ class StudioLive extends AudioWorkletProcessor {
   }
   private midi(status:number,a:number,b:number) {
     const ch=status&15,kind=status>>4
-    if (this.manager<0) { this.route(ch,kind,a,b);return }
+    if (this.manager<0) {
+      // An ordinary recorded pattern has one wheel and one CC11 lane.
+      // A split controller or an on-screen wheel must affect held keys
+      // on every channel exactly as they will when replaying that take.
+      if (this.capture && (kind===14 || kind===11 && a===11)) {
+        for (let i=0;i<16;i++) this.route(i,kind,a,b)
+        return
+      }
+      this.route(ch,kind,a,b)
+      if (this.capture && kind===11 && a===121) {
+        // Reset the two shared lanes but keep other channels' pedals,
+        // pressure and modulation local to the original channel.
+        for (let i=0;i<16;i++) if (i!==ch) {
+          this.kernel.studioMidi(224|i,0,64,2)
+          this.kernel.studioMidi(176|i,11,127,2)
+        }
+      }
+      return
+    }
     // Manager bend stays on the channel. The native voice sums this with
     // its independent ±48 member gesture, including during release.
     if (ch===this.manager) {

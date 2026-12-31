@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { Play, RotateCcw, Square, X } from 'lucide-react'
-import { pitchName, studioFields, validatePattern, type Pattern, type StudioSettings } from './pattern'
+import { pitchName, studioFields, atmosphereFields, validatePattern, type Pattern, type StudioSettings } from './pattern'
 import { factoryStudio, starters } from './starters'
 import { Performance } from './Surfaces'
 import { Setting } from './Setting'
 import type { Player } from './player'
 
-const ids = Object.keys(studioFields) as (keyof StudioSettings)[]
+const ids = Object.keys(studioFields) as (keyof typeof studioFields)[]
 const velocities = { Soft: 46, Medium: 88, Firm: 121 }
-const same = (a:StudioSettings,b:StudioSettings)=>ids.every(id=>a[id]===b[id])
+const same = (a:StudioSettings,b:StudioSettings)=>a.attack===b.attack&&ids.every(id=>a[id]===b[id])
 
 // The draft stays local until Apply. Comparing, trying keys and restoring
 // factory values must never add individual steps to the pattern history.
@@ -67,7 +67,7 @@ export function StudioControls({ starter, pattern, pitch, player, apply, close }
       }
     } catch (reason) {
       if (token!==request.current) return
-      stop()
+      if (playing || key===undefined) stop()
       warn(reason instanceof Error?reason.message:'Unable to preview this sound.')
     }
   }
@@ -91,8 +91,9 @@ export function StudioControls({ starter, pattern, pitch, player, apply, close }
         <div className="os-synth-body">
           <p className="os-studio-tip"><strong>{sound.category}</strong> {sound.tip}</p>
           <div className="os-synth-settings">
+            {draft.attack!==undefined&&<Setting range={atmosphereFields.attack} value={draft.attack} change={attack=>update({...draft,attack})}/>}
             {ids.filter(id=>!drums||id==='colour'||id==='gain').map(id=>
-              <Setting key={id} range={studioFields[id]} value={draft[id]} change={v=>update({...draft,[id]:v})}/>)}
+              <Setting key={id} range={draft.attack!==undefined?atmosphereFields[id]:studioFields[id]} value={draft[id]} change={v=>update({...draft,[id]:v})}/>)}
           </div>
           {!drums&&<p>{draft.glide>0 ?
             'Mono pattern · Overlap notes to slide. Leave a gap for a fresh attack.' :
