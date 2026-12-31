@@ -34,8 +34,9 @@ assert(Number.isSafeInteger(offlineSeconds) && offlineSeconds>=0 && offlineSecon
 const slowOpen=process.env.OPENSTUDIO_CHECK_SLOW_OPEN==='1'
 const checkStall=process.env.OPENSTUDIO_CHECK_SYNC_STALL==='1'
 const checkLibrary=process.env.OPENSTUDIO_CHECK_LIBRARY_WAIT==='1'
-assert(!checkLibrary || !(week || slowOpen || checkStall),
-  'Library waits end before transfer. Run them separately from multi-day, slow-open and stalled saves.')
+const checkRecovery=process.env.OPENSTUDIO_CHECK_PRIVATE_RECOVERY==='1'
+assert(!checkLibrary || !(week || slowOpen || checkStall || checkRecovery),
+  'Library waits end before transfer. Run them separately from multi-day, slow-open, recovery and stalled saves.')
 // Drop the first foreground save before the worker receives it. Shorten
 // only its ten-minute inactivity alarm. Leave IndexedDB, real retry time,
 // provider traffic and the replacement worker unmodified.
@@ -77,6 +78,80 @@ async function stallOnce(page) {
   await page.locator('.audio-clip').nth(1).waitFor({state:'attached'})
   await library()
 }
+// Exercise the recovery guide when a pending local edit prevents opening
+// another cloud version. Keep the export and both codes inside the fixture.
+async function verifyPrivateRecovery(page,guest,title,project,libraryCode) {
+  const library=async p=>{
+    await click(p,'Session options')
+    await click(p,'Project library & backup')
+  }
+  const print=async p=>{
+    await click(p,'Export')
+    const pending=p.waitForEvent('download')
+    await click(p,'Stereo mix · WAV')
+    const bytes=await readFile(await (await pending).path())
+    assert.equal(bytes.length,wav.length)
+    assert(bytes.subarray(44).some(Boolean))
+    return bytes.subarray(44)
+  }
+  // Keep local File reads available on WebKit while the editor is offline.
+  await page.evaluate(()=>{
+    Object.defineProperty(navigator,'onLine',{configurable:true,value:false})
+    dispatchEvent(new Event('offline'))
+  })
+  await page.locator('.audio-clip').click()
+  await page.locator('.ruler').click({position:{x:64,y:6}})
+  await click(page,'Split at playhead')
+  await page.locator('.audio-clip').nth(1).waitFor({state:'attached'})
+  const edited=await print(page)
+  await library(page)
+  await click(page,'Export private copy')
+  const recovery=await page.getByLabel('Recovery code').inputValue()
+  assert(/^[A-Za-z0-9_-]{43}$/.test(recovery) && recovery!==libraryCode.slice('oslib1-'.length),
+    'Private recovery needs its own valid code')
+  await page.getByLabel('I saved the code separately').check()
+  const saving=page.waitForEvent('download')
+  await click(page,'Save encrypted file')
+  const file=await saving
+  const buffer=await readFile(await file.path())
+  assert.equal(buffer.subarray(0,8).toString(),'OSPRIV01')
+  await library(guest)
+  await click(guest,'Open private copy')
+  await guest.getByLabel('Private project file').setInputFiles({
+    name:'Rescued.osprivate',mimeType:'application/octet-stream',buffer})
+  await guest.getByLabel('Recovery code').fill(recovery)
+  await click(guest,'Unlock project')
+  await guest.locator('.audio-clip').nth(1).waitFor({state:'attached'})
+  await guest.reload()
+  await guest.locator('.audio-clip').nth(1).waitFor({state:'attached'})
+  assert.equal(await guest.locator('.audio-clip').count(),2)
+  assert((await print(guest)).equals(edited),'Independent recovery changed the split mix')
+  await click(page,cloud)
+  const browse=button(page,'Browse other projects')
+  await browse.waitFor()
+  assert(await browse.isDisabled(),'Export must not mark pending edits as delivered')
+  await click(page,'Close')
+  await library(page)
+  await click(page,'Stop syncing this project')
+  await button(page,'Stop syncing this project').waitFor({state:'hidden'})
+  await page.evaluate(()=>{
+    Reflect.deleteProperty(navigator,'onLine')
+    dispatchEvent(new Event('online'))
+  })
+  await click(page,cloud)
+  await click(page,title)
+  await project.click()
+  await page.getByLabel('Project recovery code').fill(libraryCode)
+  await click(page,'Find cloud versions')
+  await click(page,/^Untitled session/)
+  await click(page,'Open version')
+  await page.getByRole('dialog',{name:'Project library'}).waitFor({state:'hidden'})
+  await page.locator('.audio-clip').waitFor({state:'attached'})
+  assert.equal(await page.locator('.audio-clip').count(),1)
+  assert((await print(page)).equals(wav.subarray(44)),'Cloud version changed during recovery')
+  assert.equal(await guest.locator('.audio-clip').count(),2)
+}
+
 const checkRemix=process.env.OPENSTUDIO_CHECK_REMIX_SYNC==='1'
 const checkExchange=checkRemix || process.env.OPENSTUDIO_CHECK_CLOUD_EXCHANGE==='1'
 const checkComparison=process.env.OPENSTUDIO_CHECK_COMPARE==='1'
@@ -373,7 +448,7 @@ for(const browserName of ['chromium','webkit','firefox']) for(const provider of 
     const browser=await engines[browserName].launch({headless:true})
     t.after(()=>browser.close())
     let reads=0,writes=0,remoteCalls=0,reference=wav
-    let publications=0
+    let publications=0,providerMutations=0
     const faults=[]
     // Synthetic sessions only. Record response codes, never request bodies or links.
     const stages=[]
@@ -462,6 +537,9 @@ for(const browserName of ['chromium','webkit','firefox']) for(const provider of 
           }
           if(client===1 && reconnectedAt!==undefined) firstRetry??=performance.now()
           remoteCalls++
+          // Upload counts exclude Drive trash requests. Guard against any
+          // mutation during recovery, including a PATCH or future DELETE.
+          if(!['GET','HEAD'].includes(req.method())) providerMutations++
           if(req.method()==='POST') {
             writes++
             // Make a verified-count update observable even on fast loopback storage.
@@ -875,7 +953,7 @@ for(const browserName of ['chromium','webkit','firefox']) for(const provider of 
       // Offline creation must not create an empty folder or reuse a prior ID.
       await click(b,'Use '+title+' for new sessions')
       const recovery = await b.getByLabel('Library recovery code').inputValue()
-      assert.match(recovery,/^oslib1-[A-Za-z0-9_-]{43}$/)
+      assert(/^oslib1-[A-Za-z0-9_-]{43}$/.test(recovery),'Invalid library code format')
       await b.getByRole('checkbox',{name:/saved the library code/}).check()
       if (provider==='google') await b.getByRole('checkbox',{name:/Manage Drive history/}).check()
       await click(b,'Enable for new sessions')
@@ -936,13 +1014,23 @@ for(const browserName of ['chromium','webkit','firefox']) for(const provider of 
       await click(b,'Close')
       // A different browser can restore the new project using its library code.
       const c=await device(true)
-      await c.getByRole('button',{name:provider==='google'?/^OpenStudio Project /:/^openstudio-/}).nth(1).click()
+      const libraryProject=c.getByRole('button',{name:provider==='google'?/^OpenStudio Project /:/^openstudio-/}).nth(1)
+      const originalLabel=await libraryProject.innerText()
+      await libraryProject.click()
       await c.getByLabel('Project recovery code').fill(recovery)
       await click(c,'Find cloud versions')
       await click(c,/^Untitled session/)
       if(browserName==='chromium') await click(c,'Open version')
       await c.locator('.audio-clip').waitFor()
       await c.getByRole('dialog',{name:'Project library'}).waitFor({state:'hidden'})
+      if(checkRecovery) {
+        const prior=providerMutations,guest=await device(true,true)
+        try {
+          await verifyPrivateRecovery(c,guest,title,button(c,originalLabel),recovery)
+          assert.equal(providerMutations,prior,'Recovery must not modify provider data')
+          t.diagnostic('Independent split and original cloud version each matched 96,000 stereo frames without provider writes')
+        } finally { await guest.context().close() }
+      }
       await click(c,'Session options')
       await click(c,'Project library & backup')
       await click(c,cloud)

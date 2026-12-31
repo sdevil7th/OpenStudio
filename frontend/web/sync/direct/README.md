@@ -1,6 +1,6 @@
 # Direct automatic sync
 
-Development build · 28 December 2026. This editor path runs on web, the iPhone and iPad Home Screen app, and Android phones and tablets. The private web pilot at [Studio](https://studio.openstudio.org.in/) is restricted to the approved Google and Hugging Face testers. The private sign-in service also admits the [registered Android debug build](../../../../apps/android/README.md#google-drive-authorization-builds). Drive uses native consent through Google Play services. Hugging Face opens the account in the external browser. The ordinary APK has no Google authorization client. Keep the iPhone and iPad Home Screen app open for transfers. Public sign-in is inactive. Enabling a provider requires the [operator setup and release checks](../../../../services/authorization/README.md). Until then, keep using local saves, private files or a configured [desktop companion](../../../../tools/platform/sync-guide.md).
+Development build · 31 December 2026. This editor path runs on web, the iPhone and iPad Home Screen app, and Android phones and tablets. The private web pilot at [Studio](https://studio.openstudio.org.in/) is restricted to the approved Google and Hugging Face testers. The private sign-in service also admits the [registered Android debug build](../../../../apps/android/README.md#google-drive-authorization-builds). Drive uses native consent through Google Play services. Hugging Face opens the account in the external browser. The ordinary APK has no Google authorization client. Keep the iPhone and iPad Home Screen app open for transfers. Public sign-in is inactive. Enabling a provider requires the [operator setup and release checks](../../../../services/authorization/README.md). Until then, keep using local saves, private files or a configured [desktop companion](../../../../tools/platform/sync-guide.md).
 
 ## Connect one working project
 
@@ -26,6 +26,15 @@ Choose **New session** to use the default or **New local session** to make an ex
 - In the [development preview](../../../../docs/platform/instrument-sync-checkpoint.md#personal-cloud-accounts), the startup check waits up to two minutes for a direct provider. When the launch screen can offer a local fallback, each newly downloaded, decrypted and verified project part renews that two-minute wait. The total limit is 30 minutes. The progress count covers distinct parts. Studio checks the cloud head again before accepting the result. Repeated messages and metadata do not extend the wait. Choose **Open local copy now** to cancel the check before Studio commits an update. If the check times out or is cancelled, review cloud versions before editing locally. A transfer can take longer to finish on the sending device. Wait for its synced status before reopening elsewhere.
 - Review competing versions before choosing **Use current mix for everyone**. This selects one mix and retains earlier versions. It cannot combine the audio. A disconnected device can create a new branch later.
 - Sync pauses at 512 versions, 1,152 MiB or an earlier provider limit. A missing or changed file, a revoked grant, or an unavailable authorization service can also pause it. Check the status, keep a private export and resolve the cause before reconnecting. Studio never buys capacity. Managed Drive cleanup is restricted to eligible superseded history.
+
+## If two devices fill the project at the same time
+
+Two devices can each save a different mix into the last available slot. Studio can still list and open both versions if the files pass verification and stay within the recovery limits. Choosing a mix also takes space because Studio saves the choice as a new version.
+
+1. Keep both local projects and the original project or library recovery code. On each device with unsynced edits, choose **Project library → Export private copy**. Store the new **Recovery code** separately before choosing **Save encrypted file**.
+2. Verify each export with **Open private copy** in an empty browser profile or an empty workspace on another device. Check that your latest edits and audio are there. Keep the originals if verification fails.
+3. Pending edits prevent switching versions, even after export. If **Sync now** still cannot finish, use **Stop syncing this project** in the library only after verifying your backups. In the provider panel choose the original destination under **Open from**, enter the original project or library code and choose **Find cloud versions**.
+4. Compare and export the verified versions you want to keep. Check each file before starting a fresh sync destination for the chosen mix. Leave the old folder or bucket intact. Deleting individual files there can break several versions.
 
 ## Privacy and free usage
 

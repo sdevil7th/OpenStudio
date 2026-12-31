@@ -1,6 +1,6 @@
 # MIDI Learn in the portable mixer
 
-**Private development · 28 December 2026**
+**Private development · 31 December 2026**
 
 ## Connect and assign
 
@@ -35,6 +35,7 @@ The table shows normal direction. The conventions follow [Novation’s binary of
 
 - Simultaneous mapped controls share one draft. While playing, the mixer previews it at most once per display frame. After 350 ms without further changes the normal project save and Undo path records the gesture. The strip readouts reflect committed settings. **Cancel move** drops the unfinished draft. Stop on the controller finishes a live move first. Mapped controls change mixer values and leave automation points alone.
 - Closing MIDI Learn, leaving Studio, opening an editor, recording or disconnecting the device ends the connection. A pending draft can be lost. Manual slider drags and Latch passes take priority over MIDI. Studio drops late input and disconnects on overload.
+- A reconnected controller can appear under the same name and ID. If the browser replaces the input, Studio drops the old connection and releases held sampler notes. Use **Find MIDI inputs** again, check the port and choose **Connect mixer**. For instrument notes, use **Instruments & drums → MIDI**. For mapped samples, use **Sample pads → Sample keyboard → Play sample keyboard**. In either view choose **Find MIDI inputs**, select the port and choose **Connect input**.
 - Up to 64 bindings are stored locally per project and input, for the eight most recently edited profiles. Connect explicitly each time. Clearing site data clears these profiles. They are excluded from ZIP, sync and renders. Use a new profile if your browser assigns a new device ID.
 - Continuous controls use 7-bit CC values. In absolute mode, balance maps 0, 64 and 127 to hard left, center and hard right. Momentary CC switches trigger at 64 or above. Use ordinary CC numbers from 1 to 119, excluding 32 and 96–101. Relative mode applies to continuous controls only. MIDI Learn does not bind MPE, 14-bit CC or RPN/NRPN and cannot discover control surfaces automatically. Record MPE in the [instrument editor](hardware-routing.md#play-and-edit-mpe). Older builds can ignore profiles containing new encoder bindings.
 
@@ -44,7 +45,7 @@ Learn a supported absolute control and use **Find feedback outputs**. Keep motor
 
 ## Android input
 
-The [Android host](../../apps/android/README.md#usb-midi-input-in-the-editor--28-december-2026) can discover USB MIDI inputs when Web MIDI is unavailable. Open the port from **Instruments → MIDI** for notes or **Mixer and recording settings → MIDI Learn** for mappings. The foreground editor owns one input. Reconnect after leaving the app. The input path adds no Android permissions. Browsers with no MIDI API still have the touch keyboard and file import.
+The [Android host](../../apps/android/README.md#usb-midi-input-in-the-editor--28-december-2026) can discover USB MIDI inputs when Web MIDI is unavailable. Open the port from **Instruments & drums → MIDI** for notes or **Mixer and recording settings → MIDI Learn** for mappings. The foreground editor owns one input. Reconnect after leaving the app. The input path adds no Android permissions. Browsers with no MIDI API still have the touch keyboard and file import.
 
 The Android host tests cover byte framing, split messages, running status, disconnection and different API levels. Browser checks simulate host messages. Neither establishes physical USB compatibility or controller latency.
 
