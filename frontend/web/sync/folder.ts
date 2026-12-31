@@ -61,12 +61,14 @@ export class Backups {
   // the immutable hold reference until it is replaced or cleared.
   private readonly deadlines=new WeakMap<CloudHold,number>()
   private retryWait(hold?:CloudHold){
-    const wait=cloudWait(hold)
-    if(hold?.kind!=='wait')return wait
+    if(hold?.kind!=='wait')return cloudWait(hold)
     const now=performance.now()
     const deadline=this.deadlines.get(hold)
-    if(deadline!==undefined && now<deadline)return Math.ceil(deadline-now)
-    if(deadline===undefined&&Number.isFinite(wait))this.deadlines.set(hold,now+wait)
+    // Once admitted, expiry also belongs to this monotonic clock. Re-reading
+    // the wall date at zero would renew the pause after a clock rollback.
+    if(deadline!==undefined)return Math.max(0,Math.ceil(deadline-now))
+    const wait=cloudWait(hold)
+    if(Number.isFinite(wait))this.deadlines.set(hold,now+wait)
     return wait
   }
   private timer?: number
@@ -218,7 +220,7 @@ export class Backups {
     const hold=cloudHold({delay:error.delayMs})
     this.retryWait(hold)
     await this.checkpoint({hold},true).catch(()=>{})
-    if(this.grant?.hold===hold)this.report(pauseMessage(hold))
+    if(this.grant?.hold===hold)this.report(pauseMessage(hold,this.retryWait(hold)))
   }
   // A manual comparison can start after the panel rendered or after a
   // confirmation dialog closed. Use the grant's live, monotonic deadline.
@@ -590,7 +592,7 @@ export class Backups {
     const cloud = !!(grant.direct || grant.enroll)
     const wait = cloud ? this.retryWait(grant.hold) : 0
     if (wait && grant.hold) {
-      this.report(pauseMessage(grant.hold))
+      this.report(pauseMessage(grant.hold,wait))
       if (Number.isFinite(wait) && !this.paused && !document.hidden)
         this.timer=window.setTimeout(()=>this.start(0,true),wait)
       return

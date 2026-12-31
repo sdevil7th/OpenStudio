@@ -48,3 +48,16 @@ it('does not impose storage delays for invalid codes, cancellation or expired cr
   }
   expect(refresh).not.toHaveBeenCalled()
 })
+
+it('ignores a late rate limit from a previous login after a new account has been throttled',async()=>{
+  const old=account(),current=account(),refresh=vi.fn()
+  let reject!:(reason:unknown)=>void
+  const late=libraryRead(old,()=>new Promise((_,fail)=>{reject=fail}),refresh)
+  await expect(libraryRead(current,async()=>{throw new ProviderRetry('wait',92000)},refresh)).rejects.toThrow()
+  reject(new ProviderRetry('old account',4000))
+  await expect(late).rejects.toThrow()
+  expect(libraryWait(current)).toBe(92000)
+  vi.resetModules()
+  const reloaded=await import('./libraryWait')
+  expect(reloaded.libraryWait(current)).toBe(92000)
+})

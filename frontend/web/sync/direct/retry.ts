@@ -18,9 +18,9 @@ export function cloudWait(hold?:CloudHold, now=Date.now()) {
   return Math.max(0,hold.until-now)
 }
 
-export function pauseMessage(hold:CloudHold) {
+export function pauseMessage(hold:CloudHold, wait:number) {
   if (hold.kind==='access') return 'Sign in again to continue. Your project is saved locally.'
-  if (hold.kind==='wait' && cloudWait(hold)!==Infinity) return 'Saved here · sync queued'
+  if (hold.kind==='wait' && wait!==Infinity) return 'Saved here · sync queued'
   return 'Sync paused · review cloud storage and use Retry. Your project is saved locally.'
 }
 

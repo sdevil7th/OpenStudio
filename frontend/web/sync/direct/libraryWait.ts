@@ -7,6 +7,9 @@ import {cloudHold} from './retry'
 export class ProviderRetry extends Retry {}
 type Deadline={id:string; end:number}
 const live=new Map<Authorization['provider'],Deadline>()
+// Multiple reads can overlap. A response from a retired login must never
+// replace the current login's deadline, including the copy used on reload.
+const reader=new Map<Authorization['provider'],string>()
 const key=(auth:Authorization)=>'openstudio.library-wait.'+auth.provider
 
 // A library read has no project grant yet. Keep only the random local login
@@ -29,9 +32,11 @@ export function libraryWait(auth:Authorization){
 
 export async function libraryRead<T>(auth:Authorization,read:()=>Promise<T>,refresh:()=>void){
   if(libraryWait(auth))throw Error('Storage requested a pause. Try again later.')
+  reader.set(auth.provider,auth.id)
   try{return await read()}
   catch(error){
     if(error instanceof ProviderRetry){
+      if(reader.get(auth.provider)!==auth.id)throw Error('The storage account changed. Refresh the project list.')
       const wall=Date.now()
       const hold=cloudHold({delay:error.delayMs},wall)
       if(hold.kind==='wait'){

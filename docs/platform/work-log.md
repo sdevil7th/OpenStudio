@@ -232,3 +232,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 - Reused the native Linux job’s official Ubuntu HTTPS mirror list before package installation in all four Linux browser jobs. Left runners without the mirror file alone. Preserved installer timeouts, download retries, test coverage and release checks. No release, deploy or manual workflow dispatch.
 - Staff reviewed the fix. Parsed the workflow and compared all other steps to the preceding version. Checked missing, unwritable, existing and repeated mirror setup in temporary files. Actionlint passed. Of 30 workflow, policy, toolchain and qualification tests, 29 passed locally and Linux process-group cleanup was skipped on macOS. The GitHub run for this commit will exercise the hosted runners.
 - Website `270dbee` is on the remote feature branch after 273 default and 34 opt-in tests. No website PR, deployment or GitHub Actions run was reported for that commit. The linked QA checkout was archived and removed. Both primary checkouts remain on their feature branches.
+
+### 31 December 2026 · Priority 1 storage
+
+- Added [individual results](offline-8e9ffd44.md). Staff reviewed 84 and the delayed status now uses the same monotonic deadline as the scheduler.
+- Passed 216 storage checks, 74 isolated cloud tests, 54 Python sync tests, three renewal cases and both packaged desktop provider fixtures. No real account, private audio or network storage. Longer independent checks are logged separately.

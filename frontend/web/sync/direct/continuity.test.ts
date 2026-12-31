@@ -646,19 +646,20 @@ it('keeps the manual recovery key and destination across first upload access los
   } finally { lookup.mockRestore() }
 })
 
-it('keeps the running provider delay through a forward clock jump without blocking a later save',async()=>{
+it.each([2, -2, -48])('keeps the running provider delay through a %i hour clock jump',async hours=>{
   const {grant,snapshot,backups}=harness()
   backups.resume(grant,snapshot,2)
   await clock(500)
   await jobs[0].send({error:'Retry later',delay:60000})
   await clock()
-  vi.setSystemTime(Date.now()+2*60*60*1000)
+  vi.setSystemTime(Date.now()+hours*60*60*1000)
   backups.schedule(snapshot,3)
   backups.retry()
   doc.dispatchEvent(new Event('visibilitychange'))
   window.dispatchEvent(new Event('online'))
   expect(backups.requestSync()).toBe('retry')
   expect(backups.disclosure(grant.project)?.retryAt).toBe(Date.now()+60000)
+  expect(backups.getStatus()).toContain('sync queued')
   await clock(59999)
   expect(jobs).toHaveLength(1)
   await clock(3)
