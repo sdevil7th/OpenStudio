@@ -1,0 +1,295 @@
+// In-memory control and sample-clock checks. No device, files or audition.
+#include "../../Source/StudioPerformance.h"
+#include <cstdlib>
+#include <iostream>
+#include <limits>
+#include <vector>
+
+namespace
+{
+using StudioPerformance::Bank;
+using StudioPerformance::Settings;
+using StudioPerformance::drumKit;
+using Buffer = std::vector<float>;
+constexpr int rate = 48000;
+
+void require(bool condition, const char* message)
+{
+    if (!condition)
+    {
+        std::cerr << message << '\n';
+        std::exit(EXIT_FAILURE);
+    }
+}
+
+Buffer render(Bank& bank, int frames, int block = 1024)
+{
+    Buffer out(frames, std::numeric_limits<float>::quiet_NaN());
+    for (int pos = 0; pos < frames; pos += block)
+        bank.render(out.data() + pos, std::min(block, frames - pos));
+    for (float x : out)
+        require(std::isfinite(x) && std::abs(x) <= 1.f, "Nonfinite, unwritten or unbounded output");
+    return out;
+}
+
+double rms(const Buffer& audio)
+{
+    double power = 0;
+    for (double x : audio) power += x*x;
+    return std::sqrt(power / audio.size());
+}
+
+// Compare a known test note with two nearby off-pitch controls. This measures
+// the oscillator clock, not perceived tuning or the quality of a preset.
+double levelAt(const Buffer& audio, double hz, int sampleRate)
+{
+    const double step = 6.283185307179586 * hz / sampleRate;
+    double x = 0, y = 0;
+    for (size_t i = 0; i < audio.size(); ++i)
+    {
+        x += audio[i] * std::sin(i * step);
+        y += audio[i] * std::cos(i * step);
+    }
+    return std::hypot(x, y) / audio.size();
+}
+
+void checkPitch(const Buffer& audio, double hz, int sampleRate = rate)
+{
+    const auto target = levelAt(audio, hz, sampleRate);
+    const auto off = std::max(levelAt(audio, hz - 40, sampleRate), levelAt(audio, hz + 40, sampleRate));
+    if (target < .0001 || target < 3 * off)
+    {
+        std::cerr << "Expected " << hz << " Hz at " << sampleRate << " Hz, target "
+                  << target << ", control " << off << '\n';
+        std::exit(EXIT_FAILURE);
+    }
+}
+
+void sampleClocks()
+{
+    Bank bank;
+    // Exercise each melodic backend, including the independent pluck clock.
+    for (int sr : {8000, 44100, 48000, 96000, 192000, 352800, 384000})
+        for (int model : {4, 7, 12})
+        {
+            bank.configure(float(sr), {model, .5f, 0, 0, 100});
+            bank.noteOn(0, 69, 110);
+            render(bank, sr / 20);
+            checkPitch(render(bank, sr / 10), 440, sr);
+            bank.noteOff(0, 69);
+            render(bank, sr / 10 - 1);
+            require(bank.active() == 1, "Release ended early");
+            require(render(bank, 1)[0] == 0 && !bank.active(), "Release exceeded 100 ms");
+        }
+}
+
+void replay()
+{
+    Bank bank;
+    for (int model = 1; model <= 15; ++model)
+    {
+        const auto phrase = [&](int block) {
+            bank.reset();
+            const Settings preset {model};
+            bank.configure(rate, preset);
+            const int key = model == drumKit ? 38 : 60;
+            bank.noteOn(0, key, 105);
+            auto out = render(bank, 3653, block);
+            bank.configure(rate, preset);
+            bank.control(0, 74, 100);
+            bank.noteOn(1, key + 4, 75);
+            bank.noteOff(0, key);
+            const auto tail = render(bank, 6717, block);
+            out.insert(out.end(), tail.begin(), tail.end());
+            return out;
+        };
+        const auto reference = phrase(8192);
+        require(rms(reference) > .0001, "Silent model");
+        require(reference == phrase(37), "Reset or render block size changed the phrase");
+        bank.configure(rate, {model == 1 ? 2 : 1});
+        require(!bank.active() && rms(render(bank, 32)) == 0, "Voice survived preset switch");
+    }
+    bank.noteOn(0, 69, 120);
+    bank.configure(96000, {1});
+    require(!bank.active(), "Voice survived a sample-rate change");
+}
+
+void controls()
+{
+    Bank bank;
+    const auto strike = [&](int velocity, float db) {
+        bank.reset();
+        bank.configure(rate, {13, .5f, 0, 0, 50, db});
+        bank.noteOn(0, 69, velocity);
+        return rms(render(bank, 4800));
+    };
+    const auto soft = strike(35, -12);
+    const auto loud = strike(118, -12);
+    require(loud > soft * 2, "Velocity response missing");
+    require(std::abs(strike(118, -24) / loud - std::pow(10., -.6)) < .0001, "Output dB scaling");
+
+    auto untouched = bank;
+    bank.bend(15, 2);
+    bank.pressure(15, 1);
+    bank.touch(0, 62, 1);
+    require(render(bank, 200) == render(untouched, 200), "Expression affected an unrelated key");
+    bank.pressure(0, 1);
+    require(render(bank, 1200) != render(untouched, 1200), "Channel pressure ignored");
+
+    // Use one oscillator instead of the beating, detuned poly pair for pitch.
+    bank.configure(rate, {4, .5f, 0, 0, 50});
+    bank.noteOn(0, 69, 110);
+    render(bank, 2400);
+    bank.bend(0, 2);
+    render(bank, 1800);
+    checkPitch(render(bank, 4800), 440 * std::exp2(2. / 12));
+    bank.control(0, 11, 0);
+    render(bank, 3000);
+    require(rms(render(bank, 200)) < .00001, "Expression zero failed to silence held note");
+    bank.control(0, 121, 0);
+    render(bank, 1800);
+    checkPitch(render(bank, 4800), 440);
+
+    bank.control(0, 64, 127);
+    bank.noteOn(0, 69, 0); // Zero velocity is a key-up.
+    require(rms(render(bank, rate / 5)) > .0001 && bank.active() == 1, "Sustain did not hold");
+    bank.control(0, 64, 0);
+    render(bank, rate / 20);
+    require(!bank.active(), "Pedal release left a held voice");
+
+    bank.control(0, 64, 127);
+    bank.noteOn(0, 69, 110);
+    bank.noteOff(0, 69);
+    bank.control(0, 121, 0);
+    render(bank, rate / 20);
+    require(!bank.active(), "Controller reset left a pedal-held voice");
+}
+
+void independentGestures()
+{
+    // Below the output knee the chord must exactly follow the two isolated
+    // notes. A gesture on the upper voice must leave the lower one alone.
+    Bank chord, upper, lower;
+    for (auto* bank : {&chord, &upper, &lower})
+        bank->configure(rate, {4, .5f, 0, 0, 150, -18});
+    chord.noteOn(0, 57, 98);
+    lower.noteOn(0, 57, 98);
+    chord.noteOn(0, 69, 110);
+    upper.noteOn(0, 69, 110);
+    for (auto* bank : {&chord, &upper, &lower}) render(*bank, 3000);
+    for (auto* bank : {&chord, &upper})
+    {
+        bank->gesture(0, 69, 12, .5f, .25f);
+        bank->touch(0, 69, .9f);
+    }
+    for (auto* bank : {&chord, &upper, &lower}) render(*bank, 2000);
+    const auto mixed = render(chord, 4800);
+    const auto high = render(upper, 4800);
+    const auto low = render(lower, 4800);
+    checkPitch(high, 880);
+    checkPitch(low, 220);
+    for (size_t i = 0; i < mixed.size(); ++i)
+        require(std::abs(mixed[i] - (low[i] + high[i])) < 1.e-6f, "Gesture leaked between notes");
+}
+
+void glide()
+{
+    Bank bank;
+    bank.configure(rate, {4, .5f, 0, 400, 50});
+    bank.noteOn(0, 57, 100);
+    render(bank, 4800);
+    auto straight = bank;
+    bank.noteOn(0, 69, 90);
+    require(bank.active() == 1, "Legato allocated a second sustained voice");
+    const float first = render(bank, 1)[0];
+    require(std::abs(first - render(straight, 1)[0]) < .0001f, "Slide restarted the waveform");
+    render(bank, 8640 - 1);
+    checkPitch(render(bank, 1920), std::sqrt(220. * 440.)); // 180–220 ms
+    render(bank, 8640);
+    checkPitch(render(bank, 4800), 440);
+    bank.noteOff(0, 69);
+    render(bank, 19200);
+    checkPitch(render(bank, 4800), 220);
+    bank.noteOff(0, 57);
+    render(bank, 2400);
+    require(!bank.active(), "Glide returned to a released key");
+
+    bank.configure(rate, {13});
+    bank.noteOn(0, 60, 120);
+    bank.noteOn(0, 64, 100);
+    bank.noteOn(1, 60, 80);
+    require(bank.active() == 3, "Glide off suppressed a chord");
+    bank.configure(rate, {13, .5f, 0, 50});
+    render(bank, 384);
+    require(bank.active() == 2, "Enabling glide should leave one held voice per channel");
+}
+
+void retriggerAndSteal()
+{
+    Bank bank;
+    bank.configure(rate, {13});
+    bank.noteOn(0, 60, 110);
+    render(bank, 1024);
+    bank.noteOn(0, 60, 100);
+    bank.noteOff(0, 60);
+    render(bank, 8000);
+    require(bank.active() == 1, "Earlier release killed a retriggered note");
+    bank.noteOff(0, 60);
+    render(bank, 7200);
+    require(!bank.active(), "Retrigger leaked a note");
+
+    // Force the only channel-zero voice out of the 32 slots. Silencing the
+    // new channel immediately should leave only the old channel's short fade.
+    bank.noteOn(0, 69, 112);
+    for (int key = 35; key < 66; ++key) bank.noteOn(1, key, 127);
+    render(bank, 3001);
+    bank.noteOn(1, 66, 127);
+    require(bank.active() == 32, "Voice pool size changed");
+    bank.control(1, 120, 0);
+    require(rms(render(bank, 32)) > .000001, "Unrelated panic removed the stolen voice fade");
+    bank.control(0, 120, 0);
+    require(!bank.active() && rms(render(bank, 64)) == 0, "All Sound Off leaked residual audio");
+    bank.control(0, 64, 127);
+    bank.noteOn(0, 64, 100);
+    render(bank, 1000);
+    bank.control(0, 123, 0);
+    render(bank, 576);
+    require(!bank.active(), "All Notes Off did not finish under sustain");
+}
+
+void hats()
+{
+    Bank bank;
+    for (int closed : {42, 44, 22})
+    {
+        bank.reset();
+        bank.configure(rate, {drumKit});
+        bank.noteOn(0, 46, 112);
+        bank.noteOff(0, 46);
+        bank.noteOn(1, 26, 90);
+        render(bank, 4800);
+        require(bank.active() == 2, "Ordinary key-up choked an open hat");
+        bank.noteOn(0, closed, 115);
+        render(bank, 719);
+        require(bank.active() == 3, "Hat choke cut off abruptly");
+        render(bank, 1);
+        require(bank.active() == 2, "Hat choke missed or crossed channels");
+        bank.noteOff(0, closed, true);
+        render(bank, 240);
+        require(bank.active() == 1, "Explicit gate ignored");
+        render(bank, 2 * rate);
+        require(!bank.active(), "Open hat exceeded one-shot lifetime");
+    }
+}
+}
+
+int main()
+{
+    sampleClocks();
+    replay();
+    controls();
+    independentGestures();
+    glide();
+    retriggerAndSteal();
+    hats();
+}

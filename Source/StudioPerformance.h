@@ -1,0 +1,436 @@
+#pragma once
+#include "StudioWinds.h"
+#include "StudioStrings.h"
+#include "StudioKeys.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+
+// Same sample clock and note lifecycle in JUCE and the offline WASM worker.
+// MIDI channels are zero-based here. Each polyphonic note also owns its
+// expression lane, so imported per-note gestures never bend a whole chord.
+namespace StudioPerformance
+{
+constexpr int drumKit = 14;
+struct Settings
+{
+    int model = 0;
+    float colour = .5f, vibrato = 0, glide = 0, release = 150, gain = -6;
+};
+struct HeldKey
+{
+    std::uint64_t serial = 0;
+    float bend = 0, pressure = 0, slide = 0;
+    std::uint16_t presses = 0;
+    std::uint8_t velocity = 0, strikes = 0;
+};
+struct Channel
+{
+    float bend = 0, pressure = 0, slide = 0, wheel = 0, expression = 1, volume = 1;
+    float stolen = 0;
+    bool sustain = false, soft = false;
+    std::array<HeldKey,128> held {};
+
+    int newestKey() const noexcept
+    {
+        int latest = -1;
+        for (int key = 0; key < 128; ++key)
+            if (held[key].presses && (latest < 0 || held[key].serial > held[latest].serial))
+                latest = key;
+        return latest;
+    }
+};
+struct Slot
+{
+    StudioWinds::Voice winds;
+    StudioStrings::Voice strings;
+    StudioKeys::Voice keys;
+    int channel = 0, note = -1;
+    std::uint64_t serial = 0;
+    unsigned life = 0;
+    bool down = false;
+    // Double precision keeps cents-per-frame steps accurate on long, slow
+    // slides at high sample rates. Each voice advances its own glide clock.
+    double hz = 0, target = 0, increment = 1;
+    float last = 0, fadeBase = 1;
+    int slideFrames = 0, fade = 0, release = 0;
+    float bend = 0, pressure = 0, colour = .5f, vibrato = 0, level = 1;
+    float noteBend = 0, notePressure = 0, noteSlide = 0;
+
+    void releaseIn(int frames) noexcept
+    {
+        frames = std::max(1,frames);
+        if (!fade || fade > frames)
+        {
+            // A retrigger or choke may shorten a fade already in progress.
+            // Preserve its instantaneous amplitude instead of restarting at 1.
+            if (fade)
+            {
+                const float remaining = float(fade)/release;
+                fadeBase *= remaining*remaining;
+            }
+            else fadeBase = 1;
+            fade = release = frames;
+        }
+        down = false;
+    }
+    void apply(const HeldKey& key) noexcept
+    {
+        noteBend = key.bend;
+        notePressure = key.pressure;
+        noteSlide = key.slide;
+    }
+    void glideTo(int key, float frequency, int frames) noexcept
+    {
+        note = key;
+        target = frequency;
+        slideFrames = std::max(1, frames);
+        increment = std::exp2(std::log2(target / hz) / slideFrames);
+    }
+    void strike(int model, float sr, float velocity, unsigned seed) noexcept
+    {
+        if (model <= 6) winds.start(model-1,sr,hz,velocity,seed);
+        else if (model <= 11) strings.start(model-7,sr,hz,velocity,seed);
+        else keys.start(model-12,sr,hz,velocity,seed);
+    }
+    float sample(int model, float frequency) noexcept
+    {
+        if (model <= 6) return winds.next(frequency, pressure, colour, vibrato);
+        if (model <= 11) return strings.next(frequency, pressure, colour, vibrato);
+        return keys.next(frequency, pressure, colour, vibrato);
+    }
+};
+
+template<int channelCount>
+class VoiceBank
+{
+    std::array<Slot,32> slots {};
+    std::array<Channel,channelCount> channels {};
+    std::uint64_t sequence = 0;
+    float rate = 48000, smooth = .01f, gain = 1, stealDecay = .98f;
+    Settings preset {};
+
+    static bool validChannel(int value) noexcept { return value >= 0 && value < channelCount; }
+    static bool dataByte(int value) noexcept { return value >= 0 && value <= 127; }
+    static float checked(float x, float lo, float hi, float fallback = 0) noexcept
+    {
+        return std::isfinite(x) ? std::clamp(x,lo,hi) : fallback;
+    }
+    float frequency(int note) const noexcept
+    {
+        return std::min(rate*.4f, 440.f*std::exp2((note-69)/12.f));
+    }
+    int ms(float duration) const noexcept { return std::max(1,int(duration*.001f*rate+.5f)); }
+    void lift(Slot& s) const noexcept { s.releaseIn(ms(preset.release)); }
+    bool kit() const noexcept { return preset.model == drumKit; }
+    bool mono() const noexcept { return !kit() && preset.glide > 0; }
+    bool sustained() const noexcept
+    {
+        switch (preset.model)
+        {
+            case 1: case 2: case 4: case 5: case 13: case 15: return true;
+            default: return false;
+        }
+    }
+    float amplitude(const Channel& c) const noexcept { return gain*c.volume*c.expression; }
+
+    // Let cymbals ring while returning short, already silent hits to the pool.
+    static int drumDuration(int key) noexcept
+    {
+        switch (key)
+        {
+            case 22: case 42: case 44: case 37: case 62: case 75: case 76:
+            case 77: case 80: return 350;
+            case 69: case 70: case 71: case 73: case 78: return 490;
+            case 38: case 39: case 40: return 850;
+            case 35: case 36: return 1050;
+            case 41: case 43: case 45: case 47: case 48: case 50:
+            case 72: case 74: case 79: return 1450;
+            case 26: case 46: return 1650;
+            case 55: return 2200;
+            case 49: case 51: case 52: case 53: case 57: case 59: case 81: return 3800;
+            default: return 980;
+        }
+    }
+
+    void enterMono() noexcept
+    {
+        std::array<Slot*,channelCount> current {};
+        for (auto& s : slots)
+        {
+            if (s.note < 0 || !s.down) continue;
+            auto& keep = current[s.channel];
+            if (!keep || keep->serial < s.serial)
+            {
+                if (keep) keep->releaseIn(ms(8));
+                keep = &s;
+            }
+            else s.releaseIn(ms(8));
+        }
+    }
+
+    Slot& allocate() noexcept
+    {
+        auto* slot = &slots[0];
+        for (auto& s : slots)
+        {
+            if (s.note < 0) return s;
+            if ((s.fade != 0) != (slot->fade != 0) ? s.fade != 0 : s.serial < slot->serial)
+                slot = &s;
+        }
+        // Only the stolen voice's channel owns this dezipper. CC120 on a
+        // different channel must leave its residual untouched.
+        channels[slot->channel].stolen += slot->last;
+        return *slot;
+    }
+
+    void play(int channel, int key, Slot* previous) noexcept
+    {
+        auto& c = channels[channel];
+        auto& held = c.held[key];
+        const float pitch = frequency(key);
+        const bool fretted = preset.model >= 7 && preset.model <= 11;
+        if (previous && (sustained() || fretted))
+        {
+            const int travel = ms(preset.glide);
+            if (fretted)
+                previous->strings.slide(float(previous->hz),pitch,held.velocity/127.f * (c.soft ? .68f : 1.f),travel);
+            else if (preset.model <= 6)
+                previous->winds.connect(held.velocity/127.f * (c.soft ? .68f : 1.f),key-previous->note,travel);
+            previous->glideTo(key,pitch,travel);
+            previous->serial = held.serial;
+            previous->apply(held);
+            return;
+        }
+
+        // Hammered, pizzicato and short bowed notes need a fresh excitation
+        // even if the preceding key is still down. Tune the new model for the
+        // destination, then slide in from the instantaneous previous pitch.
+        // Snapshot before allocation because a stolen slot can be 'previous'.
+        const double from = previous ? previous->hz : pitch;
+        const float bendAtStart = previous ? previous->bend : std::exp2((c.bend+held.bend)/12.f);
+        if (previous) previous->releaseIn(ms(8));
+        auto& s = allocate();
+        s.channel = channel; s.note = key; s.serial = held.serial;
+        s.down = true; s.fade = s.release = s.slideFrames = 0;
+        s.hz = pitch; s.last = 0; s.fadeBase = 1;
+        s.life = kit() ? unsigned(ms(float(drumDuration(key)-20))) : 0;
+        s.apply(held);
+        s.bend = bendAtStart;
+        s.level = amplitude(c);
+        s.colour = std::clamp(preset.colour+c.slide+held.slide,0.f,1.f);
+        s.vibrato = std::min(1.f,preset.vibrato+c.wheel);
+        s.pressure = std::min(1.f,c.pressure+held.pressure);
+        // A strike advances the variation of this key alone. Adding a drum
+        // or changing chord ordering does not change another key's phase.
+        const auto seed = (unsigned(key)+1u)*2654435761u ^ unsigned(++held.strikes)*2246822519u;
+        s.strike(preset.model,rate,held.velocity/127.f * (c.soft ? .68f : 1.f),seed);
+        if (previous)
+        {
+            s.hz = from;
+            s.glideTo(key,pitch,ms(preset.glide));
+        }
+    }
+
+public:
+    void reset() noexcept
+    {
+        for (auto& s : slots) { s.note = -1; s.down = false; }
+        for (auto& ch : channels) ch = {};
+        sequence = 0;
+        preset.model = 0;
+    }
+    void configure(float sampleRate, Settings settings) noexcept
+    {
+        const float nextRate = checked(sampleRate,8000.f,768000.f,48000.f);
+        if (settings.model < 1 || settings.model > 15) settings.model = 0;
+        settings.colour = checked(settings.colour,0,1,.5f);
+        settings.vibrato = checked(settings.vibrato,0,1);
+        settings.glide = checked(settings.glide,0,400);
+        settings.release = checked(settings.release,20,1800,150);
+        settings.gain = checked(settings.gain,-36,0,-6);
+        const bool wasMono = mono();
+        const bool changed = nextRate != rate || preset.model != settings.model;
+        if (changed)
+        {
+            reset();
+            rate = nextRate;
+            smooth = 1.f-std::exp(-1.f/(rate*.003f));
+            stealDecay = 1.f-smooth;
+        }
+        if (changed || settings.gain != preset.gain)
+            gain = std::exp2(settings.gain/6.020599913f);
+        preset = settings;
+        if (!changed && !wasMono && mono()) enterMono();
+    }
+    int active() const noexcept
+    {
+        int count = 0;
+        for (const auto& s : slots) count += s.note >= 0;
+        if (!count)
+            for (const auto& c : channels) if (c.stolen != 0) return 1;
+        return count;
+    }
+
+    void noteOn(int channel, int key, int velocity) noexcept
+    {
+        if (!preset.model || !validChannel(channel) || !dataByte(key) || !dataByte(velocity)) return;
+        if (!velocity) { noteOff(channel,key); return; }
+        auto& held = channels[channel].held[key];
+        // A repeated pitch retriggers a single voice. Ignore earlier releases
+        // until the last matching key-up. Drum one-shots may omit key-ups.
+        if (kit()) held.presses = 1;
+        else if (held.presses < 65535) ++held.presses;
+        held.serial = ++sequence;
+        held.velocity = static_cast<std::uint8_t>(velocity);
+        held.bend = held.pressure = held.slide = 0;
+        Slot* previous = nullptr;
+        for (auto& s : slots)
+        {
+            if (s.note < 0 || s.channel != channel) continue;
+            if (kit() && (s.note == 46 || s.note == 26) && (key == 42 || key == 44 || key == 22))
+                s.releaseIn(ms(15));
+            if (s.note == key) s.releaseIn(ms(6));
+            else if (mono() && s.down) previous = &s;
+        }
+        play(channel,key,previous);
+    }
+    void noteOff(int channel, int key, bool gate=false) noexcept
+    {
+        if (!validChannel(channel) || !dataByte(key)) return;
+        auto& c = channels[channel];
+        auto& held = c.held[key];
+        if (held.presses && --held.presses) return;
+        if (kit() && !gate) return;
+        for (auto& s : slots)
+        {
+            if (s.channel != channel || !s.down || s.note != key) continue;
+            if (mono())
+            {
+                const int back = c.newestKey();
+                if (back >= 0) { play(channel,back,&s); return; }
+            }
+            s.down = false;
+            if (gate) s.releaseIn(ms(5));
+            else if (!c.sustain) lift(s);
+        }
+    }
+    void gesture(int channel, int key, float bend, float pressure, float slide) noexcept
+    {
+        if (!validChannel(channel) || !dataByte(key)) return;
+        auto& held = channels[channel].held[key];
+        if (!held.presses) return;
+        held.bend = checked(bend,-96,96);
+        held.pressure = checked(pressure,0,1);
+        held.slide = checked(slide,-1,1);
+        for (auto& s : slots)
+            if (s.down && s.channel == channel && s.note == key) s.apply(held);
+    }
+    void touch(int channel, int key, float pressure) noexcept
+    {
+        if (!validChannel(channel) || !dataByte(key)) return;
+        auto& held = channels[channel].held[key];
+        if (!held.presses) return;
+        held.pressure = checked(pressure,0,1);
+        for (auto& s : slots)
+            if (s.down && s.channel == channel && s.note == key) s.notePressure = held.pressure;
+    }
+    void bend(int ch, float semitones) noexcept
+    {
+        if (validChannel(ch)) channels[ch].bend = checked(semitones,-96,96);
+    }
+    void pressure(int ch,float value) noexcept
+    {
+        if (validChannel(ch)) channels[ch].pressure = checked(value,0,1);
+    }
+    void control(int ch,int cc,int value) noexcept
+    {
+        if (!validChannel(ch) || !dataByte(cc) || !dataByte(value)) return;
+        auto& c = channels[ch];
+        switch (cc)
+        {
+            case 1: c.wheel = value/127.f; break;
+            case 7: c.volume = value/127.f; break;
+            case 11: c.expression = value/127.f; break;
+            case 67: c.soft = value >= 64; break;
+            case 74: c.slide = (value-64)/128.f; break;
+            case 120: case 123:
+                for (auto& held : c.held) held.presses = 0;
+                for (auto& s : slots) if (s.note >= 0 && s.channel == ch)
+                {
+                    if (cc == 120) { s.note = -1; s.down = false; }
+                    else s.releaseIn(ms(12));
+                }
+                if (cc == 120) c.stolen = 0;
+                break;
+            case 121:
+                c.bend = c.pressure = c.slide = c.wheel = 0;
+                c.soft = false; c.expression = c.volume = 1;
+                for (auto& held : c.held) held.bend = held.pressure = held.slide = 0;
+                for (auto& s : slots) if (s.note >= 0 && s.channel == ch)
+                    s.noteBend = s.notePressure = s.noteSlide = 0;
+                value = 0;
+                [[fallthrough]];
+            case 64:
+                c.sustain = value >= 64;
+                if (!c.sustain && !kit()) for (auto& s : slots)
+                    if (s.note >= 0 && s.channel == ch && !s.down && !s.fade) lift(s);
+                break;
+        }
+    }
+
+    // Render up to the next event. Targets are constant across the span.
+    void render(float* output,int frames) noexcept
+    {
+        if (!output || frames <= 0) return;
+        std::fill_n(output,frames,0.f);
+        for (auto& c : channels) if (c.stolen != 0)
+        {
+            for (int i=0;i<frames;++i)
+            {
+                output[i] += c.stolen;
+                c.stolen *= stealDecay;
+                if (std::abs(c.stolen) < 1.e-10f) { c.stolen = 0; break; }
+            }
+        }
+        for (auto& s : slots)
+        {
+            if (s.note < 0) continue;
+            const auto& c = channels[s.channel];
+            const float pitch = std::exp2((s.noteBend+c.bend)/12.f);
+            const float press = std::min(1.f,c.pressure+s.notePressure);
+            const float tone = std::clamp(preset.colour+c.slide+s.noteSlide,0.f,1.f);
+            const float depth = std::min(1.f,preset.vibrato+c.wheel);
+            const float volume = amplitude(c);
+            for (int i=0;i<frames;++i)
+            {
+                if (s.slideFrames) s.hz = --s.slideFrames ? s.hz*s.increment : s.target;
+                s.bend += smooth*(pitch-s.bend);
+                s.colour += smooth*(tone-s.colour);
+                s.pressure += smooth*(press-s.pressure);
+                s.vibrato += smooth*(depth-s.vibrato);
+                s.level += smooth*(volume-s.level);
+                const auto frequencyHz = std::clamp(float(s.hz)*s.bend,8.f,.4f*rate);
+                float x = s.sample(preset.model,frequencyHz)*s.level;
+                if (s.life && --s.life == 0) s.releaseIn(ms(20));
+                if (s.fade)
+                {
+                    const float k = float(--s.fade)/s.release;
+                    x *= s.fadeBase*k*k;
+                    if (s.fade == 0) s.note = -1;
+                }
+                s.last = x;
+                output[i] += x;
+                if (s.note < 0) break;
+            }
+        }
+        for (int i=0;i<frames;++i)
+        {
+            const float x = output[i], a = std::abs(x);
+            if (a > .75f) output[i] = std::copysign(1.f-.25f/(1.f+4.f*(a-.75f)),x);
+        }
+    }
+};
+class Bank final : public VoiceBank<16> {};
+}
