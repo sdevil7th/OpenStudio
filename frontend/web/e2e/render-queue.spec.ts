@@ -134,7 +134,7 @@ test('resume a terminated normalized FLAC batch with its original gain and compl
   await p.evaluate(()=>window.dispatchEvent(new Event('start-batch')))
   await expect(p.getByText(/1 \/ 3 files/)).toBeVisible()
   // Verify the actual committed prefix independently of the progress label.
-  const completed=await p.evaluate(async()=>{
+  const {completed,bytes,written}=await p.evaluate(async()=>{
     const request=<T,>(r:IDBRequest<T>)=>new Promise<T>((resolve,reject)=>{
       r.onsuccess=()=>resolve(r.result)
       r.onerror=()=>reject(r.error)
@@ -142,7 +142,7 @@ test('resume a terminated normalized FLAC batch with its original gain and compl
     const db=await request(indexedDB.open('openstudio-local-renders'))
     try {
       const [job]=await request(db.transaction('jobs').objectStore('jobs').getAll())
-      return job.completed as number
+      return {completed:Number(job.completed),bytes:Number(job.bytes),written:Number(job.written)}
     } finally {db.close()}
   })
   expect(completed).toBe(1)
@@ -176,6 +176,15 @@ test('resume a terminated normalized FLAC batch with its original gain and compl
   await click(p,'Resume')
   await expect(p.getByRole('alert')).toContainText('plan changed')
   await damage('restore')
+  // This three-stem batch has equal durations. Leave room for two more
+  // worst-case encodings, not the portion saved by compressing stem one.
+  const available=Math.ceil(bytes*2/3)+1024
+  expect(available).toBeLessThan(bytes-written)
+  await p.evaluate(available=>{
+    const storage=navigator.storage
+    Object.defineProperty(navigator,'storage',{value:storage})
+    Object.defineProperty(storage,'estimate',{value:async()=>({usage:0,quota:32*1024*1024+available})})
+  },available)
   await click(p,'Resume')
   await expect(button(p,'Save result')).toBeEnabled()
   const result=await save(p,'Save result')
@@ -307,4 +316,59 @@ test('a cancelled Android picker leaves the verified file ready to save again',a
   await expect(p.getByText(/^Verifying /)).toHaveCount(0)
   await click(p,'Save result')
   await expect(p.getByText(/^Save requested/)).toBeVisible()
+})
+
+test('the queue rechecks space before rendering, preserves the source and saves even on a full device',async({page:p})=>{
+  await importTracks(p)
+  await settings(p)
+  await queue(p)
+  await p.evaluate(()=>{
+    const storage=navigator.storage
+    Object.defineProperty(navigator,'storage',{value:storage})
+    Object.defineProperty(storage,'estimate',{value:async()=>({quota:document.body.dataset.room?2**30:0,usage:0})})
+  })
+  await click(p,'Render job')
+  await expect(p.getByRole('alert')).toContainText('Free storage before resuming')
+  await expect(button(p,'Render job')).toBeEnabled()
+  await expect(button(p,'Save result')).toHaveCount(0)
+  await p.evaluate(()=>{document.body.dataset.room='yes'})
+  await click(p,'Run queue')
+  await expect(button(p,'Save result')).toBeEnabled()
+  await p.evaluate(()=>{delete document.body.dataset.room})
+  const bytes=await save(p,'Save result')
+  expect(bytes.readInt16LE(44)/32768).toBeCloseTo(.125,4)
+})
+
+test('pausing a held resume check never starts a late worker',async({page:p})=>{
+  await importTracks(p)
+  await settings(p)
+  await queue(p)
+  await p.evaluate(()=>{
+    const storage=navigator.storage
+    Object.defineProperty(navigator,'storage',{value:storage})
+    const estimate=storage.estimate.bind(storage)
+    Object.defineProperty(storage,'estimate',{configurable:true,value:()=>{
+      Object.defineProperty(storage,'estimate',{value:estimate})
+      return new Promise(resolve=>{
+        document.body.dataset.waiting='yes'
+        window.addEventListener('ready',()=>resolve({quota:2**30,usage:0}),{once:true})
+      })
+    }})
+    const Original=Worker
+    window.Worker=class extends Original{
+      constructor(script:URL|string,options?:WorkerOptions){
+        super(script,options)
+        if(String(script).includes('queue.worker'))
+          document.body.dataset.renders=String(Number(document.body.dataset.renders??0)+1)
+      }
+    }
+  })
+  await click(p,'Render job')
+  await expect(p.locator('body')).toHaveAttribute('data-waiting','yes')
+  await click(p,'Pause')
+  await expect(p.getByText(/Paused. Resume starts/)).toBeVisible()
+  await p.evaluate(()=>window.dispatchEvent(new Event('ready')))
+  await click(p,'Render job')
+  await expect(button(p,'Save result')).toBeEnabled()
+  await expect(p.locator('body')).toHaveAttribute('data-renders','1')
 })

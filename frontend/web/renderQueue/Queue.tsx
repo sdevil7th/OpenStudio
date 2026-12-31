@@ -5,6 +5,7 @@ import type {RenderOptions} from '../render/plan'
 import type {Span} from '../stream/range'
 import {storageBytes} from '../session'
 import {execute} from './execute'
+import {spaceBeforeWrite} from '../spaceBeforeWrite'
 import {discard,enqueue,jobs,openQueue,reclaim,reservedBytes,type Job} from './storage'
 
 const size=(n:number)=>(n/1048576).toFixed(2)+' MiB'
@@ -60,9 +61,16 @@ export function Queue({state,draft,download,recovery}:{
     void action(async(db,signal)=>{
       for(const [i,job] of queue.entries()){
         signal.throwIfAborted()
-        report((save?'Verifying ':('Rendering '+(i+1)+' of '+queue.length+' · '))+job.name)
         show(0)
-        const blob=await execute(db,job,save,signal,show,saved=>setList(items=>items.map(j=>j.id===saved.id?saved:j)))
+        let available:number|undefined
+        if(!save){
+          report('Checking storage for '+job.name)
+          const space=await spaceBeforeWrite('Your job is still in the queue. Try again.',signal)
+          signal.throwIfAborted()
+          if(space?.quota!==undefined && space.usage!==undefined)available=space.quota-space.usage
+        }
+        report((save?'Verifying ':('Rendering '+(i+1)+' of '+queue.length+' · '))+job.name)
+        const blob=await execute(db,job,save,signal,available,show,saved=>setList(items=>items.map(j=>j.id===saved.id?saved:j)))
         if(blob) {
           signal.throwIfAborted()
           show(undefined)

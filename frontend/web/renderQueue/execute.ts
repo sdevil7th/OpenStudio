@@ -1,6 +1,6 @@
 import {reclaim,type Job} from './storage'
 
-export async function execute(db:IDBDatabase,job:Job,save:boolean,signal:AbortSignal,
+export async function execute(db:IDBDatabase,job:Job,save:boolean,signal:AbortSignal,available:number|undefined,
                               report:(fraction:number)=>void,commit:(job:Job)=>void) {
   signal.throwIfAborted()
   const writer=crypto.randomUUID()
@@ -25,7 +25,7 @@ export async function execute(db:IDBDatabase,job:Job,save:boolean,signal:AbortSi
         else if(data?.type==='done' && (!save || data.blob instanceof Blob)) resolve(data.blob)
         else reject(Error(data?.message || 'Unexpected reply from the render worker.'))
       }
-      worker.postMessage({id:job.id,save,writer})
+      worker.postMessage({id:job.id,save,writer,available})
     })
   } finally {
     worker.terminate()

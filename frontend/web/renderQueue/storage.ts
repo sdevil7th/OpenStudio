@@ -1,3 +1,4 @@
+import {spaceBeforeWrite} from '../spaceBeforeWrite'
 import type {Snapshot} from '../library'
 import {PROJECT_LIMIT,storageBytes,uid,validate} from '../session'
 import type {Span} from '../stream/range'
@@ -94,19 +95,12 @@ export function checkCapacity(items:Job[],next:Job,space?:StorageEstimate) {
     throw Error('Too little local space for this render. Save and remove a job or free storage.')
 }
 
-// Do not open a write transaction until this advisory check has settled.
-// A late estimate after the timeout cannot enqueue a duplicate on retry.
-async function queueSpace() {
-  if (!navigator.storage?.estimate) return
-  let timer:ReturnType<typeof setTimeout>|undefined
-  try {
-    return await Promise.race([
-      navigator.storage.estimate().catch(()=>undefined),
-      new Promise<never>((_,reject)=>{
-        timer=setTimeout(()=>reject(Error('Storage check timed out. Nothing was queued. Try again or save this mix directly.')),5000)
-      }),
-    ])
-  } finally {clearTimeout(timer)}
+// Quota can shrink while a job is paused. The source and any completed
+// files already count towards usage. Saving a finished mix never needs a
+// new local checkpoint, even when the available quota has dropped to zero.
+export function checkResumeCapacity(available:number|undefined,remaining:number) {
+  if(available!==undefined && available<margin+remaining)
+    throw Error('Free storage before resuming this render. Your queued files are still here.')
 }
 
 export async function enqueue(db:IDBDatabase,state:Snapshot,range:Span|undefined,format:RenderOptions) {
@@ -115,7 +109,7 @@ export async function enqueue(db:IDBDatabase,state:Snapshot,range:Span|undefined
   const {items,bytes,batch}=plan(doc,range,format)
   const job:Job={id:uid(),revision,created:Date.now(),name:renderName(doc,format,range),
     batch,names:items.map(i=>i.name),bytes,input:storageBytes(media),completed:0,written:0,range,format}
-  const space=await queueSpace()
+  const space=await spaceBeforeWrite('Nothing was queued. Try again or save this mix directly.')
   await transaction(db,async tx=>{
     const headers=tx.objectStore('jobs')
     const list=await headersFrom(headers)

@@ -1,5 +1,5 @@
 import {it,expect} from 'vitest'
-import {checkCapacity,reservedBytes,type Job} from './storage'
+import {checkResumeCapacity,checkCapacity,reservedBytes,type Job} from './storage'
 import {PROJECT_LIMIT} from '../session'
 
 const job:Job={id:'a',name:'Print.zip',batch:true,names:['a.wav','b.wav'],revision:1,
@@ -18,4 +18,12 @@ it('limits the combined job count and rejects oversize inputs even without a sto
   expect(()=>checkCapacity([job,job,job,job],job)).toThrow(/four/)
   expect(()=>checkCapacity([job],{...job,input:PROJECT_LIMIT})).toThrow(/1 GiB/)
   expect(()=>checkCapacity([job],{...job,input:PROJECT_LIMIT-9000})).not.toThrow()
+})
+
+it('reserves workspace margin only once and accepts an unavailable quota on resume',()=>{
+  const bytes=3000,available=32*1024*1024+bytes
+  expect(()=>checkResumeCapacity(available,bytes)).not.toThrow()
+  expect(()=>checkResumeCapacity(available-1,bytes)).toThrow(/Free storage/)
+  expect(()=>checkResumeCapacity(0,bytes)).toThrow(/Free storage/)
+  expect(()=>checkResumeCapacity(undefined,bytes)).not.toThrow()
 })

@@ -468,3 +468,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - Added permission and audio-resume timeout regressions with a synthetic track. Both failed first. The tuner now releases the current stream and ignores any late grant. No audio is routed to speakers.
 - Staff approved ownership, startup timeout and retry. Pinned the fake media device wrapper for WebKit. All 36 focused browser checks passed. Physical latency and listening quality were not assessed.
+
+### 2027-01-01 · 79 · Recheck queued exports
+
+- Reproduced starting a queued render after free quota fell to zero. Added a cancellable check and kept completed file retrieval available. Staff review then identified a false refusal with a highly compressed prefix. Reproduced it, checked the unfinished bounds in the worker and preserved the existing job format.
+- Staff re-review approved. 85 unit and 69 browser checks passed. Updated [recording and keyboard evidence](pr44-e30f1f50.md#check-79) after the combined runs.
