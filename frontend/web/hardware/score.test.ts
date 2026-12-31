@@ -253,6 +253,26 @@ function zonePair(){
   return {doc,track,pattern,second,route,settings}
 }
 
+it('chases key pressure only on the transposed active key, after its attack and before the trim',()=>{
+  const {doc,s,clip,track,a}=project()
+  const first=clip.pattern!.notes[0]
+  const pressure=(at:number,value:number)=>({at,bend:0,slide:64,pressure:value,keyPressure:true as const})
+  first.mpe=[pressure(0,49),pressure(2,50),pressure(6,127)]
+  clip.pattern!.notes[1].mpe=[pressure(0,99)]
+  const packets=(from:number,to:number)=>[...score(doc,s,from,to).events]
+  expect(packets(3000,9000).filter(p=>[147,163].includes(p.data[0])).map(p=>p.data)).toEqual([
+    [147,55,87],[163,55,50],
+  ])
+  expect(packets(4000,27000).filter(p=>p.data[0]===163).map(p=>[p.frame,...p.data])).toEqual([
+    [4000,163,55,50],[9000,163,55,127],[24000,163,55,99],
+  ])
+  expect(packets(0,27000).filter(p=>p.frame===24000).map(p=>p.data[0])).toEqual([131,179,147,163])
+  const zone={...s,tracks:new Map([[track.id,{...a,zone:'upper' as const,members:1}]])}
+  const stream=[...score(doc,zone,4000,14000).events]
+  expect(stream.some(p=>p.data[0]>>4===10)).toBe(false)
+  expect(stream.filter(p=>p.data[0]===222).map(p=>p.data)).toEqual([[222,50],[222,127]])
+})
+
 it('plays overlapping independent fingers with only one manager program and controller chase',()=>{
   const {doc,settings}=zonePair()
   const stream=[...score(doc,settings,0,96000).events]

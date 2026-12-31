@@ -15,7 +15,9 @@ export function pack(pattern: Pattern) {
   const gestures:number[]=[]
   notes.forEach((n,i)=>n.mpe?.forEach(p=>{
     const bend=p.bend+8192
-    gestures.push(i,p.at>>8,p.at&255,bend>>8,bend&255,p.pressure,p.slide)
+    // A MIDI data byte has one spare bit. Mark ordinary poly pressure
+    // explicitly so reopening it never converts a Glide take to MPE.
+    gestures.push(i,p.at>>8,p.at&255,bend>>8,bend&255,p.pressure|(p.keyPressure?128:0),p.slide)
   }))
   if (!trims.length && !delays.length && !timing.length && !header.rhythm && !gestures.length && !controls && pattern.bars!==8 && notes.every(n=>n.length<=16))
     return { ...header, notes: notes.map(n =>
@@ -83,7 +85,9 @@ export function unpack(input: unknown) {
         check(n>=last && n<count)
         last=n
         const list=notes[n].mpe??=[]
-        list.push({at:word(1),bend:word(3)-8192,pressure:g.charCodeAt(i+5),slide:g.charCodeAt(i+6)})
+        const pressure=g.charCodeAt(i+5)
+        list.push({at:word(1),bend:word(3)-8192,pressure:pressure&127,slide:g.charCodeAt(i+6),
+          ...(pressure>=128 && {keyPressure:true as const})})
       }
     }
     const controls:Control[]=[]

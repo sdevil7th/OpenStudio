@@ -1,3 +1,4 @@
+import {usesMembers} from './mpe'
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { Circle, Square } from 'lucide-react'
 import {Backing} from './backing'
@@ -88,7 +89,7 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
   const stopped=useRef(false)
   const {input,loading}=useStudioInput(player,playing,!result&&!error,zone==='lower'?0:zone==='upper'?15:-1,false,take)
   const glide=pattern.studio?.glide??(pattern.starter ? starters[pattern.starter]?.studio?.glide : 0)??0
-  const mixedTechniques=solo&&(playing.studio?.glide!==glide||pattern.notes.some(n=>n.mpe?.length))
+  const mixedTechniques=solo&&(playing.studio?.glide!==glide||pattern.notes.some(usesMembers))
   const drums=pattern.voice==='drums'
   const steps=pattern.bars*16
   function surface(on:boolean,next:FretTechnique,nextZone:MidiTake['zone']=on&&next==='bend'?'lower':undefined){
@@ -192,7 +193,7 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
           onClick={()=>{if(on!==frets)surface(on,technique)}}>{on?'Fretboard':'Keyboard'}</button>)}
       </div>}
       {frets&&<FretTechniques value={technique} disabled={take.started||preparing} change={next=>surface(true,next)}/>}
-      {frets?<p>{solo?fretHints[technique]:'Play one finger per string. Slide sideways or bend vertically. Each string records its own pitch curve.'}</p>:<p>{connected ? 'Play your controller or the keys below.' : 'Play the keys below, or connect Web MIDI first.'}
+      {frets?<p>{solo?fretHints[technique]:'Play one finger per string. Drag across frets for pitch or vertically to bend. Each string records its own curve.'}</p>:<p>{connected ? 'Play your controller or the keys below.' : 'Play the keys below, or connect Web MIDI first.'}
         {' '}Play to start at {pattern.tempo} BPM or use the backing when available.</p>}
       {solo?<p>Mono · Free timing · Keeps {playing.studio?.glide} ms Glide. {mixedTechniques&&!!pattern.notes.length&&'Record a separate take to replace this pattern.'}</p>:
       <div className="os-rec-choice">
@@ -251,7 +252,7 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
         drums&&<p>Top pads play softly. Lower pads accent the same kit.</p>}
       <p>{input && !loading ? drums ? 'Live drum monitoring. Play a closed hat to cut off an open hat.'
         : solo ? 'Live monitoring. Play one string at a time.'
-        : frets ? 'Live monitoring. Slide along a string. Drag up or down to bend the note.'
+        : frets ? 'Live monitoring. Lift a finger to release its string.'
         : 'Live monitoring. Hold notes to hear bends, expression and sustain.'
         : loading ? 'Preparing live monitoring. Hold a key to play when ready.'
         : 'Keys preview short hits. Hold to record duration. Hear bends and expression with Loop after keeping the take.'}</p>
@@ -261,6 +262,7 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
     {result && <>
       {!frets && startedConnected && !connected && <p>MIDI input disconnected. Review the partial take before keeping it.</p>}
       <p role="status">{result.notes.length} {result.notes.length===1?'note':'notes'} · {result.controls?.length ?? 0} controller {result.controls?.length===1?'point':'points'}</p>
+      {!zone&&result.notes.some(n=>n.mpe?.some(p=>p.keyPressure))&&<p>Recorded pressure on individual keys.</p>}
       {zone&&<p>{result.notes.reduce((n,item)=>n+(item.mpe?.length??0),0)} per-note expression points · {zone} zone</p>}
       {solo&&<p>Mono · {technique==='hammer'?'Hammer / pull':'Slide'} · {result.studio?.glide} ms Glide</p>}
       {solo&&timing.skipped>0&&<p role="alert">Skipped {timing.skipped} rapid {timing.skipped===1?'repeat':'repeats'}. Repeat a pitch on a new step or use Bend for one continuous curve.</p>}

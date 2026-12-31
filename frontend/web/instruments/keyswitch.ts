@@ -1,5 +1,6 @@
 import type {ArticulationEntry} from '../../src/utils/midiArticulations'
 import {laneForCC} from './controllerLanes'
+import {usesMembers} from './mpe'
 import type {Pattern} from './pattern'
 
 // Keep defaults pure for MIDI writers. keyswitchMap tests check the desktop stock map.
@@ -35,7 +36,7 @@ export function validateTrigger(s:Pick<ArticulationEntry,'number'|'value'|'leadM
 
 export function prepareSwitches(pattern:Pattern,switches:readonly Keyswitch[]){
   if(!switches.length)return []
-  if(pattern.voice==='drums'||pattern.notes.some(n=>n.mpe))
+  if(pattern.voice==='drums'||pattern.notes.some(usesMembers))
     throw Error('Use a pitched pattern without MPE for channel 1 articulations.')
   if(switches.length>64)throw Error('Use at most 64 articulations in one export.')
   const micros=Math.round(60000000/pattern.tempo)

@@ -1,3 +1,4 @@
+import {usesMembers} from './mpe'
 import {noteLimit,type Pattern} from './pattern'
 import type {MidiTake} from './take'
 import {factoryStudio} from './starters'
@@ -6,7 +7,7 @@ export type FretTechnique='bend'|'hammer'|'slide'
 
 export function savedTechnique(pattern:Pattern):FretTechnique {
   const glide=pattern.studio?.glide
-  return !glide||pattern.notes.some(n=>n.mpe?.length)?'bend':glide<=25?'hammer':'slide'
+  return !glide||pattern.notes.some(usesMembers)?'bend':glide<=25?'hammer':'slide'
 }
 
 // Use the instrument's own speed when it falls in the chosen articulation.

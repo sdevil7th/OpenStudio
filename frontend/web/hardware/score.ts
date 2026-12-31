@@ -1,6 +1,7 @@
 import {combined,monoLayer,receiverRanges} from './monoExpression'
 import {manager,type ZoneLayer} from './mpeManager'
 import {expressive,type Zone,type Attack} from '../instruments/mpe'
+import {keyPressure} from '../instruments/keyPressure'
 import {clipLanes} from '../clipLanes'
 import {audibleTrack} from '../groups'
 import {controlBytes} from '../instruments/midi'
@@ -127,6 +128,7 @@ function passage(doc:Session,s:ScoreSettings,from:number,to:number,ids:string[])
         if(a.zone) attacks.push({start:begin,end,key,note:n,time:q=>at(n.step+q/4)})
         else{
           put(begin,[0x90|ch,key,n.velocity])
+          keyPressure(n,begin,end,q=>at(n.step+q/4),(frame,value)=>put(frame,[0xa0|ch,key,value]))
           put(end,[0x80|ch,key,0])
         }
         hasNotes=true
@@ -167,7 +169,7 @@ function passage(doc:Session,s:ScoreSettings,from:number,to:number,ids:string[])
       expressive(a.zone,attacks,put,a.members)
     }
   }
-  const priority=({data}:Packet)=>({8:0,12:1,9:3}[data[0]>>4]??2)
+  const priority=({data}:Packet)=>({8:0,12:1,9:3,10:4}[data[0]>>4]??2)
   events.sort((a,b)=>a.frame-b.frame || priority(a)-priority(b))
   return events
 }

@@ -175,6 +175,26 @@ function divideZones(lower:number,upper:number,delay=0){
   return [...low,...high]
 }
 
+for(const zone of ['lower','upper'] as const)it('resets only '+zone+' member gestures and selectors on manager CC121',async()=>{
+  const lower=zone==='lower',member=lower?1:14,idle=lower?2:13,other=15-member,manager=lower?0:15
+  const file=await readMidi(smf([...divideZones(2,2),
+    0,176+member,101,0,0,176+member,100,0,0,176+member,6,12,
+    0,208+member,29,0,176+member,74,22,0,224+member,0,96,
+    0,208+idle,88,0,208+other,110,0,144+member,60,95,0,144+other,55,91,
+    30,160+member,60,105,30,176+manager,121,0,0,144+idle,61,90,
+    30,176+member,6,36,0,224+member,0,96,0,176+other,74,98,
+    30,128+member,60,0,0,128+other,55,0,0,128+idle,61,0]))
+  const owner=file.parts.find(p=>p.zone===zone)!
+  expect(owner.notes.map(n=>n.mpe)).toEqual([
+    [{at:0,bend:1024,pressure:29,slide:22},{at:1,bend:1024,pressure:105,slide:22},
+      {at:2,bend:0,pressure:0,slide:64},{at:3,bend:1024,pressure:0,slide:64}],
+    [{at:0,bend:0,pressure:0,slide:64}],
+  ])
+  expect(file.parts.find(p=>p.zone!==zone)!.notes[0].mpe).toEqual([
+    {at:0,bend:0,pressure:110,slide:64},{at:3,bend:0,pressure:110,slide:98},
+  ])
+})
+
 it('moves a released member between managers, resetting wheel and pressure without crossing CC11 lanes',async()=>{
   // Ch 8 initially belongs to lower (1 + 7), moves to upper (16 - 8),
   // then returns to lower. Both RPN declarations apply at the same tick.

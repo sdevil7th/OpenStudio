@@ -60,6 +60,45 @@ function add(note:EventNote,at:number,state:typeof neutral){
   list.push({at,...state})
 }
 
+// Resolve normal MIDI after zone decoding. Key pressure is scoped by
+// logical port, channel and pitch. A type 1 file can place pressure on a
+// separate track. Skip orphan or ambiguous touches on overlapping unisons.
+export function decodeKeyPressure(parts:Part[],ports:Map<number,Message[]>,ppq:number){
+  if(![...ports.values()].some(events=>events.some(e=>e.command===10)))return
+  const ordinary=new WeakSet<EventNote>()
+  for(const part of parts)if(!part.zone&&part.voice!=='drums')
+    for(const note of part.notes)ordinary.add(note)
+  for(const messages of ports.values()){
+    if(!messages.some(e=>e.command===10))continue
+    const down=new Map<number,EventNote[]>()
+    const touched=Array.from({length:16},()=>new Set<EventNote>())
+    function pressure(note:EventNote,tick:number,value:number){
+      const at=Math.round((tick-note.start)*16/ppq)
+      const points=note.mpe??=[]
+      if(points.at(-1)?.at===at)points.pop()
+      points.push({at,bend:0,slide:64,pressure:value,keyPressure:true})
+    }
+    for(const {tick,channel,key,value,note,command} of messages.sort((a,b)=>a.tick-b.tick)){
+      const id=channel*128+key
+      if(note&&ordinary.has(note)){
+        // At most one active note of this pitch per SMF track (64 tracks).
+        const active=down.get(id)?.filter(n=>n.end>tick)??[]
+        active.push(note)
+        down.set(id,active)
+      }else if(command===10){
+        const active=down.get(id)?.filter(n=>n.end>tick)
+        if(active?.length!==1)continue
+        pressure(active[0],tick,value)
+        if(value)touched[channel].add(active[0])
+        else touched[channel].delete(active[0])
+      }else if(command===11&&key===121){
+        for(const n of touched[channel])if(n.end>tick)pressure(n,tick,0)
+        touched[channel].clear()
+      }
+    }
+  }
+}
+
 export function decodeZones(parts:Part[],ports:Map<number,Message[]>,mode:ImportMode,ppq:number,
   voiceFor:(ch:number,program:number)=>Voice){
   if(mode==='standard') return parts
@@ -82,7 +121,7 @@ export function decodeZones(parts:Part[],ports:Map<number,Message[]>,mode:Import
       const manager=(lower>0&&channel===0)||(upper>0&&channel===15)
       const member=!manager&&((lower>0&&channel<=lower)||(upper>0&&channel>=15-upper))
       return {owner:manager?channel:-1,member,pedalFrom:Infinity,range:manager?2:48,rpn:16383,program:undefined as number|undefined,
-        state:{...neutral},active:undefined as EventNote|undefined}
+        state:{...neutral},active:undefined as EventNote|undefined,touch:undefined as number|undefined}
     })
     for(const part of local){
       const channel=channels[part.channel-1]
@@ -105,6 +144,7 @@ export function decodeZones(parts:Part[],ports:Map<number,Message[]>,mode:Import
           member.owner=next
           member.program=undefined
           member.active=undefined
+          member.touch=undefined
           member.state={...neutral}
           member.range=48
           member.rpn=16383
@@ -123,6 +163,19 @@ export function decodeZones(parts:Part[],ports:Map<number,Message[]>,mode:Import
         ch.rpn=select(ch.rpn,e.key,e.value)
         if(e.key===6 && ch.rpn===0) ch.range=e.value
         if(e.key===38 && ch.rpn===0) ch.range=Math.floor(ch.range)+e.value/100
+        // A manager reset reaches only its current members. Deselect the
+        // parameter without changing its established wheel sensitivity.
+        if(master&&e.key===121)for(const member of channels){
+          if(!member.member||member.owner!==manager)continue
+          member.rpn=16383
+          member.state={...neutral}
+          member.touch=undefined
+          const current=member.active,last=current?.mpe?.at(-1)
+          // Repeated resets of a neutral zone must not multiply one input
+          // event into 15 identical gestures for every sustained chord.
+          if(current&&current.end>e.tick&&last&&(last.bend||last.pressure||last.slide!==64))
+            add(current,Math.round((e.tick-current.start)*16/ppq),member.state)
+        }
       }
       if(e.command===14){
         const value=Math.round((((e.value<<7)+e.key)-8192)*ch.range/(master?2:48))
@@ -144,14 +197,18 @@ export function decodeZones(parts:Part[],ports:Map<number,Message[]>,mode:Import
         }
         part.notes.push(e.note)
         ch.active=e.note
+        ch.touch=undefined
         add(e.note,0,ch.state)
         continue
-      }else if(e.command===13) ch.state.pressure=e.key
+      }else if(e.command===10){
+        if(ch.active?.pitch!==e.key || ch.active.end<=e.tick)continue
+        ch.touch=e.value
+      }else if(e.command===13){ch.state.pressure=e.key;ch.touch=undefined}
       else if(e.command===11 && e.key===74) ch.state.slide=e.value
-      else if(e.command===11 && e.key===121) ch.state={...neutral}
+      else if(e.command===11 && e.key===121){ch.state={...neutral};ch.touch=undefined}
       else continue
       if(ch.active && ch.active.end>e.tick)
-        add(ch.active,Math.round((e.tick-ch.active.start)*16/ppq),ch.state)
+        add(ch.active,Math.round((e.tick-ch.active.start)*16/ppq),ch.touch===undefined?ch.state:{...ch.state,pressure:ch.touch})
     }
   }
   return parts.flatMap(part=>group.get(part)??part)

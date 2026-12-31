@@ -1,3 +1,4 @@
+import { usesMembers } from './instruments/mpe'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   Plus, History, Save, Flag, Grid3x3, Repeat, Headphones, AudioLines, BadgeCheck, Piano, Layers, WandSparkles, PanelRight, PanelsRightBottom, ChevronDown, CopyPlus, Download, Ellipsis, FileArchive, FolderOpen,
@@ -2570,7 +2571,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
       <NativeTransfer doc={doc} save={mapping=>void exportFile(mapping)}/>
       <button className="choice" disabled={!hasSessionMidi(doc)} onClick={() => void saveNotes()}><Piano size={20}/> Session notes · MIDI</button>
       <p className="mt-2 mb-4 text-sm text-zinc-400">Includes editable notes from all instrument clips, even on muted tracks. Audio and mixer effects stay out of the MIDI file.</p>
-      {doc.tracks.some(t=>t.clips.some(c=>c.pattern?.notes.some(n=>n.mpe)))&&
+      {doc.tracks.some(t=>t.clips.some(c=>c.pattern?.notes.some(usesMembers)))&&
         <p className="mb-3 text-sm">MPE layers use separate logical ports. Route each to a lower-zone receiver. Keep an editable ZIP to reopen gestures here.</p>}
       {doc.buses?.map((bus,i)=>feedsGroup(doc,i) && <button key={i} className="choice"
         disabled={!groupMix(doc,i).tracks.some(t=>audibleTrack(doc,t,soloed))} onClick={()=>void exportFile('mix',i)}>

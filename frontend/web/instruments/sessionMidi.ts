@@ -1,4 +1,5 @@
-import {expressive,reserveDamper,type Attack} from './mpe'
+import {expressive,reserveDamper,usesMembers,type Attack} from './mpe'
+import {keyPressure} from './keyPressure'
 import { clipLanes } from '../clipLanes'
 import {zoneSetup} from './zoneImport'
 import { checkMeters,type MeterMarker } from '../metronome/meterMap'
@@ -37,7 +38,7 @@ function track(events: number[]) {
   return bytes
 }
 
-interface Event { tick:number; pitch:number; velocity:number; control?:Control }
+interface Event { tick:number; pitch:number; velocity:number; control?:Control; keyPressure?:number }
 interface Lane { voice:Voice; events:Event[]; attacks?:Attack[] }
 
 // Format 1 uses a single conductor track. Clip-local BPM is preserved as
@@ -151,8 +152,15 @@ function encode(changes:TempoEvent[], stop:number, lanes:Lane[], meter:FileMeter
     throw Error('For one MIDI file, use up to 15 pitched parts and 63 parts in total.')
   const eventCount=lanes.reduce((n,l)=>n+l.events.length+3,2+changes.length+meters.length)
   const notes=lanes.reduce((n,l)=>n+l.events.filter(e=>e.velocity).length,0)
-  if (notes>65536 || eventCount>132096)
-    throw Error('This MIDI session exceeds the import limits. Export individual patterns.')
+  // The reader counts the whole SMF. Account for expanded key and member
+  // messages across logical ports before allocating an oversized export.
+  let remaining=132096
+  function reserve(count:number){
+    remaining-=count
+    if(notes>65536||remaining<0)
+      throw Error('This MIDI session exceeds the import limits. Export individual patterns.')
+  }
+  reserve(eventCount)
   const size = lanes.length + 1
   const header = new Uint8Array([77,84,104,100,0,0,0,6,0,1,size >>> 8,size,ppq >>> 8,ppq & 255])
   const { numerator, denominator } = meter
@@ -176,7 +184,8 @@ function encode(changes:TempoEvent[], stop:number, lanes:Lane[], meter:FileMeter
   const parts = lanes.map(({ voice,events,attacks },index) => {
     // MPE requires a whole zone. Export a separate logical port per
     // expressive layer, keeping ordinary tracks together on port zero.
-    if(attacks?.some(a=>a.note.mpe)){
+    if(attacks?.some(a=>usesMembers(a.note))){
+      reserve(zoneSetup.length/4) // Each setup event is zero delta and three CC bytes.
       const bytes=[0,255,33,1,++port,0,192,programs[voice],...zoneSetup]
       const messages:{tick:number;order:number;data:number[]}[]=[]
       const pedals:{at:number;value:number}[]=[]
@@ -186,7 +195,7 @@ function encode(changes:TempoEvent[], stop:number, lanes:Lane[], meter:FileMeter
       }
       reserveDamper(attacks,pedals,stop)
       expressive('lower',attacks,(tick,data,order)=>{
-        if(messages.length>=132096) throw Error('Export expressive patterns individually.')
+        if(order===1)reserve(1) // The base count already includes both note edges.
         messages.push({tick,data,order})
       })
       messages.sort((a,b)=>a.tick-b.tick||a.order-b.order)
@@ -200,15 +209,26 @@ function encode(changes:TempoEvent[], stop:number, lanes:Lane[], meter:FileMeter
       bytes.push(255,47,0)
       return track(bytes)
     }
+    for(const {note,key,start,end,time} of attacks??[])
+      keyPressure(note,start,end,time,(tick,value)=>{
+        reserve(1)
+        events.push({tick,pitch:key,velocity:0,keyPressure:value})
+      })
     if (next === 9) ++next
     const channel = voice === 'drums' ? 9 : next++
     const label = Array.from(new TextEncoder().encode(voices[voice] + ' ' + (index+1)))
     const bytes = [0,255,3,label.length,...label,0,192 | channel,programs[voice]]
-    const order=(e:Event)=>e.control ? 1 : e.velocity ? 2 : 0
+    const order=(e:Event)=>e.control ? 1 : e.velocity ? 2 : e.keyPressure!==undefined ? 3 : 0
     events.sort((a,b) => a.tick - b.tick || order(a)-order(b))
     let cursor = 0
     const held = new Set<number>()
     for (const event of events) {
+      if(event.keyPressure!==undefined){
+        variable(bytes,event.tick-cursor)
+        bytes.push(160|channel,event.pitch,event.keyPressure)
+        cursor=event.tick
+        continue
+      }
       if (event.control) {
         variable(bytes,event.tick-cursor)
         bytes.push(...controlBytes(event.control,channel))

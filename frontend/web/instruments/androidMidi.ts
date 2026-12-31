@@ -133,7 +133,7 @@ export function requestUsb(bridge:Bridge,signal:AbortSignal,clockOnly=false):Pro
       if(bytes[0]===255){
         if(bytes.length!==1 || 'status' in packet || 'quarter' in packet || 'position' in packet) return close(true)
       }else if(bytes.length!==(bytes[0]>>4===13?2:3) || !bytes.every(Number.isInteger) ||
-          bytes[0]<128 || bytes[0]>239 || ![8,9,11,13,14].includes(bytes[0]>>4) ||
+          bytes[0]<128 || bytes[0]>239 || ![8,9,10,11,13,14].includes(bytes[0]>>4) ||
           bytes[1]<0 || bytes[1]>127 || bytes[2]<0 || bytes[2]>127) return close(true)
       const message=Object.assign(new Event('midimessage'),{data:Uint8Array.from(bytes)})
       Object.defineProperty(message,'timeStamp',{value:Math.max(0,performance.now()-age)})

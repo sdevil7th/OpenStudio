@@ -1,6 +1,7 @@
 import {prepareSwitches,type Keyswitch} from './keyswitch'
-import {expressive,reserveDamper,type Zone} from './mpe'
-import {controlsFor,decodeZones,expressiveLayers,expressionSlice,zoneSetup,type ImportMode,type Message} from './zoneImport'
+import {expressive,reserveDamper,usesMembers,type Zone} from './mpe'
+import {keyPressure} from './keyPressure'
+import {controlsFor,decodeZones,decodeKeyPressure,expressiveLayers,expressionSlice,zoneSetup,type ImportMode,type Message} from './zoneImport'
 import { validTempo, tempoHelp } from '../metronome/tempo'
 import { compact, sliceControls } from './expression'
 import {cc,defaults,laneForCC} from './controllerLanes'
@@ -249,6 +250,7 @@ function parseMidi(bytes:ArrayBuffer,mode:ImportMode):MidiSong {
   check(reader.done)
   check(raw.length, 'No MIDI notes were found.')
   const grouped=decodeZones(raw,ports,mode,ppq,voiceFor)
+  decodeKeyPressure(grouped,ports,ppq)
   if(grouped.some(p=>p.zone)){
     const used=new Set(grouped.map(controlsFor))
     for(const part of raw) if(!used.has(controlsFor(part))) automation[controlsFor(part)]=[]
@@ -384,23 +386,24 @@ export function writeMidi(input: Pattern,switches:readonly Keyswitch[]=[]) {
     track.push(delta & 127)
     cursor = tick
   }
-  const mpe=notes.some(n=>n.mpe)
+  const mpe=notes.some(usesMembers)
   if(mpe) track.push(...zoneSetup)
-  const events = mpe?[]:notes.flatMap(n => [
-    { step: n.step, order: 2, data:[0x90 | channel, n.pitch,n.velocity] },
-    { step: Math.max(Math.round(n.step*120)+1,Math.round((n.step+n.length)*120))/120, order: 0, data:[0x80 | channel,n.pitch,0] },
-  ])
+  const events:{step:number;order:number;data:number[]}[]=[]
+  const attacks=notes.map(note=>{
+    const start=Math.round(note.step*120)
+    return {note,key:note.pitch,start,end:Math.max(start+1,Math.round((note.step+note.length)*120)),
+      time:(at:number)=>start+at*30}
+  })
   // On a shared tick, lift the manager pedal before setting a new bend on
   // its newly available member. The note-off still sorts ahead of both.
   for (const point of controls) events.push({step:point.step,order:1,data:controlBytes(point,channel)})
   if(mpe){
-    const attacks=notes.map(note=>{
-      const start=Math.round(note.step*120)
-      return {note,key:note.pitch,start,end:Math.max(start+1,Math.round((note.step+note.length)*120)),
-        time:(at:number)=>start+at*30}
-    })
     reserveDamper(attacks,controls.filter(c=>c.lane==='damper').map(c=>({at:c.step*120,value:c.value})),bars*16*120)
     expressive('lower',attacks,(tick,data,order)=>events.push({step:tick/120,order,data}))
+  }else for(const {note,key,start,end,time} of attacks){
+    events.push({step:start/120,order:2,data:[0x90|channel,key,note.velocity]},
+      {step:end/120,order:0,data:[0x80|channel,key,0]})
+    keyPressure(note,start,end,time,(tick,value)=>events.push({step:tick/120,order:3,data:[0xa0|channel,key,value]}))
   }
   // A held pedal must not leak beyond this MIDI region.
   if(controls.some(p=>p.lane==='damper'))

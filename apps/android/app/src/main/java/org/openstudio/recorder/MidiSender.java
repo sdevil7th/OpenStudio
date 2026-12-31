@@ -42,7 +42,7 @@ final class MidiSender {
         if ((s >> 4) == 12 || (s >> 4) == 13) return length == 2;
         if (length != 3 || b < 0 || b > 127) return false;
         if ((s >> 4) == 11) return a == 11 || control(s, a) != 0 || (b == 0 && (a == 120 || a == 123));
-        return (s >> 4) == 8 || (s >> 4) == 9 || (s >> 4) == 14 || s == 242;
+        return (s >> 4) == 8 || (s >> 4) == 9 || (s >> 4) == 10 || (s >> 4) == 14 || s == 242;
     }
 
     // Only continuous controls with an explicit neutral state may travel
@@ -105,6 +105,9 @@ final class MidiSender {
             if (status == 252) transport = false;
             int kind = status >> 4;
             int ch = status & 15;
+            // Key pressure is meaningful only for a key this worker sent.
+            // Never apply it to a receiver's own note after cancellation.
+            if (kind == 10 && !held[ch * 128 + a]) return;
             // The worker owns the wire. Cancelled future events and untouched
             // channels must never create extra controller resets on Stop.
             if (active) controllers[ch] |= lane;

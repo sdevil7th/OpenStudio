@@ -29,14 +29,14 @@ it('opens only the chosen input, bounds the clock and disconnects on removal',as
   expect(sent[1]).toEqual({id:sent[0].id,op:'open',port:'device-8-1'})
   reply({type:'ready'})
   await open
-  for(const status of [0x90,0x80,0xb5,0xe2]) {
+  for(const status of [0x90,0xa0,0xaf,0x80,0xb5,0xe2]) {
     const bytes=[status,60,48]
     reply({type:'data',bytes,age:1})
     expect(receive).toHaveBeenLastCalledWith(Uint8Array.from(bytes),expect.any(Number))
   }
   reply({type:'closed'})
   reply({type:'data',bytes:[0xb0,1,2],age:0})
-  expect(receive).toHaveBeenCalledTimes(4)
+  expect(receive).toHaveBeenCalledTimes(6)
   expect(lost).toHaveBeenCalledOnce()
   expect(port.state).toBe('disconnected')
   expect(bridge.onmessage).toBeNull()

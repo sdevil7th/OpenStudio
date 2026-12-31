@@ -91,7 +91,7 @@ test('Studio tone edits compare the original, survive reset and Undo, then reope
     const n=await starts()
     await tone.getByRole('button',{name,exact:true}).click()
     await expect.poll(starts).toBe(n+1)
-    await tone.getByRole('button',{name:'Stop',exact:true}).click()
+    await tone.getByRole('button',{name:'Stop '+name.toLowerCase(),exact:true}).click()
   }
   for (const [width,height] of [[320,640],[640,320],[1024,768]]) {
     await page.setViewportSize({width,height})

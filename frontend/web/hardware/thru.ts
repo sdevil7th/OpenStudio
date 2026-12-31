@@ -49,7 +49,7 @@ export class Thru {
     if (this.closed || !data || data.length<2) return
     const [status,key,v]=data, type=status>>4
     if ((status&15)!==this.p.input-1 || key>127 || v>127 ||
-        data.length!==(type===13?2:3) || ![8,9,11,13,14].includes(type)) return
+        data.length!==(type===13?2:3) || ![8,9,10,11,13,14].includes(type)) return
     if (type===11 && ![11,64,74,120,121,123].includes(key)) return
     if (!Number.isFinite(now) || now-this.times[this.index]<250)
       throw Error('MIDI thru stopped. Check for a feedback loop.')
@@ -66,6 +66,11 @@ export class Thru {
         if (this.pedal) { this.down.delete(note); this.held.add(note) }
         else this.off(note,type===8?v:0)
       }
+    } else if (type===10) {
+      // Pressure is a property of this key while physically down. Never
+      // forward a touch from outside the split or after its key-up.
+      const note=key+this.p.transpose
+      if(this.p.expression && this.down.has(note))this.port.send([160|this.ch,note,v])
     } else if (type===11 && (key===64||key===121)) {
       this.pedal=key===64 && v>=64
       if (!this.pedal) for (const note of this.held) this.off(note)

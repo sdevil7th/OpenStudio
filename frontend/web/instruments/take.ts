@@ -85,6 +85,10 @@ export class MidiTake {
     if (cc===121) {
       const voice=this.members.get(ch)
       if (voice) stamp(voice,{...neutral,at:this.gestureTime(voice)})
+      for(const held of this.voices.values()) {
+        if (held.channel!==ch || held.released || !held.note.mpe?.at(-1)?.keyPressure) continue
+        stamp(held.note,{...neutral,at:this.gestureTime(held.note),keyPressure:true})
+      }
     }
     for (const [key,item] of this.voices) {
       if (item.channel!==ch) continue
@@ -99,6 +103,22 @@ export class MidiTake {
     const kind=data[0]>>>4,channel=data[0]&15,pitch=data[1],value=data[2]
     this.last=Math.max(this.last,time)
     const member=!!this.zone && channel!==(this.zone==='lower'?0:15)
+    if(kind===10){
+      // Poly pressure belongs to the depressed key, never a released note
+      // held by the pedal or a different input playing the same pitch.
+      const held=this.voices.get(pitch)
+      if (!held || held.channel!==channel || held.released || !this.pattern.starter ||
+          !starters[this.pattern.starter]?.studio) return
+      const at=this.gestureTime(held.note)
+      if(member){
+        const p={...this.values.get(channel)??neutral,pressure:value}
+        this.values.set(channel,p)
+        stamp(held.note,{...p,at})
+      } else if(!this.zone){
+        stamp(held.note,{...neutral,pressure:value,at,keyPressure:true})
+      }
+      return
+    }
     if(member && (kind===14 || kind===13 || kind===11 && pitch===74)){
       const p={...this.values.get(channel)??neutral}
       if(kind===14) p.bend=(value<<7)+pitch-8192
@@ -149,7 +169,14 @@ export class MidiTake {
       if (this.zone && !member) {
         for (let ch=0;ch<16;ch++) if (ch!==channel) this.control(ch,pitch,value,edge)
       } else if(!this.zone && this.pattern.starter==='Concert grand' && (pitch===64 || pitch===66 || pitch===121)) {
-        for(let ch=0;ch<16;ch++)this.control(ch,pitch,value,edge)
+        for(let ch=0;ch<16;ch++){
+          if(pitch===121 && ch!==channel){
+            // Split inputs share the grand's pedals. Pressure is local
+            // to the key and must only reset on the originating input.
+            this.control(ch,64,0,edge)
+            this.control(ch,66,0,edge)
+          } else this.control(ch,pitch,value,edge)
+        }
       } else this.control(channel,pitch,value,edge)
     }
     if(member) return
@@ -162,10 +189,10 @@ export class MidiTake {
     if (kind===11 && pitch===11) this.point(step,'expression',value)
     const studio=this.pattern.starter && starters[this.pattern.starter]?.studio
     if(studio){
-      if (kind===13 && !this.zone) this.point(step,'pressure',pitch)
+      if (kind===13) this.point(step,'pressure',pitch)
       if (kind===11) {
         const lane=laneForCC(pitch)
-        if (lane==='modulation' || lane==='soft' || (lane==='timbre' && !this.zone) ||
+        if (lane==='modulation' || lane==='soft' || lane==='timbre' ||
             (lane==='damper' && studio.model===12)) this.point(step,lane,value)
         if ((pitch===120 || pitch===123) && this.changed.has('damper')) this.point(step,'damper',0)
       }

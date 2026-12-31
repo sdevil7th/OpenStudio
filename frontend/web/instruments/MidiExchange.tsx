@@ -1,6 +1,7 @@
 import { useLayoutEffect, useEffect, useRef, useState } from 'react'
 import { Download, FolderOpen, X } from 'lucide-react'
 import { excerptFor, midiPattern, readForImport, writeMidi, type Excerpt, type MidiSong } from './midi'
+import {usesMembers} from './mpe'
 import type {ImportMode} from './zoneImport'
 import { SequencePane } from './SequencePane'
 import { MidiOriginals } from './MidiOriginals'
@@ -144,8 +145,8 @@ export function MidiExchange({ context, complete, direct, startFrets, startTechn
           <Download size={17}/>Export MIDI
         </button>
         <p>{undo ? 'Save the current notes and tempo as a .mid file.' : 'Add notes to export this pattern.'}</p>
-        {undo&&pattern.voice!=='drums'&&(pattern.notes.some(n=>n.mpe)
-          ? <p>Keyswitch export requires a pattern without per-note expression.</p>
+        {undo&&pattern.voice!=='drums'&&(pattern.notes.some(usesMembers)
+          ? <p>Keyswitch export requires a pattern without MPE members.</p>
           : <><button className="choice" onClick={()=>{report('');show('switches')}}>Keyswitch MIDI export</button>
             <p>Reusable maps, controller and program changes on channel 1.</p></>)}
       </>}
@@ -172,7 +173,7 @@ export function MidiExchange({ context, complete, direct, startFrets, startTechn
         {song.performance && <>
           <label className="os-seq-confirm"><input type="checkbox" checked={!!song.useControls}
             onChange={e=>setSong({...song,useControls:e.currentTarget.checked})}/>Import bend and expression</label>
-          <p>Channel bend, pressure, modulation, expression, colour and pedals keep the last value per step. Select a Studio voice for all controls. Per-note MPE stays independent.</p>
+          <p>Channel bend, pressure, modulation, expression, colour and pedals keep the last value per step. Select a Studio voice for all controls. Polyphonic pressure follows each key. Bend and Slide use MPE.</p>
         </>}
         {context && <button className="choice" onClick={() => arrange(true)}>Import song · {song.bars} {song.bars === 1 ? 'bar' : 'bars'}</button>}
         {song.meter ? <p>{song.meter.numerator}/{song.meter.denominator} · {song.meters?.length ? song.meters.length+' meter changes · ' : ''}{context ? 'Choose Import song to preserve this meter in an empty project.' : 'Use New instrument → MIDI → Import song to add this file.'} Single excerpts use 4/4.</p> : <>

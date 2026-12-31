@@ -1,5 +1,6 @@
 import {MidiDiscoveryTimeout} from './webMidi'
 import {receiverRanges} from './monoExpression'
+import {usesMembers} from '../instruments/mpe'
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react'
 import type {Session} from '../session'
 import {describeRoute,draftIssue,routeIssue,type OutputDraft} from './routeDraft'
@@ -317,7 +318,7 @@ function PortPanel({doc,drafts=[],seek,thru,current,apply,lost,panic,reset,sendi
               </select>
             </label>
             <p className="mt-2 text-xs leading-5 text-sky-200">One note at a time per channel. Set the receiver to ±{a.monoRange} st manually. Studio combines clip and note bends, pressure and colour (CC74). Use MPE for chords.</p>
-          </div>:!a?.zone&&track.clips.some(c=>c.pattern?.notes.some(n=>n.mpe))&&<p>Standard output omits individual expression. Choose Single voice for a melody or MPE for chords.</p>}
+          </div>:!a?.zone&&track.clips.some(c=>c.pattern?.notes.some(usesMembers))&&<p>Standard output keeps key pressure. For individual bends and colour choose Single voice for a melody or MPE for chords.</p>}
           {a&&<>
             {!a.zone&&width(track)>1&&<p>Layers use channels {a.channel}–{a.channel+width(track)-1}.</p>}
             <div className="grid grid-cols-2 gap-2">

@@ -1,3 +1,4 @@
+import {usesMembers} from './mpe'
 import { useEffect, useRef, useState } from 'react'
 import { Play, RotateCcw, Square, X } from 'lucide-react'
 import { pitchName, studioFields, atmosphereFields, validatePattern, type Pattern, type StudioSettings } from './pattern'
@@ -95,7 +96,7 @@ export function StudioControls({ starter, pattern, pitch, player, apply, close }
             {ids.filter(id=>!drums||id==='colour'||id==='gain').map(id=>
               <Setting key={id} range={draft.attack!==undefined?atmosphereFields[id]:studioFields[id]} value={draft[id]} change={v=>update({...draft,[id]:v})}/>)}
           </div>
-          {!drums&&<p>{draft.glide>0 && pattern.notes.some(n=>n.mpe?.length) ?
+          {!drums&&<p>{draft.glide>0 && pattern.notes.some(usesMembers) ?
             'Per-note expression · Each key follows its own bend. Glide is off for this entire pattern.' :
             sound.family==='Clean Guitar' && draft.glide>0 && draft.glide<=25 ?
             'Overlap keys to hammer on going up or pull off going down. Raise Glide above 25 ms to slide.' :
@@ -114,11 +115,12 @@ export function StudioControls({ starter, pattern, pitch, player, apply, close }
         <div className="os-synth-footer">
           {error&&<p role="alert">{error}</p>}
           <div>
-            <button type="button" aria-pressed={playing==='original'} onClick={()=>void listen('original')}>
-              {playing==='original'?'Stop':'Original'}
+            <button type="button" aria-label={playing==='original'?'Stop original':'Original'} aria-pressed={playing==='original'} onClick={()=>void listen('original')}>
+              {playing==='original'&&<Square size={13}/>}Original
             </button>
-            <button type="button" aria-pressed={playing==='draft'} onClick={()=>void listen('draft')}>
-              {playing==='draft'?<><Square size={13}/>Stop</>:<><Play size={14}/>{pattern.notes.length?'Loop':pitchName(pitch,drums)}</>}
+            <button type="button" aria-label={playing==='draft'?(pattern.notes.length?'Stop loop':'Stop preview'):undefined}
+              aria-pressed={playing==='draft'} onClick={()=>void listen('draft')}>
+              {playing==='draft'?<Square size={13}/>:<Play size={14}/>}{pattern.notes.length?'Loop':pitchName(pitch,drums)}
             </button>
             <button className="primary">Apply tone</button>
           </div>

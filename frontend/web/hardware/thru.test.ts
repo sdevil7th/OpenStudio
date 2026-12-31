@@ -29,6 +29,16 @@ it('filters by source, channel and key, tracks sustain and resets only its assig
   expect(sent.every(b=>(b[0]&15)===4)).toBe(true)
 })
 
+it.each([true,false])('routes only depressed transposed touches with expression=%s',expression=>{
+  const {sent,port}=output()
+  const route=new Thru({...initialPatch,input:2,output:5,transpose:-12,low:24,expression},port)
+  const send=(...bytes:number[])=>route.receive(Uint8Array.from(bytes),0)
+  send(161,60,80);send(145,60,91);send(161,23,78);send(160,60,30)
+  send(161,60,90);send(161,60,0);send(177,64,127);send(129,60,0);send(161,60,101)
+  expect(sent).toEqual([[148,48,91],...(expression?[[164,48,90],[164,48,0]]:[])])
+  expect(route.stop()).toBe(true)
+})
+
 it('rejects a feedback route, denies invalid patches and bounds floods',async()=>{
   const {sent,port}=output()
   expect(()=>new Thru({...initialPatch,low:91,high:24},port)).toThrow()

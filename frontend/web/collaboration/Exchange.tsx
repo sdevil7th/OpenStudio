@@ -1,3 +1,4 @@
+import { usesMembers } from '../instruments/mpe'
 import { PreviewOutput } from '../live/previewOutput'
 import { silencePreview } from '../process/compareAudio'
 import { useOnLeave } from '../live/useOnLeave'
@@ -275,7 +276,7 @@ export function Exchange({current,save,busy,budget,install,host,frame}:ExchangeP
                     const pattern=c.pattern!
                     return <li key={c.id} className="break-words py-1">
                       {c.name} · {clock(c.start)} · {voices[pattern.voice]} · {pattern.tempo} BPM · {pattern.notes.length} {pattern.notes.length===1?'note':'notes'}
-                      {pattern.notes.some(n=>n.mpe?.length)?' · MPE':''}
+                      {pattern.notes.some(usesMembers)?' · MPE':''}
                       {pattern.controls?.length?' · automation':''}
                     </li>
                   })}

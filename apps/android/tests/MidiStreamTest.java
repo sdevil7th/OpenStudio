@@ -20,7 +20,7 @@ public final class MidiStreamTest {
     public static void main(String[] args) {
         assert MidiStreamTest.class.desiredAssertionStatus();
         MidiStream clock = new MidiStream(true);
-        byte[] cycle = bytes(144,60,127,250,248,240,1,2,248,247,251,255,254,252);
+        byte[] cycle = bytes(144,60,127,160,60,88,250,248,240,1,2,248,247,251,255,254,252);
         assert clock.offer(cycle,0,cycle.length,112,222);
         for(int code : new int[]{250,248,248,251,255,252}) {
             verify(clock,code,0,0);
@@ -69,6 +69,8 @@ public final class MidiStreamTest {
             assert packet.timestamp == (split > 3 ? 11 : 22);
             verify(parser, 0x91, 57, 0);
             verify(parser, 0x81, 55, 50);
+            verify(parser, 0xaf, 19, 20);
+            verify(parser, 0xaf, 21, 22);
             verify(parser, 0xd1, 23, 0);
             verify(parser, 0xd1, 90, 0);
             verify(parser, 0xbf, 7, 95);

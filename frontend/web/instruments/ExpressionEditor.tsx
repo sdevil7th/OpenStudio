@@ -1,6 +1,6 @@
 import {useState} from 'react'
 import {pitchName,type Note} from './pattern'
-import {gestureSteps,neutral} from './mpe'
+import {gestureSteps,neutral,usesMembers} from './mpe'
 
 export function ExpressionEditor({initial,apply,close}:{initial:Note[];apply(notes:Note[]):void;close():void}){
   const [notes,set]=useState(initial)
@@ -9,18 +9,26 @@ export function ExpressionEditor({initial,apply,close}:{initial:Note[];apply(not
   const note=notes[index]
   const points=note.mpe??[]
   const current=points.filter(p=>p.at<=at).at(-1)??neutral
+  const members=notes.some(usesMembers)
   const used=notes.reduce((n,item)=>n+(item.mpe?.length??0),0)
   function patch(key?:keyof typeof neutral,value=0){
     const next={...note}
     const list=points.filter(p=>p.at!==at)
-    if(key) list.push({...current,at,[key]:value})
+    if(key) {
+      const {bend,pressure,slide}=current
+      const point={bend,pressure,slide,at,[key]:value}
+      // A plain pressure curve can coexist with other MPE notes. Only
+      // independent pitch or colour requires converting this point.
+      const plain=!usesMembers(note) && !point.bend && point.slide===64
+      list.push(plain?{...point,keyPressure:true}:point)
+    }
     if(list.length) next.mpe=list.sort((a,b)=>a.at-b.at)
     else delete next.mpe
     set(notes.map((n,i)=>i===index?next:n))
   }
   return <fieldset>
     <div className="os-title"><h2>Per-note expression</h2><button onClick={close}>Cancel</button></div>
-    <p>Choose a note and a time within it. Each point holds until the next one. Pitch spans ±48 semitones. Pressure adds volume and slide adjusts brightness.</p>
+    <p>Choose a note and a time within it. Each point holds until the next one. Pitch spans ±48 semitones. Pressure shapes the sound. Slide adjusts brightness.</p>
     <label>Note<select aria-label="MPE note" value={index} onChange={e=>{select(+e.target.value);seek(0)}}>
       {notes.map((n,i)=><option key={i} value={i}>{pitchName(n.pitch,false)} · step {n.step+1}{n.mpe?' · '+n.mpe.length+' points':''}</option>)}
     </select></label>
@@ -35,7 +43,7 @@ export function ExpressionEditor({initial,apply,close}:{initial:Note[];apply(not
     </label>)}
     <button className="choice" onClick={()=>patch('bend',0)}>Center pitch</button>
     <button className="choice" disabled={!points.some(p=>p.at===at)} onClick={()=>patch()}>Delete point</button>
-    <p>{used} / 1,024 points. Choose an MPE output for external playback.</p>
+    <p>{used} / 1,024 points. {members?'Choose an MPE output for external playback.':'Pressure alone works with polyphonic aftertouch. Bend and Slide use MPE.'}</p>
     <button className="primary" disabled={notes===initial||used>1024} onClick={()=>apply(notes)}>Apply expression</button>
   </fieldset>
 }

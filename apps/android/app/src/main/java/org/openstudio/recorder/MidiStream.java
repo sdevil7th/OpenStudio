@@ -89,7 +89,7 @@ final class MidiStream {
             if (b >= 0xf8) continue;
             if (b >= 0x80) {
                 int kind = b >> 4;
-                status = kind == 8 || kind == 9 || kind == 11 || kind == 13 || kind == 14 ? b : 0;
+                status = kind == 8 || kind == 9 || kind == 10 || kind == 11 || kind == 13 || kind == 14 ? b : 0;
                 first = -1;
             } else if (status != 0) {
                 if ((status >> 4) == 13) {
