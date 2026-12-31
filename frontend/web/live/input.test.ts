@@ -69,6 +69,7 @@ it('protects punches from stale input offsets including a route change on the sa
 })
 
 it('reserves space for the final copy and accounts for both channels', () => {
+  expect(availableFrames(800,{mode:'stereo'},{quota:0,usage:0})).toBe(0)
   expect(availableFrames(800, {mode:'stereo'})).toBe(100)
   expect(availableFrames(800, {mode:'right'})).toBe(200)
   expect(availableFrames(800, {mode:'left'}, {quota:10,usage:9})).toBe(0)
@@ -233,4 +234,25 @@ it('identifies a rejected interface width without retrying on a different input'
   })).rejects.toThrow(/8 channels.*Interface channel count/)
   expect(getUserMedia).toHaveBeenCalledOnce()
   expect(getUserMedia.mock.calls[0][0].audio).toMatchObject({deviceId:{exact:'usb'},channelCount:{exact:8}})
+})
+
+it('stops once when storage stops responding during a take and releases the polling timer',async()=>{
+  vi.useFakeTimers()
+  try {
+    let reply!:(value:StorageEstimate)=>void
+    const estimate=vi.fn(()=>new Promise<StorageEstimate>(resolve=>{reply=resolve}))
+    vi.stubGlobal('window',{setInterval})
+    vi.stubGlobal('navigator',{storage:{estimate}})
+    const stop=vi.fn()
+    watchRecordingSpace(2,()=>48000,stop)
+    await vi.advanceTimersByTimeAsync(5999)
+    expect(stop).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(stop).toHaveBeenCalledWith(expect.stringContaining('Storage check timed out'))
+    reply({quota:0,usage:0})
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(stop).toHaveBeenCalledOnce()
+    expect(estimate).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {vi.useRealTimers()}
 })

@@ -14,6 +14,7 @@ import { checkSpan, punchWindow, projectFrame, type Span } from './stream/range'
 import type { Touch } from './stream/lanePlayer'
 import type { Session } from './session'
 import { levels } from './stream/liveMix'
+import {spaceBeforeWrite} from './spaceBeforeWrite'
 import { openTransport, exportMix } from './stream/host'
 import { type Draft, type Library, type Snapshot } from './library'
 import { type InputRoute, InputUnavailable, availableFrames, channelCount, patchPins, takeSlots, keepAwake, microphone, releaseInput, readyForInput, watchRecordingSpace } from './live/input'
@@ -286,7 +287,12 @@ export class BrowserHost implements Host {
       cancel.signal.throwIfAborted()
       if (record) {
         if (!navigator.mediaDevices?.getUserMedia) throw Error('Microphone unavailable. Use HTTPS or localhost.')
-        const space = await Promise.race([stopped, navigator.storage?.estimate?.().catch(() => undefined)])
+        const space=await spaceBeforeWrite('No recording started. Try again.',cancel.signal)
+        cancel.signal.throwIfAborted()
+        if(!currentOutput(ctx) || !readyForInput(ctx)){
+          invalidateRoute()
+          throw Error('Audio route changed. Recheck input, monitoring and delay before recording.')
+        }
         const room = availableFrames(this.budget - storageBytes(media), input, space,following)
         if (punch ? punch.to - punch.from > room : room < RATE)
           throw Error('Insufficient device storage for a recoverable take. Free some space before recording.')
@@ -446,8 +452,8 @@ export class BrowserHost implements Host {
             if(!stopping && ((lease && !lease.valid()) || !currentOutput(ctx) || count>pairCount(ctx)*2)) onRouteChange()
           },500)
         }
-        if (record) stopSpaceWatch=watchRecordingSpace(channels,()=>journal.prefix.frames,()=>{
-          if(!stopping) stopRun('Storage running low. Recording stopped to keep room for the local copy.')
+        if (record) stopSpaceWatch=watchRecordingSpace(channels,()=>journal.prefix.frames,warning=>{
+          if(!stopping) stopRun(warning)
         })
         const status=routeStatus(ctx.sampleRate,selectedOutput(),patch,input,track,ctx)
         source?.connect(processor)

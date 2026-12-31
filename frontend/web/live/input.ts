@@ -1,3 +1,4 @@
+import {spaceBeforeWrite} from '../spaceBeforeWrite'
 import {controlsAvailable,processingOff} from './captureFormat'
 
 export type InputMode = 'mono' | 'left' | 'right' | 'stereo'
@@ -62,7 +63,7 @@ const journalReserve=4*1024*1024
 export function availableFrames(bytes: number, route?: InputRoute, space?: StorageEstimate, following=false) {
   // Following can consume up to 3.34 raw input frames per project frame.
   const reserve=following?4.6:2.2
-  const usable = space?.quota && space.usage !== undefined
+  const usable = space?.quota !== undefined && space.usage !== undefined
     ? Math.min(bytes, Math.max(0, (space.quota - space.usage - journalReserve) / reserve)) : bytes
   return Math.floor(usable / (channelCount(route) * 4))
 }
@@ -70,25 +71,34 @@ export function availableFrames(bytes: number, route?: InputRoute, space?: Stora
 // The journal is already counted in usage. Leave the remaining copy budget
 // intact if another tab or a shared device consumes space during a long take.
 // Never queue estimates on the audio or journal path. Ignore late replies.
-export function watchRecordingSpace(channels:number,committed:()=>number,stop:()=>void) {
+export function watchRecordingSpace(channels:number,committed:()=>number,stop:(warning:string)=>void) {
   if(!navigator.storage?.estimate) return
-  let watching=true, pending=false
+  const controller=new AbortController()
+  const {signal}=controller
+  let pending=false
+  const cancel=()=>{
+    clearInterval(timer)
+    controller.abort()
+  }
   const timer=window.setInterval(async()=>{
-    if(pending || !watching) return
+    if(pending || signal.aborted) return
     pending=true
+    let warning:string|undefined
     try{
-      const {quota,usage}=await navigator.storage.estimate()
-      if(!watching || !quota || usage===undefined) return
+      const space=await spaceBeforeWrite('Recording stopped to protect the local copy.',signal)
+      if(signal.aborted || space?.quota===undefined || space.usage===undefined) return
       const reserve=journalReserve+Math.ceil(committed()*channels*4*1.2)
-      if(quota-usage<=reserve){
-        watching=false
-        clearInterval(timer)
-        stop()
-      }
-    }catch{ /* Browser estimates are optional. Append still detects quota errors. */ }
-    finally{pending=false}
+      if(space.quota-space.usage<=reserve)
+        warning='Storage running low. Recording stopped to keep room for the local copy.'
+    }catch(error){
+      if(!signal.aborted) warning=error instanceof Error?error.message:'Storage unavailable. Recording stopped.'
+    }finally{pending=false}
+    if(warning && !signal.aborted){
+      cancel()
+      stop(warning)
+    }
   },1000)
-  return ()=>{watching=false;clearInterval(timer)}
+  return cancel
 }
 
 export function resetShift({ device, deviceLabel, mode, separate, patch, safe, requireUnprocessed }: InputRoute): InputRoute {

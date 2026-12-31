@@ -1250,3 +1250,51 @@ for(const failure of ['hung','rejected'] as const) test('a '+failure+' suspensio
   await expect(page.locator('.audio-clip')).toHaveCount(2)
   await expect(page.locator('[data-local-recording]')).toHaveCount(0)
 })
+
+test('a blocked storage check cannot open a late microphone or hold the next stereo take',async({page})=>{
+  const button=await preparePair(page,true,true)
+  await page.evaluate(()=>{
+    const storage=navigator.storage
+    Object.defineProperty(navigator,'storage',{value:storage})
+    let first=true
+    Object.defineProperty(storage,'estimate',{value:()=>{
+      if(!first)return Promise.resolve({quota:128*1024*1024,usage:0})
+      first=false
+      return new Promise(resolve=>window.addEventListener('finish-estimate',()=>resolve({quota:0,usage:0}),{once:true}))
+    }})
+    const open=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+    navigator.mediaDevices.getUserMedia=async options=>{
+      document.body.dataset.openCount=String(Number(document.body.dataset.openCount??0)+1)
+      return open(options)
+    }
+  })
+  await button('Record take').click()
+  await expect(page.getByRole('alert')).toContainText('Storage check timed out',{timeout:8500})
+  await expect(button('Record take')).toBeEnabled()
+  expect(await page.locator('body').getAttribute('data-open-count')).toBeNull()
+  await button('Record take').click()
+  await expect(page.locator('[data-local-recording]')).toContainText('block ')
+  await page.evaluate(()=>window.dispatchEvent(new Event('finish-estimate')))
+  await expect(page.locator('[data-local-recording]')).toContainText(/block (?:[4-9]|\d{2,})\b/)
+  await button('Stop recording').click()
+  await expect(page.locator('.audio-clip')).toHaveCount(2)
+  await expect(page.locator('body')).toHaveAttribute('data-open-count','1')
+})
+
+test('an unresponsive storage monitor stops once and preserves the split take across restart',async({page})=>{
+  const button=await preparePair(page,true,true)
+  await page.evaluate(()=>{
+    const storage=navigator.storage
+    Object.defineProperty(navigator,'storage',{value:storage})
+    Object.defineProperty(storage,'estimate',{value:()=>document.body.dataset.hold
+      ? new Promise(()=>{}) : Promise.resolve({quota:128*1024*1024,usage:0})})
+  })
+  await button('Record take').click()
+  await expect(page.locator('[data-local-recording]')).toContainText('block ')
+  await page.evaluate(()=>{document.body.dataset.hold='yes'})
+  await expect(page.getByRole('alert')).toContainText('Storage check timed out',{timeout:10000})
+  await expect(page.locator('.audio-clip')).toHaveCount(2)
+  await expect(button('Record take')).toBeEnabled()
+  await page.reload()
+  await expect(page.locator('.audio-clip')).toHaveCount(2)
+})

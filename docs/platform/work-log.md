@@ -452,3 +452,9 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - Pushed the six reviewed commits to [PR 44](https://github.com/sdevil7th/OpenStudio/pull/44) at `e30f1f50` and verified the head against develop. The isolated build passed 1,695 web tests. Six intercepted provider recovery cases passed across Chromium, WebKit and Firefox on the pushed revision.
 - [84 · Cloud library](pr44-e30f1f50.md#check-84) · Reproduced hidden healthy projects, unavailable reads after concurrent uploads and a restore blocked at 8,193 objects. Separated bounded recovery reads from writes and guarded cleanup. Staff reviewed the provider and desktop behavior. Added a pending-retirement test on their recommendation. All 233 scoped tests passed. Evidence in `cloud-red`, `cloud-verified` and `cloud-build`. No live accounts.
+
+### 2027-01-01 · 02–05 · Protect recording when storage checks hang
+
+- Reproduced a stalled microphone start and, on staff review, a separate stuck poll during a take. Bounded both and protected cancellation and retry. No callback work or native changes.
+- 161 scoped unit checks and nine targeted browser checks passed. The initial broader run passed 275 with one documented WebKit microphone skip. Staff re-review approved. No physical signal, device or account used.
+- Added accelerated 32-day fixture results and six post-change transfer checks to [the follow-up report](pr44-e30f1f50.md).
