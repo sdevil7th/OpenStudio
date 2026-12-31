@@ -1,6 +1,9 @@
 import {expect,it} from 'vitest'
 import {neutral,type Zone} from './mpe'
 import {emptyPattern} from './pattern'
+import {performed} from './drumTiming'
+import {trimGesture} from './mpe'
+import {readMidi,writeMidi} from './midi'
 import {MidiTake} from './take'
 
 function record(zone:Zone) {
@@ -105,4 +108,42 @@ it('sostenuto keeps the original chord while later keys damp, including overlapp
   send(6,176,64,0)
   expect(take.held).toEqual([])
   expect(take.finish(8*125).notes.map(n=>[n.pitch,n.length])).toEqual([[48,6],[60,1]])
+})
+
+it('a loose MPE attack contributes its delay once to rendered and exported points',async()=>{
+  const {take,send}=record('lower')
+  take.quantize=false
+  take.align(0)
+  send(1.75,145,60,100)
+  send(2,225,0,96)
+  send(2.5,177,121,0)
+  send(3,129,60,0)
+  const pattern=take.finish(4*125)
+  const [note]=performed(pattern)
+  expect(note.step).toBe(1.75)
+  expect(note.mpe?.map(p=>p.at)).toEqual([0,1,3])
+  const file=await readMidi(writeMidi(pattern))
+  const exported=file.parts[0].notes[0]
+  expect(exported.start).toBe(210)
+  expect(exported.mpe?.map(p=>[p.at,p.bend])).toEqual([[0,0],[1,4096],[3,0]])
+  const short=trimGesture({...pattern.notes[0],releaseTrim:60})
+  expect(short.mpe?.map(p=>p.at)).toEqual([0,1])
+})
+
+for (const end of ['finger','pedal','stop']) it('keeps a late bend and a loose '+end+' release',()=>{
+  const {take,send}=record('lower')
+  take.quantize=false
+  take.align(0)
+  send(1.75,145,60,100)
+  send(2,225,0,96)
+  if (end==='pedal') {
+    send(2,176,64,127)
+    send(2.1,129,60,0)
+    send(2.4,176,64,0)
+  }
+  if (end==='finger') send(2.4,129,60,0)
+  const pattern=take.finish(2.4*125)
+  expect(pattern.notes[0]).toMatchObject({step:1,length:2,delay:90,releaseTrim:72})
+  expect(pattern.notes[0].mpe?.map(p=>p.at)).toEqual([0,1])
+  expect(performed(pattern)[0].length).toBeCloseTo(.65)
 })

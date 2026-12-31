@@ -161,8 +161,15 @@ export class VoiceBank {
   renderPattern(input: Pattern) {
     const pattern = validatePattern(input)
     if (!pattern.notes.length) throw Error('Place at least one note to play this pattern.')
-    if(pattern.starter && starters[pattern.starter].studio)
-      return this.studio(pattern.starter,pattern.studio,studioEvents(pattern),patternFrames(pattern))
+    if(pattern.starter && starters[pattern.starter].studio) {
+      // SMF export assigns independent member channels to expressive
+      // patterns. Use one voice per key in the single-channel print bank,
+      // so a second finger never becomes a glide target for the first.
+      const settings=pattern.studio??factoryStudio(pattern.starter)
+      const independent=settings.glide>0 && pattern.notes.some(n=>n.mpe?.length)
+      return this.studio(pattern.starter,independent?{...settings,glide:0}:settings,
+        studioEvents(pattern),patternFrames(pattern))
+    }
     const samples = new Float32Array(patternFrames(pattern))
     const {voice}=pattern
     const notes=performed(pattern)

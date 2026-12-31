@@ -95,7 +95,13 @@ export function StudioControls({ starter, pattern, pitch, player, apply, close }
             {ids.filter(id=>!drums||id==='colour'||id==='gain').map(id=>
               <Setting key={id} range={draft.attack!==undefined?atmosphereFields[id]:studioFields[id]} value={draft[id]} change={v=>update({...draft,[id]:v})}/>)}
           </div>
-          {!drums&&<p>{draft.glide>0 ?
+          {!drums&&<p>{draft.glide>0 && pattern.notes.some(n=>n.mpe?.length) ?
+            'Per-note expression · Each key follows its own bend. Glide is off for this entire pattern.' :
+            sound.family==='Clean Guitar' && draft.glide>0 && draft.glide<=25 ?
+            'Overlap keys to hammer on going up or pull off going down. Raise Glide above 25 ms to slide.' :
+            sound.family==='Clean Guitar' ?
+            'Glide at zero plays chords. Use 1–25 ms for hammer-ons and pull-offs or 26 ms and up to slide.' :
+            draft.glide>0 ?
             'Mono pattern · Overlap notes to slide. Leave a gap for a fresh attack.' :
             'Polyphonic pattern · Raise Glide to slide between overlapping notes in mono.'}</p>}
           <div role="group" aria-label="Audition velocity" className="os-synth-pages">

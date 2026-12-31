@@ -19,7 +19,7 @@ it('retains fractional attacks through archive encoding, playback scheduling and
   expect(restored).toEqual(combined)
   const last=performed(restored).at(-1)!
   expect(last.step).toBe(1.5)
-  expect(last.length).toBe(.5)
+  expect(last.length).toBeCloseTo(.9)
   expect(()=>overdub(combined,result)).toThrow(/overlap/)
   expect(()=>unpack({...pack(combined),delays:btoa(String.fromCharCode(2,120))})).toThrow()
 })

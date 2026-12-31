@@ -1,6 +1,6 @@
 import {useState} from 'react'
 import {pitchName,type Note} from './pattern'
-import {neutral} from './mpe'
+import {gestureSteps,neutral} from './mpe'
 
 export function ExpressionEditor({initial,apply,close}:{initial:Note[];apply(notes:Note[]):void;close():void}){
   const [notes,set]=useState(initial)
@@ -26,7 +26,7 @@ export function ExpressionEditor({initial,apply,close}:{initial:Note[];apply(not
     </select></label>
     <label>Position · 1/64 notes from attack
       <select aria-label="MPE position" value={at} onChange={e=>seek(+e.target.value)}>
-        {Array.from({length:note.length*4},(_,n)=><option key={n} value={n}>{n===0?'Attack':'+'+n}{points.some(p=>p.at===n)?' · set':''}</option>)}
+        {Array.from({length:gestureSteps(note)},(_,n)=><option key={n} value={n}>{n===0?'Attack':'+'+n}{points.some(p=>p.at===n)?' · set':''}</option>)}
       </select>
     </label>
     {(['bend','pressure','slide'] as const).map(key=><label key={key} className="capitalize">{key} · {key==='bend'?(48*current.bend/8192).toFixed(2)+' st':current[key]}

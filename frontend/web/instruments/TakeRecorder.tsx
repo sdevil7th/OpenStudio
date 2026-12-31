@@ -157,8 +157,8 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
         </select>
         <span>MPE listens to all channels. Use one pitch per member and ±48 semitones.</span>
       </label>}
-      {!!zone && glide>0 && <p role="status">For MPE chords, set Glide to zero in Tone before recording.
-        Patterns with Glide play one note at a time.</p>}
+      {!!zone && glide>0 && <p role="status">For MPE chords, hold distinct pitches on separate members.
+        Playback uses independent bends and turns off Glide for the whole pattern, including earlier takes.</p>}
       {!take.started&&(pattern.notes.length>0||context&&context.frame<end(context.state.doc))&&
         <button className="choice" disabled={preparing} onClick={()=>void accompany()}>
           {preparing?'Preparing backing…':'Record with backing'}

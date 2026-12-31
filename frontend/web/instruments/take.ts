@@ -30,10 +30,26 @@ export class MidiTake {
   position(time:number) {
     return this.first===undefined ? 0 : Math.max(0,(time-this.first)*this.pattern.tempo/15000)
   }
+  // MPE points are relative to the performed start. A loose take may
+  // begin up to 119 ticks after its stored grid step.
+  private gestureTime(note:Note) {
+    const elapsed = this.position(this.last) - note.step - (note.delay ?? 0)/120
+    return Math.max(0, Math.round(elapsed*4))
+  }
   private release(pitch:number,step:number) {
     const old=this.voices.get(pitch)
     if (!old) return
-    old.note.length=Math.max(1,Math.min(step,this.steps)-old.note.step)
+    const note=old.note
+    // One sixteenth contains 120 MIDI ticks. Keep the end on the same
+    // absolute clock as the strike, including pedal lifts and Stop.
+    const end=Math.min(this.steps,step)
+    if (this.quantize) note.length=Math.max(1,Math.round(end)-note.step)
+    else {
+      const ticks=Math.max((note.delay??0)+1,Math.round((end-note.step)*120))
+      note.length=Math.ceil(ticks/120)
+      const trim=note.length*120-ticks
+      if(trim) note.releaseTrim=trim
+    }
     this.voices.delete(pitch)
     if(this.members.get(old.channel)===old.note){
       this.members.delete(old.channel)
@@ -58,7 +74,7 @@ export class MidiTake {
     if (panic || cc===121) this.values.delete(ch)
     if (cc===121) {
       const voice=this.members.get(ch)
-      if (voice) stamp(voice,{...neutral,at:Math.max(0,Math.round((this.position(this.last)-voice.step)*4))})
+      if (voice) stamp(voice,{...neutral,at:this.gestureTime(voice)})
     }
     for (const [key,item] of this.voices) {
       if (item.channel!==ch) continue
@@ -80,7 +96,7 @@ export class MidiTake {
       if(kind===11) p.slide=value
       this.values.set(channel,p)
       const voice=this.members.get(channel)
-      if(voice) stamp(voice,{...p,at:Math.max(0,Math.round((this.position(this.last)-voice.step)*4))})
+      if(voice) stamp(voice,{...p,at:this.gestureTime(voice)})
       return
     }
     if(this.zone&&!member&&(kind===8||kind===9)) return
@@ -88,9 +104,9 @@ export class MidiTake {
     if (attack && this.first===undefined) this.first=this.last
     const precise=this.position(this.last)
     if (precise>=this.steps) return
-    const edge=Math.round(precise),step=Math.min(this.steps-1,this.quantize?edge:Math.floor(precise))
+    const edge=this.quantize?Math.round(precise):precise,step=Math.min(this.steps-1,this.quantize?edge:Math.floor(precise))
     if (attack) {
-      if(member && this.members.has(channel)) this.release(this.members.get(channel)!.pitch,step)
+      if(member && this.members.has(channel)) this.release(this.members.get(channel)!.pitch,this.members.get(channel)!.pitch===pitch?step:edge)
       const previous=this.voices.get(pitch)
       if(member && previous && previous.channel!==channel) throw Error('Use distinct pitches for simultaneous MPE notes.')
       if (previous) this.release(pitch,step)
@@ -133,7 +149,7 @@ export class MidiTake {
   finish(time:number) {
     if (!this.armed || !this.notes.length) throw Error('Play a note before finishing the take.')
     this.armed=false
-    const edge=Math.round(this.position(Math.max(time,this.last)))
+    const edge=this.position(Math.max(time,this.last))
     for (const pitch of this.voices.keys()) this.release(pitch,edge)
     const controls=compact([...this.points.values()])
     const next={...this.pattern,notes:this.notes.map(trimGesture)}

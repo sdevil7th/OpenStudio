@@ -33,9 +33,14 @@ export function expressive(zone:Zone,notes:Attack[],send:(at:number,data:number[
   }
 }
 
+export function gestureSteps(note:Note) {
+  return Math.ceil((note.length*120-(note.delay??0)-(note.releaseTrim??0))/30)
+}
+
 export function trimGesture(note:Note){
   if(!note.mpe) return note
-  const points=note.mpe.filter(p=>p.at<note.length*4)
+  const steps=gestureSteps(note)
+  const points=note.mpe.filter(p=>p.at<steps)
   const copy={...note}
   if(points.length) copy.mpe=points
   else delete copy.mpe

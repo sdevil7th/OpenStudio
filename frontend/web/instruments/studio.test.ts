@@ -116,3 +116,15 @@ it.each(['Solo violin','String section','Concert flute','Tenor sax'])('%s connec
   const power=(audio:Float32Array)=>audio.subarray(36000,54000).reduce((s,x)=>s+x*x,0)
   expect(power(hard)).toBeGreaterThan(3*power(soft))
 })
+
+it('prints separate MPE fingers on a monophonic preset without collapsing them to a slide',()=>{
+  const starter='Solo violin', voice=starters[starter].voice
+  const gesture={at:0,pressure:55,slide:64,bend:0}
+  const notes=[{...note,mpe:[gesture]},{...note,pitch:67,step:1,mpe:[{...gesture,bend:-2048}]}]
+  const pattern={...emptyPattern(),starter,voice,notes}
+  const plain={...pattern,notes:notes.map(({mpe,...rest})=>rest)}
+  const render=(p:typeof pattern|typeof plain,glide:number)=>
+    bank.renderPattern({...p,studio:{...factoryStudio(starter),glide}}).slice(6000,9000)
+  expect(render(pattern,120)).toEqual(render(pattern,0))
+  expect(render(plain,120)).not.toEqual(render(plain,0))
+})
