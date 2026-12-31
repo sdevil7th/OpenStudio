@@ -372,6 +372,7 @@ it('ignores verified save progress in a scheduled job until explicit completion'
   const {lib,close}=background()
   const task=lib.flushCloud(new AbortController().signal)
   await clock()
+  expect(jobs[0].request?.scheduled).toBe(true)
   await jobs[0].send({activity:true,verifiedParts:{checked:2,total:3}})
   expect(jobs[0].commits).toBe(0)
   expect(close).not.toHaveBeenCalled()

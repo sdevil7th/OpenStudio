@@ -102,7 +102,7 @@ async function run(task:CloudTask) {
       if (revision!==undefined && value.base && !value.pending)
         await persist({direct:link,mirror:value,latest:revision,hold:undefined,uploaded:{base:value.base,revision,at:Date.now()}})
       else await commit(link,value,revision)
-    },undefined,verified) : await listMirror(where)
+    },undefined,verified,task.scheduled?'scheduled':'interactive') : await listMirror(where)
   const retired=base.base && where.directory.managed?.history.parents.has(base.base)
   if (index.space!==mirror.space || index.project!==project || !retired && !index.rows.some(r=>r.id===base.base))
     throw new Pause('The cloud project changed. Your local copy is safe.')

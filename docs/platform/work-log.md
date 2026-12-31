@@ -374,3 +374,5 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - Matched the open PR head and target before fast-forwarding the existing branch from `7d463116` to `0ae6ca34`. Left the original untracked documents alone.
 - Staff reviewed the eight commits and CI coverage. Added [host and browser coverage](pr44-0ae6ca34.md#verification) without a new runner. Local evidence in `platform-qa/pr44-0ae6ca34` includes `ci-host` and `ciWeb`. Hosted results apply only to the pushed revision.
+
+- [Priority 1 · interrupted uploads](pr44-0ae6ca34.md#check-84) · Staff reviewed verified part retention, the short startup budget and exclusion of desktop vault writes. Regression evidence in `red84`, `green84` and `final84`. The phone ran an isolated offline package.

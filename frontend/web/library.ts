@@ -277,7 +277,7 @@ export class Library {
             if (!signal.aborted) worker.postMessage('committed')
           } catch { cancel() }
         }
-        worker.postMessage({mode:'save',grant,snapshot,revision:head.revision})
+        worker.postMessage({mode:'save',grant,snapshot,revision:head.revision,scheduled:true})
       })
     } finally {
       signal.removeEventListener('abort',cancel)

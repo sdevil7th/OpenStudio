@@ -254,8 +254,9 @@ async function checkedPage(where: Access, part: Part) {
   return plain
 }
 async function verifyPage(where:Access,part:Part) {
-  if ('read' in where.directory && where.directory.verified(pageName(part.id),part.hash)) return
+  if ('read' in where.directory && where.directory.verified(pageName(part.id),part.hash)) return false
   await checkedPage(where,part)
+  return true
 }
 export class ReviewChanged extends Error {}
 export type ReviewedHeads = {project:string; heads:string[]}
@@ -403,10 +404,10 @@ async function verifyManifest(where: Access, item: Manifest) {
   valid(file && JSON.stringify(await json(file,where.key)) === JSON.stringify(item),
     'The saved revision did not match. Your local session is unchanged.')
 }
-async function verifyPages(where: Access, item: Manifest) {
+async function verifyPages(where: Access, item: Manifest, remember?:()=>Promise<void>) {
   const seen = new Set<string>()
   for (const p of item.parts) if (!seen.has(p.id)) {
-    await verifyPage(where,p)
+    if (await verifyPage(where,p)) await remember?.()
     seen.add(p.id)
   }
 }
@@ -505,17 +506,34 @@ export async function confirmPublication(where:Access, mirror:Mirror, project:st
   return {mirror:confirmed,rows:summary(index)}
 }
 
+// Android may retire a cold worker after 90 s. Bound repeat work without
+// writing the complete pin map for each part. The provider grant owner
+// snapshots current verified pins alongside the unchanged pending plan.
+// No latest revision or upload receipt is sent for an interim checkpoint.
+function rememberParts(plan:Mirror, commit:Commit, last:number) {
+  if (last===Infinity) return
+  return async()=>{
+    if (performance.now()-last<15000) return
+    await commit(plan)
+    last=performance.now()
+  }
+}
+
 // Persist the chosen immutable names before touching any data files. The
 // IndexedDB owner need only remember the plan, never a second copy of the ZIP.
 export async function saveMirror(where: Access, mirror: Mirror, snapshot: Snapshot,
   revision: number, latest: number | undefined, commit: Commit, beforeSave?:(index:MirrorIndex)=>void,
-  verified?:VerifiedProgress) {
+  verified?:VerifiedProgress, checkpoint?:'scheduled'|'interactive') {
+  // The scheduler budget includes startup, account renewal and ZIP creation.
+  // Save the first fresh pin in a scheduled job even if the page was fast.
+  // Keep desktop vault and local folder writes at their existing cadence.
+  const start=checkpoint==='scheduled'?-Infinity:checkpoint==='interactive'?performance.now():Infinity
   const index = await inventory(where)
   valid(index.project === snapshot.doc.id && index.space === mirror.space,'Folder identity changed. Studio kept this project local.')
   const pending = mirror.pending
   if (pending && index.sizes.has(headName(pending.manifest.id))) {
     await verifyManifest(where,pending.manifest)
-    await verifyPages(where,pending.manifest)
+    await verifyPages(where,pending.manifest,rememberParts(mirror,commit,start))
     mirror = { space:index.space, base:pending.manifest.id,
       ...(index.cleanup && {cleanup:true,writer:pending.manifest.writer}) }
     latest = pending.revision
@@ -564,11 +582,13 @@ export async function saveMirror(where: Access, mirror: Mirror, snapshot: Snapsh
     index.items.size + index.incomplete >= MAX_MANIFESTS || index.count + entries > MAX_ENTRIES)
     throw new MirrorFull('Folder limit reached · start another folder or export a private copy')
   const ownership=writer ? {cleanup:true,writer} : {}
-  await commit({ ...mirror, ...ownership, pending:{ manifest, revision } })
+  const plan={ ...mirror, ...ownership, pending:{ manifest, revision } }
+  await commit(plan)
+  const remember=rememberParts(plan,commit,start)
   let checked=0
   for (const [id,i] of unique) {
     if (!index.sizes.has(pageName(id))) await create(where.directory,pageName(id),await seal(blobs[i],where.key))
-    await verifyPage(where,parts[i])
+    if (await verifyPage(where,parts[i])) await remember?.()
     verified?.(++checked,unique.size)
   }
   await create(where.directory,headName(manifest.id),await seal(data,where.key))

@@ -12,7 +12,7 @@ export type CloudTask =
   | { mode:'open'; link:Link; key:CryptoKey; space:string; id:string; reviewed?:import('../mirror').ReviewedHeads }
   | { mode:'resolve'; link:Link; key:CryptoKey; space:string; base:string; heads:string[] }
   | { mode:'advance'; grant:Grant }
-  | { mode:'save'; grant:Grant; snapshot?:Snapshot; revision:number }
+  | { mode:'save'; grant:Grant; snapshot?:Snapshot; revision:number; scheduled?:boolean }
 type Output = {
   discover: { projects:Destination[] }
   join: { index:MirrorIndex; link:Link }

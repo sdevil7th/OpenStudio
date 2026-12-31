@@ -326,3 +326,51 @@ it('expires only disposable local cache entries, never grants, keys or bookmarks
     expect(disposable('session',name,row,now+day)).toBe(false)
   expect(disposable('session',path+marker,{key:'grant'},now+day)).toBe(false)
 })
+
+// A background editor can be terminated between any two provider calls.
+// Reconstruct each attempt from only the acknowledged local checkpoint.
+it.each(['scheduled','interactive'] as const)('resumes interrupted %s uploads without reading the same pages again',async checkpoint=>{
+  const p=await project(false,0)
+  let durable=structuredClone({link:p.link,mirror:p.mirror})
+  const snapshot=p.snapshot('Queued take')
+  let clock=0,reads=0
+  const seen:string[]=[]
+  const monotonic=vi.spyOn(performance,'now').mockImplementation(()=>clock)
+  const read=p.storage.read.bind(p.storage)
+  p.storage.read=async(name,entry)=>{
+    if(name.endsWith('.oschunk')){
+      if(++reads>1)throw Error('Job interrupted')
+      clock+=checkpoint==='scheduled'?5000:20000
+      seen.push(name)
+    }
+    return read(name,entry)
+  }
+  let latest:number|undefined
+  const attempt=()=>{
+    reads=0
+    const {link,mirror}=structuredClone(durable)
+    return saveMirror(p.session(link),mirror,snapshot,1,latest,async(value,revision)=>{
+      if(revision!==undefined)latest=revision
+      durable=structuredClone({link,mirror:value})
+    },undefined,undefined,checkpoint)
+  }
+  try{
+    await expect(attempt()).rejects.toThrow('Job interrupted')
+    const pending=durable.mirror.pending!.manifest
+    const count=new Set(pending.parts.map(part=>part.id)).size
+    expect(count).toBeGreaterThan(1)
+    for(let i=1;i<count;i++){
+      expect(latest).toBeUndefined()
+      expect(durable.mirror.base).toBeNull()
+      expect(durable.mirror.pending!.manifest.id).toBe(pending.id)
+      expect([...p.storage.files.keys()].some(name=>name.endsWith('.osrevision'))).toBe(false)
+      if(i+1===count)await attempt()
+      else await expect(attempt()).rejects.toThrow('Job interrupted')
+    }
+    expect(latest).toBe(1)
+    expect(durable.mirror.base).toBe(pending.id)
+    expect(durable.mirror.pending).toBeUndefined()
+    expect(new Set(seen).size).toBe(seen.length)
+    expect(seen).toHaveLength(count)
+  }finally{monotonic.mockRestore()}
+})
