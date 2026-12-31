@@ -2,6 +2,8 @@
 
 31 December 2026 · [Checklist](editor-delivery.md#99-workflow-checklist) · [Offline results and APK](offline-8e9ffd44.md#android-package)
 
+The [subsequent Android pass](android-rendering.md#device-evidence) updates the results for 61, 65 and 73. This page preserves the earlier observations.
+
 The owner authorized this USB pass. The installed private pilot matched the known December 30 test build before update. After update, the installed APK matched the signed `abe68771` package. The saved project digest and account, audio and journal counts were unchanged. The existing project had no active sync link. No live account operation was requested.
 
 For edits and captures, a separate, temporary package with its own Android user ID ran the identical 59 assets from that build. It had a different label, no network permission, no provider configuration and blocked network loads and login. Results below refer to that isolated app unless stated otherwise. No owner project was used for test edits. Evidence is private in `platform-qa/physical-886729a7`. Remaining conditions are listed by ID in the offline results.

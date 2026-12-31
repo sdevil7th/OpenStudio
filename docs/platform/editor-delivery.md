@@ -12,7 +12,7 @@ The [desktop action inventory](desktop-actions.md) compares command registration
 
 [31 December · Physical V2309 checks](physical-886729a7.md) cover all 20 Testing rows. The first pass stopped separation early, found no speech API in the WebView and saved only a music request. [Later Android work and actual device results](android-rendering.md#device-evidence) track each change separately.
 
-The [31 December private APK](offline-8e9ffd44.md#android-package) supersedes the earlier build. The [original device plan](consolidated-06a954ea.md#one-physical-session-when-requested) predates these results. Account and equipment checks have separate prerequisites.
+The [Android rendering pilot at 5f4291da](android-rendering.md#device-evidence) supersedes the [previous private APK](offline-8e9ffd44.md#android-package). The [original device plan](consolidated-06a954ea.md#one-physical-session-when-requested) predates these results. Account and equipment checks have separate prerequisites.
 
 The [follow-up field checklist](field-cfa09f1d.md) records the earlier test pass by priority, beginning with sync recovery and long private histories. A checked subtest does not close the entire workflow.
 
