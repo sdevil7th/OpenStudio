@@ -1,3 +1,4 @@
+import {awaitTask} from '../awaitTask'
 import {channelsOf,FRAME_LIMIT,framesOf,RATE,readFrames,type Clip,type Source} from '../session'
 import {catalog,confirm,outputNames,type Choice} from './catalog'
 import {checkOverlap,hop,outputBytes,type StemCheckpoint} from './checkpoint'
@@ -75,8 +76,9 @@ export function matchesRecipe(p:Recipe,project:string,original:Clip,clip:Clip,dr
   return matchesOriginal(p,project,original)&&p.clip===clip.id&&same(p.input,clip)&&p.dry===dry&&
     p.model===choice.model&&p.individual===choice.individual&&outputNames(choiceOf(p)).join()===outputNames(choice).join()
 }
-async function digest(bytes:ArrayBuffer) {
-  const out=await crypto.subtle.digest('SHA-256',bytes)
+async function digest(bytes:ArrayBuffer,signal:AbortSignal) {
+  signal.throwIfAborted()
+  const out=await awaitTask(crypto.subtle.digest('SHA-256',bytes),signal)
   return Array.from(new Uint8Array(out),b=>b.toString(16).padStart(2,'0')).join('')
 }
 export async function recipe(project:string,original:Clip,clip:Clip,dry:boolean,source:Source,choice:Choice,signal:AbortSignal):Promise<Recipe>{
@@ -90,13 +92,13 @@ export async function recipe(project:string,original:Clip,clip:Clip,dry:boolean,
   const hashes:string[]=[]
   for(let at=0;at<clip.length;at+=262144){
     signal.throwIfAborted()
-    const planes=await readFrames(source,clip.offset+at,Math.min(262144,clip.length-at))
+    const planes=await awaitTask(readFrames(source,clip.offset+at,Math.min(262144,clip.length-at)),signal)
     for(const plane of planes){
       signal.throwIfAborted()
-      hashes.push(await digest(plane.buffer as ArrayBuffer))
+      hashes.push(await digest(plane.buffer as ArrayBuffer,signal))
     }
   }
-  const signature=await digest(new TextEncoder().encode(JSON.stringify([version,header,channelsOf(source),hashes])).buffer)
+  const signature=await digest(new TextEncoder().encode(JSON.stringify([version,header,channelsOf(source),hashes])).buffer,signal)
   signal.throwIfAborted()
   return {...header,version,signature}
 }
@@ -104,13 +106,13 @@ export async function recipe(project:string,original:Clip,clip:Clip,dry:boolean,
 // Individual hashes alone cannot catch stale overlap + digest pairs or
 // whole pages reordered along with their hashes. Bind the small ordered
 // table to this source without ever re-reading the earlier PCM here.
-function manifest(signature:string,pages:string[],tail:string) {
-  return digest(new TextEncoder().encode(JSON.stringify([version,signature,pages,tail])).buffer)
+function manifest(signature:string,pages:string[],tail:string,signal:AbortSignal) {
+  return digest(new TextEncoder().encode(JSON.stringify([version,signature,pages,tail])).buffer,signal)
 }
-async function verifyManifest(p:Pause) {
+async function verifyManifest(p:Pause,signal:AbortSignal) {
   // Existing local jobs only have per-page hashes. Continue to validate
   // those on restore and add a manifest on the next completed window.
-  if(p.manifest!==undefined)check(p.manifest===await manifest(p.signature,p.pages,p.tail))
+  if(p.manifest!==undefined)check(p.manifest===await manifest(p.signature,p.pages,p.tail,signal))
 }
 
 // One contiguous page and one tail per completed hop. Keep each below 9 MiB.
@@ -118,7 +120,7 @@ export async function encodePause(key:Recipe,previous:Pause|undefined,next:StemC
   signal.throwIfAborted()
   const step=hop(next.choice),index=previous?.pages.length??0
   check(!previous||previous.signature===key.signature,changed)
-  if(previous)await verifyManifest(previous)
+  if(previous)await verifyManifest(previous,signal)
   signal.throwIfAborted()
   checkOverlap(next.choice,next.clip.length,next.resume)
   check(next.resume.start===(index+1)*step&&same(key.input,next.clip)&&key.clip===next.clip.id)
@@ -126,10 +128,10 @@ export async function encodePause(key:Recipe,previous:Pause|undefined,next:StemC
     outputNames(choiceOf(key)).join()===outputNames(next.choice).join())
   check(next.sink.length===outputNames(next.choice).length&&next.sink.every(pair=>pair.length===2&&
     pair.every(plane=>plane.length===index+1&&plane[index].size===step*4)))
-  const page=await new Blob(next.sink.flatMap(pair=>pair.map(parts=>parts[index]))).arrayBuffer()
-  const tail=await new Blob(next.resume.tail.flat().map(a=>a as Float32Array<ArrayBuffer>)).arrayBuffer()
-  const pages=[...previous?.pages??[],await digest(page)],overlapHash=await digest(tail)
-  const pause={...key,pages,tail:overlapHash,manifest:await manifest(key.signature,pages,overlapHash),secondsPerWindow:next.secondsPerWindow}
+  const page=await awaitTask(new Blob(next.sink.flatMap(pair=>pair.map(parts=>parts[index]))).arrayBuffer(),signal)
+  const tail=await awaitTask(new Blob(next.resume.tail.flat().map(a=>a as Float32Array<ArrayBuffer>)).arrayBuffer(),signal)
+  const pages=[...previous?.pages??[],await digest(page,signal)],overlapHash=await digest(tail,signal)
+  const pause={...key,pages,tail:overlapHash,manifest:await manifest(key.signature,pages,overlapHash,signal),secondsPerWindow:next.secondsPerWindow}
   signal.throwIfAborted()
   const slot={ticket:crypto.randomUUID(),pause}
   check(readSlot(slot).pause)
@@ -143,12 +145,12 @@ export async function decodePause(p:Pause,key:Recipe,clip:Clip,source:Source,cho
   check(p.signature===key.signature,'The source audio or settings changed. Reopen the original or discard this pause.')
   check(p.clip===clip.id&&same(p.input,clip)&&p.model===choice.model&&p.individual===choice.individual&&
     outputNames(choiceOf(p)).join()===outputNames(choice).join())
-  await verifyManifest(p)
+  await verifyManifest(p,signal)
   const step=hop(choice),count=outputNames(choice).length
   async function load(index:number|'tail',expected:string){
     signal.throwIfAborted()
-    const data=await read(index)
-    check(data instanceof ArrayBuffer&&data.byteLength===count*step*8&&await digest(data)===expected)
+    const data=await awaitTask(read(index),signal)
+    check(data instanceof ArrayBuffer&&data.byteLength===count*step*8&&await digest(data,signal)===expected)
     signal.throwIfAborted()
     return data
   }

@@ -1,3 +1,6 @@
+import {awaitTask as awaitRoute} from '../awaitTask'
+export {awaitRoute}
+
 // Live window only. IDs and labels never enter the project, sync, history,
 // local storage or logs. Do not acquire a mic just to discover speakers.
 export type OutputChoice={id:string;label:string}
@@ -22,17 +25,6 @@ export async function pickOutput() {
   const device=await devices.selectAudioOutput()
   if(device.kind!=='audiooutput' || !device.deviceId) throw Error('No selectable output was returned.')
   return device.deviceId==='default'?undefined:{id:device.deviceId,label:device.label||'Selected output'}
-}
-
-// Browser permission prompts and driver calls do not accept AbortSignal.
-// Detach the editor immediately and consume any late settlement.
-export function awaitRoute<T>(task:Promise<T>,signal:AbortSignal):Promise<T> {
-  return new Promise((resolve,reject)=>{
-    const abort=()=>reject(signal.reason)
-    signal.addEventListener('abort',abort,{once:true})
-    if(signal.aborted) abort()
-    task.then(resolve,reject).finally(()=>signal.removeEventListener('abort',abort))
-  })
 }
 
 // Distinguish a missing/unconfirmed sink from a cancelled action or a

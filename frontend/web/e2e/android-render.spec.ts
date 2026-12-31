@@ -8,7 +8,7 @@ import {wav} from '../wav'
 test('a cancelled local render does not mutate an imported random seed and a retry is reversible',async({page,baseURL})=>{
   const origin=await androidOrigin(page,baseURL)
   await page.setViewportSize({width:360,height:720})
-  await page.addInitScript(audio=>{
+  await page.addInitScript(([audio,retry])=>{
     const seeds:number[]=[]
     const random=crypto.getRandomValues.bind(crypto)
     crypto.getRandomValues=((values:ArrayBufferView)=>{
@@ -27,12 +27,22 @@ test('a cancelled local render does not mutate an imported random seed and a ret
         if(op==='status')send({pack:'installed'})
         if(op==='music'){
           seeds.push(seed)
-          if(seeds.length===3)send(seed===0?{last:audio}:{error:'models'})
+          if(seeds.length===4) {
+            const read=Blob.prototype.arrayBuffer
+            Blob.prototype.arrayBuffer=function(){
+              Blob.prototype.arrayBuffer=read
+              document.body.dataset.held='yes'
+              return new Promise(resolve=>window.addEventListener('finish-old-render',()=>{
+                resolve(read.call(this))
+              },{once:true}))
+            }
+          }
+          if(seeds.length>=3)send(seed===0?{last:seeds.length===5?retry:audio}:{error:'models'})
         }
       },
     }
     Object.assign(window,{OpenStudioRender:port})
-  },Buffer.from(wav([new Float32Array(4800).fill(.03)])).toString('base64'))
+  },[4800,9600].map(n=>Buffer.from(wav([new Float32Array(n).fill(.03)])).toString('base64')))
   await page.goto(origin+'/')
   const button=(name:string)=>page.getByRole('button',{name,exact:true})
   await page.getByLabel('Import audio file').setInputFiles({name:'fixture.wav',mimeType:'audio/wav',
@@ -69,8 +79,17 @@ test('a cancelled local render does not mutate an imported random seed and a ret
   await expect(page.getByText(/Local render ready/)).toBeInViewport()
   await expect(page.getByText(/Seed 0/)).toBeVisible()
   await button('Generate on this device').click()
+  await expect(page.locator('body')).toHaveAttribute('data-held','yes')
   await button('Cancel local render').click()
+  await expect(page.getByRole('alert')).toContainText('Local render cancelled')
   await expect(page.getByText(/Local render ready/)).toBeVisible()
+  await expect(button('Generate on this device')).toBeEnabled()
+  await button('Generate on this device').click()
+  await expect.poll(()=>page.evaluate(()=>Reflect.get(window,'sentSeeds'))).toHaveLength(5)
+  await expect(button('Generate on this device')).toBeEnabled()
+  await page.evaluate(()=>window.dispatchEvent(new Event('finish-old-render')))
+  await expect(page.getByText(/Local render ready/)).toHaveCount(1)
+  await expect(page.getByText(/Returned audio · 0.20 s/)).toBeVisible()
   await expect(page.getByRole('dialog').evaluate(el=>el.scrollWidth-el.clientWidth)).resolves.toBeLessThanOrEqual(1)
   await button('Insert on new track').click()
   await expect(page.locator('.audio-clip')).toHaveCount(2)

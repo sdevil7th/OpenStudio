@@ -7,6 +7,7 @@ import {keepAwake} from './live/input'
 import {VoicePreview} from './shell/VoicePreview'
 import {JobHistory} from './JobHistoryPanel'
 import {assertReviewCurrent,reviseHistory,type Entry,type Envelope} from './jobHistory'
+import {awaitTask} from './awaitTask'
 import {jobAudio} from './jobAudio'
 import {PreviewOutput} from './live/previewOutput'
 import {jobPlacement,musicTarget,musicTempos,reviewTrim} from './jobPlacement'
@@ -141,13 +142,17 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
       release()
     }
   },[])
-  async function run(task:()=>Promise<void>){
+  async function run(task:()=>Promise<void>,local=false){
     stop()
     warn('')
     working(true)
     reader.current=new AbortController()
     try{await task()}
-    catch(e){warn(e instanceof Error&&!(e instanceof DOMException)?e.message:'Check the file and one-time code.')}
+    catch(e){
+      if (local && reader.current.signal.aborted) warn('Local render cancelled. No track was added.')
+      else warn(e instanceof Error&&!(e instanceof DOMException)?e.message:
+        local?'Local render failed. Check device storage and try again.':'Check the file and one-time code.')
+    }
     finally{reader.current?.abort();reader.current=undefined;working(false);status('');picking.current=false}
   }
   function clear(){
@@ -207,8 +212,9 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
   async function renderHere(){
     if(!port||issue||linkedIssue||mode==='translation')return
     if(mode==='speech'&&!selectedVoice)return
-    const signal=readSignal()
-    const brief={...await bindSource(draftBrief(),doc)}
+    const signal=readSignal('Local render cancelled. No track was added.')
+    status('Preparing local render…')
+    const brief={...await awaitTask(bindSource(draftBrief(),doc),signal)}
     if(mode==='music'&&brief.seed===undefined)brief.seed=crypto.getRandomValues(new Uint32Array(1))[0]>>>1
     validate(brief)
     signal.throwIfAborted()
@@ -431,7 +437,7 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
           </select>
         </label>
         <button className="action primary" disabled={!selectedVoice||!text.trim()||!!linkedIssue}
-          onClick={()=>void run(renderHere)}>Render speech on device</button>
+          onClick={()=>void run(renderHere,true)}>Render speech on device</button>
       </>}
     </>}
     {mode!=='music' && !(port&&mode==='speech') && <VoicePreview key={mode} busy={busy || playing} translated={mode==='translation' && !!reply?.text && revision===undefined}
@@ -442,7 +448,7 @@ export function TextJobs({doc,frame,range,save,insert,done}:{
         <button className="action secondary" onClick={()=>recheckPack(n=>n+1)}>Retry model check</button>:
         pack==='unsupported'||pack==='inactive'?<p>Local music requires an Android 9+ arm64 build with the ACE-Step engine. Desktop handoff remains available.</p>:<>
         <p>{deviceModel} · {pack==='installed'?'Model files present. Verified before every render.':'Select all three GGUF files together. Keep 3 GB free for a private copy.'}</p>
-        {pack==='installed'&&<button className="action primary" disabled={!text.trim()||!!issue} onClick={()=>void run(renderHere)}>Generate on this device</button>}
+        {pack==='installed'&&<button className="action primary" disabled={!text.trim()||!!issue} onClick={()=>void run(renderHere,true)}>Generate on this device</button>}
         <details open={pack==='missing'||pack==='partial'}>
           <summary className="min-h-11 cursor-pointer py-3">Install or replace local model files</summary>
           <p className="break-all">Serveurperso/ACE-Step-1.5-GGUF · 2.57 GB</p>

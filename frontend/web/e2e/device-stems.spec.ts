@@ -306,7 +306,7 @@ test('saved pause survives reload, restores the precise input, and retires only 
     crypto.subtle.digest=(...args)=>{
       crypto.subtle.digest=digest
       window.dispatchEvent(new Event('pagehide'))
-      return digest(...args)
+      return new Promise(resolve=>window.addEventListener('late-digest',()=>resolve(digest(...args)),{once:true}))
     }
   })
   await button('Restore saved pause').click()
@@ -314,6 +314,8 @@ test('saved pause survives reload, restores the precise input, and retires only 
   expect(await inspect('inspect')).toEqual({rows:3,active:true})
   await button('Restore saved pause').click()
   await expect(page.getByText(/Window 1 of 2 · About/)).toBeVisible()
+  await page.evaluate(()=>window.dispatchEvent(new Event('late-digest')))
+  expect(await inspect('inspect')).toEqual({rows:3,active:true})
   await inspect('supersede')
   await button('Resume with BS-RoFormer SW').click()
   await expect(page.getByText(/saved stem pause changed in another window/)).toBeVisible()

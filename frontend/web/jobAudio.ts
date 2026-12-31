@@ -1,3 +1,4 @@
+import {awaitTask} from './awaitTask'
 import {cooperate} from './longfiles/io'
 import {decodeWav} from './longfiles/wav'
 import {RATE,readFrames} from './session'
@@ -5,10 +6,10 @@ import {RATE,readFrames} from './session'
 // The envelope byte limit doesn't cap decoded length at low sample rates.
 // Admit the duration from the WAV header before doing any PCM work.
 export async function jobAudio(file:Blob,signal:AbortSignal){
-  const source=await decodeWav(file,signal,false,120*RATE)
+  const source=await awaitTask(decodeWav(file,signal,false,120*RATE),signal)
   signal.throwIfAborted()
   if(!source)throw Error('Use a WAV response up to 120 seconds.')
-  const sound=await readFrames(source,0,source.frames)
+  const sound=await awaitTask(readFrames(source,0,source.frames),signal)
   signal.throwIfAborted()
   // Float replies can exceed unity. Compute a common preview gain once for
   // the full return and trims without modifying the insertion source.
