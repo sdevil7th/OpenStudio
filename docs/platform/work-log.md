@@ -325,3 +325,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 - Tested the locked desktop reference last in the disposable project. The desktop parser on the Mac accepted the synthetic return. CRC, the entire original track including its FX sentinel, the new relative media path and the 48,000 mono float samples passed separate checks. This is file interchange, not a listening comparison. See `overdub-lock.log`, `overdub-out.log`, `overdub-validated` and `overdub-parser`.
 - Confirmed temporary exports and private model copies were gone, then removed only the isolated test app with its private takes. The owner pilot matched the installed APK hash, original project digest, account and storage counts and permission flags. No recording service remained active. See `cleanup-confirmation`.
 - Staff reviewed the remaining seven device results, timing and privacy limits, return checks and cleanup. Clarified the direct prompt-prefix check after the first text query was inconclusive. Corrected the previous emulator-only note. All 20 device links resolve and the 99-row check passed.
+
+### 31 December 2026 · Metronome touch cross-check
+
+- The first setup using intercepted files timed out waiting for the click-only Stop control. Serving the same packaged code over local loopback allowed the audio worklet path to run. Muted Chromium and WebKit touch checks passed at all seven sizes. Verified each center hit and both state changes. See the [comparison with the phone](physical-886729a7.md#metronome-cross-check-for-27) and private `targets.log`. Neither a production UI change nor additional handset access was required.
+- Staff confirmed the 14 checks and the distinction between phone and browser measurements.
