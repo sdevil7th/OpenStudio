@@ -24,3 +24,42 @@ for(const [name,start,end] of [['expand',compact,wide],['collapse',wide,compact]
     await expect(entry).toBeVisible()
   })
 }
+
+for (const viewport of [compact,{width:667,height:375}]) {
+  test('compact mixer follows both sheet entries and section jumps at '+viewport.width,async({page,browserName})=>{
+    await page.setViewportSize(viewport)
+    await page.goto('/')
+    const button=(name:string)=>page.getByRole('button',{name,exact:true})
+    await button('Instruments & drums').click()
+    await button('C4 step 1').click()
+    await page.getByRole('dialog').getByRole('button',{name:'Add track',exact:true}).click()
+    await expect(page.locator('.audio-clip')).toHaveCount(1)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    const inspector=page.getByRole('complementary',{name:'Mixer and recording'})
+    for(const [opener,entry,section] of [
+      ['Session options','Mixer, metronome & recording','Recording'],
+      ['More edits','Mixer & automation','Channel'],
+    ]){
+      await expect(button(opener)).toBeEnabled()
+      await button(opener).focus()
+      await expect(button(opener)).toBeFocused()
+      await page.keyboard.press('Enter')
+      const option=page.getByRole('dialog').getByRole('button',{name:entry,exact:true})
+      await expect(option).toBeVisible()
+      await option.press('Enter')
+      await expect(inspector.getByRole('button',{name:'Mixer',exact:true})).toBeFocused()
+      await inspector.getByRole('button',{name:section,exact:true}).press('Enter')
+      const target=inspector.getByRole('heading',{name:section,exact:true})
+      await expect(target).toBeFocused()
+      await expect(target).toBeInViewport({ratio:.99})
+      const top=await inspector.locator('.inspector-head').evaluate(el=>el.getBoundingClientRect().bottom)
+      expect(await target.evaluate(el=>el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(top-1)
+      // On macOS WebKit, Option-Tab includes buttons and selects when
+      // the system's full keyboard traversal preference is off.
+      await page.keyboard.press(browserName==='webkit' && process.platform==='darwin'?'Alt+Tab':'Tab')
+      await expect(section==='Recording'?button('Click off'):inspector.getByLabel('Mixer channel',{exact:true})).toBeFocused()
+      await button('Close mixer settings').press('Enter')
+      await expect(button('Mixer and recording settings')).toBeFocused()
+    }
+  })
+}

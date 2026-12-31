@@ -403,3 +403,5 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 - [Priority 1 · cloud storage](pr44-22953b6f.md#check-84) · Pushed 13 commits to PR 44 through 22953b6f. Staff identified delegated save and recovery failures and caught a listing call and marker size omission during review. Corrected both. 75 targeted tests, portable type checking and the Chromium CI command passed locally. No live provider traffic.
 
 - [Priority 2 · capture and routing](pr44-22953b6f.md#check-02) · Staff approved immediate startup release without unlocking the workspace while an unfinished journal can still commit. Chromium reproduced the former failure (red2). All 33 cross-browser targeted cases passed (green2) including interrupted recording and a retry in the same editor. Synthetic input only.
+
+- [Priority 3a · compact mixer navigation](pr44-22953b6f.md#check-27) · Staff reviewed both inspector entry points and the direct FX path. The first fixture sent Enter before track creation completed. It now waits for the clip and checks the actual focused opener. All 12 cases passed (focus27c).

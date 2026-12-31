@@ -338,6 +338,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
   const [laneRequest,askLane]=useState<{track:Track;id?:string}>()
   const laneFocus=useRef('')
   const navigationFocus=useRef<WorkspaceTarget|undefined>(undefined)
+  const focusMixer=useRef(false)
   useLayoutEffect(()=>{if(sheet!=='track-lanes')askLane(undefined)},[sheet])
   useLayoutEffect(()=>{if(sheet!=='paste-to')pointPaste(undefined)},[sheet])
   const [trackFolder,openFolder]=useState<{ids:string[];path:string[]}>()
@@ -363,12 +364,18 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
     sessionOpener.current=null
     const requested=laneFocus.current
     laneFocus.current=''
+    const mixer=focusMixer.current
+    focusMixer.current=false
     const destination=navigationFocus.current
     navigationFocus.current=undefined
     const id=requestAnimationFrame(()=>{
       if(destination&&!document.querySelector('dialog[open]')&&focusWorkspaceTarget(workspace.current,destination))return
       if(requested&&!document.querySelector('dialog[open]')&&focusLaneClip(workspace.current,requested))return
       if (document.querySelector('dialog[open]')) return
+      if (mixer && matchMedia('(max-width:767px)').matches) {
+        const target=workspace.current?.querySelector<HTMLButtonElement>('.inspector-head button')
+        if (target) {target.focus({preventScroll:true});return}
+      }
       if (session && (document.activeElement===document.body || document.activeElement===session)) {
         document.querySelector<HTMLElement>('.studio [aria-label="Session options"]')?.focus({preventScroll:true})
         return
@@ -441,6 +448,11 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
   const workspace=useRef<HTMLDivElement>(null)
   const inspectorToggle=useRef<HTMLButtonElement>(null)
   const fxOrigin=useRef<HTMLButtonElement|null>(null)
+  function openMixerFromSheet(){
+    focusMixer.current=true
+    showInspector(true)
+    close()
+  }
   function openChannelEffects(id:string,origin:HTMLButtonElement){
     fxOrigin.current=origin
     requestChannel(id)
@@ -2220,7 +2232,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
       <button className="choice" disabled={hasLock} onClick={() => setSheet('process')}><WandSparkles size={18}/> Effects, pitch & NAM</button>
       <button className="choice" onClick={() => setSheet('detect-tempo')}><AudioLines size={18}/> Detect tempo</button>
       <button className="choice" onClick={() => setSheet('analysis')}><AudioLines size={18}/> Audio to notes & stems</button>
-      <button className="choice" onClick={() => { close(); showInspector(true) }}><PanelRight size={18}/> Mixer & automation</button>
+      <button className="choice" onClick={openMixerFromSheet}><PanelRight size={18}/> Mixer & automation</button>
       <button className="choice" disabled={!bases.length || doc.tracks.length >= TRACK_LIMIT} onClick={() => setSheet('comp')}><Layers size={18}/> Comp with another take</button>
       </>}
       <button className="choice" disabled={busy||hasLock} onClick={()=>setSheet('slip')}><MoveHorizontal size={18}/> Slip audio</button>
@@ -2455,7 +2467,7 @@ export function Studio({ host, initial, journal:readJournal }: { host: Host; jou
       <button className="choice" onClick={() => setSheet('grid')}><Grid3x3 size={19}/> Grid settings</button>
       <button className="choice" onClick={() => setSheet('versions')}><HardDrive size={19}/> Project library & backup</button>
       <button className="choice" onClick={() => setSheet('collaboration')}><Users size={19}/> Private collaboration</button>
-      <button className="choice" onClick={() => { close(); showInspector(true) }}><PanelRight size={19}/> Mixer, metronome & recording</button>
+      <button className="choice" onClick={openMixerFromSheet}><PanelRight size={19}/> Mixer, metronome & recording</button>
       <button className="choice" onClick={() => setSheet('metronome')}><Grid3x3 size={19}/> Metronome settings</button>
       <button className="choice" onClick={()=>setSheet('starters')}><Piano size={18}/> Starter Library</button>
       <button className="choice" onClick={()=>setSheet('beats')}><Piano size={18}/> Beat library</button>

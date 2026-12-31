@@ -33,6 +33,10 @@ export function Inspector({ activeChannel, selectTrack, openFX,requestFX,masteri
   const track = doc.tracks.find(t => t.id === trackId) ?? doc.tracks[0]
   const channel = useRef<HTMLHeadingElement>(null)
   const recording = useRef<HTMLHeadingElement>(null)
+  function goToSection(heading:HTMLHeadingElement|null) {
+    heading?.focus({preventScroll:true})
+    heading?.scrollIntoView({block:'start'})
+  }
   const panel = useRef<HTMLElement>(null)
   const effects = useRef<HTMLDetailsElement>(null)
   useEffect(() => {
@@ -60,9 +64,9 @@ export function Inspector({ activeChannel, selectTrack, openFX,requestFX,masteri
     <div className="inspector-head flex items-center justify-between">
       <button className="text-choice" onClick={() => panel.current?.scrollTo(0, 0)}>Mixer</button>
       {track && <button className="text-choice"
-        onClick={() => channel.current?.scrollIntoView({ block: 'start' })}>Channel</button>}
+        onClick={() => goToSection(channel.current)}>Channel</button>}
       <button className="text-choice"
-        onClick={() => recording.current?.scrollIntoView({ block: 'start' })}>Recording</button>
+        onClick={() => goToSection(recording.current)}>Recording</button>
       <button className="tool" aria-label="Close mixer settings" onClick={close}><X size={17}/></button>
     </div>
     <fieldset disabled={live?live.saving:busy}>
@@ -85,7 +89,7 @@ export function Inspector({ activeChannel, selectTrack, openFX,requestFX,masteri
     <fieldset disabled={busy}>
       <MixControls doc={doc} update={update}/>
       {track && <>
-        <h3 ref={channel}>Channel</h3>
+        <h3 ref={channel} tabIndex={-1}>Channel</h3>
         <select aria-label="Mixer channel" value={track.id} onChange={e => chooseChannel(e.target.value)}>
           {doc.tracks.map((t,i) => <option key={t.id} value={t.id}>{i+1} · {t.name}</option>)}
         </select>
@@ -137,7 +141,7 @@ export function Inspector({ activeChannel, selectTrack, openFX,requestFX,masteri
         <AutomationLane key={'lane-' + track.id} track={track} frame={frame} duration={end(doc)}
           range={range} patch={patch} seek={seek}/>
       </>}
-      <h3 ref={recording}>Recording</h3>
+      <h3 ref={recording} tabIndex={-1}>Recording</h3>
       <div className="flex items-center justify-between gap-2">
         <button className="action secondary" aria-pressed={!!doc.click} onClick={() => update({ ...doc, click: !doc.click }, 'click')}>
           <Timer size={16}/> Click {doc.click ? 'on' : 'off'}
