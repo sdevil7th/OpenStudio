@@ -247,3 +247,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - Staff reviewed keyboard origin tracking and focus priorities. Verified the nested input dialog in both directions across the compact and wide layouts. 130 browser tests passed and two conditional cases skipped, including the related header FX, Android Back simulation, transport and timeline suites. Evidence in `p3a-red` and `p3a`.
 - Storage follow-up on the rebuilt editor passed all four intercepted Drive and Hugging Face transfers in WebKit and Firefox. See `p1-repeat`.
+
+### 31 December 2026 · Priority 3d vocals and delivery
+
+- Staff reviewed 53 and 79. 254 live and export units passed. The three-engine group passed 75 cases and skipped six. Removed an unsupported Playwright command option and updated the Swift reader to use sampleCount. It compiled with warnings treated as errors.
+- Run the existing long test in `track-share.spec.ts` with `OPENSTUDIO_VERIFY_EXPORTS=1 OPENSTUDIO_VERIFY_LONG_EXPORTS=1 OPENSTUDIO_VERIFY_FULL_TRACK=1 OPENSTUDIO_KEEP_TEST_EXPORTS=1`. Compile `tools/platform/check_export.swift` with `swiftc -parse-as-library` on macOS 26 or later. Pass the expected frame count then the matching fixture paths. Logs in `p3d-main`, `p3d-unit` and `decoder-verified`. Synthetic signal checks passed. Subjective quality not_asserted.

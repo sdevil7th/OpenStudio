@@ -45,3 +45,17 @@ Exercised input change, page hide, interrupted recording and recovery, including
 Expanding the compact layout reused the title button for a different command. Closing nested Input settings now returns to Session options across layout changes. Reproduced in Chromium first. Both resize directions passed in Chromium, Firefox and WebKit.
 
 **Still needed** — Physical keyboard, screen reader, tablet split view and OS dialogs.
+
+## Priority 3d vocals and delivery
+
+### 53 Vocal tuning
+
+Checked dry and tuned paths, silent input, bypass, cancellation and desktop tuning review in the live and delivery suite. Clock and routing guards were exercised without a microphone.
+
+**Still needed** — A monitored vocal take on the approved route, latency under load and listening.
+
+### 79 Media export
+
+Added an opt-in 121-second synthetic sweep plus 137 frames. FFmpeg verified both channels around each 256-packet boundary. A separate [macOS 26+ reader](../../tools/platform/check_export.swift) checked the stream format, counts and video cover. Both decoders read all 22 files at 48,001 or 5,808,137 frames. Three engines produced WAV, AIFF and FLAC. Only Chromium produced M4A and MP4.
+
+**Still needed** — Platform pickers, very large media, sharing interruptions, other destination players and listening.

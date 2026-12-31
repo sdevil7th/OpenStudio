@@ -253,9 +253,11 @@ test('long stereo exports keep both channel clocks across packet batches and the
   await page.setViewportSize({width:360,height:780})
   await page.goto('/')
   const click=(name:string)=>page.getByRole('button',{name,exact:true}).click()
-  const frames=31*48000+137
+  const seconds=process.env.OPENSTUDIO_VERIFY_FULL_TRACK==='1'?121:31
+  const frames=seconds*48000+137
+  // Keep the same frequency range when stretching the synthetic sweep.
   const channels=[.00000031,.000000052].map((slope,c)=>
-    Float32Array.from({length:frames},(_,i)=>.21*Math.sin(i*((c?.034:.07)+slope*i))))
+    Float32Array.from({length:frames},(_,i)=>.21*Math.sin(i*((c?.034:.07)+slope*(31/seconds)*i))))
   await page.getByLabel('Import audio file').setInputFiles({name:'Sweep.wav',mimeType:'audio/wav',buffer:Buffer.from(wav(channels))})
   await expect(page.locator('.track-row')).toHaveCount(1)
   await click('Track mixer')
@@ -300,7 +302,9 @@ test('long stereo exports keep both channel clocks across packet batches and the
         expect(bytes.readUInt32BE(bytes.lastIndexOf('stts')+16)).toBe(frames)
       }
     }
-    for(const from of [0,255*1024-1024,Math.floor(frames/2),1279*1024-1024,frames-2048]){
+    const offsets=[0,255*1024-1024,Math.floor(frames/2),1279*1024-1024,frames-2048]
+    for(let packet=256;packet*1024+1024<=frames;packet+=256) offsets.push(packet*1024-1024)
+    for(const from of offsets){
       for(let c=0;c<2;c++){
         let dot=0,a=0,b=0
         for(let i=from;i<from+2048;i++){
