@@ -1,0 +1,72 @@
+// Isolated C++17 grand-piano checks. No audio device or project files.
+#include "../../Source/StudioKeys.h"
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+
+namespace
+{
+void require(bool condition, const char* message)
+{
+    if (condition) return;
+    std::fprintf(stderr, "%s\n", message);
+    std::exit(EXIT_FAILURE);
+}
+
+struct Window
+{
+    double energy = 0, difference = 0;
+    void observe(float sample, float previous)
+    {
+        energy += double(sample)*sample;
+        const double delta = double(sample)-previous;
+        difference += delta*delta;
+    }
+    double relativeEdge() const { return difference/energy; }
+};
+
+Window middleC(int velocity)
+{
+    constexpr float hz = 261.625565f;
+    constexpr unsigned seed = 61u*2654435761u ^ 2246822519u;
+    StudioKeys::Voice piano;
+    piano.start(0,48000,hz,velocity/127.f,seed);
+    Window attack, held;
+    float previous = 0;
+    for (int i=0;i<33600;++i)
+    {
+        const float x = piano.next(hz,0,.53f,0);
+        require(std::isfinite(x) && std::abs(x)<1.f,"Invalid piano sample");
+        // Compare a short post-contact window to a held window using
+        // amplitude-normalised differences. This checks evolving tone,
+        // not whether the result sounds like a particular instrument.
+        if (i>=720 && i<3360) attack.observe(x,previous);
+        if (i>=10560) held.observe(x,previous);
+        previous=x;
+    }
+    require(held.energy>0 && attack.relativeEdge()>held.relativeEdge(),
+            "Piano lost the attack-to-sustain change in tone");
+    return attack;
+}
+}
+
+int main()
+{
+    const auto soft=middleC(52), firm=middleC(108);
+    require(firm.energy>soft.energy && firm.relativeEdge()>soft.relativeEdge(),
+            "Firm strike should excite more upper partials");
+    StudioKeys::Voice high;
+    constexpr float hz=12543.854f;
+    high.start(0,48000,hz,.88f,1337);
+    bool audible=false;
+    for (int i=0;i<48000*4;++i)
+    {
+        const float x=high.next(hz,.5f,.47f,0);
+        audible=audible || std::abs(x)>.001f;
+        require(std::isfinite(x) && std::fpclassify(x)!=FP_SUBNORMAL,
+                "Spent piano resonator entered a subnormal state");
+        if (i>=48000*3) require(x==0.f,"Highest key failed to decay to digital silence");
+    }
+    require(audible,"Highest piano key silent throughout");
+    std::puts("Studio grand excitation and decay passed.");
+}

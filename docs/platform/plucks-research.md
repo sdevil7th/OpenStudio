@@ -6,7 +6,7 @@ The [shared player](../../Source/StudioStrings.h) synthesizes each pluck on the 
 
 | Voice | Character to listen for | How it is produced |
 | --- | --- | --- |
-| Acoustic steel | A distinct pick contact, a short bright edge and a changing body resonance as notes move | The bridge drives four fixed bands at 98, 193, 391 and 1,170 Hz. Higher partials stretch slightly and decay faster. |
+| Steel acoustic | A distinct pick contact, a bright edge on firm strokes and a changing balance of overtones as the string rings | The bridge drives four fixed bands at 98, 193, 391 and 1,810 Hz. Higher partials stretch slightly and decay faster. |
 | Clean electric | A clear attack and a sustained note whose overtones change as it rings | The vibrating string is sampled at a virtual pickup. Its position suppresses some partials. A resonant rise near 2.6 kHz and a high cut shape the result. |
 | Driven electric | Pick strength changes the amount of breakup. Bending a held note carries the distortion with it. | A pickup closer to the bridge feeds bass reduction, soft clipping, a little asymmetry, DC removal and a cabinet with low and upper-mid resonances. |
 | Palm-muted electric | A short, pitched thump with a quickly darkening tail | Stronger string damping and preamp bass reduction act from the start. The pick excites the same cabinet as the driven guitar. |
@@ -21,6 +21,14 @@ The [shared player](../../Source/StudioStrings.h) synthesizes each pluck on the 
 - **Contact.** Measurements on wound strings found that the pitch and level of handling noise rise with sliding speed. The model estimates speed from interval and glide time, adding two quiet moving harmonics, filtered friction and brief fret taps. The frets affect contact noise while pitch travels continuously. [Pakarinen, Penttinen and Bank on wound-string handling noise](https://pubmed.ncbi.nlm.nih.gov/18247641/) and [DAFx study of string and fret interaction](https://www.dafx.de/paper-archive/details/V4Cf7-bGBHWqxAXcEo5eEQ).
 - **Touch.** Bass players describe a rounder sound farther from the bridge and a more defined attack near it. The bass and electric models use different pluck and pickup positions. The note seed varies contact position, phase and vibrato speed reproducibly. During a note, colour controls upper harmonics and pressure increases level and brightness. On the driven models pressure also pushes the preamp harder. [TalkBass discussion of finger position](https://www.talkbass.com/threads/where-do-you-pluck-the-strings-and-why.1374072/).
 - **Drive.** Clipping can create frequencies above the Nyquist limit. The preamp averages the nonlinear transfer over each successive input interval using an antiderivative. Drive decreases at very high pitches, and the cabinet rolls off highs in two stages. The speaker response emphasizes the midrange. Aliasing remains possible, especially at low sample rates. [Parker, Zavalishin and Le Bivic on reducing aliasing](https://dafx.de/paper-archive/2016/dafxpapers/20-DAFx-16_paper_41-PN.pdf) and [Celestion on speaker voicing](https://celestion.com/blog/crafting-the-ideal-1x12-guitar-speaker-cabinet-a-diy-guide/).
+
+## Steel acoustic sustain
+
+The goal of this revision was to retain more upper harmonics after the pick on a firm E3 (MIDI 52). A harder stroke now moves the virtual pick closer to the bridge. This shifts the first weak harmonic higher. The model also rolls off high frequencies more gradually, gives the mid partials longer to ring and puts more of the bridge response around 1.8 kHz.
+
+Four of the original 33 oscillators now follow the fourth, fifth, seventh and tenth partials at slightly different rates. As each pair falls out of phase and back in, individual overtones rise and fall at different times. This extends the [coupled-string approach](https://www.dsprelated.com/freebooks/pasp/Coupled_Strings.html) above the first three partials. The fundamental frequency, initial tension curve and rates of the first three pairs are unchanged.
+
+For comparison, play the same E3 at velocities 52 and 108. Listen past the first 300 ms and again near one second. Check whether the firm stroke keeps a distinct steel-string edge without a pulsing chord or a single overtone sticking out. Repeat on the two open E pitches (MIDI 40 and 64) and bend a sustained note through the fixed body resonances.
 
 ## Listening checks and limits
 

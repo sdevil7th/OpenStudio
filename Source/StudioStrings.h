@@ -24,12 +24,14 @@ struct Voice
         const float v = std::clamp(velocity, 0.f, 1.f);
         random = (seed * 747796405u + 2891336453u) | 1u;
         const float touch = noise();
-        const float position = (bass ? .258f : steel ? .163f : kind == Clean ? .183f : .113f)
+        // A firmer steel stroke moves towards the bridge, shifting the
+        // first pluck null up and leaving more of the upper string audible.
+        const float position = (bass ? .258f : steel ? .154f - .043f * v : kind == Clean ? .183f : .113f)
                              + (bass ? .026f : .014f) * touch;
         const float pickup = bass ? .235f : kind == Clean ? .207f : .105f;
         const float stiffness = (steel ? .000061f : bass ? .000115f : .000036f)
                               * std::clamp(.67f + hz * .003f, .8f, 2.2f);
-        const float cutoff = (bass ? 920.f : steel ? 3500.f : 2750.f) * (.51f + .64f * v);
+        const float cutoff = (bass ? 920.f : steel ? 4450.f : 2750.f) * (.51f + .64f * v);
         const float loss = (muted ? 16.4f : bass ? .63f : steel ? .87f : .72f)
                          + std::min(2.f, hz * .0011f);
 
@@ -38,7 +40,9 @@ struct Voice
         // position. Higher modes depart from integer ratios and die sooner.
         count = 0;
         float power = 0;
-        const int modes = bass ? 18 : steel ? 30 : 22;
+        // Steel spends four slots on paired mid partials rather than the
+        // faintest high modes. Both polarizations fit in the same 33 slots.
+        const int modes = bass ? 18 : steel ? 26 : 22;
         // Keep the root audible on wound strings after the preamp bass cut.
         const float rootSupport = bass ? .5f : driven() ? .4f : .24f;
         for (int i = 1; i <= modes; ++i)
@@ -47,13 +51,15 @@ struct Voice
             const float ratio = n * std::sqrt(1.f + stiffness * (n * n - 1.f));
             const float rel = n / ((bass ? 3.1f : 5.f) + v * (bass ? 3.7f : 10.f));
             const float roll = hz * ratio / cutoff;
-            const float output = steel ? 1.f : std::sin(pi * n * pickup)
+            const float output = steel ? 1.f + (.18f + .24f * v) * (n - 1.f) / (n + 4.f)
+                               : std::sin(pi * n * pickup)
                                + (i == 1 ? rootSupport : 0.f);
             const float amplitude = output * std::sin(pi * n * position)
                                   / (n * (1.f + rel * rel + roll * roll));
             const float angle = (steel ? .06f : .48f) + noise() * (.018f + .009f * n);
-            const float damping = loss + (n - 1.f) * ((muted ? 1.7f : bass ? .32f : .14f)
-                                + n * .012f) + std::min(180.f, 2.8f * roll * roll);
+            const float damping = loss + (n - 1.f) * (steel ? .102f + n * .007f
+                                : (muted ? 1.7f : bass ? .32f : .14f) + n * .012f)
+                                + std::min(180.f, 2.8f * roll * roll);
             modesBank[count++] = {angle < 0.f ? angle + 2.f : angle, ratio, amplitude, std::exp(-damping / sampleRate)};
             power += amplitude * amplitude;
             // A second, slower-decaying polarization on the first three
@@ -63,6 +69,15 @@ struct Voice
                 const float offset = (i == 2 ? -.0019f : .0014f) * (.85f + .22f * touch);
                 modesBank[count++] = {angle + .24f, ratio * (1.f + offset),
                                       amplitude * .18f, std::exp(-.72f * damping / sampleRate)};
+            }
+            else if (steel && (i == 4 || i == 5 || i == 7 || i == 10))
+            {
+                // A slower transverse component rings through the first
+                // decay. Stagger the beats so the whole string never pulses
+                // in unison. The fundamental and its partner stay unchanged.
+                const float offset = (i % 2 ? -.00135f : .00192f) * (1.f + .22f * touch);
+                modesBank[count++] = {angle + .35f, ratio * (1.f + offset),
+                                      amplitude * .29f, std::exp(-.69f * damping / sampleRate)};
             }
         }
         const float strength = v * (.67f + .33f * v);
@@ -95,7 +110,7 @@ struct Voice
             body[0].prepare(98.f, 6.1f, sampleRate);
             body[1].prepare(193.f, 5.3f, sampleRate);
             body[2].prepare(391.f, 3.9f, sampleRate);
-            body[3].prepare(1170.f, 2.4f, sampleRate);
+            body[3].prepare(1810.f, 2.1f, sampleRate);
         }
         else if (driven())
         {
@@ -211,8 +226,8 @@ struct Voice
         float out;
         if (kind == Steel)
         {
-            out = .76f * string + .39f * body[0].band(string) + .44f * body[1].band(string)
-                + .31f * body[2].band(string) + .32f * body[3].band(string);
+            out = .72f * string + .42f * body[0].band(string) + .51f * body[1].band(string)
+                + .37f * body[2].band(string) + .52f * body[3].band(string);
         }
         else if (driven())
         {

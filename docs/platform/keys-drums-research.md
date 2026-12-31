@@ -8,6 +8,16 @@ Try the same key softly and firmly, then hold notes in the bass, middle and top 
 
 Listen to the change from the initial bright ring into the quieter tail. The lower four partials split into a faster central component and slower, slightly detuned companions above the single-string bass range. The highest partials lose energy sooner. A [discussion among Pianoteq players](https://forum.modartt.com/viewtopic.php?id=3820) describes how changing sustain can also alter attack, and why direct and residual decay deserve separate attention. This model approximates that transition within each voice. It does not simulate energy transfer among all undamped keys.
 
+### Middle C refinement
+
+The first firm Middle C audition had a very even held tone. The revision separates the brief felt contact from a slower burst of upper string energy. A rounded force pulse excites the board, and the held strings continue to drive a low-mid dip and a brighter bridge band. The higher partials lose energy more quickly. The first partial, string stiffness, unison spacing and overall velocity-to-gain curve stay unchanged.
+
+`pass` for the standalone [grand regression](../../tools/tests/studio_grand.cpp) and separate optimised and sanitizer probes. A nine-second hold exposed subnormal values in the revised resonators after MIDI 112 and 127 had decayed. Retiring the spent filter states removed those values in the repeat check. The rate sweep covered 8–768 kHz and checked finite, repeatable output under moving controls.
+
+`diagnostic_only` for a 48 kHz Middle C strike at velocity 108, Colour 0.53, before output gain. Over the first 1.35 seconds, RMS changed from −19.24 to −19.50 dBFS. In the 15–70 ms window the fourth harmonic measured about 7.4 dB below the fundamental, compared with 10.4 dB previously. In the 220–700 ms window it was about 22.5 dB below. The short windows measure energy projected at integer multiples of the played pitch and do not track individual stretched string modes.
+
+`not_asserted` for the revised sound's realism. Compare the attack, the change through the first half second and the quieter tail at matched levels.
+
 ## Acoustic kit
 
 Compare a quiet snare ghost note with an accent, then strike adjacent toms. Several membrane modes relax together after impact, each with its own decay. A separate filtered stick impulse and a longer layer for the snare wires change with velocity. The low kick modes fall in pitch more quickly and further than the toms. See [Scott and Morrison on jazz kit acoustics](https://acousticstoday.org/wp-content/uploads/2022/11/The-Acoustics-of-the-Modern-Jazz-Drum-Kit-E.-K.-Ellington-Scott-and-Andrew-Morrison.pdf) and [Sound On Sound on the snare head and wires](https://www.soundonsound.com/techniques/engineering-drums-live-part-one).

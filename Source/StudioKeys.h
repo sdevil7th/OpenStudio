@@ -128,11 +128,17 @@ class Voice
         const float bass = 1.f / (1.f + noteHz*.009f);
         const float treble = unit(noteHz / 2600.f);
         const float hammer = .14f + .86f*v*v;
-        attackPole = pole(.00075f + .0016f*bass + .0005f*(1.f-v));
-        burstPole = pole(.008f + .004f*bass);
-        body.tune((330.f + 420.f*treble)*invRate, .64f);
-        air.tune((1700.f + 3000.f*hammer + 650.f*treble)*invRate, 1.2f);
-        impact = .032f + .095f*hammer;
+        // Felt compresses on a hard strike. The short contact sound, the
+        // initial bright string motion and the held string decay separately.
+        attackPole = pole(.00052f + .0015f*bass + .00083f*(1.f-hammer));
+        burstPole = pole(.0031f + .0022f*bass + .0016f*(1.f-v));
+        sweepPole = pole(.052f + .026f*bass);
+        sweepDepth = .13f + .99f*hammer;
+        impact = (.024f + .078f*hammer)/std::sqrt(48000.f*invRate);
+        // Fixed soundboard response. A broad low-mid dip and a brighter
+        // bridge band colour different partials as the player changes keys.
+        body.tune(518.f*invRate,.52f);
+        air.tune(2340.f*invRate,.77f);
         gain = v*(.46f + .54f*v);
         // Stiff strings stretch the upper modes; n=1 stays exactly on pitch.
         // The strike position leaves a dip around partial eight. Small changes
@@ -149,36 +155,49 @@ class Voice
             const float ratio = n * std::sqrt(1.f + stiff*(n*n-1.f));
             const float frequency = noteHz*ratio;
             const float shape = std::sin(.5f*turn*n*point) / (.5f*turn*n*point);
-            const float rolloff = (n-1.f) / (1.3f + hammer*4.5f + 3.f*bass);
+            const float rolloff = (n-1.f) / (1.15f + hammer*6.7f + 3.f*bass);
             const float bridge = frequency / (frequency + 52.f);
             const float amplitude = .335f*bridge*shape / (1.f + rolloff*rolloff)
                                   / (1.f + (.22f + .24f*(1.f-v))*(n-1.f));
-            const float lifetime = life / (1.f + .23f*(n-1.f) + frequency*.00032f);
+            const float lifetime = life / (1.f + .19f*(n-1.f) + frequency*.00032f);
             const float tint = .86f*(1.f - 1.f/n);
-            const float phase = .75f + noise()*.075f;
+            const float phase = .75f + noise()*(.03f+.16f*unit((n-1.f)*.125f));
             // The common motion loses energy to the bridge first. The residual
             // unison motion beats slowly and survives the initial bright attack.
             if (k <= 4 && strings > 1)
             {
-                add(ratio, .62f*amplitude, lifetime*.55f, tint, phase);
+                add(ratio, .62f*amplitude, lifetime*(.57f-.075f*(n-1.f)), tint, phase);
                 add(ratio*(1.f-spread), (strings == 2 ? .38f : .215f)*amplitude, lifetime*1.17f, tint, phase+.022f);
                 if (strings == 3)
                     add(ratio*(1.f+spread*.83f), .165f*amplitude, lifetime*1.33f, tint, phase-.022f);
             }
-            else add(ratio, amplitude, lifetime*(k <= 3 ? 1.f : .67f), tint, phase);
+            else add(ratio, amplitude, lifetime*(k <= 3 ? 1.f : 2.45f/n), tint, phase);
         }
         // A low soundboard impulse below the pitched string group.
-        add(111.f/noteHz, .039f*(1.f-treble), .039f, -.25f, .78f);
-        add(285.f/noteHz, .018f, .024f, 0.f, .67f);
+        add(111.f/noteHz, (.025f+.025f*hammer)*(1.f-treble), .065f, -.25f, .78f);
+        add(285.f/noteHz, .018f+.016f*hammer, .032f, 0.f, .67f);
     }
 
     float piano(float hz) noexcept
     {
-        const float force = decay(burst, burstPole);
-        const float tap = noise();
-        const float knock = impact*force*(body.band(tap) + (.6f + colour)*air.band(tap));
-        const float tone = colour-.5f + pressure*.28f;
-        return gain*(1.f - decay(attack,attackPole))*(ring(hz*invRate,tone) + knock);
+        const float contact = decay(attack,attackPole);
+        const float knock = impact*decay(burst,burstPole)*noise();
+        const float edge = sweepDepth*decay(sweep,sweepPole);
+        const float tone = colour-.5f + pressure*.28f + edge;
+        const float strings = ring(hz*invRate,tone);
+        // Very high keys can exhaust every string while the pedal is
+        // still down. Retire each spent filter before it reaches denormals.
+        if (strings == 0.f && burst == 0.f)
+        {
+            if (std::abs(body.s1)+std::abs(body.s2) < 1.e-16f) body.s1 = body.s2 = 0.f;
+            if (std::abs(air.s1)+std::abs(air.s2) < 1.e-16f) air.s1 = air.s2 = 0.f;
+        }
+        // A single rounded force pulse drives the board during contact.
+        // Keep the string path running through both bands after the tap.
+        const float pulse = .16f*contact*(1.f-contact);
+        const float wood = body.band(pulse+knock-.19f*strings);
+        const float bridge = air.band((.62f+colour)*knock+(.13f+.17f*edge)*strings);
+        return gain*(1.f-contact)*(strings + wood + bridge);
     }
 
     // Membrane and cavity modes share a short tension drop, but have individual

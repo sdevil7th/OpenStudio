@@ -54,6 +54,18 @@ struct Voice
             formant[1].tune(466, 6.4f * width, inverseRate);
             formant[2].tune(552, 5.7f * width, inverseRate);
             formant[3].tune(2550, 1.95f * width, inverseRate);
+            if (kind == violin || kind == spiccato)
+            {
+                // Irregular resonances between the signature body modes
+                // and the bridge hill. Tune once, never follow the pitch.
+                plate[0].tune(736, 11, inverseRate);
+                plate[1].tune(1018, 14, inverseRate);
+                plate[2].tune(1310, 13, inverseRate);
+                plate[3].tune(1738, 10, inverseRate);
+                plate[4].tune(2220, 12, inverseRate);
+                plate[5].tune(3020, 8, inverseRate);
+                contactPoint = .107f + .015f*variation;
+            }
         }
         if (kind == pizzicato || kind == spiccato)
         {
@@ -135,15 +147,22 @@ struct Voice
         {
             // The tongue releases the reed before the bore settles. Pressure
             // drives the waveform from nearly round to asymmetric and buzzy.
-            const float step = pitch * (1 + .0046f * wave + .012f * wander - .013f * transient);
+            const float step = pitch * (1 + .0072f * wave + .022f * wander - .019f * transient);
             const float phase = advance(players[0], step);
-            const float bite = energy * (.45f + .55f * attack);
-            const float reed = -(ramp(phase, step) + .26f * ramp(wrap(phase + .39f), step));
-            const float x = (.94f - .64f * bite) * sine(phase) + 1.13f * bite * reed
-                            + (.047f + .145f * transient) * texture;
-            const float pipe = .58f * x + .44f * formant[0].process(x) + .54f * formant[1].process(x)
-                + (.18f + .56f * tone) * formant[2].process(x) + (.12f + .72f * bite) * formant[3].process(x);
-            sample = .286f * attack * shade(pipe, energy) * (1 + .034f * wave);
+            const float breath = unit(energy + .059f * wave + .044f * motion + .14f * wander);
+            const float bite = breath * (.34f + .66f * attack);
+            // Reed closure occupies a larger part of a loud cycle. Shift
+            // the edge continuously and taper harmonics near Nyquist.
+            const float aperture = .29f + .14f*bite + .014f*cycle;
+            const float reed = -(ramp(phase, step) + .23f*ramp(wrap(phase + aperture), step));
+            const float core = (.88f - .68f*bite) * sine(phase)
+                + bite*(.44f*harmonic(phase,step,2) + .22f*bite*harmonic(phase,step,3));
+            const float x = core + (.40f + .89f*bite)*bite*reed
+                + (.089f + .18f*transient) * texture * (1.f + .42f*core);
+            const float pipe = .46f*x + .68f*formant[0].process(x) + .62f*formant[1].process(x)
+                + (.22f + .69f*tone)*formant[2].process(x) + (.10f + .82f*bite)*formant[3].process(x);
+            const float tongue = .103f*transient*texture*unit(seconds*430);
+            sample = .25f * (attack * shade(pipe, breath) * (1 + .046f * wave) + tongue);
         }
         else
         {
@@ -156,7 +175,7 @@ struct Voice
             // can still shade it while the string rings.
             const float inflection = kind == pizzicato || kind == spiccato
                 ? (kind == pizzicato ? .004f : .002f) * transient + .009f * depth * cycle
-                : .0076f * wave - .004f * transient;
+                : (kind == violin ? .0116f : .0076f) * wave - .004f * transient;
             const float step = pitch * (1 + .009f * wander + inflection);
             const float phase = advance(players[0], step);
             float string;
@@ -166,13 +185,29 @@ struct Voice
                 string = ensemble(phase, step, seconds, motion, swell) + (.04f + .10f * transient) * texture;
             else
             {
-                const float slip = wrap(phase + .123f - .062f * tone + .002f * motion);
-                string = ramp(phase, step) - .28f * ramp(slip, step)
-                    + (.056f + transient * (.22f + .15f * level)) * texture;
+                // Before the string settles the bow can slip twice in a
+                // period. A moving contact point also changes the harmonic
+                // balance through a slur without introducing another note.
+                const float unsettled = transient*(.58f + .3f*(1-level));
+                const float position = contactPoint - .046f*tone + .009f*motion
+                    + .027f*wander + .005f*cycle;
+                const float slip = wrap(phase + position);
+                const float scrape = (.043f + .032f*force + .47f*transient) * texture;
+                string = ramp(phase, step) - (.26f + .25f*energy) * ramp(slip, step)
+                    + unsettled * ramp(wrap(phase+.48f),step) + scrape;
             }
-            const float body = .53f * string + .48f * formant[0].process(string)
+            float body = .53f * string + .48f * formant[0].process(string)
                 + .61f * formant[1].process(string) + .49f * formant[2].process(string)
                 + (.32f + .90f * energy * edge) * formant[3].process(string);
+            if (kind == violin || kind == spiccato)
+            {
+                // The moving harmonics pass through different peaks and
+                // cancellations. Preserve the low body in softer strokes.
+                const float wood = .74f*plate[0].process(string) - .55f*plate[1].process(string)
+                    + .73f*plate[2].process(string) + .49f*plate[3].process(string);
+                const float bridge = .71f*plate[4].process(string) + .59f*plate[5].process(string);
+                body = .89f*body + (.47f + .51f*energy)*wood + energy*edge*bridge;
+            }
             const float volume = kind == pizzicato ? .28f : kind == section ? .31f : .374f;
             sample = volume * attack * amplitude * shade(body, energy * edge);
         }
@@ -296,6 +331,7 @@ private:
     float transient = 1, transientLoss = 1, amplitude = 1, stringLoss = 1, edge = 1, edgeLoss = 1, contact = 0;
     float force = 0, tone = .5f, depth = 0, dark = 0, bright = 0, filtered = 0;
     float pitchDrift = 0, smoothing = 0, onsetPhase = 0, attackSpeed = 0, breathPole = 0, breathBase = 0;
-    Resonance formant[4];
+    float contactPoint = 0;
+    Resonance formant[4], plate[6];
 };
 }

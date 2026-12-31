@@ -8,7 +8,13 @@ import unittest
 
 class StudioPerformanceTest(unittest.TestCase):
     def test_voice_bank(self):
-        source = Path(__file__).resolve().with_name("studio_performance.cpp")
+        self.run_probe("studio_performance.cpp")
+
+    def test_grand_excitation_and_decay(self):
+        self.run_probe("studio_grand.cpp")
+
+    def run_probe(self, name):
+        source = Path(__file__).resolve().with_name(name)
         compiler = os.environ.get("CXX", "cl" if os.name == "nt" else "c++")
         with tempfile.TemporaryDirectory(prefix="studio-performance-") as folder:
             binary = Path(folder) / ("voices.exe" if os.name == "nt" else "voices")
