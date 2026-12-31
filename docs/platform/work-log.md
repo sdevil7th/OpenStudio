@@ -330,3 +330,9 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - The first setup using intercepted files timed out waiting for the click-only Stop control. Serving the same packaged code over local loopback allowed the audio worklet path to run. Muted Chromium and WebKit touch checks passed at all seven sizes. Verified each center hit and both state changes. See the [comparison with the phone](physical-886729a7.md#metronome-cross-check-for-27) and private `targets.log`. Neither a production UI change nor additional handset access was required.
 - Staff confirmed the 14 checks and the distinction between phone and browser measurements.
+
+### 31 December 2026 · PR 44 verification complete
+
+- At 08:09 UTC confirmed the [Verify run](https://github.com/sdevil7th/OpenStudio/actions/runs/52921532417) had finished successfully for `7d463116553609c8e40158d40e788e42113cd256`. Confirmed the complete 32-job list and the PR check rollup. **31 passed, one optional diagnostic Snap skipped, zero failures.** The ordinary installed Snap, [Windows certification](https://github.com/sdevil7th/OpenStudio/actions/runs/52921532417/job/163863450002), [installed Intel DMG](https://github.com/sdevil7th/OpenStudio/actions/runs/52921532417/job/163863917653) and previously failing Windows WebKit shard all passed.
+- [PR 44](https://github.com/sdevil7th/OpenStudio/pull/44) remained open, clean and mergeable into `develop`. Checked the remote tip against the PR and confirmed the twelve original commits plus the test fix. Subsequent field records and checklist changes are documentation only, kept local to avoid another full build. No merge, deployment, tag or store submission.
+- Staff checked the totals, PR state, commit count and documentation-only local changes. GitHub reported the successful run updated at 08:08:48 UTC.
