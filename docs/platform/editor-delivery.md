@@ -8,7 +8,7 @@ The [desktop action inventory](desktop-actions.md) compares command registration
 
 ## 99-workflow checklist
 
-[31 December · Current verification and fixes](pr44-22953b6f.md) tracks the 13 pushed commits and each local follow-up separately. The [pending edit recovery test](pr44-22953b6f.md#recover-an-edit-before-switching-cloud-versions) checks both the offline edit and the original cloud version.
+[31 December · Current verification and fixes](pr44-22953b6f.md) separates the 13 pushed commits from the local follow-ups. [Hosted checks](pr44-22953b6f.md#hosted-verification) passed at `22953b6f` with 31 successes and one diagnostic skip. The [pending edit recovery test](pr44-22953b6f.md#recover-an-edit-before-switching-cloud-versions) checks both the offline edit and the original cloud version.
 
 [31 December · PR 44 follow-up](pr44-0ae6ca34.md) covers all 20 rows in testing, the isolated phone pass and remaining hardware, account and listening checks.
 
