@@ -1,6 +1,6 @@
 # Offline checks after PR 44 verification
 
-31 December 2026 · Started at `8e9ffd44`. [99 workflows](editor-delivery.md#99-workflow-checklist) · [Physical session](consolidated-06a954ea.md#one-physical-session-when-requested)
+31 December 2026 · Started at `8e9ffd44`. [99 workflows](editor-delivery.md#99-workflow-checklist) · [Physical results](physical-886729a7.md)
 
 The checks below use synthetic projects, intercepted storage and local tools. Test groups overlap. A local pass does not certify physical hardware, provider availability or sound quality. Private evidence stays on BLR-SSD under `platform-qa/remaining-8e9ffd44`. No production deployment or physical phone session.
 
@@ -14,7 +14,7 @@ The private debug APK from `abe68771` is `Developer/Builds/OpenStudio/Android/ab
 
 Built offline from a Git archive with Node 26.15.1. Verified the expected debug signer, package, manifest, alignment, permissions, four ABIs, license files and 56 assets against the working web build. Lint reported no errors and three warnings about attribute availability, WebView JavaScript and a possible layout simplification.
 
-Android 36 emulators ran that APK at 412 × 815 and 815 × 384 CSS pixels on the virtual phone and 1280 × 720 and 800 × 1200 on the virtual tablet with synthetic audio, no accounts, no microphone and no speaker output. Import, recording setup, Inputs, Monitor, Delay, nested latency settings, Undo and Redo passed. Both metronome buttons were icon-only, with separate 44 × 44 targets reachable by center hit testing before and after rotating in the latency dialog. No horizontal overflow was measured on those screens. The disposable emulator data was removed after the checks. Physical testing awaits separate permission.
+Android 36 emulators ran that APK at 412 × 815 and 815 × 384 CSS pixels on the virtual phone and 1280 × 720 and 800 × 1200 on the virtual tablet with synthetic audio, no accounts, no microphone and no speaker output. Import, recording setup, Inputs, Monitor, Delay, nested latency settings, Undo and Redo passed. Both metronome buttons were icon-only, with separate 44 × 44 targets reachable by center hit testing before and after rotating in the latency dialog. No horizontal overflow was measured on those screens. The disposable emulator data was removed after the checks. The [subsequent V2309 pass](physical-886729a7.md) used this pilot and a separate offline test package.
 
 ## Priority 1 storage
 

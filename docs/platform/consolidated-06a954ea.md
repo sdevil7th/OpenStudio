@@ -10,7 +10,7 @@
 
 ## Which APK to use
 
-**31 December update** — Use the [newer private APK](offline-8e9ffd44.md#android-package) for the eventual device pass. The hash and results below describe the 30 December build only.
+**31 December update** — Use the [newer private APK](offline-8e9ffd44.md#android-package) for comparison with the [device results](physical-886729a7.md). The hash and results below describe the 30 December build only.
 
 The private test file is `Developer/Builds/OpenStudio/Android/06a954ea/OpenStudio-Android-pilot-06a954ea.apk` on BLR-SSD. Match its adjacent `.sha256` file before installation. Android's version code alone cannot distinguish these private builds.
 
@@ -34,6 +34,8 @@ Private evidence is under `platform-qa/consolidated-06a954ea` on BLR-SSD. Use `f
 - [x] `https-verified` passed all 42 packaged-origin cases, including the seven recovery cases. The initial simulated input guard responded only to dry capture. Adding the monitor response to the synthetic vocal test let the isolated, disconnected graph check pitch, silence and mute. No real input, headphones or device output were involved. The UI checks included 320 px screens, rotated screens, tablet layouts, display insets, metronome settings, FX focus, tempo decisions and mixer selection.
 
 ## One physical session, when requested
+
+**Historical plan.** The owner later authorized the [31 December session](physical-886729a7.md). The following restrictions and results describe 30 December only.
 
 The owner deferred the phone until last. The staff reviewer checked this plan against the recording, sync, model and private room restrictions. No APK was installed, no microphone opened and neither pilot account was used. Ask again before using the phone. Check that Studio is idle, the workspace is disposable and both accounts can stay offline before opening a project or backgrounding the app. Leave existing projects, account links, accessibility settings and volume unchanged. Stop on a signing mismatch or unexplained project change. Leave a pending recording journal intact. Verify the installed APK digest after updating. Keep screenshots out of Files and the share chooser. End any test capture, compare the final grants and fixture inventory with the starting state and remove only approved disposable files. Do not reset, uninstall or clear data.
 
