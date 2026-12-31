@@ -458,3 +458,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 - Reproduced a stalled microphone start and, on staff review, a separate stuck poll during a take. Bounded both and protected cancellation and retry. No callback work or native changes.
 - 161 scoped unit checks and nine targeted browser checks passed. The initial broader run passed 275 with one documented WebKit microphone skip. Staff re-review approved. No physical signal, device or account used.
 - Added accelerated 32-day fixture results and six post-change transfer checks to [the follow-up report](pr44-e30f1f50.md).
+
+### 2027-01-01 · 27 · Keep keyboard focus visible in Session
+
+- Reproduced partial command clipping in Firefox at widths 390, 568, 800, 854 and 1366. Increased scroll clearance without a scroll listener. Staff found the transparent picture input also needed a visible focus target.
+- Staff re-review approved after strengthening both directions of traversal. All 18 targeted cases passed. Separated the global outline rule for browsers without selector support. See [follow-up tests](pr44-e30f1f50.md#check-27).

@@ -49,6 +49,7 @@ button { touch-action: manipulation; }
 button:enabled { cursor: pointer; }
 button:disabled:not(.audio-clip) { opacity: .42; }
 :focus-visible { outline: 2px solid #77c4ff; outline-offset: -2px; }
+.choice:has(> input[type="file"]:focus-visible) { outline: 2px solid #77c4ff; outline-offset: -2px; }
 .studio .name, .text-choice { min-height: var(--touch); }
 .tool, .action, .choice, .add-track, .text-choice {
   display: inline-flex;
@@ -108,7 +109,10 @@ select.choice, .hardware-panel select {
 .sheet { width: min(420px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); }
 .sheet {
   overscroll-behavior: contain;
-  scroll-padding-block: calc(var(--touch) + 20px) 16px;
+  /* Native keyboard traversal can leave a partially visible command in
+     place. Reserve clearance above the focused row and at the lower edge.
+     This adjusts scroll destinations without reducing the visible list. */
+  scroll-padding-block: calc(var(--touch) + 40px) 32px;
 }
 .sheet-title {
   position: sticky;
@@ -341,7 +345,7 @@ select.choice, .hardware-panel select {
   background-color:var(--panel);
 }
 .studio:not([data-surface="studio"]) :is(.timeline-scroll,.track-content,.ruler) { background-color:var(--lane); }
-.studio[data-bold-focus="true"] :focus-visible {
+.studio[data-bold-focus="true"] :is(:focus-visible, .choice:has(> input[type="file"]:focus-visible)) {
   outline:3px solid #ffe260;
   outline-offset:-3px;
   box-shadow:inset 0 0 0 4px black;

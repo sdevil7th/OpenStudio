@@ -83,3 +83,47 @@ test('closing the mixer restores the focused arrangement toolbar',async({page,br
   await page.keyboard.press(browserName==='webkit' && process.platform==='darwin'?'Alt+Tab':'Tab')
   await expect(button('Undo')).toBeFocused()
 })
+
+for (const [width,height] of [[320,568],[568,320],[390,844],[854,384],[800,1180],[1366,768]]) {
+  test('Session keyboard traversal stays visible at '+width,async({page,browserName})=>{
+    await page.setViewportSize({width,height})
+    await page.goto('/')
+    const opener=page.getByRole('button',{name:'Session options',exact:true})
+    await opener.press('Enter')
+    const dialog=page.getByRole('dialog',{name:'Session',exact:true})
+    await expect(dialog).toBeVisible()
+    const tab=browserName==='webkit'&&process.platform==='darwin'?'Alt+Tab':'Tab'
+    await expect(dialog.getByRole('button',{name:'New session',exact:true})).toBeEnabled()
+    const count=await dialog.locator('button:enabled,input:enabled').count()
+    await expect(dialog.getByRole('button',{name:'Close',exact:true})).toBeFocused()
+    const errors:string[]=[]
+    let pictureVisits=0
+    for(const direction of ['', 'Shift+']){
+      for(let step=0;step<count-1;step++){
+        await page.keyboard.press(direction+tab)
+        const issue=await dialog.evaluate(d=>{
+          const item=document.activeElement!
+          const r=item.getBoundingClientRect(),bounds=d.getBoundingClientRect()
+          const top=d.querySelector('.sheet-title')!.getBoundingClientRect().bottom
+          const label=item.getAttribute('aria-label')||item.textContent?.trim()
+          if(!d.contains(item))return 'lost focus'
+          if(label==='Link video at playhead'){
+            const style=getComputedStyle(item.closest('label')!)
+            if(style.outlineStyle!=='solid'||parseFloat(style.outlineWidth)<2)return 'invisible picker focus'
+          }
+          if(r.left<bounds.left-1||r.right>bounds.right+1||r.bottom>bounds.bottom+1||(!item.closest('.sheet-title')&&r.top<top-1))
+            return [label,r.left,r.right,r.top,r.bottom,top,bounds.bottom].join(' ')
+          if(label==='Link video at playhead')return 'picture'
+        })
+        if(issue==='picture')pictureVisits++
+        else if(issue)errors.push(direction+issue)
+      }
+      if(!direction)await expect(dialog.getByRole('button',{name:'Restore previous workspace'})).toBeFocused()
+    }
+    expect(pictureVisits).toBe(2)
+    expect(errors).toEqual([])
+    await expect(dialog.getByRole('button',{name:'Close',exact:true})).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(opener).toBeFocused()
+  })
+}
