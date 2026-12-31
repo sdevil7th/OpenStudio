@@ -463,3 +463,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - Reproduced partial command clipping in Firefox at widths 390, 568, 800, 854 and 1366. Increased scroll clearance without a scroll listener. Staff found the transparent picture input also needed a visible focus target.
 - Staff re-review approved after strengthening both directions of traversal. All 18 targeted cases passed. Separated the global outline rule for browsers without selector support. See [follow-up tests](pr44-e30f1f50.md#check-27).
+
+### 2027-01-01 · 53 · Bound tuner startup
+
+- Added permission and audio-resume timeout regressions with a synthetic track. Both failed first. The tuner now releases the current stream and ignores any late grant. No audio is routed to speakers.
+- Staff approved ownership, startup timeout and retry. Pinned the fake media device wrapper for WebKit. All 36 focused browser checks passed. Physical latency and listening quality were not assessed.

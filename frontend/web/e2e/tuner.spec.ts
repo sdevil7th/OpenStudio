@@ -120,3 +120,40 @@ test('silence clears a held pitch and a removed source releases the original tra
   await expect(page.getByText(/Test input · Mono/)).toHaveCount(0)
   await expect(button('Start listening')).toBeEnabled()
 })
+
+for(const stalled of ['permission','resume'])test('tuner releases the input when '+stalled+' stalls and allows retry',async({page})=>{
+  await page.clock.install()
+  await page.goto('/')
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await button('Session options').click()
+  await button('Tuner').click()
+  await page.evaluate(stalled=>{
+    const fake=new AudioContext().createMediaStreamDestination().stream
+    const track=fake.getAudioTracks()[0]
+    const opened=navigator.mediaDevices
+    Object.defineProperty(navigator,'mediaDevices',{value:opened})
+    opened.getUserMedia=()=>{
+      opened.getUserMedia=async()=>{throw new DOMException('denied','NotAllowedError')}
+      if(stalled==='permission')return new Promise(resolve=>{
+        window.addEventListener('late-grant',()=>resolve(fake),{once:true})
+      })
+      return Promise.resolve(fake)
+    }
+    const resume=AudioContext.prototype.resume
+    if(stalled==='resume')AudioContext.prototype.resume=()=>{
+      AudioContext.prototype.resume=resume
+      return new Promise(()=>{})
+    }
+    window.addEventListener('inspect-track',()=>{document.body.dataset.track=track.readyState})
+  },stalled)
+  await button('Start listening').click()
+  await expect(button('Stop listening')).toBeVisible()
+  await page.clock.fastForward(21000)
+  await expect(page.getByRole('alert')).toContainText('Tuner startup timed out',{timeout:2000})
+  await button('Start listening').click()
+  await expect(page.getByRole('alert')).toContainText('Microphone unavailable')
+  await page.evaluate(()=>window.dispatchEvent(new Event('late-grant')))
+  await page.evaluate(()=>window.dispatchEvent(new Event('inspect-track')))
+  await expect(page.locator('body')).toHaveAttribute('data-track','ended')
+  await expect(page.locator('.audio-clip')).toHaveCount(0)
+})

@@ -27,7 +27,16 @@ export function Tuner({route}:{route:InputRoute}) {
     setLive(true)
     warn('')
     const changed=()=>{if(!signal.aborted) stop('Input changed. Check the selected device and restart the tuner.')}
+    // A permission prompt or resume() may never settle. Release an already
+    // granted track and retire any later permission result in either case.
+    const message='Tuner startup timed out. Check microphone access and try again.'
+    const started=performance.now(), wall=Date.now()
+    const expired=()=>document.hidden || Math.max(performance.now()-started,Date.now()-wall)>=20000
+    const deadline=window.setTimeout(()=>{if(!signal.aborted)stop(message)},20000)
+    const clear=()=>clearTimeout(deadline)
+    signal.addEventListener('abort',clear,{once:true})
     try{
+      if(document.hidden)return stop()
       const context=new AudioContext({sampleRate:48000})
       signal.addEventListener('abort',()=>{void context.close().catch(()=>{})},{once:true})
       const end=()=>{if(document.hidden) stop()}
@@ -49,10 +58,12 @@ export function Tuner({route}:{route:InputRoute}) {
       })
       const [{stream,track,lease}]=await Promise.all([input,context.resume()])
       if(signal.aborted) return
+      if(expired())return stop(message)
       const unguard=await protectCapture(false,signal,reason=>{if(!signal.aborted) stop(reason)})
       if(signal.aborted){unguard();return}
       signal.addEventListener('abort',unguard,{once:true})
-      if(!lease.valid()) return changed()
+      if(expired())return stop(message)
+      if(!lease.valid()||context.state!=='running') return changed()
       identify(track.label||route.deviceLabel||'System input')
       const source=context.createMediaStreamSource(stream)
       const analyser=context.createAnalyser()
@@ -76,6 +87,9 @@ export function Tuner({route}:{route:InputRoute}) {
       signal.addEventListener('abort',()=>clearInterval(timer),{once:true})
     } catch(e){
       if(!signal.aborted) stop(e instanceof Error && !(e instanceof DOMException)?e.message:'Microphone unavailable. Check input permissions and try again.')
+    } finally {
+      clear()
+      signal.removeEventListener('abort',clear)
     }
   }
   const value=frame?.hz?reading(frame.hz,a4):undefined
