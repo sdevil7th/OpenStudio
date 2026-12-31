@@ -498,3 +498,9 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - Reproduced a stalled decoder preventing a timely retry. Bounded preparation and release on Pause, unmount and navigation. Staff approved the replay and ownership checks. 87 artist, private room and listening cases passed with fixtures. Updated the private preview manual.
 - The local web suite passed all 1,718 tests and the Node runtime check. All 25 Android host tests passed. [All twenty rows now have distinct evidence](pr44-e30f1f50.md). Device, listening and long-running checks stay separate.
+
+### 2027-01-01 · Integrated private build and staff review
+
+- Verified that the isolated build matches every changed frontend file through `386d6707`. Desktop source, CMake entry points and the five pre-existing untracked documents were unchanged. All 99 rows and 20 separate current and prior result links verified.
+- Built the Mac sync helper locally and passed both isolated fresh-process provider tests. Android debug assembly, 25 host tests and package verification passed, with zero lint errors and seven warnings. No APK installation. [Package digest, format checks and remaining limits](pr44-e30f1f50.md#combined-qualification).
+- Staff reviewed the integrated checkpoint. Clarified the two earlier short Android ACE-Step runs and the outstanding device endurance check.

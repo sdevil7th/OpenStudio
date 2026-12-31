@@ -1,6 +1,6 @@
 # Web and mobile implementation plan
 
-31 December 2026 · Updated checklist below. Original plan dated 27 December 2026 compared OpenStudio `48d899a` and website `0a93644`. Development branch `codex/web-mobile-platform`. The [workflow comparison](feature-matrix.md) sets the product scope. This page distinguishes missing implementation from operating a public service. Track verified changes in the [log](work-log.md).
+1 January 2027 · Updated checklist below. Original plan dated 27 December 2026 compared OpenStudio `48d899a` and website `0a93644`. Development branch `codex/web-mobile-platform`. The [workflow comparison](feature-matrix.md) sets the product scope. This page distinguishes missing implementation from operating a public service. Track verified changes in the [log](work-log.md).
 
 See [the two BandLab recordings compared with OpenStudio](bandlab-recordings.md) for the private client at `462e64e`. The comparison covers the exact screens shown, the local routes and the differences that remain. The newer cross-device pass below also covers all 48 entries that were Partial at the start of the pass. Hardware results and permission to launch are separate decisions.
 
