@@ -81,6 +81,18 @@ async function run(task:CloudTask) {
   const previous=direct.pins.size
   const checkpoint=checkpointLink(direct,mirror.base)
   let base=mirror
+  // Avoid flashing progress on fast saves or posting a message per file.
+  // Reused parts also count, but only after their bytes have been verified.
+  let lastReport=performance.now(),reported=false
+  const verified=(checked:number,total:number)=>{
+    const now=performance.now()
+    if(now-lastReport<3000 && !(reported && checked===total))return
+    // Headless jobs already ignore activity and must never treat progress
+    // as a request to persist a grant.
+    self.postMessage({activity:true,verifiedParts:{checked,total}})
+    lastReport=now
+    reported=true
+  }
   let index=task.snapshot ? await saveMirror(where,mirror,task.snapshot,task.revision,latest,
     async (value,revision)=>{
       base=value
@@ -90,7 +102,7 @@ async function run(task:CloudTask) {
       if (revision!==undefined && value.base && !value.pending)
         await persist({direct:link,mirror:value,latest:revision,hold:undefined,uploaded:{base:value.base,revision,at:Date.now()}})
       else await commit(link,value,revision)
-    }) : await listMirror(where)
+    },undefined,verified) : await listMirror(where)
   const retired=base.base && where.directory.managed?.history.parents.has(base.base)
   if (index.space!==mirror.space || index.project!==project || !retired && !index.rows.some(r=>r.id===base.base))
     throw new Pause('The cloud project changed. Your local copy is safe.')

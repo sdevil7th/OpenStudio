@@ -80,6 +80,29 @@ it('sends the latest eligible commit during continuous editing and never overlap
   expect(jobs[1].request?.revision).toBe(51)
 })
 
+it('reports verified project parts without committing a revision or extending the stall deadline',async()=>{
+  const {grant,snapshot,backups,writes}=harness()
+  backups.resume(grant,snapshot,2)
+  await clock(500)
+  const worker=jobs[0]
+  const progress=(checked:number,total:number)=>worker.send({activity:true,verifiedParts:{checked,total}})
+  await clock(580000)
+  await progress(3,27)
+  expect(backups.getStatus()).toBe('Syncing 3/27 · verified parts')
+  for(const [n,total] of [[2,27],[4,44],[3.5,27],[28,27],[NaN,27]])await progress(n,total)
+  expect(backups.getStatus()).toBe('Syncing 3/27 · verified parts')
+  await progress(27,27)
+  expect(backups.getStatus()).toBe('Syncing · final checks')
+  expect(writes).toEqual([])
+  expect(worker.commits).toBe(0)
+  await clock(20000)
+  expect(worker.terminated).toBe(true)
+  const queued=backups.getStatus()
+  expect(queued).toContain('sync queued')
+  await progress(7,27)
+  expect(backups.getStatus()).toBe(queued)
+})
+
 it('honors Retry-After through edits, pause, visibility, explicit retry, native nudges and restart',async()=>{
   const {grant,snapshot,writes,persist,backups}=harness()
   backups.resume(grant,snapshot,2)
@@ -344,6 +367,18 @@ it.each(['no grant','empty enrollment','active draft','wrong project','cooldown'
     expect(jobs).toHaveLength(0)
     expect(close).toHaveBeenCalledTimes(1)
   })
+
+it('ignores verified save progress in a scheduled job until explicit completion',async()=>{
+  const {lib,close}=background()
+  const task=lib.flushCloud(new AbortController().signal)
+  await clock()
+  await jobs[0].send({activity:true,verifiedParts:{checked:2,total:3}})
+  expect(jobs[0].commits).toBe(0)
+  expect(close).not.toHaveBeenCalled()
+  await jobs[0].send({done:true})
+  expect(await task).toBe('done')
+  expect(close).toHaveBeenCalledTimes(1)
+})
 
 it('saves provider delay from an interrupted schedule for the next foreground launch',async()=>{
   const {lib,values,close}=background()

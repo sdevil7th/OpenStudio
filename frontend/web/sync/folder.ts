@@ -662,11 +662,24 @@ export class Backups {
           this.watchdog=window.setTimeout(()=>
             failed('Cloud check stalled · local copy kept. Retrying automatically.'),600000)
         }
+        let checkedParts=0,totalParts=0
         if (cloud) watch()
         job.onerror = job.onmessageerror = () => failed()
         job.onmessage = async event => {
           if (this.job !== job) return
           if (cloud) {
+            // A progress update is neither a journal acknowledgement nor a
+            // heartbeat. A stalled worker must still time out independently.
+            if(event.data.verifiedParts!==undefined) {
+              const {checked,total}=event.data.verifiedParts??{}
+              if(Number.isSafeInteger(checked) && Number.isSafeInteger(total) &&
+                  checked>checkedParts && checked<=total && (!totalParts || total===totalParts)) {
+                checkedParts=checked
+                totalParts=total
+                this.report(checked===total?'Syncing · final checks':'Syncing '+checked+'/'+total+' · verified parts')
+              }
+              return
+            }
             watch()
             if (event.data.activity===true) return
           }

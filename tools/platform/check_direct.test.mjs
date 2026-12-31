@@ -373,6 +373,7 @@ for(const browserName of ['chromium','webkit','firefox']) for(const provider of 
     const browser=await engines[browserName].launch({headless:true})
     t.after(()=>browser.close())
     let reads=0,writes=0,remoteCalls=0,reference=wav
+    let publications=0
     const faults=[]
     // Synthetic sessions only. Record response codes, never request bodies or links.
     const stages=[]
@@ -461,9 +462,15 @@ for(const browserName of ['chromium','webkit','firefox']) for(const provider of 
           }
           if(client===1 && reconnectedAt!==undefined) firstRetry??=performance.now()
           remoteCalls++
-          if(req.method()==='POST')writes++
-          else reads++
+          if(req.method()==='POST') {
+            writes++
+            // Make a verified-count update observable even on fast loopback storage.
+            if(checkStems && provider==='google' && client===1 && writes===5)
+              await new Promise(resolve=>setTimeout(resolve,3500))
+          } else reads++
           const result=await remote(req)
+          if(checkStems && provider==='huggingface' && req.method()==='POST' &&
+             url.pathname.endsWith('/batch') && result.status===200) publications++
           if(req.method()==='PATCH' && result.status>=200 && result.status<300) {
             const item=JSON.parse(result.body)
             assert.equal(item.trashed,true)
@@ -537,11 +544,36 @@ for(const browserName of ['chromium','webkit','firefox']) for(const provider of 
       assert(await a.evaluate(()=>document.body.scrollWidth<=innerWidth))
       if(month && provider==='google') await a.getByRole('checkbox',{name:/Manage Drive history/}).check()
       await click(a,'Start automatic sync')
+      const started=performance.now()
+      if(checkStems) {
+        const progress=a.getByRole('status').filter({hasText:/Syncing [1-9]\d*\/[1-9]\d* · verified parts/}).first()
+        await progress.waitFor({timeout:60000})
+        assert(await a.evaluate(()=>document.body.scrollWidth<=innerWidth))
+        t.diagnostic('Verified part count visible while saving')
+      }
       // A rate-limited private bucket may spend longer than a UI action on privacy checks.
       // Keep the startup, abort and interrupted retry deadlines independent of upload time.
       const synced=p=>p.getByRole('status').filter({hasText:title+' · synced'}).first()
         .waitFor({timeout:provider==='huggingface'?(checkStems || deviceModels || week?240000:120000):undefined})
-      await synced(a)
+      if(checkStems && provider==='huggingface') {
+        // The first multi-file upload can exceed four minutes at two
+        // requests per second. Only confirmed fixture publications earn
+        // more time. Reads, polling and failed writes cannot renew the wait.
+        const ready=a.getByRole('status').filter({hasText:title+' · synced'}).first()
+        let previous=publications
+        for(let minute=1;minute<=10;minute++) {
+          try {
+            await ready.waitFor({timeout:Math.max(1,started+minute*60000-performance.now())})
+            break
+          } catch(error) {
+            if(error.name!=='TimeoutError') throw error
+            console.log(browserName,provider,'initial stem sync',minute,'minutes',{publications,reads,writes})
+            if(minute>=4 && (previous===publications || minute===10))throw error
+            previous=publications
+          }
+        }
+        t.diagnostic('Initial stem sync in '+Math.round(performance.now()-started)+' ms, '+publications+' confirmed publications')
+      } else await synced(a)
       assert(writes>0 && reads>0)
       if(browserName==='chromium'){
         // The resident editor owns the workspace. The job must defer to it

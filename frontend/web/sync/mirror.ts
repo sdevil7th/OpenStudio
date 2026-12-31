@@ -508,7 +508,8 @@ export async function confirmPublication(where:Access, mirror:Mirror, project:st
 // Persist the chosen immutable names before touching any data files. The
 // IndexedDB owner need only remember the plan, never a second copy of the ZIP.
 export async function saveMirror(where: Access, mirror: Mirror, snapshot: Snapshot,
-  revision: number, latest: number | undefined, commit: Commit, beforeSave?:(index:MirrorIndex)=>void) {
+  revision: number, latest: number | undefined, commit: Commit, beforeSave?:(index:MirrorIndex)=>void,
+  verified?:VerifiedProgress) {
   const index = await inventory(where)
   valid(index.project === snapshot.doc.id && index.space === mirror.space,'Folder identity changed. Studio kept this project local.')
   const pending = mirror.pending
@@ -564,9 +565,11 @@ export async function saveMirror(where: Access, mirror: Mirror, snapshot: Snapsh
     throw new MirrorFull('Folder limit reached · start another folder or export a private copy')
   const ownership=writer ? {cleanup:true,writer} : {}
   await commit({ ...mirror, ...ownership, pending:{ manifest, revision } })
+  let checked=0
   for (const [id,i] of unique) {
     if (!index.sizes.has(pageName(id))) await create(where.directory,pageName(id),await seal(blobs[i],where.key))
     await verifyPage(where,parts[i])
+    verified?.(++checked,unique.size)
   }
   await create(where.directory,headName(manifest.id),await seal(data,where.key))
   await verifyManifest(where,manifest)

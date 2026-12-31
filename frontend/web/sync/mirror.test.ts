@@ -45,6 +45,28 @@ async function setup(samples = 4096) {
   const mirror = await createMirror(where,state.doc.id)
   return { dir,where,state,mirror,source }
 }
+it('reports only verified unique parts before confirming the revision',async()=>{
+  const {dir,where,state,mirror}=await setup()
+  const calls:number[][]=[]
+  const report=(checked:number,total:number)=>calls.push([checked,total])
+  // Permit the marker and one verified part, then interrupt the second.
+  dir.stopAfter=2
+  let pending:Mirror=mirror
+  const commit=async(value:Mirror,latest?:number)=>{
+    if(latest!==undefined)expect(calls.at(-1)).toEqual([total,total])
+    pending=value
+  }
+  let total=0
+  await expect(saveMirror(where,mirror,state,1,undefined,commit,undefined,report)).rejects.toThrow('Drive disconnected')
+  total=new Set(pending.pending!.manifest.parts.map(part=>part.id)).size
+  expect(total).toBeGreaterThan(1)
+  expect(calls).toEqual([[1,total]])
+  calls.length=0
+  dir.stopAfter=Infinity
+  await saveMirror(where,pending,state,1,undefined,commit,undefined,report)
+  expect(calls).toEqual(Array.from({length:total},(_,i)=>[i+1,total]))
+})
+
 class Device {
   latest?: number
   constructor(public mirror:Mirror, private where:MirrorLocation) {}
