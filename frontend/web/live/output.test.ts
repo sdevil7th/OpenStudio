@@ -123,3 +123,30 @@ it('retires a lost named output while close is pending even if the device report
   expect(ctx.close).toHaveBeenCalledOnce()
   closed()
 })
+
+it('times out a silent output check, closes it and ignores a late switch after retry',async()=>{
+  vi.useFakeTimers()
+  try {
+    vi.stubGlobal('AudioContext',Context)
+    await set()
+    const slow=new Context()
+    let finish!:()=>void
+    slow.setSinkId.mockImplementation(id=>new Promise<void>(resolve=>{
+      finish=()=>{ slow.sinkId=id; resolve() }
+    }))
+    vi.stubGlobal('AudioContext',class extends Context { constructor(){super();return slow} })
+    const pending=expect(set({id:'lost',label:'Unresponsive'})).rejects.toThrow(/timed out/)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(slow.close).toHaveBeenCalledOnce()
+    await pending
+    expect(selectedOutput()).toEqual(choice)
+    vi.stubGlobal('AudioContext',Context)
+    const replacement={id:'other',label:'Other'}
+    await set(replacement)
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(selectedOutput()).toEqual(replacement)
+    expect(slow.close).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  } finally { vi.useRealTimers() }
+})

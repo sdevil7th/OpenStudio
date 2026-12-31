@@ -55,9 +55,16 @@ export async function selectOutput(target:OutputChoice|undefined,signal:AbortSig
     const context=new AudioContext({sampleRate:48000,latencyHint:'interactive'})
     const end=()=>{void context.close().catch(()=>{})}
     signal.addEventListener('abort',end,{once:true})
+    // The system picker has already returned. A hung driver must not lock
+    // Input Settings, or commit a late change after the user has retried.
+    let timer:ReturnType<typeof setTimeout>|undefined
     try {
-      await awaitRoute(attach(context,target),signal)
+      const timeout=new Promise<never>((_,reject)=>{
+        timer=setTimeout(()=>reject(Error('Output check timed out. Check the device and try again.')),5000)
+      })
+      await awaitRoute(Promise.race([attach(context,target),timeout]),signal)
     } finally {
+      clearTimeout(timer)
       signal.removeEventListener('abort',end)
       if(!signal.aborted) end()
     }

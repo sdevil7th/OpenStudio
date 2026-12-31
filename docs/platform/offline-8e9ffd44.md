@@ -11,3 +11,29 @@ The checks below use synthetic projects, intercepted storage and local tools. Te
 Fixed two automatic retry errors. Moving the system clock back while Studio was open could delay an upload again after its wait expired. A late rate limit from an earlier login could also discard the new login’s wait. All three new regression cases failed before the fixes. All 216 storage tests passed afterward. The packaged Mac helper completed fresh encrypted transfers, restore and disconnect against local Drive and Hugging Face fixtures.
 
 **Still needed** — Seven actual days using authorized storage on both providers, a phone → desktop → phone edit cycle and gateway validation. Restart still depends on a usable saved clock.
+
+## Priority 2 recording and routing
+
+### 02 Multiple inputs
+
+Checked independent channel routing, recovery after unplug and interrupted paired takes. Android recorder host tests passed using local fixtures.
+
+**Still needed** — Drive each physical pin separately and confirm order, isolation and removal.
+
+### 03 Monitoring
+
+A silent output check now closes its temporary context and times out after five seconds if a driver hangs. Verified that a late reply cannot replace the last approved output or a successful retry. User permission prompts are separate.
+
+**Still needed** — Approved headphone monitoring and physical disconnects on each device.
+
+### 04 Input delay
+
+Checked sample compensation, lost base latency, manual settings and simulated measurement failure.
+
+**Still needed** — Repeated physical line-level loopback on each route, sample rate and buffer.
+
+### 05 Hardware interruption
+
+Exercised input change, page hide, interrupted recording and recovery, including host-side Android lifecycle tests.
+
+**Still needed** — Actual USB and Bluetooth changes, calls, process death and permission withdrawal.

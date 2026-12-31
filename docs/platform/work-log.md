@@ -237,3 +237,8 @@ The dated notes below summarize the integration history. Earlier identifiers ref
 
 - Added [individual results](offline-8e9ffd44.md). Staff reviewed 84 and the delayed status now uses the same monotonic deadline as the scheduler.
 - Passed 216 storage checks, 74 isolated cloud tests, 54 Python sync tests, three renewal cases and both packaged desktop provider fixtures. No real account, private audio or network storage. Longer independent checks are logged separately.
+
+### 31 December 2026 · Priority 2 recording and routing
+
+- Reproduced a stuck browser output check. The previous test saw zero close calls after five seconds. Bounded silent driver verification and preserved the prior choice.
+- Staff approved. 176 focused units, 20 Android host tests and 175 three-engine browser cases passed. 86 browser cases skipped, including capture cases limited to the controlled Chromium harness. Evidence in `p2-red`, `p2-unit`, `p2-browser` and `android-host`. No hardware used.
