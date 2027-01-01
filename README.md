@@ -338,7 +338,7 @@ The backend owns audio I/O, recording, playback, plugin processing, MIDI, meteri
 - macOS release packaging support for app/DMG builds
 - CMake 3.22 or newer
 - Visual Studio 2022 with C++ workload on Windows
-- Node.js 24 or later. CI and release builds use Node.js 26.15.1 LTS from `frontend/.nvmrc`.
+- Node.js 26 LTS with npm 11. Run `nvm use` in the repository root or `frontend/` to select 26.15.1, matching CI, Android assets and the Mac sync helper.
 - npm 11.21.3 when updating the committed lockfile
 - Python 3.10 or newer
 - NASM in `PATH` for YSFX builds

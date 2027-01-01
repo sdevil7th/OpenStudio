@@ -18,15 +18,13 @@ Prototypes and repeated review screenshots are development aids. Their simulated
 
 ## Included starting sounds and sessions
 
-The development checkout now exposes twelve **Factory - Starter …** instrument
-presets through the existing complete-state library, plus **File / Help > Starter
-Library / Stock Sounds…**. Three original MIDI sessions and twelve sound sketches
-connect those voices to ordinary track FX, piano-roll editing and saved learning
-steps. This extends the existing Synth/Piano/Guitar/Drums; it introduces no new
-DSP engine, sample-pack dependency or default-state migration. Saturator was
-already included. [Content inventory, CC0 scope and recovery behavior](starter-content.md)
-describe the supported workflow; [qualification](testing.md#stock-suite-instruments-and-starter-content-november-12-2026)
-separates deterministic recall/output from deferred listening and hardware checks.
+The development checkout offers 30 **Factory - Starter …** sounds in the
+instrument editors and **File / Help > Starter Library / Stock Sounds…**.
+The [18 Studio voices](platform/studio-instruments.md) share a local synthesis
+engine with the portable editor. Choose **Default** for the original controls.
+Three original MIDI sessions and 30 sound sketches support track FX, piano-roll
+editing and saved learning steps. See the [content inventory](starter-content.md)
+for the license and project recovery behavior.
 
 ## Editor maintenance and qualification
 

@@ -449,6 +449,12 @@
       "coverage": []
     },
     {
+      "id": "frontend/src/components/CloudSyncPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/CloudSyncPanel.tsx",
+      "coverage": []
+    },
+    {
       "id": "frontend/src/components/CollaborationPanel.tsx",
       "kind": "component",
       "source": "frontend/src/components/CollaborationPanel.tsx",
@@ -613,6 +619,18 @@
       ]
     },
     {
+      "id": "frontend/src/components/DesktopFinish.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/DesktopFinish.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/DesktopImportTempo.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/DesktopImportTempo.tsx",
+      "coverage": []
+    },
+    {
       "id": "frontend/src/components/DetachablePanel.tsx",
       "kind": "component",
       "source": "frontend/src/components/DetachablePanel.tsx",
@@ -772,6 +790,12 @@
       "coverage": []
     },
     {
+      "id": "frontend/src/components/FinishPanel.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/FinishPanel.tsx",
+      "coverage": []
+    },
+    {
       "id": "frontend/src/components/FirstSessionGuide.tsx",
       "kind": "component",
       "source": "frontend/src/components/FirstSessionGuide.tsx",
@@ -835,6 +859,12 @@
       "id": "frontend/src/components/HubModelSetup.tsx",
       "kind": "component",
       "source": "frontend/src/components/HubModelSetup.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/ImportTempo.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/ImportTempo.tsx",
       "coverage": []
     },
     {
@@ -914,6 +944,12 @@
           "sourceRevision": "e989f7af + local development changes, 2026-12-14"
         }
       ]
+    },
+    {
+      "id": "frontend/src/components/LocalJobInbox.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/LocalJobInbox.tsx",
+      "coverage": []
     },
     {
       "id": "frontend/src/components/LyricsPanel.tsx",
@@ -2888,6 +2924,24 @@
       "coverage": []
     },
     {
+      "id": "frontend/src/components/builtin/StudioGlide.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/builtin/StudioGlide.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/builtin/StudioMotionPad.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/builtin/StudioMotionPad.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/builtin/StudioVoiceEditor.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/builtin/StudioVoiceEditor.tsx",
+      "coverage": []
+    },
+    {
       "id": "frontend/src/components/builtin/SuiteEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/SuiteEditor.tsx",
@@ -4386,10 +4440,10 @@
       "coverage": []
     },
     {
-      "id": "feature:3d0600c1792872c3",
+      "id": "feature:4192375af81e4cb2",
       "kind": "feature",
       "section": "MIDI / Instruments",
-      "description": "Starter Library with twelve complete-state factory instrument sounds, three original editable MIDI sessions, sound sketches, saved learning steps and recovery/document Undo (development)",
+      "description": "Starter Library with 30 factory sounds including [18 modeled Studio voices](platform/studio-instruments.md), three original editable MIDI sessions, sound sketches, saved learning steps and recovery/document Undo (development)",
       "source": "docs/implemented_features.md",
       "coverage": []
     },

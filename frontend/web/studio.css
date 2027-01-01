@@ -1,0 +1,600 @@
+@import "tailwindcss" source(none);
+@import "./inspector.css";
+@source "./*.tsx";
+@source "./instruments";
+@source "./hardware";
+@source "./process";
+@source "./warp";
+@source "./creator";
+@source "./collaboration";
+@source "./shell";
+@source "./metronome";
+@source "./sync";
+@source "./live";
+@source "./stream";
+@source "./render";
+@source "../src/components/FinishPanel.tsx";
+@source "../src/components/ImportTempo.tsx";
+@source "./transcribe";
+@source "../src/components/ui/Button";
+@source "../src/components/ui/Input";
+@source "../src/components/ui/TimeSignatureInput";
+
+@theme {
+  --color-daw-dark: #121212;
+  --color-daw-darker: #101010;
+  --color-daw-border: #2a2a2a;
+  --color-daw-border-light: #3a3a3a;
+  --color-daw-text: #e0e0e0;
+  --color-daw-text-muted: #888;
+  --color-daw-lighter: #252525;
+}
+
+:root {
+  font-family: "Segoe UI", Inter, system-ui, sans-serif;
+  color-scheme: dark;
+  color: #e0e0e0;
+  background: #121212;
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+}
+#root { display: flex; height: 100dvh; overflow: hidden; }
+.studio {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background: #1a1a1a;
+  user-select: none;
+  --touch: 38px;
+}
+button { touch-action: manipulation; }
+button:enabled { cursor: pointer; }
+button:disabled:not(.audio-clip) { opacity: .42; }
+:focus-visible { outline: 2px solid #77c4ff; outline-offset: -2px; }
+.choice:has(> input[type="file"]:focus-visible) { outline: 2px solid #77c4ff; outline-offset: -2px; }
+.studio .name, .text-choice { min-height: var(--touch); }
+.tool, .action, .choice, .add-track, .text-choice {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  gap: 7px;
+  min-height: var(--touch);
+  font-size: 13px;
+  font-weight: 500;
+  border-radius: 5px;
+}
+.action { padding-inline: 14px; min-height: 38px; }
+.primary { background-color: var(--primary-accent,#0078d4); color: var(--primary-text,white); border: 1px solid #298ddd; }
+.secondary, .choice { background: #2b2c2f; border: 1px solid #414247; }
+.choice { width: 100%; justify-content: flex-start; padding: 12px; gap: 12px; margin-top: 8px; }
+/* Native WebKit pickers can ignore min-height with the default appearance.
+   Keep the native menu and keyboard behavior while sizing the closed field. */
+select.choice, .hardware-panel select {
+  appearance: none;
+  display: block;
+  min-height: 44px;
+  padding-right: 32px;
+  text-overflow: ellipsis;
+  background-color: #2b2c2f;
+  background-image: linear-gradient(45deg, transparent 50%, #ddd 50%),
+                    linear-gradient(135deg, #ddd 50%, transparent 50%);
+  background-position: right 17px center, right 12px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+}
+.divider { width: 1px; height: 20px; flex-shrink: 0; background: #393a3d; margin: 0 5px; }
+.tools { min-height: calc(var(--touch) + 8px); gap: 4px; scrollbar-width: thin; }
+.shell-button { min-width: var(--touch); min-height: var(--touch); flex-shrink: 0; }
+.more-edits { display: inline-flex; }
+.tool { color: #d8dbe1; min-width: var(--touch); padding-inline: 8px; }
+.text-choice { padding-inline: 8px; }
+.position {
+  font-size: 14px;
+  min-width: clamp(5.25rem, 16vw, 8.25rem);
+  line-height: 1.25;
+}
+.position[aria-pressed="true"] .position-bars { order: -1; }
+.position[aria-pressed="true"] .clock, .position[aria-pressed="false"] .position-bars {
+  font-size: 10px;
+  color: #a3a3a3;
+}
+/* Keep the edit row above the notice in place while the worker finishes.
+   Reserve a separate status line before the result and actions arrive. */
+@media (max-width: 479px) {
+  .studio [aria-label="Imported tempo"] > div:first-child > [role="status"] {
+    flex-basis: 100%;
+    text-align: center;
+  }
+  .studio [aria-label="Imported tempo"] button { min-height: 44px; }
+}
+.sheet { width: min(420px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); }
+.sheet {
+  overscroll-behavior: contain;
+  /* Native keyboard traversal can leave a partially visible command in
+     place. Reserve clearance above the focused row and at the lower edge.
+     This adjusts scroll destinations without reducing the visible list. */
+  scroll-padding-block: calc(var(--touch) + 40px) 32px;
+}
+.sheet-title {
+  position: sticky;
+  top: -16px;
+  z-index: 5;
+  margin-inline: -16px;
+  margin-top: -16px;
+  padding: 6px 10px 6px 16px;
+  border-bottom: 1px solid #393939;
+  background: #202124;
+}
+/* Sticky header has 6px vertical padding, a 1px border and -16px inset.
+   Let the preview scroll away in landscape to leave room for the controls. */
+@media (min-height: 540px) {
+  .sheet .master-audition {
+    position: sticky;
+    top: calc(var(--touch) - 3px);
+    z-index: 4;
+  }
+  .sheet:has(.master-audition) { scroll-padding-top: calc(2 * var(--touch) + 68px); }
+}
+.sheet-title h2 { font-size: 14px; }
+.sheet-title .tool { background: transparent; border-color: transparent; }
+@media (min-width: 680px) {
+  .sheet[data-roomy=true] { width: min(600px, calc(100vw - 64px)); }
+}
+.sheet::backdrop { background: #000a; }
+
+.timeline-scroll { --head: 224px; --height: 112px; background: #151618; overscroll-behavior: contain; scrollbar-color: #444 #18191b; }
+.lanes { min-width: 100%; }
+.track-head { width: var(--head); border-right: 1px solid #070809; border-bottom: 1px solid #101113; }
+.track-row { height: calc(var(--height) + var(--extra-height, 0px)); }
+.track-row .track-head { box-shadow: inset 4px 0 var(--track); }
+.track-count { color: var(--track); }
+.track-head input { height: 26px; accent-color: var(--track); cursor: pointer; }
+.add-track { color: #acb1bb; }
+.ruler, .track-content { width: var(--timeline); border-bottom: 1px solid #0e0f10; }
+.ruler {
+  background: linear-gradient(to right,#63666d 1px,transparent 1px) 0 100% / var(--major) 33% repeat-x,
+    linear-gradient(to right,#45474d 1px,transparent 1px) 0 100% / var(--minor) 15% repeat-x;
+}
+.ruler span, .audio-clip, .record-region { left: var(--x); }
+.track-content {
+  background-image: linear-gradient(to right,#2f3135 1px,transparent 1px),
+    linear-gradient(to right,#1e2023 1px,transparent 1px), linear-gradient(to bottom,#222427 1px,transparent 1px);
+  background-size: var(--major) 100%, var(--minor) 100%, 100% var(--height);
+}
+.marker-flag, .marker-span { left: var(--position); width: var(--size); }
+.marker-flag { border-left: 2px solid var(--mark); color: var(--mark); }
+.marker-span { background-color: var(--mark); }
+.cursor-line { left: calc(var(--head) + var(--cursor)); width: 1px; background: #f2f5fa; }
+.cursor-cap { position: absolute; bottom: 0; left: var(--cursor); transform: translateX(-50%); width: 12px; height: 14px; background: #f2f5fa; clip-path: polygon(0 0,100% 0,100% 60%,50% 100%,0 60%); pointer-events: none; }
+.audio-clip {
+  top: 5px; bottom: 5px; width: max(2px,var(--size));
+  border-radius: 4px; border: 1px solid var(--track); color: var(--track);
+  background: color-mix(in srgb, var(--track) 23%, #17181a);
+}
+.audio-clip span { background: color-mix(in srgb, var(--track) 42%, #17181a); color: white; }
+.audio-clip[aria-pressed="true"] { box-shadow: inset 0 0 0 1px white; border-color: white; }
+.audio-clip[aria-disabled="true"] { pointer-events: none; }
+.audio-clip:focus-visible {
+  opacity: 1;
+  outline: 2px solid #ffe260;
+  outline-offset: 1px;
+  box-shadow: inset 0 0 0 2px #161616;
+}
+.record-region { background: #c7374566; width: max(2px, calc(var(--cursor) - var(--x))); border: 1px solid #ff6c78; }
+.empty-stage { top: 40px; left: 224px; background: radial-gradient(ellipse 330px 220px, #151618 42%, transparent 100%); }
+.empty-graphic { display: flex; align-items: center; gap: 4px; }
+.empty-graphic i { display: block; background: #5db4ff; border-radius: 2px; height: var(--bar); width: 3px; }
+.empty-stage .action { min-height: 44px; }
+@media (hover: hover) {
+  .action:enabled:hover, .choice:enabled:hover { filter: brightness(1.22); }
+  .tool:enabled:hover, .text-choice:enabled:hover, .name:enabled:hover, .add-track:enabled:hover { background: #383a3f; }
+}
+@media (max-width: 767px), (pointer: coarse) {
+  .studio { --touch: 44px; }
+  .action, .channel-toggle, .track-head input, button.rail-label { min-height: 44px; }
+  .channel-toggle { min-width: 44px; }
+  .timeline-scroll { --height: 148px; }
+  .divider { margin-inline: 2px; }
+}
+@media (max-width: 767px) {
+  .timeline-scroll { --head: 118px; }
+  .empty-stage { left: 0; background: radial-gradient(ellipse 250px 210px, #17181b 55%, transparent 105%); }
+  .empty-stage p { color: #b6b9c1; }
+  .action { padding-inline: 10px; }
+  .track-head { padding-inline: 10px; }
+  .tools { gap: 0; scrollbar-width: none; justify-content: space-between; }
+}
+@media (max-width: 360px) {
+  .position { font-size: 12px; min-width: 72px; }
+}
+@media (max-height: 500px) {
+  .empty-graphic { display: none; }
+  .empty-actions h1 { display: none; }
+  .empty-actions > div:last-child { margin-top: 8px; }
+  .empty-actions p { display: none; }
+  .transport { padding-block: 3px; }
+  .timeline-scroll { --height: 106px; }
+  .studio[data-mix="true"] .timeline-scroll { --height: 132px; }
+  .track-head input { min-height: 26px; }
+}
+
+.fit-song, .compact-track {
+  align-items: center;
+  justify-content: center;
+  color: #d8dbe1;
+  font-size: 12px;
+}
+.fit-song {
+  display: flex;
+  margin-left: auto;
+  gap: 6px;
+  width: 52px;
+  min-height: var(--touch);
+}
+.compact-track, .compact-split, .mixer-toggle, .compact-lock { display: none; }
+.capture-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  font-size: 12px;
+  padding: 4px 12px;
+  color: #caced7;
+  background: #202124;
+  font-variant-numeric: tabular-nums;
+}
+.capture-info :last-child { margin-left: auto; }
+.capture-info meter { width: min(40%, 220px); accent-color: #48c695; }
+@media (max-width: 767px) {
+  .mixer-toggle, .compact-split, .more-edits, .compact-lock { display: inline-flex; }
+  .tools .divider, .desktop-split, .wide-edit, .clip-info { display: none; }
+  .clip-actions { justify-content: safe space-evenly; padding-inline: 2px; gap: 0; }
+  .clip-actions .text-choice { padding-inline: 6px; }
+  .mixer-toggle[aria-pressed="true"] { color: #97d4ff; background-color: #123c5e; }
+  .studio[data-mix="false"] .timeline-scroll { --head: 62px; --height: 92px; }
+  .studio[data-mix="false"] .track-head { padding-inline: 5px; }
+  .studio[data-mix="false"] .rail-label, .studio[data-mix="false"] .rail-controls { display: none; }
+  .studio[data-mix="false"] .compact-track {
+    display: flex;
+    flex-direction: column;
+    min-height: 76px;
+    gap: 5px;
+    color: var(--track);
+    font-variant-numeric: tabular-nums;
+  }
+  .compact-track small {
+    width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: #dfdfe5;
+    font-size: 10px;
+  }
+  .fit-song { margin: auto; width: 100%; }
+  .rail-label + .fit-song span { display: none; }
+  .studio[data-mix="false"] .fit-song span { display: inline; }
+  .studio[data-mix="true"] .track-head .rail-label { gap: 4px; white-space: nowrap; }
+  .empty-actions .text-choice { padding-inline: 4px; font-size: 12px; }
+  .studio[data-mix="true"] .track-head:has(.fit-song) { padding-inline: 6px; gap: 4px; }
+  .studio[data-mix="true"] .track-head .rail-label svg { display: none; }
+  .studio[data-mix="true"] .fit-song { width: 44px; }
+  .sheet { margin: auto auto env(safe-area-inset-bottom); width: 100%; border-radius: 16px 16px 0 0; }
+}
+@media (max-height: 500px) {
+  .empty-stage { overflow: auto; justify-content: flex-start; pointer-events: auto; }
+  .empty-actions { margin: auto; }
+  .empty-actions .text-choice, .empty-actions > div { margin-block: 0; }
+  .capture-info { min-height: 26px; }
+}
+/* Leave both zoom buttons visible beside the extra Android recording tool. */
+@media (min-width: 768px) and (max-width: 930px) and (pointer: coarse) {
+  .studio .tools { gap: 2px; padding-inline: 4px; }
+}
+@media (min-width: 768px) and (pointer: coarse) {
+  .timeline-scroll { --head: 254px; --height: 116px; }
+  .empty-stage { left: 254px; }
+}
+
+.workspace-boot {
+  margin: auto;
+  padding: 24px;
+  max-width: min(100%, 25rem);
+  font-size: 14px;
+  line-height: 1.6;
+  color: #d4d4d8;
+}
+.workspace-boot h1 { color: white; font-weight: 600; font-size: 18px; }
+.workspace-boot summary { cursor: pointer; padding: 14px 0; color: #93c5fd; }
+.workspace-boot button { color: #93c5fd; min-height: 44px; text-decoration: underline; }
+
+.project-rail {
+  height:39px; display:flex; align-items:center; flex:none; gap:2px; padding:0 6px;
+  background:#1a1a1a; border-bottom:1px solid #343434;
+}
+.project-rail .active-project { min-height:36px; display:flex; align-items:center; gap:6px; max-width:38vw; padding:3px 9px; font-size:12px; border-radius:4px; background:#102b3e; }
+.project-rail .active-project::before { content:""; width:9px; height:9px; flex:none; background:#dbdfe4; border-radius:100%; }
+.studio .project-rail .shell-button { min-height:36px; height:36px; min-width:36px; width:36px; background:transparent; color:#a9a9a9; border:0; }
+.studio .project-rail .shell-button:hover { background:#333; color:white; }
+.new-track {display:none}
+@media (min-width:1024px) and (min-height:720px) and (pointer:fine) {
+  .studio { --touch:36px; }
+  .studio .name { flex:0 1 auto; color:#a3a3a3; margin-right:auto;}
+  .studio .timeline-scroll { --head:296px; --height:100px; }
+  .studio .track-total {display:none}
+  .studio .track-row .track-head { box-shadow:inset 7px 0 var(--track); padding-inline:15px 9px; }
+  .new-track { display:flex; flex:1; align-items:center; justify-content:center; gap:4px; min-height:24px; color:white; background:#1184ce; border-radius:3px; }
+  .new-track:hover { background:#2399df; }
+  .studio .track-content { background-color:#1a1a1a; }
+  .studio .ruler {background-color:#0d0d0d;}
+  .studio .timeline-scroll { scrollbar-color:#6b6b6b #262626; }
+}
+@media (pointer:coarse) {
+  .studio .project-rail {height:46px; gap:4px;}
+  .studio .project-rail .shell-button, .studio .project-rail .active-project { min-height:44px; min-width:44px; }
+}
+
+.custom-rail { display:flex; flex:none; align-items:center; gap:4px; overflow-x:auto; padding:2px 7px; background:#171717; border-bottom:1px solid #090909; scrollbar-width:thin; }
+.custom-rail button { flex:none; max-width:min(70vw,260px); min-height:var(--touch); color:#d8d8d8; padding-inline:9px; font-size:12px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; border-radius:3px; border:1px solid #3a3a3a; background:#252525; }
+.custom-rail button:hover,.custom-rail button[aria-pressed=true] {background:#174969;}
+@media (max-height:540px) { .custom-rail { display:none; } }
+
+/* Themes affect the editor frame. Preserve semantic record, mute, solo and track colors. */
+.studio[data-surface="slate"] { --panel:#1a2533; --lane:#0c1622; }
+.studio[data-surface="black"] { --panel:#101010; --lane:#000; }
+.studio:not([data-surface="studio"]),
+.studio:not([data-surface="studio"]) :is(.sheet,.sheet-title,.project-rail,.tools,.track-head) {
+  background-color:var(--panel);
+}
+.studio:not([data-surface="studio"]) :is(.timeline-scroll,.track-content,.ruler) { background-color:var(--lane); }
+.studio[data-bold-focus="true"] :is(:focus-visible, .choice:has(> input[type="file"]:focus-visible)) {
+  outline:3px solid #ffe260;
+  outline-offset:-3px;
+  box-shadow:inset 0 0 0 4px black;
+}
+.studio .action.primary:hover { filter:none; border-color:currentColor; }
+
+/* Center the values and buttons on one axis. Unit captions live inside the
+   control so switching to a mapped or learned tempo never moves the field. */
+.studio .transport {
+  --key-size:max(38px,var(--touch));
+  container:transport / inline-size;
+  padding-inline:clamp(4px, 2vw - 9px, 12px);
+}
+.transport-layout { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; width:100%; }
+.transport-buttons { gap:4px; }
+.transport-options { gap:8px; }
+.transport .shell-button {
+  width:var(--key-size);
+  height:var(--key-size);
+  padding:0;
+  transition-property:background-color,border-color,color,filter;
+}
+/* Press feedback must not shrink the transport hit target. */
+.transport .shell-button:enabled:active { scale:none; filter:brightness(1.18); }
+.transport .position { min-height:var(--key-size); flex:none; }
+.transport .click-pair { margin-inline-start:8px; }
+.transport .click-pair button { border:0; outline-offset:-2px; }
+.transport .click-pair button + button { border-inline-start:1px solid #525252; }
+.transport-meter, .transport-tempo {
+  position:relative;
+  flex:none;
+  width:46px;
+  height:var(--key-size);
+  font:500 14px/1 var(--font-mono);
+}
+.transport-tempo { width:66px; }
+.transport-tempo input {
+  width:100%;
+  min-width:0;
+  padding-inline:2px;
+  height:var(--key-size);
+  font:inherit;
+  color:#e5e5e5;
+  background:#101010;
+}
+.transport-unit {
+  position:absolute;
+  inset-inline:0;
+  bottom:2px;
+  color:#a3a3a3;
+  font:500 9px/10px system-ui,sans-serif;
+  text-align:center;
+  white-space:nowrap;
+  pointer-events:none;
+}
+@media (pointer:coarse) {
+  .transport-tempo input { font-size:16px; }
+}
+
+/* Respond to the actual footer width, including landscape safe areas.
+   At intermediate sizes the clock and options reserve their own space. */
+@container transport (width < 820px) {
+  .transport-layout { grid-template-columns:auto 1fr auto; }
+  .transport-buttons { justify-self:center; gap:2px; }
+  .transport .position { min-width:78px; font-size:12px; }
+  .transport-clock > :not(.position) { display:none; }
+  .transport-options { gap:3px; }
+  .transport .click-pair { margin-inline-start:2px; }
+}
+@container transport (width < 620px) {
+  .transport-layout { grid-template-columns:auto 1fr; row-gap:3px; }
+  .transport-options { grid-row:1; grid-column:2; justify-content:space-evenly; gap:1px; }
+  .transport-buttons {
+    grid-row:2;
+    grid-column:1 / -1;
+    justify-self:stretch;
+    justify-content:space-between;
+    gap:0;
+  }
+  .transport .click-pair { margin-inline-start:0; }
+}
+@container transport (width < 310px) {
+  .transport-buttons .shell-button { width:calc((100cqw - 2px) / 7); min-width:0; }
+  .transport-options { gap:0; }
+  .transport .position { min-width:70px; }
+  .transport-tempo { width:60px; }
+}
+
+.studio .track-row[data-folded="true"] { height:52px; }
+.studio .track-row[data-folded="true"] .rail-controls,
+.studio .track-row[data-folded="true"] .compact-track small { display:none; }
+.studio .track-row[data-folded="true"] .compact-track { min-height:44px; gap:1px; }
+
+.studio-create .action { min-width:0; min-height:48px; white-space:normal; line-height:1.22; padding-inline:6px; }
+.studio-create .action svg { flex:none; color:#84c6ff; }
+.studio-create .primary svg { color:white; }
+@media(max-height:650px) {
+  .empty-stage { overflow:auto; pointer-events:auto; justify-content:flex-start; }
+  .empty-actions { margin:auto; }
+  .empty-graphic { display:none; }
+  .empty-actions h1 { margin-top:2px; }
+}
+
+/* One-row phone header and compact lanes for editing with little height. */
+.studio[data-focus-tracks="true"][data-mix="false"] .timeline-scroll { --height:72px; }
+.studio[data-focus-tracks="true"][data-mix="false"] .compact-track { min-height:64px; gap:1px; }
+.studio .clip-actions .text-choice { min-width:var(--touch); }
+.track-state { background:#ffca69; color:#191919; border-radius:2px; font:700 10px/16px system-ui; padding-inline:3px; white-space:nowrap; }
+@media (min-width:768px) {
+  .studio[data-focus-tracks="true"][data-mix="false"] .timeline-scroll { --height:96px; }
+}
+@media (pointer:coarse) {
+  .studio .track-row:not([data-folded="true"]) .track-head input { min-height:44px; }
+}
+@media (max-height:500px) and (max-width:767px) {
+  .studio[data-mix="true"] .timeline-scroll { --height:140px; }
+}
+
+/* A landscape phone needs the available height for its mixer. Switching
+   views reveals the same pending tempo decision and edit selection again.
+   Never hide hardware panic, disconnect or active capture feedback. */
+@media (max-height:500px) and (max-width:1023px) {
+  .studio[data-inspecting="true"] :is(.clip-actions,[aria-label="Imported tempo"]),
+  .studio[data-inspecting="true"][data-hardware="false"] .tools { display:none; }
+}
+@media (max-width:767px) {
+  /* The inspector takes over the arrangement. Restore the pending tempo
+     review when it closes instead of taking height from the faders. */
+  .studio[data-inspecting="true"] [aria-label="Imported tempo"] { display:none; }
+  .inspector .mix-strip .slider-vertical-control { height:clamp(84px, 15vh, 132px); }
+}
+@media (max-height:500px) and (max-width:767px) {
+  .studio[data-mix="true"] :is(.clip-actions,[aria-label="Imported tempo"]) { display:none; }
+}
+@media (max-width:359px) {
+  .record-block { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+}
+
+/* During an import, Tap beat previews an average. The transport's TAP
+   immediately changes tempo. Avoid adjacent, conflicting actions on phones.
+   Short mixer layouts may hide the review and still need the transport. */
+@media (max-width:1023px), (pointer:coarse) {
+  .studio[data-review-taps="true"] .transport-tap { display:none; }
+}
+@media (max-width:767px), (max-height:500px) and (max-width:1023px) {
+  .studio[data-inspecting="true"] .transport-tap { display:inline-flex; }
+}
+@media (max-height:500px) and (max-width:767px) {
+  .studio[data-mix="true"] .transport-tap { display:inline-flex; }
+}
+
+/* Reserve a lane above the transport on short landscape screens. A pending
+   tempo decision temporarily occupies the edit row. Keep capture and MIDI
+   safety controls visible, and restore clip edits as soon as it closes. */
+@media (max-height:400px) and (max-width:1023px) {
+  .studio .tools { min-height:var(--touch); padding-block:0; }
+  .studio .transport { padding-block:1px; }
+  .transport-layout { row-gap:1px; }
+}
+@media (min-width:768px) and (max-width:1023px) and (max-height:400px) and (pointer:coarse) {
+  /* Two 44px control rows plus the gap must clear the tempo and edit bars. */
+  .studio .timeline-scroll { --height:96px; }
+}
+@media (max-height:370px) and (max-width:740px) {
+  .studio:has(> [aria-label="Imported tempo"], > .range-bar) .clip-actions { display:none; }
+}
+/* In short landscape the active range replaces the import suggestion.
+   Clearing the range reveals the same choice, including the tap average. */
+@media (max-height:410px) {
+  .studio:has(> .range-bar, > [aria-label="Clip tools"]) > [aria-label="Imported tempo"] { display:none; }
+  .studio:has(> .range-bar, > [aria-label="Clip tools"]) .transport-tap { display:inline-flex; }
+}
+
+/* Channel effects belong to the track even if another clip is selected. */
+.track-identity { display:flex; align-items:center; gap:4px; min-width:0; }
+.track-identity .rail-label { flex:1; min-width:0; overflow:hidden; }
+.track-fx {
+  flex:none;
+  min-width:var(--touch);
+  min-height:var(--touch);
+  font-size:12px;
+  font-weight:600;
+  color:#ddd;
+  border:1px solid #555;
+  border-radius:4px;
+  background:#222;
+}
+.track-fx:hover { background:#353535; }
+.track-fx[data-state="active"] { color:#94efbc; border-color:#357b55; background:#143628; }
+.track-fx[data-state="bypassed"] { color:#ffcf80; text-decoration:line-through; }
+@media (max-width:767px) {
+  .studio[data-mix="false"] .track-identity { flex-direction:column; align-items:stretch; gap:1px; }
+  .studio[data-mix="false"] .track-identity .compact-track {
+    min-height:44px;
+    flex-flow:row wrap;
+    align-content:center;
+    gap:1px 4px;
+  }
+  .studio[data-mix="true"] .track-identity .track-count { display:none; }
+  .studio[data-mix="true"] .track-row:not([data-folded="true"]) { min-height:144px; }
+  .studio[data-mix="false"]:is([data-focus-tracks="true"],[data-folded-tracks="true"]) .timeline-scroll { --head:104px; }
+  .studio[data-mix="false"][data-focus-tracks="true"] .track-identity,
+  .studio[data-mix="false"] .track-row[data-folded="true"] .track-identity { flex-direction:row; }
+  .studio[data-mix="false"] .track-identity .compact-track { flex:1; min-width:0; }
+}
+
+/* One-take arm belongs beside M and S. Compact arrange retains the full
+   waveform width and opens the expanded controls from its identity button. */
+.track-arm {
+  min-width:var(--touch); min-height:var(--touch); flex:none;
+  border:1px solid #58585c; border-radius:4px; color:#e6e6e6;
+  font-size:12px; font-weight:600; background:#2b2b2e;
+}
+.track-arm[aria-pressed="true"] { background:#a1293a; color:white; border-color:#ff9298; }
+.track-arm:disabled:not([aria-pressed="true"]) { opacity:.55; }
+.track-row[data-armed="true"] .compact-track { outline:2px solid #fa727e; outline-offset:-2px; }
+.track-row[data-track-selected="true"] .track-head { background-color:#363b42; }
+@media (max-width:767px) {
+  .studio[data-mix="true"] .timeline-scroll { --head:156px; }
+  .studio[data-mix="true"] .track-head { padding-inline:9px 6px; }
+  .studio[data-mix="true"] .rail-controls { justify-content:space-between; column-gap:4px; }
+  .studio[data-mix="true"] .rail-controls .channel-toggle { width:44px; min-width:44px; }
+}
+
+.track-level input[type=range] { width:0; min-width:0; flex:1; }
+@media (pointer:coarse) {
+  .track-level input[type=range] { min-width:44px; }
+  .track-level span { min-width:0; overflow:hidden; }
+}
+
+/* Pointer mode stays in view through each edit. Compact layouts swap the
+   selected clip controls for tools without shrinking the transport targets. */
+.studio .project-rail .clip-tool[aria-pressed=true] { background:#164c72; color:#e1f5ff; }
+.clip-tool-picker {
+  position:relative;
+  display:flex;
+  flex:none;
+  align-items:center;
+  justify-content:center;
+  min-width:var(--touch);
+  min-height:var(--touch);
+  color:#bbe0ff;
+}
+.clip-tool-picker select { appearance:none; position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; }
+.clip-tool-picker:focus-within { outline:2px solid #ffe260; outline-offset:-2px; border-radius:4px; }
+.audio-clip[data-tool=split] { cursor:crosshair; }
+.audio-clip[data-tool=mute] { cursor:pointer; }
+.audio-clip[data-tool]:is([data-reference-clip],[data-locked]) { cursor:not-allowed; }
+.audio-clip[data-tool=split]:not([data-reference-clip])::after {
+  content:""; position:absolute; pointer-events:none; inset-block:0;
+  left:calc(var(--tool-cut, -6px) - 1px); width:1px; background:#fff; box-shadow:0 0 0 1px #0009;
+}

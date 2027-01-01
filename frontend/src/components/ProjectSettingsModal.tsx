@@ -1,3 +1,4 @@
+import { ImportTempoPreference } from "./ImportTempo";
 import { useState, useEffect } from "react";
 import { useDAWStore } from "../store/useDAWStore";
 import { useShallow } from "zustand/shallow";
@@ -74,7 +75,9 @@ export function ProjectSettingsModal({
   const [localSampleRate, setLocalSampleRate] = useState(projectSampleRate);
   const [localBitDepth, setLocalBitDepth] = useState(projectBitDepth);
   const [localImportPolicy, setLocalImportPolicy] = useState(projectAudioImportPolicy);
-  const [localTempo, setLocalTempo] = useState(projectTempo);
+  const [tempoEdited, markTempo] = useState(false);
+  const [localTempo, setLocalTempo] = useState(String(projectTempo));
+  const invalidTempo = tempoEdited && !(Number(localTempo) >= 20 && Number(localTempo) <= 400);
   const [localTimeSignatureNum, setLocalTimeSignatureNum] = useState(
     timeSignature.numerator
   );
@@ -93,7 +96,8 @@ export function ProjectSettingsModal({
       setLocalSampleRate(projectSampleRate);
       setLocalBitDepth(projectBitDepth);
       setLocalImportPolicy(projectAudioImportPolicy);
-      setLocalTempo(projectTempo);
+      markTempo(false);
+      setLocalTempo(String(projectTempo));
       setLocalTimeSignatureNum(timeSignature.numerator);
       setLocalTimeSignatureDenom(timeSignature.denominator);
       setLocalAuthor(projectAuthor);
@@ -120,7 +124,7 @@ export function ProjectSettingsModal({
     setProjectSampleRate(localSampleRate);
     setProjectBitDepth(localBitDepth);
     setProjectAudioImportPolicy(localImportPolicy);
-    setTempo(localTempo);
+    if (tempoEdited) setTempo(Number(localTempo));
     setTimeSignatureAction(localTimeSignatureNum, localTimeSignatureDenom);
     if (localAuthor !== projectAuthor) setProjectAuthor(localAuthor);
     nativeBridge.setPanLaw(localPanLaw);
@@ -140,7 +144,7 @@ export function ProjectSettingsModal({
     setLocalNotes(projectNotes);
     setLocalSampleRate(projectSampleRate);
     setLocalBitDepth(projectBitDepth);
-    setLocalTempo(projectTempo);
+    setLocalTempo(String(projectTempo));
     setLocalTimeSignatureNum(timeSignature.numerator);
     setLocalTimeSignatureDenom(timeSignature.denominator);
     setLocalAuthor(projectAuthor);
@@ -261,6 +265,7 @@ export function ProjectSettingsModal({
             </h3>
 
             <div className="grid grid-cols-2 gap-4">
+              <ImportTempoPreference />
               {/* Tempo */}
               <Input
                 type="number"
@@ -268,17 +273,17 @@ export function ProjectSettingsModal({
                 size="md"
                 fullWidth
                 label="Tempo (BPM)"
-                value={localTempo.toString()}
+                value={localTempo}
+                aria-invalid={invalidTempo}
                 onChange={(e) => {
-                  const val = parseFloat(e.target.value);
-                  if (!isNaN(val) && val >= 20 && val <= 300) {
-                    setLocalTempo(val);
-                  }
+                  markTempo(true);
+                  setLocalTempo(e.currentTarget.value);
                 }}
                 min="20"
-                max="300"
+                max="400"
                 step="0.1"
               />
+              {invalidTempo && <p className="col-span-2 text-xs text-amber-300" role="status">Enter a tempo from 20 to 400 BPM.</p>}
 
               {/* Time Signature */}
               <div className="space-y-2">
@@ -413,7 +418,7 @@ export function ProjectSettingsModal({
         <Button variant="secondary" size="md" onClick={handleCancel}>
           Cancel
         </Button>
-        <Button variant="primary" size="md" onClick={handleApply}>
+        <Button variant="primary" size="md" disabled={invalidTempo} onClick={handleApply}>
           Apply
         </Button>
       </ModalFooter>

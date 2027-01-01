@@ -1,4 +1,4 @@
-import type { CharacterVoiceBinding } from "./characterVoice";
+import type { CharacterVoiceBinding } from "./characterVoiceBinding";
 import { parseManualWordTiming, parseReviewedStarts, parseWordAlignment, type DialogueWordAlignment, type ManualWordTiming } from "./speechWordTiming";
 import type { LyricCue, VocalSource } from "./productionDocument";
 

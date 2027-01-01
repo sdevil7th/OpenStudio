@@ -4,6 +4,7 @@
  * Extracted from useDAWStore.ts for modularity.
  */
 
+import { finishParameters } from "../../utils/masterFinish";
 import { nativeBridge } from "../../services/NativeBridge";
 import type { StoreApi } from "zustand";
 import type { DAWState, DAWActions, AudioClip, RecordingClip, MIDIClip, MIDIEvent, Track } from "../useDAWStore";
@@ -1148,28 +1149,33 @@ export const transportActions = (set: SetFn, get: GetFn, subscribe: SubscribeToR
       }
     },
 
-    setTempo: async (tempo) => {
+    setTempo: async (tempo, intent = "manual") => {
       if (!Number.isFinite(tempo) || tempo < 20 || tempo > 400 || get().globalLocked) return;
       const oldTempo = get().transport.tempo;
-      if (oldTempo === tempo) return;
+      const oldIntent = get().transport.tempoIntent;
+      if (oldTempo === tempo && oldIntent === intent) return;
 
       const command: Command = {
         type: "SET_TEMPO",
         description: `Set tempo to ${tempo} BPM`,
         timestamp: Date.now(),
         execute: async () => {
-          set((s) => ({ transport: { ...s.transport, tempo }, isModified: true }));
+          set((s) => ({ transport: { ...s.transport, tempo, tempoIntent:intent, importBatch:undefined }, isModified: true }));
+          if (oldTempo === tempo) return;
           await nativeBridge.setTempo(tempo);
+          if(get().masterFinish) await nativeBridge.setStudioFinish(finishParameters(get().masterFinish,tempo));
           if (get().metronomeTrackId) await get().generateMetronomeTrack();
         },
         undo: async () => {
-          set((s) => ({ transport: { ...s.transport, tempo: oldTempo }, isModified: true }));
+          set((s) => ({ transport: { ...s.transport, tempo: oldTempo, tempoIntent:oldIntent, importBatch:undefined }, isModified: true }));
+          if (oldTempo === tempo) return;
           await nativeBridge.setTempo(oldTempo);
+          if(get().masterFinish) await nativeBridge.setStudioFinish(finishParameters(get().masterFinish,oldTempo));
           if (get().metronomeTrackId) await get().generateMetronomeTrack();
         },
       };
 
-      commandManager.execute(command);
+      await commandManager.execute(command);
       set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
     },
 

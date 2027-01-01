@@ -1154,7 +1154,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
       const beforeSafe = [...(track.automationSafeParams ?? [])];
       const newIndex = beforeSlots.length;
       const isInput = chainType === "input";
-      const added = await nativeBridge.addTrackBuiltInFX(trackId, effectName, isInput);
+      const added = await nativeBridge.addNewTrackBuiltInFX(trackId, effectName, isInput);
       if (!added) return false;
 
       const afterSlots = await waitForFXChainLength(trackId, chainType, newIndex + 1);
@@ -1163,7 +1163,7 @@ export const automationActions = (set: SetFn, get: GetFn) => (bindAutomationSync
       const addAgain = async () => {
         const currentLength = (await getFXChainSlots(trackId, chainType)).length;
         if (epoch !== getProjectEpoch()) return false;
-        const success = await nativeBridge.addTrackBuiltInFX(trackId, effectName, isInput);
+        const success = await nativeBridge.addNewTrackBuiltInFX(trackId, effectName, isInput);
         if (!success || epoch !== getProjectEpoch()) return false;
         const slots = await waitForFXChainLength(trackId, chainType, currentLength + 1);
         if (epoch !== getProjectEpoch()) return false;

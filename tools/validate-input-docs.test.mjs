@@ -52,11 +52,57 @@ test("an OpenStudio profile override cannot silently replace its documented prim
   const report = validateInputDocs({ overrides: new Map([[file, changed]]) });
   assert.ok(report.errors.some(error => error.includes("OpenStudio profile no longer inherits")));
 });
-test("website development provenance and stale arm tooltips fail closed", { skip: !fs.existsSync(websiteRoot) }, () => {
-  const file = path.join(websiteRoot, "src/features/docs/content/audio-setup.ts");
-  const changed = fs.readFileSync(file, "utf8").replace('channel: "development"', 'channel: "release"');
-  const header = path.join(websiteRoot, "src/features/daw-preview/TrackHeaderLite.tsx");
-  const report = validateInputDocs({ websiteRoot, overrides: new Map([[file, changed], [header, 'export const Header = () => <button title="Record Arm (R)" />;']]) });
-  assert.ok(report.errors.some(error => error.includes("development appReference")));
-  assert.ok(report.errors.some(error => error.includes("stale Record Arm (R)")));
+// Exercise the actual website audit even when CI checks out only OpenStudio.
+const coordinated = { commit: "9d99538bf0e789d3592ba425c0c1e1a375c70238", channel: "coordinated", version: "0.1.10" };
+const released = { commit: "3f6910e9adfad45d4949405bd30cabf3f139c34b", channel: "release", version: "0.1.10" };
+const development = { commit: "7b83509221da9b85193f17e67eca78f0cdbe021f", channel: "development" };
+function auditFixture(references, header = "", extraBlock = "") {
+  const guides = ["keyboard-shortcuts", "recording-and-editing", "midi-and-piano-roll", "mixing-and-routing", "rendering-and-export", "audio-setup"];
+  const overrides = new Map([[path.join(websiteRoot, "src/features/daw-preview/TrackHeaderLite.tsx"), header]]);
+  guides.forEach((guide, index) => {
+    const reference = index < references.length ? references[index] : development;
+    const blocks = [
+      { text: "Record / Finish Recording | R, Ctrl+R, numpad *" },
+      { text: "Join Selected MIDI Clips | Ctrl+J" },
+      { text: "Crossfade Selected Audio Clips | Shift+X" },
+      { text: "F1 opens Help Reference. Options opens Keyboard, Mouse & Trackpad." },
+    ];
+    overrides.set(path.join(websiteRoot, `src/features/docs/content/${guide}.ts`),
+      `const example = { appReference: ${JSON.stringify(development)} };
+       ${index === 5 ? extraBlock : ""}
+       const doc: DocContent = ${JSON.stringify({ appReference: reference, blocks })};
+       export default doc;`);
+  });
+  return validateInputDocs({ websiteRoot, overrides });
+}
+
+test("guides can independently record development, coordinated review and tagged release sources", () => {
+  const report = auditFixture([development, coordinated, released]);
+  assert.deepEqual(report.errors, []);
+  assert.equal(report.checked.length, 8);
+});
+
+test("missing, malformed and mismatched references fail even with a valid example elsewhere", () => {
+  const report = auditFixture([
+    undefined,
+    { ...development, commit: "bad" },
+    { ...coordinated, channel: "release" },
+    { ...coordinated, version: "0.1.11" },
+    { ...released, version: undefined },
+    { ...development, channel: "unreviewed" },
+  ]);
+  assert.equal(report.errors.length, 6);
+  assert.ok(report.errors.every(error => error.includes("invalid appReference")));
+});
+
+test("shortcut claims in extracted guide blocks are still checked", () => {
+  const report = auditFixture([], "", 'const block = { text: "Record / Finish Recording | Ctrl+R" };');
+  assert.equal(report.errors.length, 1);
+  assert.match(report.errors[0], /audio-setup\.ts: transport\.record shortcut claim/);
+});
+
+test("a stale preview arm tooltip fails independently of guide provenance", () => {
+  const report = auditFixture([], 'export const Header = () => <button title="Record Arm (R)" />;');
+  assert.equal(report.errors.length, 1);
+  assert.match(report.errors[0], /stale Record Arm \(R\)/);
 });

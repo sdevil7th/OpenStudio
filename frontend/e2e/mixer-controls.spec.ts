@@ -98,3 +98,100 @@ test('disabled pan and fader reject pointer, reset, wheel and keyboard edits', a
     await expect(page.getByLabel(`${name} transactions`)).toHaveText('0/0');
   }
 });
+
+test('MASTER previews a saved style, commits once and supports bypass and Undo',async({page})=>{
+  await page.goto('/')
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await button('Use these profiles').click()
+  await button('MASTER ▾').click()
+  await button('Tape').click()
+  await expect(button('Preview style')).toBeDisabled()
+  await page.getByText('My presets · 0',{exact:true}).click()
+  await page.getByLabel('Custom master name').fill('Local Tape')
+  await button('Save copy').click()
+  await button('Natural').click()
+  await button('Local Tape').click()
+  await expect(button('Tape')).toHaveAttribute('aria-pressed','true')
+  await button('Apply to mix').click()
+  await expect(button('Apply to mix')).toHaveCount(0)
+  await button('MASTER ▾').click()
+  await button('Bypass').click()
+  await expect(button('Bypass')).toHaveCount(0)
+  await button('Undo').click()
+  await button('MASTER ▾').click()
+  await expect(button('Tape')).toHaveAttribute('aria-pressed','true')
+  await expect(button('Bypass')).toBeVisible()
+})
+
+for(const noOfflineContext of [false,true])test('rendered master A/B stays on one clock and retires stale previews without publishing changes'+
+  (noOfflineContext?' without OfflineAudioContext':''),async({page})=>{
+  if(noOfflineContext)await page.addInitScript(()=>{
+    Object.defineProperty(window,'OfflineAudioContext',{value:undefined,configurable:true})
+  })
+  const {wav}=await import('../web/wav')
+  const encoded=(gain:number)=>{
+    const mono=Float32Array.from({length:48000},(_,i)=>gain*Math.sin(.13*i))
+    return Buffer.from(wav([mono,mono])).toString('base64')
+  }
+  await page.setViewportSize({width:1024,height:768})
+  await page.goto('/')
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await button('Use these profiles').click()
+  await page.evaluate(async({dry,wet})=>{
+    const storePath='/src/store/useDAWStore.ts', bridgePath='/src/services/NativeBridge.ts'
+    const {useDAWStore:store,createDefaultTrack}=await import(/* @vite-ignore */storePath) as typeof import('../src/store/useDAWStore')
+    const {nativeBridge}=await import(/* @vite-ignore */bridgePath) as typeof import('../src/services/NativeBridge')
+    const track=createDefaultTrack('v','Voice','#ba4','audio')
+    track.clips=[{id:'a',filePath:'C:/preview.wav',name:'Voice',startTime:0,duration:1,offset:0,volumeDB:0,
+      fadeIn:0,fadeOut:0,color:'#ba4',sampleRate:48000}]
+    store.setState({tracks:[track],showGettingStarted:false})
+    // The test exercises real WAV decoding and the meter without opening speakers.
+    const events={requests:[] as import('../src/services/NativeBridge').FinishWindowRequest[],
+      publish:0,closed:0,cancelled:0,starts:[] as number[][],stall:false,retire:()=>store.setState({masterPan:.3})}
+    Object.assign(window,{previewProbe:events})
+    class SilentOutput {
+      state='running'
+      currentTime=1
+      destination={}
+      async resume(){}
+      async close(){events.closed++}
+      createBuffer(channels:number,length:number,rate:number){
+        const planes=Array.from({length:channels},()=>new Float32Array(length))
+        return {duration:length/rate,getChannelData:(ch:number)=>planes[ch]}
+      }
+      createGain(){return {gain:{value:0,cancelScheduledValues(){},setTargetAtTime(){}},connect(){},disconnect(){}}}
+      createBufferSource(){return {connect:(gain:unknown)=>gain,disconnect(){},start:(time:number,offset:number)=>events.starts.push([time,offset]),stop(){}}}
+    }
+    Object.defineProperty(window,'AudioContext',{value:SilentOutput,configurable:true})
+    nativeBridge.setStudioFinish=async()=>{events.publish++;return true}
+    nativeBridge.getClipTempoPreviewData=async()=>({wavBase64:dry})
+    nativeBridge.renderFinishWindow=async(request,signal)=>{
+      events.requests.push(request)
+      if(events.stall)await new Promise<void>(resolve=>signal.addEventListener('abort',()=>{events.cancelled++;resolve()}))
+      return request.finish?wet:dry
+    }
+  },{dry:encoded(.1),wet:encoded(.2)})
+  const probe=()=>page.evaluate(()=>JSON.parse(JSON.stringify((window as any).previewProbe)))
+  await button('MASTER ▾').click()
+  await button('Balance tracks and review').click()
+  await expect(page.getByLabel('Role for Voice')).toBeVisible()
+  await button('Play loop').click()
+  const section=page.getByRole('region',{name:'Rendered comparison'})
+  await expect(section).toContainText('LUFS · 6.0 dB difference')
+  const read=await probe()
+  expect(read.requests).toHaveLength(2)
+  expect(read.requests[1].tracks[0].id).toBe('v')
+  expect(read.starts[0]).toEqual(read.starts[1])
+  expect(await section.evaluate(s=>s.scrollWidth-s.clientWidth)).toBeLessThan(2)
+  await button('Hear original').click()
+  await page.getByLabel('Match level').uncheck()
+  await button('Preview style').click()
+  expect((await probe()).requests).toHaveLength(2)
+  await page.evaluate(()=>{(window as any).previewProbe.stall=true})
+  await button('Tape').click()
+  await expect.poll(async()=> (await probe()).requests.length).toBe(3)
+  await page.evaluate(()=>{(window as any).previewProbe.retire()})
+  await expect(button('Play loop')).toBeEnabled()
+  await expect.poll(async()=> (await probe()).cancelled).toBe(1)
+  expect(await probe()).toMatchObject({closed:1,publish:0,starts:read.starts})
+})

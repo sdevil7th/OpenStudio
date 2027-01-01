@@ -9,9 +9,17 @@ node tools/validate-input-docs.mjs --website-root ../openstudio-website
 node --test tools/validate-input-docs.test.mjs
 ```
 
-The optional website argument checks six development guides and the preview arm
-tooltip. The validator reads the TypeScript action/profile/menu AST and the
-document data; it does not start the app or import its browser store. It covers
+The optional website argument checks six guides and the preview arm tooltip.
+Each guide must export its own `appReference`. Development guides record a full
+commit ID. Coordinated and release guides must match the reviewed version and
+commit for that channel in `reviewedInputs` in `tools/validate-input-docs.mjs`.
+For a new edition, compare the website's `RELEASE_SYNC.md` review commit and
+the app's peeled release tag against the action catalog, profiles and menu.
+Add the verified pins and update the tests. Keep the two commits distinct when
+a release includes changes after the coordinated review.
+
+The validator reads the TypeScript action/profile/menu AST and document data
+without importing the browser store or starting the app. It covers
 OpenStudio Record/aliases, Timeline Join/Crossfade, F1 Help Reference and the
 Keyboard, Mouse & Trackpad label. It does not claim to validate every vendor
 profile, user override, translation or arbitrary prose. Changed source bindings

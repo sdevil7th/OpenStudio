@@ -1,0 +1,127 @@
+import { expect,test,type Page } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
+import { newSheet,splitKey } from '../creator/splits'
+
+const button=(page:Page,name:string)=>page.getByRole('button',{name,exact:true})
+const field=(page:Page,name:string)=>page.getByLabel(name,{exact:true})
+const drafts=(page:Page)=>page.getByRole('combobox',{name:'Private drafts'})
+const permission=(page:Page)=>page.getByRole('checkbox',{name:/permission to export these private details/})
+const saved=(page:Page)=>page.evaluate(key=>localStorage.getItem(key),splitKey)
+async function open(page:Page) {
+  await button(page,'Artist preview').first().click()
+  await page.getByText('Credits, rights & splits',{exact:true}).click()
+  await expect(field(page,'Work title')).toBeVisible()
+}
+
+test('legacy migration, private copies, consented CSV, deletion and Safety erase fit the phone',async({page})=>{
+  await page.setViewportSize({width:320,height:690})
+  await page.goto('/')
+  const legacy=newSheet('Orbit','Private original')
+  legacy.credits[0].role='Keys'
+  const raw=JSON.stringify(legacy,null,2)
+  await page.evaluate(({key,raw})=>localStorage.setItem(key,raw),{key:splitKey,raw})
+  await open(page)
+  expect(await saved(page)).toBe(raw)
+  await expect(field(page,'Work title')).toHaveValue('Private original')
+  await permission(page).check()
+  await button(page,'Duplicate draft').click()
+  await expect(permission(page)).not.toBeChecked()
+  await expect(drafts(page).locator('option')).toHaveCount(2)
+  await field(page,'Work title').fill('=2+2')
+  await field(page,'Restrictions or license notes').fill('A, "quoted" note')
+  await permission(page).check()
+  await page.getByRole('combobox',{name:'Private export format'}).selectOption('csv')
+  await expect(permission(page)).not.toBeChecked()
+  await expect(button(page,'Export private CSV')).toBeDisabled()
+  await permission(page).check()
+  const [download]=await Promise.all([page.waitForEvent('download'),button(page,'Export private CSV').click()])
+  await expect(permission(page)).not.toBeChecked()
+  expect(download.suggestedFilename()).toBe('openstudio-splits.csv')
+  const text=await readFile(await download.path(),'utf8')
+  expect(text).toContain("'=2+2")
+  expect(text).toContain('"A, ""quoted"" note"')
+  expect(text).not.toContain('Private original')
+  await drafts(page).selectOption('0')
+  await page.reload()
+  await open(page)
+  await expect(field(page,'Work title')).toHaveValue('Private original')
+  await button(page,'New from release').click()
+  await button(page,'Save as new draft').click()
+  await expect(drafts(page).locator('option')).toHaveCount(3)
+  await field(page,'Work title').fill('Release draft')
+  await button(page,'Delete this draft').click()
+  await button(page,'Cancel deletion').click()
+  await expect(drafts(page).locator('option')).toHaveCount(3)
+  await button(page,'Delete this draft').click()
+  await button(page,'Delete draft permanently').click()
+  await expect(drafts(page).locator('option')).toHaveCount(2)
+  await expect(field(page,'Work title')).toHaveValue('=2+2')
+  await expect(field(page,'Credits (optional)')).toHaveValue('')
+  expect(await page.locator('dialog.artist-preview').evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1)
+  await button(page,'Safety').click()
+  await button(page,'Delete artist data').click()
+  await button(page,'Confirm deletion').click()
+  await expect(page.getByText('Artist data deleted from this browser.')).toBeVisible()
+  expect(await saved(page)).toBeNull()
+})
+
+test('a rejected storage write keeps the old copy intact, blocks switching and supports retry',async({page})=>{
+  await page.goto('/')
+  await open(page)
+  await field(page,'Work title').fill('First')
+  await button(page,'Duplicate draft').click()
+  await field(page,'Work title').fill('Second')
+  const before=await saved(page)
+  await page.evaluate(key=>{
+    const native=Storage.prototype.setItem
+    Storage.prototype.setItem=function(name,value){
+      if (name===key) {
+        Storage.prototype.setItem=native
+        throw new DOMException('Storage full','QuotaExceededError')
+      }
+      return native.call(this,name,value)
+    }
+  },splitKey)
+  await field(page,'Work title').fill('Unsaved second')
+  await expect(page.getByText(/Changes are in memory only/)).toBeVisible()
+  await expect(drafts(page)).toBeDisabled()
+  await expect(button(page,'Delete this draft')).toBeDisabled()
+  expect(await saved(page)).toBe(before)
+  const panel=page.getByText('Credits, rights & splits',{exact:true})
+  await panel.click()
+  await expect(field(page,'Work title')).not.toBeVisible()
+  await panel.click()
+  await expect(field(page,'Work title')).toHaveValue('Unsaved second')
+  await button(page,'Retry saving draft').click()
+  await expect(drafts(page)).toBeEnabled()
+  await page.reload()
+  await open(page)
+  await expect(field(page,'Work title')).toHaveValue('Unsaved second')
+  await drafts(page).selectOption('0')
+  await expect(field(page,'Work title')).toHaveValue('First')
+})
+
+test('an edit in another window cancels pending deletion and never gets overwritten by the stale tab',async({page})=>{
+  await page.goto('/')
+  await open(page)
+  await field(page,'Work title').fill('Original')
+  await button(page,'Duplicate draft').click()
+  await button(page,'Delete this draft').click()
+  const other=await page.context().newPage()
+  try {
+    await other.goto('/')
+    await other.evaluate(key=>{
+      const data=JSON.parse(localStorage.getItem(key)!)
+      data.sheets[1].title='Changed in another window'
+      localStorage.setItem(key,JSON.stringify(data))
+    },splitKey)
+    await expect(page.getByText(/saved draft changed in another window/)).toBeVisible()
+    await expect(button(page,'Delete draft permanently')).toHaveCount(0)
+    await expect(drafts(page)).toBeDisabled()
+    await field(page,'Work title').fill('Stale edit')
+    await expect(page.getByText(/Another window changed this draft/)).toBeVisible()
+    expect(JSON.parse((await saved(page))!).sheets[1].title).toBe('Changed in another window')
+    await button(page,'Discard edits and reload draft').click()
+    await expect(field(page,'Work title')).toHaveValue('Changed in another window')
+  } finally {await other.close()}
+})

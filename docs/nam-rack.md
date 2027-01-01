@@ -21,10 +21,20 @@ current values, power switches and post-effect order.
 ## Sign in and browse
 
 Open the capture or IR library from the Amp, Pedal NAM, or Cab signal block.
-Choose **Browse** beside the T3K logo or **Connect TONE3000**. A signed-out user
-sees the community introduction; **Continue** opens TONE3000 in the default
-browser to sign in and select a tone. The returned tone opens its capture details in the
-rack. Choose the exact capture, then **Audition** or **Use**.
+Choose **Browse** beside the T3K logo or **Connect TONE3000**. If the community
+introduction appears, choose **Continue**. Signing in opens the TONE3000 tone picker.
+
+- **Bring back a tone** by selecting it in the picker. In NAM Rack, choose the
+  exact capture or cabinet IR, then **Audition** or **Use**.
+- **Connect without choosing** by clicking **× in TONE3000’s toolbar** after
+  signing in. The account connects and the rack stays unchanged. Clicking that
+  control before signing in cancels the request.
+
+In either successful case, keep the browser tab open until **Connected to OpenStudio**
+appears, then switch back to NAM Rack. Closing the tab itself cannot send a response.
+If you closed it early, choose **Cancel request** in NAM Rack, then **Browse** again.
+If the request has already timed out, choose **Browse** directly.
+
 Connecting does not block the rest of the rack. A release build includes the
 publisher's OAuth client configuration; musicians do **not** need an API key.
 A missing publisher configuration is a release/build problem, not an end-user
@@ -1317,8 +1327,9 @@ The native sign-in flow:
    macOS Keychain, or Linux Secret Service through `secret-tool`.
 6. Restores a returning session and refreshes it before an authenticated action
    when required.
-7. Opens the returned `tone_id` for capture selection. A canceled selection can
-   still establish the account session without selecting or loading a tone.
+7. Opens the returned `tone_id` for capture selection. In [TONE3000 Select](https://www.tone3000.com/api#select),
+   `canceled=true` with a valid code permits a connection without a selection.
+   Without a code, cancellation leaves the existing session unchanged.
 
 A first-time user can sign up in the same browser flow. The application should
 never ask the user to copy an access token into a normal product screen.

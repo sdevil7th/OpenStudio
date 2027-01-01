@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { nativeBridge as bridgeType } from "../src/services/NativeBridge";
 import { primaryModifier } from "./support/platformInput";
+import { openPluginEditor } from "./support/openWorkspace";
 
 const address = { trackId: "nam-fuzz-workflow-qa", chain: "track", fxIndex: 0 } as const;
 const url = `/?${new URLSearchParams({ window: "pluginEditor", platform: "windows", windowChrome: "native", mockPlugin: "nam", sessionId: JSON.stringify({ address, title: "OpenStudio NAM Rack", fallbackName: "OpenStudio NAM Rack" }), namView: "rack", namFocus: "gate", namSection: "pre" })}`;
@@ -9,7 +10,7 @@ interface ProfileCopyQa { entries: PresetEntries; calls: [string, string, 0 | 1]
 declare global { interface Window { namProfileCopyQa: ProfileCopyQa; namFuzzGestureQa: boolean[] } }
 
 async function openRack(page: Page) {
-  await page.goto(url);
+  await openPluginEditor(page, url);
   await expect(page.getByRole("slider", { name: "Fuzz Clean blend", exact: true })).toBeVisible({ timeout: 15000 });
 }
 
@@ -141,7 +142,13 @@ for (const viewport of [{ width: 640, height: 480 }, { width: 900, height: 600 }
 
 for (const width of [1280, 900, 640]) {
 test(`profile review at ${width}px creates only an explicitly confirmed library copy and reports duplicate or failed copies`, async ({ page, browserName }, testInfo) => {
-  if (browserName === "webkit") test.setTimeout(90_000);
+  if (browserName === "webkit") {
+    test.setTimeout(90_000);
+    // These screenshots verify the settled dialogs. Windows WebKit can stall
+    // mid-fade on hosted runners. Use the app's reduced-motion path here and
+    // keep every other runner animated with the same opacity assertions.
+    if (process.platform === "win32") await page.emulateMedia({ reducedMotion: "reduce" });
+  }
   await page.setViewportSize({ width, height: width === 640 ? 480 : 900 });
   await openRack(page);
   if (width <= 900) {

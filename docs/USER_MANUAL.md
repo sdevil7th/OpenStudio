@@ -331,11 +331,48 @@ recording quality or a completed project.
 #### Included sounds and starter sessions (development)
 
 Open **File > Starter Library / Stock Sounds…** or the same Help entry to search
-three original MIDI sessions and twelve stock-instrument sounds. Select an
+three original MIDI sessions and 30 stock-instrument sounds. Select an
 entry, read its included instruments and learning steps, then choose **Open as
 new project**. Stop playback first. Unsaved edits use Save/Discard/Cancel; a
 recovery copy is required before replacement, and one Undo restores the previous
 session. Playback and recording never start automatically.
+
+The [18 Studio voices](platform/studio-instruments.md) are available from
+**Preset** in four instrument editors. Use **Playing guide** for the selected
+sound. The keyboard and pads audition the sound without writing MIDI to the track.
+
+- In **Basic Synth**, start with Analogue poly or choose a lead, strings,
+  woodwinds or an ambient pad. For a slow swell, choose Velvet horizon,
+  Glass aurora or Distant tide. Use **Hold keys** to leave a chord ringing.
+  Drag right on the pad for Colour and up for Motion. The sliders also
+  accept arrow keys. Reset returns to Colour 64 and Motion 0. Turn Hold off
+  to release the chord. Rise sets the entrance time for the next attack.
+  Release sets the fade after key-up.
+- **Clean Guitar** opens on Steel acoustic. The other choices include Clean
+  electric, Driven electric, Palm-muted drive and Fingerstyle bass. Use the
+  pitch wheel to bend a held note. Choose **Chords** for independent notes.
+  For **Hammer / pull** or **Slide**, overlap keys on the same MIDI channel.
+  The two buttons set Glide to 12 or 80 ms when you change technique.
+  Fine-tune with Glide. Use 1–25 ms for hammer-ons and pull-offs, or 26 ms
+  and above for slides. Pressing the active button keeps your custom time.
+  For a strum, select notes starting together in the Piano Roll, right-click
+  and choose **Strum Chords…**. Set Direction, Total spread (ms) and Velocity
+  drop. Undo restores the chord.
+- **Piano** opens on Concert grand. Press CC66 while holding a chord. Release
+  those keys and play short notes over the ringing chord. Let go of CC66 to
+  damp the first chord. CC64 controls the dampers. Compare a partial
+  pedal with full sustain, then press again while the strings are fading.
+  CC67 softens the attack.
+- In **Drums**, Acoustic kit has 49 sounds across Core, Shells, Cymbals,
+  Hand drums and Percussion. Use GM notes 35–81 plus 22 and 26. Move the
+  hi-hat pedal from 0 (open) toward 127 (closed). Crossing 112 chokes an
+  open hat. The pedal strike is a separate sound.
+
+Try Soft, Medium, Firm and Accent on the same key. Preview strength, held
+keys and the pad position are performance controls. Changing them in the
+desktop preview leaves the preset unchanged.
+
+Choose **Default** in Preset to work with the original instrument controls.
 
 **Pocket electronics**, **Keys and strings** and **Rhythm workshop** use the
 existing Synth, Piano, Clean Guitar and Drums with complete native presets and
@@ -379,6 +416,58 @@ OpenStudio projects are saved as `.osproj` files. These contain:
 Audio files are stored externally and referenced by path. Moving or deleting source audio files may cause missing media errors.
 
 ---
+
+### 1.6 Move a phone song to desktop and back (private development)
+
+**Private Mac Debug build.** In **File → Project Manager / Media Pool… → Cloud sync**, connect the same provider, finish browser approval and click **Check sign-in**. Use **Open cloud project…** and the project recovery code to create a separate local desktop project. For a desktop song, save it locally first and choose **Sync this project…**. After opt-in, normal Save queues a stereo master and timing for the phone once the session is idle. Keep the window open through verification. **Open phone update** moves the link to a new copy and leaves the earlier native project intact. Preserve editable originals on both devices. See the [direct sync guide](platform/phone-desktop-sync.md) for limits and conflict recovery.
+
+If Drive or Hugging Face asks you to wait during setup, the panel shows time remaining. Leave it open with the same options to retry automatically. **Cancel** stops the retry. Reopening the panel still respects the pause for this project and provider while Studio is running.
+
+**Keep an editable desktop arrangement**. On a matching collected project, **Open with desktop tracks** downloads the reviewed phone version again and creates a sibling project. It keeps the existing desktop tracks and plug-in state. New phone takes arrive as muted audio. Unmute the ones you want to remix. The two projects share their original media, so keep those files in place. Phone routing and instrument settings stay on the phone. For the saved phone sound, use **Open phone update**. Either choice moves the sync link to the new project.
+
+**Finding a clip on a small screen.** Open **Session options → Navigate Workspace & Clips** or find the command by name. Search for a track, folder or clip. Reveal a result without changing the playback position, or open its editor. Tab and Shift+Tab move between the dialog controls.
+
+**Check an interface before recording.** Open **Recording setup** and choose **Find inputs**. Studio can list inputs without opening a microphone when the browser already supplies their names. If names are hidden, the browser may ask for microphone access. Choose **Recording input** and **Record channels**, then **Check input levels**. The check uses no playback and saves no audio. Open **Interface inputs** to change **Interface channel count** if the browser rejects the requested width. Confirm each meter with a separate source. Recheck monitoring and delay after changing the route.
+
+**Return to a Quick take on Android.** Open OpenStudio from its launcher while the one-take background option is active to return to Quick. Stop there and verify that the take is saved. Background recording must be selected again for the next take.
+
+**Private room pilot.** Compare your local export with the current page to see changes in likes and replies for matching links you own. If ordinary browsing is capped, choose **Review showcase withdrawal**, check the status and choose **Confirm withdrawal** within 30 seconds. This uses a separate, limited allowance. A stalled comparison expires after one minute. Select the file again to retry. When a moderator loses the curator role, the next room check removes their showcase and its selections. The shared tracks remain.
+
+**Render on Android.** Open **Session options → On-device & desktop renders**. For narration, load installed voices, check the default Android engine and choose a voice and speed. Use an engine you trust. For an instrumental, a compatible ARM64 build can run ACE-Step 1.5 Turbo Q4 with three verified model files. Keep the app visible, preview the result and insert it before closing. See [setup, storage and device limits](platform/android-rendering.md).
+
+**Use a Mac engine from the private editor.** In **Session options → Desktop render jobs** (**On-device & desktop renders** on Android), save the encrypted request and keep its job code separately. In the private Mac Debug build, open **File → Project Manager / Media Pool… → Local jobs**. Choose the request, enter the code and select **Choose reply folder and review**. Use a local folder on a volume that supports hard links. Check the prompt or text, language, available engine and permissions. Select **Render locally and save reply** and keep this tab open. Bring the encrypted reply back to the requesting device. Speech, translation and instrumental music require their respective installed engines. A missing model cannot be supplied by the job file. Review checks local prerequisites before you approve the render. If a package or model is missing, check the selected Python environment and local model directory before retrying. A successful review cannot guarantee that the model will fit in memory.
+
+**Keep MIDI originals and commands separate.** In **Instruments & drums → MIDI**, choose a file. Review the event counts. Open **Keep original MIDI…** to store the exact source, including private text and device commands, unencrypted on this device. Up to four files of 1 MiB each can be shared by local projects. Reopen **Original MIDI files on device… → Show originals** to save an untouched copy or remove it. This local library is independent of the project and account. Back up your source separately. Edits use the supported musical events.
+
+For a pitched pattern without MPE, open **Keyswitch MIDI export** to place a keyswitch, CC or program change before a note or chord. Verify the receiving instrument and channel 1. Use **Save map and assignments** for a portable JSON file. If the target pattern differs, load the definitions and reassign the notes. Triggers go into the requested MIDI file. Normal MIDI export and live playback stay unchanged. For an external sequencer, **Locate by MIDI timecode → Locate from sequencer** sets a position once and leaves playback stopped. Choose MIDI clock for continuous following.
+
+**Review spoken lines.** Open **Session options → Lyrics & captions**. Use **Record this line** or **Record another take** with the intended input and timing. Check the muted recording before approval. With an approved line up to 20 seconds, compare **Voice with backing** and **Backing only**. The preview adds the dry voice once and cannot isolate a voice already mixed into another recording. **Word timing & pronunciation** saves manual drafts on this device for approved passages of 0.5 to 20 seconds in English, Spanish or German. Keep the original audio.
+
+**Bring a desktop dialogue edit back.** Keep the original `Approved-dialogue.zip`. Open **Return desktop dialogue**, choose the ZIP and optionally the matching edited `.osproj`. Select **Review dialogue recordings**. Review each line, selected take, source rights and timing. Only original ZIP recordings can be restored. Bring any new or replaced audio separately. A selected file can include audio outside a later desktop trim. After confirmation, the app adds credits to the project notes and muted takes for fresh review. Undo reverses the import together.
+
+**Recover local separation.** For eligible multi-window BS-RoFormer and DeFormer jobs, **Keep completed windows after reload** uses one optional local slot of up to 256 MiB. It contains unencrypted audio and source details. Reselect the matching model and source, confirm permission again and resume. Storage can be evicted. Do not rely on it as a backup. Observe the model's own usage restrictions.
+
+**Review speech from Android or desktop.** For narration that exceeds its linked cue, choose **Trim clip to cue end** to preview and insert a shorter clip. Check the last word and confirm language and timing again. The full recording is retained. A reduced preview level for a loud return does not reduce the inserted track. Lower that track before playing.
+
+**Using a desktop plug-in template.** If the review flags Automation Safe controls, verify the template with the installed desktop plug-ins before mapping tracks. A changed instrument, master or monitor control can prevent opening the entire project. Keep a separate stereo render you can open independently.
+
+**Taking a mix back to picture.** Link your video in **Session options** and apply the source trim and start. Split and move the linked sections if needed. Use **Preview segment cuts** to inspect the boundaries and relink the same original if requested. Open **Export → Save as & share → Picture handoff · ZIP**. Keep your original video. The ZIP contains the full stereo mix, timing and directions to line up the overlap on desktop. It excludes the video, camera audio and editable session. On Android, save the ZIP and share it from Files. Keep a separate project backup. **Cover video · MP4** uses still artwork.
+
+**Checking input order in the private editor.** For repeated recordings, select a specific input before **Keep layer assignments**. Check it again if a route changes. With several inputs selected, choose **Expected input**, send a single signal to that connector and choose **Check input levels · 10 s**. Compare the measured peak with the channel you chose. Treat browser numbering as a guide. On Android, cable calibration requires Android 13 or later and one identifiable wired or USB output on the default media route. Use manual correction if that check fails.
+
+**On phones, tablets and web**, open **Project library & backup → Google Drive & Hugging Face** to resume an interrupted first upload. Reconnect the original account and keep your saved recovery code. If another device saves during **Open latest**, refresh and review the changed versions. **Compare** and earlier versions still use the selected revision.
+
+**Recover an interrupted upload on Mac Debug**. Use **Retry queued mix** to verify an earlier upload. Successful verification removes the temporary WAV. If another device saved meanwhile, choose **Check for updates**. On a previously synced project, Studio can offer a phone copy while a partial upload is waiting. Review the named mix first. Choosing **Stop retrying this mix** and then **Open phone update** moves sync to the phone copy and leaves the original project and interrupted WAV together on this Mac. The WAV is hidden and may exist only on this Mac.
+
+**After resolving a conflict on another device**, use **Cloud sync → Check for updates**. If a different branch was chosen, review it before opening the new copy. Your existing desktop project stays local. For an interrupted Drive cleanup, use **Retry Drive history cleanup** once the upload is verified and no other mix is waiting.
+
+**Drive history in Mac Debug** is optional. Select **Manage Drive history automatically** during setup to let Studio move eligible older versions to Drive trash after verifying the new mix. Large mixes may reach the 1,152 MiB project limit before enough versions qualify. Drive trash uses account storage. With permanent history, all versions remain. Managed history requires a compatible build. A managed project can pause cleanup separately on this Mac.
+
+**Recover a link.** Choose **Reconnect** and sign in with the original provider account to resume a waiting mix. For a missing local project select **Open cloud project…**, choose the linked item, then **Restore a separate local copy**. You need the recovery code. This opens an independent offline copy and leaves the original sync queue in place. Keep your recovery codes before disconnecting. See the [transfer and recovery guide](platform/phone-desktop-sync.md).
+
+**Manual transfer.** In Studio on your phone, connect Google Drive or Hugging Face and wait for **Synced**. On the computer open the existing project in Studio web using the same account and recovery code. Choose **Export → Desktop mix + tracks · ZIP**. Extract everything together and open **OpenStudio-reference.osproj** in the desktop app. The stereo mix plays first. Mute the reference before unmuting individual tracks. Keep the original portable song for patterns and instrument settings.
+
+After editing, save the desktop project, stop playback and choose **Project Manager / Media Pool… → Prepare for phone…**. Pick a folder with space for a collected copy. In the same linked browser project choose **Export → Bring back desktop mix**, select **session.osproj** and its **StudioMix** WAV, and review the replacement. Wait for sync. Reopen the phone project with **Open verified updates on a clean restart** enabled. You can record over the locked stereo mix. Keep the native folder for editing and the pinned browser copy to recover the earlier arrangement. Newer phone edits do not merge. See the [complete transfer and recovery guide](platform/phone-desktop-sync.md).
 
 ## 2. Interface Overview
 
@@ -608,7 +697,101 @@ The Transport Bar runs along the bottom of the window and provides:
 - **BPM** input: Type a new tempo value (range: 10-300 BPM). Press Enter or click away to apply.
 - **TAP** button: Tap repeatedly to set tempo by feel. Also available via `T` key.
 
-**Click-only practice:** use **Play click only / Stop click only** in Metronome
+The yellow triangle beside the metronome starts practice without moving the playhead. It changes to a square while running. The green triangle plays the song. The desktop, web and mobile transports use the same icon pair.
+
+**Private desktop sync**
+
+If a pending update has missing or edited files, use **Project Manager → Cloud sync → Missing or changed download? → Download fresh copy**. This needs space for another local copy. The earlier files and queued work stay where they are. Review the replacement before choosing which copy to sync. Switching tabs and saving again respect provider retry delays during the current desktop session.
+
+**Private web and mobile editor**
+
+These controls are on the development branch. Keep an editable archive and a reference mix before switching builds. Older editors can reject newer settings.
+
+- **Choose a clip tool.** On a phone, select a clip and open **Clip tool**. On wide screens, use the three buttons in the project bar. The default OpenStudio keys are V for Select, B for Split and X for Mute. Split and Mute stay active between edits. Tap **Exit clip tool** or press Escape to return to Select. Imported and custom profiles can assign different keys.
+- **Move the sound inside a clip** with **More edits → Slip audio**. Set the starting source frame or step earlier or later by one frame or 10 ms. Clip edges stay put. The selection must have enough source audio in the chosen direction.
+- **Paste at a specific position** by copying clips and right-clicking an empty part of the destination lane. Review the exact frame and destination tracks before choosing **Paste clips**. The playhead stays in place. Touch users can enter the exact frame in the paste review.
+- **Switch mixer channels without losing clip selection.** Select a strip title to target its track. Use **Select first clip on track** to select its first clip explicitly. With a header or strip button focused, M and S control track mute and solo in the OpenStudio profile. Delete asks before removing tracks.
+- **Edit a mixer strip.** Tap **FX** for the channel and sends. The adjacent power button bypasses an existing insert. Enter a level in the dB field under the fader. Portable levels accept −60 to 0 dB, with −60 or `-inf` for silence. Escape cancels an entry. The desktop upper limit is +12 dB.
+- **Keep a guide audible** by enabling **Solo Safe** in Track properties or the mixer's Channel section. With a mouse, right-click the track's S button while stopped. The crossed S marks protection. Solo Safe lets this track through when another track is soloed. Track, group and master mute still work. An isolated stem still contains only its own sources. Reopen projects using Solo Safe with this editor version or newer.
+- **Check the original desktop session before playback.** The template review flags missing effects referenced through automation and saved recording arms or monitoring, including unmapped tracks. Some native dialogue edits stay in the original project. Keep the original and a rendered reference.
+- **Revisit a section** by opening **Range → Saved edit ranges**. Give In and Out a name. Choose a project region and **Recall as edit selection** to use it for editing or export without changing a loop or punch.
+- **Shift later clips together** with **More edits → Clip ripple**. Choose **Per track** or **All tracks**. Move, cut or delete clips and review each affected track before confirming. Drag across tracks or use **Move to tracks**. Only the selected clips change tracks. Later clips move in time on their own tracks. One Undo restores the edit. Markers and mixer automation stay at their original times. Use **Range** to splice project time. Clip ripple turns off when you switch or reopen a project.
+- **Group tracks visually** in the track manager. Folders can nest four levels. Select a folder and its contents together to move them. Routing stays separate. Switching between local songs retains a limited Undo history for up to four inactive projects. Replacing media, closing a song or reloading can end that history.
+- **Open mixer in new window** from the command palette in a browser that supports pop-ups. Both windows use the current project's Undo. Keep the editor visible. Choose **Return mixer** to bring it back. On a phone, use **Track mixer**.
+- **Choose where a send starts** while playback is stopped. **Pre-FX** feeds dry clips to a group before inserts and ducking. **Pre-fader** includes inserts. Both skip the channel fader and balance. **Post-fader** follows the channel. Mute and solo still apply. Send automation scales the saved level. Print a reference mix when switching to a host that cannot reproduce parallel routing.
+- **Duck one track under another** by opening **Sidechain ducking** on the track to lower. Choose the key and set threshold, depth and release. Turn on **Low cut on key** to reduce the influence of bass below the selected frequency (20–500 Hz). **Listen to key** previews up to three seconds from the first active key clip in the selection or song. The filter affects detection and preview only. Choose **Enable live ducking** for continuous response, or analyze the key to write editable volume points. The key follows dry clips even when its track is muted. Mute a clip to exclude it. A seek resets the detector, so a passage rendered on its own can start differently from the same passage in a complete mix.
+- **Move several effect settings together** in **More edits → Effects, pitch & NAM → Rack macro**. Capture A, change settings, capture B and adjust the slider. Edit individual endpoints and the curve or choose **Reverse range**. Keep the same effects, modes, routing, bypass and linked files. Choose **Render** to listen, then **Apply** to print a single reversible edit. In **Saved macro pairs**, enter a name and choose **Save pair**. **Recall pair at A** restores both endpoints to the draft. Replace or delete only after checking the selected name. This library holds up to 32 pairs on this device, subject to available storage. Back up any required model and cabinet files separately. The pair library stays out of project archives.
+- **Repair a sample or keep a live run** in the pad editor. Review the affected pitches and loop points before **Relink and save bank**. For a live run, **Stop and insert played bars** includes the current bar and ignores future launches. Reassign a pad or clear a dialogue approval before cutting its source.
+- **Play expressive notes on a single channel** with **Single voice · Expression**. Match **Receiver bend range** on the device and avoid overlapping notes on that channel. Recheck the port after reconnecting. For simultaneous independent bends choose an MPE receiver.
+- **Separate a section in stages** under **AI stems on this device**. Choose only the parts you need, then **Run first window**. If enough audio remains, **Run next window** processes one more step and pauses. Resume to finish. Choose **Discard local progress** before changing the range, outputs or file. Model permissions and any noncommercial restrictions still apply.
+- **Compare separated audio** with **Compare input and selected parts**. Switch between the source and checked parts without restarting the excerpt. Leave the original intact to add tracks from a locked or referenced source.
+- **Work against a picture** with **Source in**, **Source out** and **Apply trim and start**. The picture stays local. Under **Align picture to audio**, pin a time inside the trim to the playhead or nudge the start by a frame at the chosen rate. Apply to keep the change. For two overlapping speaker cues on a stereo clip, review the microphone assignments before **Create two mono takes**. They start muted and need separate approval.
+- **Place a desktop job** by selecting a passage, loop or punch before opening **Desktop render jobs** (**On-device & desktop renders** on Android). Check the rounded job duration and tempo. By default a return uses its actual length. For translations, check the speaker, language and original text before adding a separate line. Regenerate older requests if their source cannot be verified.
+- **Review a reply** before inserting it. With a longer instrumental reply, use a selection beginning at the requested start and enable **Trim clip to selection end**. **Clip properties → Position, source offset and length → Use full source at this position** restores the full take. Editing a translated cue requires fresh review. It leaves the encrypted response untouched.
+- **Restore version from release kit** in **Local release versions** to review metadata from another installation. Restore the project ZIP separately and explicitly link the project. A kit does not contain project audio or grant access.
+- **Check a local release** in **Artist preview → Local release versions → Private project reference**. Use **Update older reference** while the original project still matches. After restoring an older ZIP you may need to relink manually. The reference checks saved fields and source identifiers. It cannot verify audible equivalence.
+- **Find your showcase entry**. In a private room, **Review my entry** works even when a search hides the submission. Use **Withdraw entry** to remove it. You can submit one entry at a time. A busy room may ask you to wait before reviewing.
+- **Compare with a room export**. In **My links**, choose an existing JSON export from **Profile, data and account → Export my room data**. Studio compares likes and replies on matching links on the current page. The historical counts are unverified and may include replies or likes later removed. Studio keeps the file on your device. If the system picker took you out of the room, refresh **My links** and choose **Compare selected export** within a minute. Refreshing clears the comparison.
+- **Review private links** in an invitation-only room. Search with an exact @handle to distinguish artists with the same name. **My links → Compare links on this device** checks local release metadata without posting a fingerprint. Draft replies last only while their links stay in the current results. Refresh a changed showcase before submitting again.
+
+- **Distinguish imported kits** with **Only this release**. Include or exclude a link from Following, or hide just that release. Restore hidden releases in **Safety**. Reports and artist-wide blocks still apply. Check the link when titles and artists match.
+- **Reopen a project after an empty take** when Studio shows **Incomplete recording information**. Choose **View saved project only** to inspect it. **Set aside empty take and reopen** is offered only for supported records with zero saved audio blocks. It preserves those records on this device. Existing automatic sync can resume after reopening.
+- **Monitor a saved amp** by choosing a capture in **Input monitoring & latency**. Confirm the cabinet, headphones and current route again. File mismatches or an unsupported live configuration require a new choice. Offline rendering is separate.
+- **Check for Apple Audio Units**. When **Use desktop plug-ins** warns about Audio Units, check the destination build before changing computers. An unsupported instrument can leave notes silent. Map a muted audio backup to a separate track and keep a rendered mix if the sound depends on inserts or master effects.
+- **Return to a desktop template** with **Start all mapped clips muted** if you want to check routing before playback. Desktop plug-ins, automation and sends affect the sound. Keep the portable mix as a listening reference.
+
+- **Set an edit selection**. Choose **Range → Draw edit selection** and drag either way on the ruler. For precise work, enter In and Out and use **Set edit selection**. The green selection can be as short as one frame. An existing blue playback loop or red recording punch stays armed. Check both lines in the range bar before recording. Clear the edit selection with its ×. To clear only the loop or punch, open **Range** and use its separate Clear button.
+- **Loop from the ruler**. With no independent edit selection, hold the ruler for about 0.4 seconds until it highlights and drag, or Shift-drag with a mouse. With an edit selection, those gestures set a new edit interval. Choose **Range → Select on timeline · loop** to draw a loop explicitly. Tap to seek. Drag either edge of the active interval to resize it.
+- **Render a passage**. Use **Render** beside the range, or open **Range**, enter exact times and choose **Render range**. Loop and punch require 250 ms. Rendering can use a shorter interval. In **Export → Render settings**, choose **Edit selection**, the armed loop or punch, or the entire session. Check the interval before saving.
+- **Recall a trimmed warp**. Select the muted source from an earlier warp. In **Clip properties → Time stretch and warp** choose **Recall trimmed warp**. This loads pitch and timing for just the retained part. The original map stays available if you restore the original trim before printing again. Save a copy to keep both maps across a new print.
+- **Follow a signal**. In **Mixer and recording settings → Group routing & receives → Routing matrix**, choose the source row and destination. **Mstr** is Master. **G1** through **G4** are the four groups. Check the path, level or reason a signal is blocked. This is saved gain at the cursor, before master processing and hardware routing. Stop playback before moving or adding a connection. Moving a disabled main output can enable it.
+- **Blend effects in parallel**. From **Effects, pitch & NAM**, choose **Add parallel path**, set its first and last inserts, then optionally choose **Add inner path**. The inner path runs first. Both paths blend their processed audio with the signal that entered the path. An inner path is limited to 60 seconds stereo or 120 seconds mono. Preview, then **Apply**. Keep an audio print for earlier app versions that cannot read the nested settings.
+- **Monitor a tuned vocal**. Under **Input monitoring & latency**, use one input channel and select **Vocal tuning**. Choose the key, allowed notes, response and tuned mix. **Save tuning here** remembers settings locally. It never enables a microphone or arms monitoring. Use wired headphones and confirm every take. The performance is recorded dry.
+- **Edit a pitch phrase**. Choose **Select phrase** on the pitch graph and drag over notes in either direction, or set the last note by number. **Center correction** moves pitches toward the scale. Turn on **Replace drift correction** to change slow movement too. **Apply to selected notes** keeps bypassed attacks, bends and vibrato. **Undo pitch** reverses that draft change. Render and apply to commit.
+- **Save an AIFF file**. Choose **Render settings → Render format → AIFF** for signed 16-bit or 24-bit PCM. Changing from float WAV selects 24-bit. Choose mono or stereo, sample rate and export interval. **Add to render queue** preserves those choices. For a 24-bit stereo copy, choose **Audio · AIFF** from track or mix export, then **Inspect prepared file** or **Save file**.
+- **Check calibration and MIDI after a cable change**. A detected audio route change clears the previous delay measurement and cable confirmation. If a test clips, lower the level and measure again. If MIDI thru loses an input, it releases held notes. Discover and connect the input again even if the replacement has the same name.
+- **Reconnect a MIDI output**. In **Hardware routing**, use **Load route** after a disconnect. Discover an unused port and check the channel span, MPE zones, program and clock settings against the receiver. Confirm before applying. The pending route lasts only in this session. Recheck audio connections after a device change.
+- **Replace a controller**. On a new input with no bindings, open **Copy controls from another input**. Review the saved controls from this project and choose **Copy these controls**. Switches, transport and motor feedback stay off. Move each absolute fader to its pickup position before using it.
+- **Play mapped samples**. In **Live keys**, connect a MIDI input to play notes outside the visible octave. Velocity selects the mapped layer. Four voices can sound together. Release sustained notes or disconnect to silence them.
+- **Capture a scene sequence**. In **Live scene capture**, set **Live follow** and **Launches** before starting a scene. Repeat or move forward or backward through populated scenes for up to 16 bars. Keep ends the run with the current bar. Cancel leaves the prior queue intact. Check the queue before inserting it.
+- **Save a NAM capture locally**. In **Effects, pitch & NAM → NAM**, load your own supported capture and open **Amps on this device**. **Save current amp here** makes one local copy. You can keep up to 24. Search by filename, model type or fingerprint. Use the star to pin favorites. An existing amp link only accepts its matching fingerprint. Use **Remove amp** before changing models. Forgetting a saved copy leaves the original file intact. Project backups contain links, so keep your source files.
+- **Return instruments to desktop**. Review each destination, master and monitor warning in the template transfer sheet. Check **Require plain audio backups for notes** to require a separate muted stereo audio fallback per instrument. Choose tracks without inserts, sidechains or send returns. Keep the collected folder together. Only desktop can check the installed plug-ins and render the native parts.
+- **Measure stem separation first**. For a supported multi-window selection, choose **Run first window** after file, permission and device checks. Studio reports progress and estimated remaining time. Resume reuses completed work in this panel. Closing it loses the memory checkpoint. Hiding Studio interrupts the job. Keep original model files available.
+- **Check a desktop render job**. Review its start time, tempo, meter and returned duration before inserting. Returned audio uses the saved request location. **Listen with a device voice** previews speech or a translation with a voice the browser reports as local. Choose the voice and press **Read aloud**. Playback uses system output and stops on line or device changes where the browser reports them. No preview recording is saved. Desktop speech rendering remains separate.
+- **Explore clips without changing the playhead**. With a keyboard in the web or Android editor, use **F6** with the OpenStudio profile until focus reaches a clip. Left and right move along a track. Up and down find the nearest clip on another track. **Enter** selects, and **Shift + Enter** changes group-aware multi-selection. Use **U** to toggle mute and **Ctrl + Z** or **Command + Z** to undo it. Custom keyboard profiles can change these shortcuts.
+- **Open an automatic cloud update**. When an unchanged local song has a single newer version, leave Studio open while it checks each part. The progress display counts distinct verified parts. The launch screen waits up to two minutes without another part and up to 30 minutes overall. **Open local copy now** stops waiting. If you skip or time out, review the cloud versions before making edits to the older local copy.
+- **Remember which project you reviewed**. In **Artist preview → Local release versions**, save or select a version. Under **Private project reference**, choose **Check open project** and then **Link open project**. Confirm only after checking the arrangement. A rename or edit can change the result. Reopen the original to compare again. **Relink to open project** replaces the reference, and **Unlink project** forgets it. This local fingerprint checks document fields and media references. Keep a separate project backup for the audio.
+- **Check a dialogue take against the picture**. In **Session options → Lyrics & captions**, select a saved cue. Expand **Speaker & language** and check the speaker and language code. Pick **Overlapping audio** and review the source start and end before choosing **Approve take**. If you reassign a reviewed line, confirm clearing the affected approvals and review the source again. Undo restores the earlier assignment and review. The muted picture helps check timing. Use the source window for export decisions.
+- **Build a comp on a phone or tablet**. Open **More edits → Alternate takes**, check the aligned source tracks and choose **New comp playlist**. Tap **Show all takes** to compare them. Swipe across a source lane to use a phrase in the draft. A tap selects the whole piece. Use **Source**, **Range** or **All** to preview. **Save playlist** commits the draft in one Undo step. **Save and bounce playlist** also creates a stereo print while preserving the editable version.
+- **Mark directly on a track**. In **Range**, choose **Paint a razor area** and drag either way across one lane. Use **Erase a razor mark** to subtract part of the mark without deleting audio. To remove an exact interval, choose **Subtract from marks** in the edit sheet. Review the highlighted areas before applying one edit. Escape cancels a pending stroke.
+- **Punch without losing your loop**. Set a loop first, then draw a punch. **Cancel punch and restore loop** brings the loop back without recording. A completed punch restores a valid parked loop. These temporary ranges belong to the open transport.
+- **Pause long stem jobs**. In **Audio to notes & stems → AI stems on this device**, check the space warning and **Keep outputs** before you start. **Pause after window** waits for the current section to finish. Leave Studio visible until the saved-window count appears. Choose **Resume** to continue, or **Cancel job** to stop immediately during processing. Only complete windows are retained. Close and Escape return you to the decision while progress is held. Reloading or leaving the app can still lose in-memory progress. The final window opens review.
+- **Align picture during playback**. Choose **Resync picture** if the preview drifts. If a seek is already running, the explicit correction waits for it. For exports, keep the editor open through the final encoding step. If your browser cannot produce AAC, choose WAV or FLAC for audio.
+- **Manage overlapping clips**. Choose the lane button on an overlapping track, or open **Manage track lanes** from clip properties. With a clip focused, Shift+F10 opens its lane. Choose a lane and clip. The selection preview includes linked clips. **Mute lane** affects just that lane. Review separation before moving one or all lanes to adjacent tracks. The source and timing stay the same but processing each track separately can change the mix. Undo restores the prior layout.
+- **Edit separate passages together**. Open **Range → Edit time selection**. Set In and Out. To restrict the next area, enable **Razor edit by track** and check tracks and lanes. Choose **Add razor area** for each interval, up to 32. Close the sheet to inspect the gold marks. Return to **Range** to copy, cut, split, mute, unmute or delete the marked contents in one action. Overlaps count once per clip. Pasting keeps gaps. **Clear areas** discards the list. The draft also clears on a track edit or project switch.
+- **Select whole clips**. Open **Range**, set In and Out, then choose **Select clips inside**. A clip touching either boundary counts if all its audio fits inside. Review the count of linked clips outside the interval. A range with no whole clips clears the clip selection. The locked desktop print stays separate.
+- **Move or copy to another track**. Select clips and use **More edits → Move to tracks** to keep the original timing. To copy, choose **Copy clips**, position the playhead, then use **More edits → Paste to tracks**. After cutting the last clip, use **Paste to tracks** on the clipboard bar. Choose a different destination for each source or pick **New track**. Existing tracks apply their own mix. New tracks copy the source settings. Review overlap or mute warnings, then confirm. Undo reverts the whole operation.
+- **Drag with a mouse or pen**. Drag the clip body onto another existing row. A straight vertical move keeps the original timing. Use the copy modifier in your mouse profile for a duplicate. Escape or releasing outside the track area cancels the drag. On a phone use **Move to tracks** so one finger can still scroll and two can zoom. Finish or clear staged razor areas before dragging or trimming clips.
+- **Manage tracks**. Choose **Manage tracks** from **Create** or **Add track**, or find **Manage tracks** in the command palette. Create empty tracks or select several rows to mute, solo, protect from recording, duplicate, remove or move together. For a move, choose another track and **Move before** or **Move after**. A selected clip can stay on a different track.
+- **Record to a track**. Open **Track mixer** and use **R** for one layered take. With split inputs, assign the destinations in recording setup. Record-safe tracks cannot be armed. Arming and monitoring are separate.
+- **Import several files**. Choose multiple audio files under **Import audio**. Review the files, order, skipped items and placement. **Place one after another** staggers their start times. Each file gets its own track. One Undo removes the batch.
+- **Keep an independent copy**. In **Project library & backup**, save a version with a note or choose **Save a copy**. The copy starts with sync off and the current project stays open. Projects linked to a desktop return use saved versions. The sync summary separates this project from the default for new sessions. Keep your recovery codes outside Studio.
+- **Protect an editable backup**. Choose **Export → Checked backup · ZIP**. A current Studio reader checks saved settings and every audio page. For missing audio, choose a matching same-project backup or its exact original WAV, then open the recovered copy. Missing settings or a damaged desktop-linked project require an intact backup. This check detects corruption. The ZIP is unencrypted and includes full takes and original audio behind effects. Use **Editable project · ZIP** for older Studio versions.
+- **Compare versions**. In the version list, choose **Compare** beside an alternative. **Play loop** starts with the saved mix. Toggle **Hear current** to switch between the two mixes without opening or saving either version. The loop covers up to eight seconds. A shorter mix plays silence beyond its end. Turn off **Match level · RMS** to hear the original levels. Drive and Hugging Face show project limits and usage from the last check when available. Your account can fill sooner.
+- **Keep several local projects open**. Select the song title → **Switch projects** → **New local project**. Choose an inactive song to save the current one and switch. Only the current song plays. **Close** moves an inactive song to Project library. Finish syncing and disconnect a linked workspace before using local switching. Export a backup before clearing site data or uninstalling.
+- **Keyboard profiles on web and mobile**. In the shortcut editor, import a desktop profile, review the assignments and choose **Save shortcuts**. The editor retains bindings for commands on other platforms. Filter the list, use the arrow keys to choose a command and press Tab to set its shortcut. Export a profile for reuse or save a printable reference.
+- **Move clips to new tracks**. Select clips and drag to the empty row below the last track. On a phone, drag the grip on a selected clip. Check the preview for how many tracks will be created. A second finger cancels a touch move. Undo reverses the move and removes the new tracks together.
+- **Check recording inputs**. In **Recording setup**, check channel order and rehearse before capture. Swapping two pins preserves the other assignments. Choose **Require browser processing off** only when the browser can confirm that gain control, echo cancellation and noise suppression are off. Recheck delay after changing the input, output or processing. A route change can end capture to protect the take.
+- **Continue a Quick take on Android 13 or later**. With monitoring off, select **Keep recording this take when locked or in another app**. If asked, allow notifications, then select the option again. Tap **Record** and wait for confirmation before leaving Quick. Stop from the recording notification or Quick recorder. This applies to one dry take. If the option is unavailable, keep Quick open. In the multitrack editor, keep Studio visible throughout recording.
+- **Recover an Android take**. Open Quick recorder and look for **Retry take recovery**. The saved take list reports duration, format and stop reason when available. Export an unreadable take for repair. Only validated takes can play or return to Studio.
+- **Quick recorder on Android**. Open **Quick recorder** from the project where you want the take. When you bring the recording back, Studio places it where the playhead was when you left. If the transfer fails, keep the original WAV in Quick and retry in the same project. Cancelling a transfer leaves the WAV in Quick.
+- **Rescue a recording**. If recovery offers **Check saved recording**, let it verify the continuous audio from the start. **Save recording ZIP** keeps that portion at time zero, without effects or input correction. Verify your copy before clearing local data.
+- **Track effects**. Use **FX** on a track header to open that channel’s width, saturation, blend, bypass and sends. This preserves your selected clip. Use the clip processor for a printed rack. Full desktop insert chains and input FX are separate development work.
+
+- **Join separate audio clips**. Select two or more plain audio clips, choose **More edits → Glue selected audio**, review timing and choose **Prepare join**. **Listen to join** previews up to ten seconds at a time before channel effects. **Apply join** replaces the selection in one undoable step. On one track, processing stays live. Across tracks, confirm that a new dry mix track may sound different because it bypasses the original channel settings and routing. Save a version first if you want the original arrangement after closing Studio.
+- **Heal a split or join MIDI**. To restore compatible slices of one source, select the left clip and use **More edits → Join split to right**. For two to eight adjacent, whole MIDI patterns on one track choose **More edits → Join selected MIDI clips**. Use matching tempo, sound and groove with a combined length of 32, 64 or 128 sixteenth-note steps (2, 4 or 8 bars in 4/4). The current audio stays until you edit the joined notes.
+
+For **click-only practice**, use **Play click only / Stop click only** in Metronome
 Settings, or press **Ctrl+Shift+Space** on Windows/Linux and **Cmd+Shift+Space** on
 macOS. This shortcut is available in all 19 built-in keyboard profiles, works with
 the dialog closed, and can be reassigned or disabled in **Keyboard, Mouse &
@@ -1466,6 +1649,26 @@ When enabled via **View > Free Item Positioning**, clips can be placed at any ve
 
 ### 6.19 Detecting Clip Tempo (development)
 
+**First import in a new project** · Import a recording, or select several stems
+together to start them on separate tracks at the same position. An untouched
+tempo starts at 120 BPM. OpenStudio analyzes eligible sources on this device
+and offers one result for the group. Deliberately entering 120 counts as a
+choice. A project with a chosen tempo keeps it.
+
+In **Project Settings → First audio import on this device**, choose **Detect and ask**
+(the default), **Auto if clear** or **Keep project BPM**. The preference is local.
+The accepted tempo travels with the project. Tap **Review**, choose a rhythm
+track and use **Listen with click** if both a slower and faster pulse fit.
+**Use** changes the grid. **Keep tempo** dismisses the suggestion. Undoing an
+accepted tempo leaves the imported audio in place. No audio is trimmed or
+stretched and the first attack is never treated as a guaranteed downbeat.
+If no steady beat is found, press **Tap beat** at least twice. Continue tapping
+to average the spacing. Press **Use** to commit the displayed BPM as one manual
+change. A read error prevents automatic adoption for the whole batch.
+For a changing tempo or a short pickup, use manual detection and inspect the grid.
+
+**Manual detection**
+
 Right-click an audio or MIDI clip and choose **Detect Tempo...**. You can also
 select one clip, open **Help > Command Palette** (`Ctrl+Shift+P` in the OpenStudio
 keyboard profile), search for "tempo", and run **Detect Selected Clip Tempo...**.
@@ -1964,6 +2167,50 @@ The Master channel strip is always visible on the left side of the Mixer:
 - Has its own FX chain (master FX).
 - Includes Mute and Mono controls; it has no Solo or Record Arm button.
 
+#### Mix & Master (development)
+
+Click **MASTER ▾** in the desktop mixer or run **Mix & Master** from the
+Command Palette. On web, Android and the installed iPhone or iPad web app,
+open **Mastering** from the mixer or Export.
+
+- Start with **Universal**. Try **Fire** for extra weight, **Clarity** for
+  presence, **Tape** for softer highs, **Spiral** for echoes, **Natural** for
+  light treatment, **Cinematic** for a larger space, **Spatial** for width,
+  or **Punch** for attack. **Hiss** starts at zero. **Space** controls the
+  effect return. Adjust intensity, gain and EQ. **My presets** saves a copy
+  on this device without track edits.
+- **Balance tracks and review** samples eligible audio tracks. Check each
+  role and proposed level, pin tracks to protect them and opt into panning
+  individually. The adjustment stays within 3 dB of the starting mix on
+  repeated passes. After you apply a balance, changing a track’s fader or pan pins it on the next review.
+  A Lead needs its own track to receive a separate adjustment. A stereo mix
+  stays stereo.
+- Review **EQ** and **Compression** separately for each track. They use a
+  dedicated channel strip and leave your existing inserts in place.
+  **Applied channel strips** lets you remove a strip without resetting your
+  fader, pan, inserts or master. Undo restores the strip.
+- On desktop, pause transport and click **Play loop**. The comparison uses up
+  to eight seconds from your selection or cursor. **Hear original** switches
+  between saved and proposed settings on the same clock. You can preview the
+  balance alone. **Match level** uses measured loudness when available, with
+  an RMS fallback. These listening gains never enter the render. The loop
+  plays on the system audio output, which can differ from your DAW device.
+  Resolve pending automation previews before comparing. The master processor
+  follows user master FX and precedes the final fader.
+- On web and mobile, **Play loop** compares the proposed mix with the saved
+  mix. **Match level** adjusts audition loudness by RMS. **Prepare master**
+  builds a separate stereo 24-bit, 48 kHz WAV. For the nine new styles the estimated
+  peak ceiling takes precedence over the loudness goal. Classic styles use
+  sample peaks. The comparison after preparation
+  uses the same proposed track balance on both sides. Choose a tail for
+  ambience and check the last note.
+- Use **Apply to mix** for the style and approved track edits, **Apply balance
+  only** to keep the existing mastering, or **Discard balance** to apply the
+  style alone. Applying makes one Undo step. A changed balance saves a
+  **Before balance** mixer snapshot when space is available. Web and mobile
+  keep up to eight snapshots and never overwrite one to make room.
+  Bypassing mastering leaves the approved faders and pans in place.
+
 ### 8.4 Volume and Pan
 
 **Volume:**
@@ -2411,6 +2658,10 @@ Gain Phase **Align tracks > Channels** defaults to Independent L/R. **Stereo lin
 
 #### Instruments and pitch
 
+Choose **Default** in **Preset** for the original instrument controls below.
+The Studio voices have a separate playing guide. Among them, Concert grand
+responds to CC66.
+
 The audition keys and pads use separate instrument voices in the live monitor/master route. They do not enter track MIDI recording or offline export. The clone follows the instrument controls without sharing its note ownership. Hold with the pointer or **Enter**, then release; blur/close fades out the preview. Four editor leases can coexist; a five-second heartbeat timeout recovers interrupted sessions. Preview does not include the track's FX chain.
 
 **Synth independent filter envelope (development):** In a non-Legacy Filter mode, Envelope source selects Amp or Independent. Independent adds Filter attack (0.1-5000 ms), decay (1-5000 ms), sustain (0-100%), release (1-10000 ms), and velocity depth. These five settings latch on the next note; the source selector blends over 20 ms. Envelope amount remains +/-4 octaves. MIDI sustain delays filter release, which starts from the current level; the amplitude envelope still determines when the voice becomes silent. Older states retain Amp. All settings participate in Undo, Compare, presets and isolated audition.
@@ -2811,6 +3062,15 @@ Audition and Use/Cancel are transactional, and prepared model swaps reject
 stale requests. Perceived click/noise behavior on a real interface is still a
 release audition item, especially at small buffers; automation alone is not a
 substitute for listening to the exact build.
+
+**Returning from TONE3000**
+
+Choose **Browse** or **Connect TONE3000** in the amp, pedal or cabinet IR library.
+If prompted, choose **Continue**. After signing in, select a tone in the browser
+or click **× in TONE3000’s toolbar** to connect without one. Keep the tab open
+until **Connected to OpenStudio** appears, then switch back to NAM Rack. Closing
+the browser tab early prevents the return. Choose **Cancel request** if still
+waiting, then **Browse** again.
 
 See the [NAM Rack guide](nam-rack.md) for the complete signal chain,
 Guitar/Bass mapping, state migration, TONE3000 connection, and QA contract.

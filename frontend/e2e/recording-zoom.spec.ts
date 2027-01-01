@@ -225,6 +225,7 @@ test.afterEach(async ({ page }) => {
 
 test("live waveforms keep updating during sustained scrolling and modifier zoom", async ({ page }) => {
   test.setTimeout(45000);
+  await page.clock.install();
   await ready(page);
   await page.evaluate(() => {
     const { store, createDefaultTrack } = window.__recordingZoomModules;
@@ -240,36 +241,54 @@ test("live waveforms keep updating during sustained scrolling and modifier zoom"
     });
     await paint(page);
     await page.mouse.move(850, 240);
-    const before = await page.evaluate(() => ({ count: window.__recordingZoomIntegration.requests.length, time: performance.now() }));
     if (modifier) await page.keyboard.down(modifier);
+    // Advance timers and animation frames in the same clock domain as the
+    // 200 ms idle debounce. A stalled driver must not end a synthetic gesture.
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000));
     try {
-      // Drive this sustained-input case inside the document: individual Windows
-      // driver round trips can exceed the 200 ms idle debounce, turning the
-      // old loop into separate gestures. Trusted wheel mapping is covered by
-      // the other integration cases; plain scrolling still uses native scrollTop.
-      const during = await page.evaluate(async ({ start, modifier }) => {
-        const target = document.elementFromPoint(850, 240);
-        const workspace = target?.closest<HTMLElement>(".workspace");
-        if (!target || !workspace) throw new Error("Recording viewport is missing");
-        const f = window.__recordingZoomIntegration;
-        let previous = performance.now();
-        let maxWheelGap = 0;
-        for (let n = 0; n < 32; n++) {
-          const now = performance.now();
-          if (n > 0) maxWheelGap = Math.max(maxWheelGap, now - previous);
-          previous = now;
+      const start = await page.evaluate(() => ({
+        count: window.__recordingZoomIntegration.requests.length, time: performance.now(),
+        real: new PerformanceMark("gesture-start").startTime,
+      }));
+      // Real time must advance even while the preview clock is paused.
+      await new Promise(resolve => setTimeout(resolve, 15));
+      const wheels: number[] = [];
+      for (let n = 0; n < 32; n++) {
+        const tick = await page.evaluate(({ modifier, n }) => {
+          const target = document.elementFromPoint(850, 240);
+          const workspace = target?.closest<HTMLElement>(".workspace");
+          if (!target || !workspace) throw new Error("Recording viewport is missing");
+          const f = window.__recordingZoomIntegration;
           const deltaY = n % 2 ? 20 : -20;
-          target.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true,
+          const event = new WheelEvent("wheel", { bubbles: true, cancelable: true,
             clientX: 850, clientY: 240, deltaY, ctrlKey: modifier === "Control",
-            metaKey: modifier === "Meta", shiftKey: modifier === "Shift", altKey: modifier === "Alt" }));
+            metaKey: modifier === "Meta", shiftKey: modifier === "Shift", altKey: modifier === "Alt" });
+          const time = performance.now();
+          const real = new PerformanceMark("before-wheel").startTime;
+          target.dispatchEvent(event);
           if (modifier === null) workspace.scrollTop += deltaY;
           f.store.getState().setCurrentTime(f.store.getState().transport.currentTime + 0.05);
-          await new Promise(resolve => window.setTimeout(resolve, 45));
+          // Playwright replaces Event.timeStamp. Native marks retain Chromium's
+          // monotonic clock, independent of the synthetic timer schedule.
+          return { time, real, dispatch: new PerformanceMark("after-wheel").startTime - real };
+        }, { modifier, n });
+        if (n === 0) {
+          expect(tick.time).toBe(start.time);
+          expect(tick.real).toBeGreaterThan(start.real);
         }
-        // Inspect before releasing the gesture or its idle debounce.
-        return { requests: f.requests.slice(start.count), elapsed: performance.now()-start.time,
+        expect(tick.dispatch).toBeGreaterThanOrEqual(0);
+        expect(tick.dispatch, "synchronous wheel handling").toBeLessThan(200);
+        wheels.push(tick.time);
+        await page.clock.runFor(45);
+      }
+      const during = await page.evaluate(({ start, wheels }) => {
+        const f = window.__recordingZoomIntegration;
+        const now = performance.now();
+        const maxWheelGap = Math.max(...wheels.map((time, i) => (wheels[i + 1] ?? now) - time));
+        return { requests: f.requests.slice(start.count), elapsed: now - start.time,
           maxPending: f.maxPending, recording: f.store.getState().transport.isRecording, maxWheelGap };
-      }, { start: before, modifier });
+      }, { start, wheels });
+      expect(during.elapsed).toBe(32 * 45);
       expect(during.maxWheelGap, "fixture must actually deliver a sustained gesture").toBeLessThan(200);
       for (const trackId of ["record-zoom-a", "record-zoom-b"])
         expect(during.requests.filter(request => request.trackId === trackId && request.completed).length,
@@ -278,6 +297,7 @@ test("live waveforms keep updating during sustained scrolling and modifier zoom"
       expect(during.maxPending).toBe(1);
       expect(during.recording).toBe(true);
     } finally {
+      await page.clock.resume();
       if (modifier) await page.keyboard.up(modifier);
     }
   }

@@ -40,7 +40,7 @@ struct Segment
         return juce::jmax(0.0, (at(lag) + 0.35 * at(lag * 2.0) + 0.15 * at(lag * 3.0)) / 1.5);
     }
 };
-inline bool analyzeSegment(juce::AudioFormatReader& reader, double offset, Segment& segment, const std::atomic<bool>* cancelled)
+inline bool analyzeSegment(juce::AudioFormatReader& reader, double offset, Segment& segment, const std::atomic<bool>* cancelled, bool& readFailed)
 {
     const int count = static_cast<int>(segment.duration * rate);
     std::vector<float> audio(static_cast<size_t>(count), 0.0f);
@@ -59,14 +59,17 @@ inline bool analyzeSegment(juce::AudioFormatReader& reader, double offset, Segme
         {
             loadedStart = sourceIndex;
             loadedCount = static_cast<int>(std::min<juce::int64>(blockSize + 1, reader.lengthInSamples - sourceStart - loadedStart));
-            if (loadedCount <= 0 || !reader.read(&input, 0, loadedCount, sourceStart + loadedStart, true, true)) return false;
+            if (loadedCount <= 0 || !reader.read(&input, 0, loadedCount, sourceStart + loadedStart, true, true)) {
+                readFailed = true;
+                return false;
+            }
         }
         const int position = static_cast<int>(sourceIndex - loadedStart);
         const float fraction = static_cast<float>(source - static_cast<double>(sourceIndex));
         const float a = input.getSample(segment.channel, position);
         const float b = input.getSample(segment.channel, juce::jmin(position + 1, loadedCount - 1));
         const float value = a + (b - a) * fraction;
-        if (!std::isfinite(value)) return false;
+        if (!std::isfinite(value)) { readFailed = true; return false; }
         audio[static_cast<size_t>(sample)] = value;
         energy += value * value;
     }
@@ -195,6 +198,7 @@ inline juce::var analyze(const juce::File& file, double offset, double duration,
         for (int channel = 0; channel < probe.getNumChannels(); ++channel)
         {
             const double rms = probe.getRMSLevel(channel, 0, probeSamples);
+            if (!std::isfinite(rms)) return fail("Invalid audio samples.");
             if (rms * rms > segment.energy) { segment.energy = rms * rms; segment.channel = channel; }
         }
         probes.push_back(std::move(segment));
@@ -208,11 +212,16 @@ inline juce::var analyze(const juce::File& file, double offset, double duration,
             return std::abs(segment.start - other.start) <= window * 0.4; })) continue;
         ++attempted;
         if (isCancelled()) return cancelledResult();
-        if (detail::analyzeSegment(*reader, offset, segment, cancelled)) segments.push_back(std::move(segment));
+        bool readFailed = false;
+        if (detail::analyzeSegment(*reader, offset, segment, cancelled, readFailed)) segments.push_back(std::move(segment));
+        if (readFailed) return fail("An audio source read failed.");
         if (attempted == 3) break; // Includes rejected/noisy windows: at most 60 seconds of FFT/onset work.
     }
     if (isCancelled()) return cancelledResult();
-    if (segments.empty()) return fail("No repeated pulse stands out. Try a steadier range, tap the pulse, or count beats manually.");
+    if (segments.empty()) {
+        result->setProperty("abstained", true);
+        return fail("No repeated pulse stands out. Try a steadier range, tap the pulse, or count beats manually.");
+    }
     struct Candidate { double bpm = 0.0, score = 0.0, evidence = 0.0; };
     std::vector<Candidate> grid;
     for (int index = 0; index <= 1950; ++index)
@@ -226,7 +235,10 @@ inline juce::var analyze(const juce::File& file, double offset, double duration,
     }
     std::stable_sort(grid.begin(), grid.end(), [](const auto& a, const auto& b) { return a.score > b.score; });
     const auto best = grid.front();
-    if (best.evidence < 0.07) return fail("No stable beat grid was found across the sections. Select a clearer rhythm or count beats manually.");
+    if (best.evidence < 0.07) {
+        result->setProperty("abstained", true);
+        return fail("No stable beat grid was found across the sections. Select a clearer rhythm or count beats manually.");
+    }
     std::vector<Candidate> ranked;
     for (const auto& candidate : grid)
     {
@@ -250,6 +262,7 @@ inline juce::var analyze(const juce::File& file, double offset, double duration,
         const double score = segment.score(best.bpm);
         if (score > phaseScore) { phaseScore = score; phaseSegment = index; }
         auto* item = new juce::DynamicObject(); item->setProperty("startSeconds", segment.start); item->setProperty("durationSeconds", segment.duration);
+        item->setProperty("rawBpm", segmentBest.bpm);
         item->setProperty("bpm", folded); item->setProperty("confidence", juce::jlimit(0.0, 0.85, score)); segmentResults.add(item);
     }
     const double spread = maximumBpm - minimumBpm;
@@ -269,6 +282,24 @@ inline juce::var analyze(const juce::File& file, double offset, double duration,
         phases[static_cast<size_t>(phase)] += primary.onset[i];
     }
     const double phase = static_cast<double>(std::distance(phases.begin(), std::max_element(phases.begin(), phases.end())));
+    // Expose evidence before the preferred BPM range and octave folding
+    // obscure a competing pulse. The existing manual ranking is unchanged.
+    double rival = 0.0;
+    for (const auto& option : grid)
+        if (std::abs(option.bpm / best.bpm - 1.0) > 0.025)
+            rival = juce::jmax(rival, option.evidence / best.evidence);
+    result->setProperty("rival", rival);
+    juce::Array<juce::var> attacks;
+    for (const auto& segment : segments) {
+        const auto& a = segment.onset;
+        if (a.size() < 3) continue;
+        const double threshold = 0.35 * *std::max_element(a.begin(), a.end());
+        for (size_t k=1; k+1<a.size() && attacks.size()<2048; ++k) {
+            if (a[k]>threshold && a[k]>a[k-1] && a[k]>=a[k+1])
+                attacks.add(segment.start + (static_cast<double>(k)*detail::hop + detail::fftSize*0.5)/detail::rate);
+        }
+    }
+    result->setProperty("attacks", attacks);
     result->setProperty("bpm", best.bpm); result->setProperty("confidence", confidence);
     result->setProperty("beatOffsetSeconds", (phase + 0.5) / static_cast<double>(phases.size()) * period);
     result->setProperty("analysisStartSeconds", primary.start); result->setProperty("analysisDurationSeconds", primary.duration);

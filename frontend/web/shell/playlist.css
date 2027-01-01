@@ -1,0 +1,66 @@
+.comp-editor {
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.comp-editor header, .comp-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.comp-editor header b { flex: 1; }
+.comp-editor fieldset { min-width: 0; display: grid; gap: 8px; }
+.comp-editor p { font-size: 12px; color: #b1b5bc; line-height: 1.4; }
+.comp-editor [role="alert"] { color: #ffafaf; }
+.comp-editor label { display: flex; gap: 8px; align-items: center; }
+.comp-editor :is(input, select) {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--touch);
+  padding: 0 6px;
+  background: #141518;
+  border: 1px solid #46494f;
+  border-radius: 3px;
+  color: #eceef2;
+  font-variant-numeric: tabular-nums;
+}
+.comp-row .action { flex: 1 1 auto; gap: 5px; padding-inline: 6px; }
+.comp-editor fieldset:disabled { opacity: .65; }
+.comp-limit { flex: 1; min-width: 120px; }
+.comp-limit input { width: 10px; appearance: textfield; }
+.comp-limit input::-webkit-inner-spin-button { appearance: none; }
+.comp-limit > div { display: flex; gap: 2px; margin-top: 3px; }
+.comp-limit button {
+  flex: 1;
+  min-height: var(--touch);
+  background: #303136;
+  border: 1px solid #414247;
+  border-radius: 3px;
+}
+.comp-limit button:nth-child(2) { flex: 1.5; }
+.comp-lane { position: relative; min-height: var(--touch); background: #101114; overflow: hidden; }
+.comp-lane > * { position: absolute; inset-block: 0; }
+.comp-piece {
+  background: #282c33;
+  border-top: 4px solid;
+  border-right: 1px solid #121212;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.comp-piece:focus-visible { outline-offset: -2px; }
+.comp-lane span { background: #398aff30; border-inline: 1px solid #84bdff; pointer-events: none; }
+.comp-lane i { width: 2px; background: white; pointer-events: none; }
+@media (hover:hover) {
+  .comp-editor :is(.comp-piece, .comp-limit button):enabled:hover { background: #414857; }
+}
+@media (pointer:coarse) {
+  .comp-editor :is(input, select) { font-size: 16px; }
+}
+
+.comp-cuts, .comp-source { display: grid; min-width: 0; gap: 6px; }
+.comp-cuts select { width: 1px; }
+.comp-cuts { padding: 6px; background: #1a1b1d; border-radius: 4px; }
+.comp-lane[data-swipe] { touch-action: pan-y pinch-zoom; user-select: none; }
+.comp-lane[data-swipe] button { cursor: crosshair; }
+.comp-lane .comp-swipe { background: #007a5c70; border-color: #76e5ae; }
+.comp-lane .comp-crossing { min-width: 2px; background: #e6a93770; border-color: #fad689; }
+.comp-editor .comp-stop { position: sticky; bottom: 0; z-index: 4; background: #333a42; box-shadow: 0 -6px 10px #161616aa; }

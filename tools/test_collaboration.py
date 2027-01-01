@@ -3,6 +3,8 @@ import concurrent.futures
 from contextlib import closing
 import hashlib
 import io
+import os
+import time
 import json
 from pathlib import Path
 import sqlite3
@@ -170,14 +172,14 @@ class TLSAndQueueTests(unittest.TestCase):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         if os.name == "nt":
-            powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-            certificate = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(Path(__file__).with_name("collaboration-certificate.ps1")), "-Directory", str(cls.host)], capture_output=True)
-            if certificate.returncode:
-                raise RuntimeError(certificate.stderr.decode(errors="replace"))
-            key = cls.host / "test-key.pem"
-            key.write_bytes(crypt((cls.host / "key.dpapi").read_bytes()))
-            context.load_cert_chain(cls.host / "cert.pem", key)
-            key.unlink()
+            # QA-only binary links the same Windows code as the application.
+            # It is outside the runtime output and is never installed.
+            helper = os.environ.get("OPENSTUDIO_WINDOWS_RUNTIME_CHECKS")
+            if not helper:
+                raise RuntimeError("Build openstudio_windows_runtime_checks and set OPENSTUDIO_WINDOWS_RUNTIME_CHECKS to its path.")
+            cls.host.parent.mkdir()
+            subprocess.run([helper, str(cls.host)], check=True, timeout=30, env={**os.environ, "PATH": ""})
+            server.load_windows_identity(context, cls.host)
         else:
             # This suite owns no desktop keyring. Use opaque in-memory handles
             # for the credential service only. The native regression exercises
@@ -208,6 +210,35 @@ class TLSAndQueueTests(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
         cls.thread.join()
+
+    @unittest.skipUnless(os.name == "nt", "Windows CNG and DPAPI")
+    def test_native_identity_is_local_valid_and_recoverable(self):
+        cert = self.host / "cert.pem"
+        sealed = self.host / "key.dpapi"
+        key = self.host / "startup-key.pem"
+        original = (cert.read_bytes(), sealed.read_bytes())
+        self.assertNotIn(b"PRIVATE KEY", original[1])
+        self.assertTrue(crypt(original[1]).startswith(b"-----BEGIN PRIVATE KEY-----"))
+        metadata = ssl._ssl._test_decode_cert(str(cert))
+        self.assertEqual(metadata["subjectAltName"], (("DNS", "localhost"),))
+        self.assertEqual(metadata["subject"], metadata["issuer"])
+        now = time.time()
+        self.assertAlmostEqual(ssl.cert_time_to_seconds(metadata["notBefore"]), now - 300, delta=120)
+        self.assertAlmostEqual(ssl.cert_time_to_seconds(metadata["notAfter"]), now + 7 * 86400, delta=120)
+        self.assertFalse(key.exists())
+        # Reject a damaged test certificate and guarantee the staging key is
+        # retired on failure as well as on successful reload.
+        try:
+            cert.write_bytes(b"invalid")
+            with self.assertRaises(ssl.SSLError):
+                server.load_windows_identity(ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER), self.host)
+            self.assertFalse(key.exists())
+        finally:
+            cert.write_bytes(original[0])
+        server.load_windows_identity(ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER), self.host)
+        self.assertFalse(key.exists())
+        self.assertEqual((cert.read_bytes(), sealed.read_bytes()), original)
+
     def test_tls_checks_hostname_and_trust_without_system_store_changes(self):
         self.assertTrue(client.request(self.config, "/snapshot")["success"])
         with self.assertRaises(ValueError):

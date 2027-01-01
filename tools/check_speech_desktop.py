@@ -56,22 +56,24 @@ with tempfile.TemporaryDirectory(prefix="openstudio-speech-") as root:
     print("Verified",len(manifest["sha"]),"inputs",flush=True)
     python=subprocess.call([sys.executable,"-m","unittest","-v","test_voice_clone","test_indic_speech.PackTests"],cwd="tools")
     os.chdir("frontend")
-    candidates=[Path.home()/".nvm/versions/node",Path.home()/".local/share/fnm/node-versions"]
-    for folder in candidates:
-        if folder.exists():
-            for v in sorted(folder.glob("v*"),reverse=True):
-                for b in (v/"bin",v/"installation/bin"):
-                    if (b/"npm").is_file() and (b/"node").is_file():
-                        os.environ["PATH"]=str(b)+os.pathsep+os.environ["PATH"]
-                        break
-                else: continue
-                break
+    expected="v"+manifest["node"]
+    def selected_node():
+        if not (shutil.which("node") and shutil.which("npm")):
+            return False
+        return subprocess.run(["node","--version"],capture_output=True,text=True,timeout=10).stdout.strip()==expected
+    candidates=[Path.home()/".nvm/versions/node"/expected/"bin",
+                Path.home()/".local/share/fnm/node-versions"/expected/"installation/bin"]
+    for directory in candidates:
+        if selected_node():
+            break
+        if (directory/"npm").is_file() and (directory/"node").is_file():
+            os.environ["PATH"]=str(directory)+os.pathsep+os.environ["PATH"]
     if platform.system()=="Darwin" and platform.machine()=="arm64":
         for directory in [Path.home()/".volta/bin", Path.home()/".local/share/mise/shims",
                           *Path("/opt/homebrew/opt").glob("node*/bin")]:
             os.environ["PATH"]+=os.pathsep+str(directory)
         # Non-interactive SSH shells don't always have a Node runtime.
-        if not (shutil.which("node") and shutil.which("npm")):
+        if not selected_node():
             name="node-v26.15.1-darwin-arm64"
             archive=physical/(name+".tar.gz")
             print("Downloading temporary Node.js for macOS arm64",flush=True)
@@ -83,6 +85,8 @@ with tempfile.TemporaryDirectory(prefix="openstudio-speech-") as root:
             subprocess.run(["/usr/bin/tar","-xzf",str(archive),"-C",str(physical)],check=True)
             archive.unlink()
             os.environ["PATH"]=str(physical/name/"bin")+os.pathsep+os.environ["PATH"]
+    if not selected_node():
+        raise RuntimeError(f"Speech QA requires Node {expected} with npm on the test host.")
     subprocess.run(["node","-v"],check=True)
     os.environ["npm_config_cache"]=str(physical/"npm-cache")
     Path("package.json").write_text(json.dumps({"private":True,"type":"module"}))
@@ -138,7 +142,8 @@ def package(discovery_only=False):
             data = p.read_bytes()
             sha[name] = hashlib.sha256(data).hexdigest()
             put(name, data)
-        put("manifest.json", json.dumps({"sha": sha, "pw": version, "discoveryOnly": discovery_only}).encode())
+        node_version = (ROOT / "frontend/.nvmrc").read_text(encoding="utf-8").strip()
+        put("manifest.json", json.dumps({"sha": sha, "pw": version, "node": node_version, "discoveryOnly": discovery_only}).encode())
     return output.getvalue(), hashlib.sha256(json.dumps(sha, sort_keys=True).encode()).hexdigest()
 
 

@@ -134,7 +134,7 @@ export const timelineEnhancementActions = (set: Setter, get: () => Store) => {
     },
     applyDetectedTempo: (bpm: number) => {
       if (!Number.isFinite(bpm) || bpm < 20 || bpm > 400 || get().globalLocked || get().transport.tempo === bpm) return false;
-      void get().setTempo(bpm);
+      void get().setTempo(bpm, "detected");
       return true;
     },
     crossfadeSelectedClips: () => {

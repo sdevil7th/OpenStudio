@@ -3,12 +3,24 @@
   "private": true,
   "version": "0.0.1",
   "packageManager": "npm@11.21.3",
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "^26.15.1",
+      "onFail": "error"
+    }
+  },
   "engines": {
-    "node": ">=24.0.0"
+    "node": "^26.15.1"
   },
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:web": "vite --config web/vite.config.ts",
+    "build:web": "npm run notices:check && tsc -p web/tsconfig.json && vite build --config web/vite.config.ts",
+    "preview:web": "vite preview --config web/vite.config.ts",
+    "test:web:e2e": "playwright test -c web/playwright.config.ts",
+    "test:web": "node --test cloud/node-runtime.test.mjs && vitest run --config web/vitest.config.ts",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "test:e2e:types": "tsc -p e2e/tsconfig.json",
@@ -32,12 +44,14 @@
     "zustand": "^5.0.10"
   },
   "devDependencies": {
+    "@huggingface/hub": "2.19.0",
     "@playwright/test": "^1.62.1",
     "@tailwindcss/vite": "^4.3.3",
     "@types/node": "^26.6.12",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^6.0.4",
+    "@webgpu/types": "0.1.74",
     "sharp": "^0.35.3",
     "tailwindcss": "^4.3.3",
     "typescript": "^5.2.2",

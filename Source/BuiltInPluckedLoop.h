@@ -3,6 +3,8 @@
 #include <array>
 #include <vector>
 #include <cmath>
+#include "BuiltInStringExcitation.h"
+#include "BuiltInStringLoss.h"
 
 // Original bounded Karplus-Strong extension. Nominal decay precedes the
 // additional losses of fractional interpolation and the damping FIR.
@@ -32,7 +34,7 @@ public:
         voice.burst = juce::jmax(3, juce::roundToInt(sampleRate / frequency));
         voice.pickDelay = juce::jmax(1, juce::roundToInt(voice.burst * p.pick));
         voice.excitationCoefficient = .06f + .9f * p.hardness * (.3f + .7f * velocity);
-        voice.seed = static_cast<juce::uint32>(note + 1) * 2654435761u;
+        voice.release.prepare(unsigned(note), unsigned(voice.burst));
         voice.harmonic=juce::jlimit(1,6,p.harmonic);
     }
     bool transfer(size_t destination,size_t source) noexcept
@@ -51,63 +53,46 @@ public:
             voice.frequency = frequency; voice.decay = p.decay; voice.mute = p.mute;
             voice.loss = static_cast<float>(std::exp(-6.907755278982137 / (frequency * juce::jmax(.03f, p.decay * (1 - .97f * p.mute)))));
         }
-        float delayed = read(index, voice, voice.delay);
-        if(voice.harmonic>1){for(int partial=1;partial<voice.harmonic;++partial)delayed+=read(index,voice,voice.delay*static_cast<float>(partial)/static_cast<float>(voice.harmonic));delayed/=static_cast<float>(voice.harmonic);}
-        const float b = .25f * p.damping;
+        auto* line = storage.data() + storageSlots[index] * static_cast<size_t>(capacity);
+        const BuiltInStringLoss::DelayLine taps {line, capacity, voice.write, voice.history};
+        float delayed = taps.feedback(voice.delay);
+        if (voice.harmonic > 1)
+        {
+            for (int partial = 1; partial < voice.harmonic; ++partial)
+                delayed += taps.pickup(juce::jmax(1.f, voice.delay*float(partial)/float(voice.harmonic)));
+            delayed /= float(voice.harmonic);
+        }
+        const float b = BuiltInStringLoss::damping(p.damping, voice.delay);
         const float filtered = b * delayed + (1 - 2 * b) * voice.previous1 + b * voice.previous2;
         voice.previous2 = voice.previous1; voice.previous1 = delayed;
-        const auto noise = [&voice](int age) noexcept
-        {
-            if (age < 0 || age >= voice.burst) return 0.0f;
-            juce::uint32 bits = voice.seed + static_cast<juce::uint32>(age) * 747796405u;
-            bits = (bits ^ (bits >> 16)) * 2246822519u; bits ^= bits >> 13;
-            return static_cast<float>(bits & 0xffffu) / 32768.0f - 1.0f;
-        };
-        const float excitation = (noise(voice.age) - noise(voice.age - voice.pickDelay)) * .35f;
+        const float excitation = voice.release.sample(unsigned(voice.age), unsigned(voice.pickDelay));
         voice.excitation += voice.excitationCoefficient * (excitation - voice.excitation);
-        const float written = voice.excitation + voice.loss * filtered;
-        const float pickup = written - read(index, voice, juce::jmax(1.0f, (voice.delay + 1) * p.pickup));
-        storage[storageSlots[index] * static_cast<size_t>(capacity) + static_cast<size_t>(voice.write)] = std::isfinite(written) ? written : 0;
+        voice.excitation = BuiltInStringLoss::retire(voice.excitation);
+        const float written = BuiltInStringLoss::retire(voice.excitation + voice.loss * filtered);
+        const float pickup = written - taps.pickup(juce::jmax(1.0f, (voice.delay + 1) * p.pickup));
+        line[voice.write] = std::isfinite(written) ? written : 0;
         voice.write = (voice.write + 1) % capacity; voice.history = juce::jmin(capacity - 1, voice.history + 1);
         if (voice.age < voice.burst + voice.pickDelay + 1) ++voice.age;
-        double body = 0;
-        for (size_t band = 0; band < 2; ++band)
-        {
-            const auto& c = bodyCoefficients[band]; auto& state = voice.body[band];
-            const double value = c[0] * pickup + state[0];
-            state[0] = c[1] * pickup - c[4] * value + state[1]; state[1] = c[2] * pickup - c[5] * value;
-            body += value;
-        }
-        const double output = pickup * (1 - .15f * p.body) + body * p.body * .6;
+        const float output = voice.body.process(pickup, p.body, bodyCoefficients);
         if (!std::isfinite(output)) { voice = {}; return 0; }
-        return static_cast<float>(output);
+        return output;
     }
 private:
     struct Voice
     {
         int write = 0, history = 0, age = 0, burst = 3, pickDelay = 1, harmonic=1;
-        juce::uint32 seed = 1;
+        BuiltInStringExcitation release;
         float delay = 2, frequency = 0, decay = 0, mute = -1, loss = 0, previous1 = 0, previous2 = 0;
         float excitation = 0, excitationCoefficient = .5f;
-        std::array<std::array<double, 2>, 2> body {};
+        BuiltInStringLoss::Body body;
     };
-    float read(size_t index, const Voice& voice, float delay) const noexcept
-    {
-        if (std::ceil(delay) > voice.history) return 0;
-        float position = static_cast<float>(voice.write) - delay;
-        if (position < 0) position += static_cast<float>(capacity);
-        const int first = static_cast<int>(position), second = (first + 1) % capacity;
-        const auto offset = storageSlots[index] * static_cast<size_t>(capacity);
-        const float a = storage[offset + static_cast<size_t>(first)], b = storage[offset + static_cast<size_t>(second)];
-        return a + (b - a) * (position - static_cast<float>(first));
-    }
     double sampleRate = 44100;
     int capacity = 1;
     float lengthSmoothing = 1;
     std::vector<float> storage;
     std::array<size_t,voiceCount> storageSlots {};
     std::array<Voice, voiceCount> voices;
-    std::array<std::array<float, 6>, 2> bodyCoefficients {};
+    BuiltInStringLoss::Bands bodyCoefficients {};
 };
 
 class BuiltInGuitarChorus

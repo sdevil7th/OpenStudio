@@ -254,10 +254,39 @@ juce::var checkPianoExpressivePerformance()
         auto* row=new juce::DynamicObject();row->setProperty("sampleRate",rate);row->setProperty("dryReleaseEnergy",dryEnergy);row->setProperty("halfPedalEnergy",halfEnergy);row->setProperty("fullPedalEnergy",fullEnergy);row->setProperty("normalizedStrikeDifference",difference);rows.add(row);
         if(rate==48000){writeProbeWave(juce::File::getCurrentWorkingDirectory().getChildFile("output/piano-expressive-listening/half-pedal.wav"),half,rate);writeProbeWave(juce::File::getCurrentWorkingDirectory().getChildFile("output/piano-expressive-listening/full-pedal.wav"),full,rate);}
     }
+    // At 8 kHz, C8 is above Nyquist. Keep the brief mechanical tap but
+    // do not let a folded pitched tone persist on the corrected voice.
+    // Neither legacy performance nor archived signal paths are migrated.
+    const auto highKey = [](bool expressive, bool corrected)
+    {
+        auto piano = std::make_unique<OpenStudioPianoInstrument>();
+        piano->performanceMode.store(expressive ? 1.f : 0.f);
+        piano->signalPath.store(corrected ? 1.f : 0.f);
+        piano->prepareToPlay(8000, 128);
+        juce::AudioBuffer<float> block(2, 128);
+        juce::MidiBuffer midi;
+        float onset = 0.f, held = 0.f;
+        for (int i = 0; i < 40; ++i)
+        {
+            block.clear();
+            midi.clear();
+            if (i == 0)
+                midi.addEvent(juce::MidiMessage::noteOn(1, 108, static_cast<juce::uint8>(100)), 0);
+            piano->processBlock(block, midi);
+            const float peak = block.getMagnitude(0, block.getNumSamples());
+            if (!std::isfinite(peak)) return false;
+            if (i < 3) onset = std::max(onset, peak);
+            if (i >= 26) held = std::max(held, peak);
+        }
+        piano->releaseResources();
+        return onset > 1.e-6f && (expressive && corrected ? held == 0.f : held > 1.e-4f);
+    };
+    const bool highKeySafe = highKey(true, true) && highKey(true, false) && highKey(false, true);
+    result->setProperty("highKeyNyquistAndCompatibility", highKeySafe);
     auto original=std::make_unique<OpenStudioPianoInstrument>();bool setters=true;for(const auto& control:OpenStudioPianoInstrument::performanceControls)setters=setters&&setFreePluginParamForRegression(*original,control.id,control.maximum);juce::MemoryBlock state;original->getStateInformation(state);auto restored=std::make_unique<OpenStudioPianoInstrument>();restored->setStateInformation(state.getData(),static_cast<int>(state.getSize()));bool recall=true;for(const auto& control:OpenStudioPianoInstrument::performanceControls)recall=recall&&(original.get()->*control.member).load()==(restored.get()->*control.member).load();
     auto tree=juce::ValueTree::readFromData(state.getData(),state.getSize());for(const auto& control:OpenStudioPianoInstrument::performanceControls)tree.removeProperty(control.id,nullptr);juce::MemoryBlock old;juce::MemoryOutputStream stream(old,false);tree.writeToStream(stream);restored->setStateInformation(old.getData(),static_cast<int>(old.getSize()));bool migration=true;for(const auto& control:OpenStudioPianoInstrument::performanceControls)migration=migration&&(restored.get()->*control.member).load()==control.initial;
     const auto schema=describeFreePluginForRegression(*original);const auto* parameters=schema["parameters"].getArray();const bool appended=parameters&&parameters->size() >= 14&&(*parameters)[8]["id"].toString()=="performanceMode";
-    result->setProperty("pass",partitionError<1e-8&&finite&&pedalOrder&&sostenuto&&softEffect&&strikeEffect&&setters&&recall&&migration&&appended);result->setProperty("partitionError",partitionError);result->setProperty("finite",finite);result->setProperty("continuousPedalOrdering",pedalOrder);result->setProperty("sostenutoCaptureAndChannel",sostenuto);result->setProperty("softPedalEffect",softEffect);result->setProperty("velocityStrikeEffect",strikeEffect);result->setProperty("setters",setters);result->setProperty("stateRecall",recall);result->setProperty("migration",migration);result->setProperty("appendedParameters",appended);result->setProperty("rates",rows);result->setProperty("schema",schema);result->setProperty("audioQuality","not_asserted");return result;
+    result->setProperty("pass",partitionError<1e-8&&finite&&pedalOrder&&sostenuto&&softEffect&&strikeEffect&&setters&&recall&&migration&&appended&&highKeySafe);result->setProperty("partitionError",partitionError);result->setProperty("finite",finite);result->setProperty("continuousPedalOrdering",pedalOrder);result->setProperty("sostenutoCaptureAndChannel",sostenuto);result->setProperty("softPedalEffect",softEffect);result->setProperty("velocityStrikeEffect",strikeEffect);result->setProperty("setters",setters);result->setProperty("stateRecall",recall);result->setProperty("migration",migration);result->setProperty("appendedParameters",appended);result->setProperty("rates",rows);result->setProperty("schema",schema);result->setProperty("audioQuality","not_asserted");return result;
 }
 
 juce::var checkPitchSourceConfidence()
@@ -2783,9 +2812,230 @@ juce::var checkPreviewOwnership()
     checkBindings(std::make_shared<OpenStudioPianoInstrument>(), std::make_unique<OpenStudioPianoInstrument>());
     checkBindings(std::make_shared<OpenStudioDrumInstrument>(), std::make_unique<OpenStudioDrumInstrument>());
     checkBindings(std::make_shared<OpenStudioCleanGuitarInstrument>(), std::make_unique<OpenStudioCleanGuitarInstrument>());
+    const auto verify = [](auto copy)
+    {
+        auto current = std::make_shared<typename decltype(copy)::element_type>();
+        const auto sync = bindBuiltInPreviewControls(current, *copy);
+        current->studio.colour = .67f;
+        current->studio.vibrato = .38f;
+        current->studio.glide = 33.f;
+        current->studio.releaseMs = 466.f;
+        current->studio.attackMs = 361.f;
+        sync();
+        return copy->studio.colour.load() == .67f && copy->studio.vibrato.load() == .38f
+            && copy->studio.glide.load() == 33.f && copy->studio.releaseMs.load() == 466.f
+            && copy->studio.attackMs.load() == 361.f;
+    };
+    const bool studioBindings = verify(make()) && verify(std::make_unique<OpenStudioPianoInstrument>())
+        && verify(std::make_unique<OpenStudioDrumInstrument>()) && verify(std::make_unique<OpenStudioCleanGuitarInstrument>());
+    source->studio.model = 18;
+    source->studio.attackMs = 100;
+    source->studio.releaseMs = 4400;
+    const auto bind = [&](juce::AudioProcessor& clone) { return bindBuiltInPreviewControls(source, clone); };
+    const auto playBlocks = [&](int blocks) {
+        for (int i = 0; i < blocks; ++i)
+        {
+            buffer.clear();
+            preview.render(buffer.getArrayOfWritePointers(), 2, 256, 48000);
+        }
+        return buffer.getMagnitude(0, 256) > 1.e-6f;
+    };
+    const bool padTail = preview.send("pad", source, 48, true, 48000, make, bind) && playBlocks(75)
+        && preview.send("pad", source, 48, false, 48000, make, bind) && playBlocks(525)
+        && !playBlocks(350) && !preview.mayRender();
+    // Compare the actual preview lease with the same velocity on a fresh
+    // instrument. A second fade-in erases the leading impact and a generic
+    // two-second timeout silences a crash before the plate stops vibrating.
+    auto kit = std::make_shared<OpenStudioDrumInstrument>();
+    kit->studio.model = 14;
+    kit->prepareToPlay(48000,256);
+    const auto drums = [] { return std::make_unique<OpenStudioDrumInstrument>(); };
+    constexpr int softStrike = 48, accent = 127;
+    const bool invalidStrike = !preview.send("crash",kit,49,true,48000,drums,{},0)
+        && !preview.send("crash",kit,49,true,48000,drums,{},128) && !preview.mayRender();
+    bool kitMatch = preview.send("crash",kit,49,true,48000,drums,{},softStrike);
+    // A second contact on the held pad cannot overwrite the pending strike.
+    kitMatch = kitMatch && preview.send("crash",kit,49,true,48000,drums,{},accent);
+    bool attack = false, tail = false;
+    for (int i=0; i<730; ++i)
+    {
+        midi.clear(); original.clear(); buffer.clear();
+        if (i==0) midi.addEvent(juce::MidiMessage::noteOn(1,49,juce::uint8(softStrike)),0);
+        if (i==1 || i==2 || i==4)
+        {
+            if (i!=4) preview.send("crash",kit,49,false,48000,drums);
+            midi.addEvent(juce::MidiMessage::noteOff(1,49),0);
+        }
+        // Re-strike between blocks, then tap entirely within a single block.
+        if (i==1 || i==3)
+        {
+            const int velocity = i==1 ? BuiltInInstrumentPreview::defaultVelocity : accent;
+            preview.send("crash",kit,49,true,48000,drums,{},velocity);
+            if (i==3) preview.send("crash",kit,49,false,48000,drums,{},0);
+            midi.addEvent(juce::MidiMessage::noteOn(1,49,juce::uint8(velocity)),0);
+        }
+        kit->processBlock(original,midi);
+        preview.render(buffer.getArrayOfWritePointers(),2,256,48000);
+        if (i==0) attack = original.getMagnitude(0,256)>.0001f;
+        if (i==395) tail = original.getMagnitude(0,256)>1.e-7f;
+        for (int ch=0; ch<2; ++ch)
+            for (int j=0; j<256; ++j)
+                kitMatch = kitMatch && std::abs(buffer.getSample(ch,j)-original.getSample(ch,j)) < 1.e-6f;
+    }
+    kitMatch = kitMatch && attack && tail && !preview.mayRender();
+    bool mono = preview.send("mono",kit,49,true,48000,drums);
+    auto direct = drums();
+    direct->studio.model = 14;
+    direct->prepareToPlay(48000,256);
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::noteOn(1,49,juce::uint8(100)),0);
+    original.clear(); buffer.clear();
+    direct->processBlock(original,midi);
+    preview.render(buffer.getArrayOfWritePointers(),1,256,48000);
+    for (int j=0; j<256; ++j)
+        mono = mono && std::abs(buffer.getSample(0,j)-.5f*(original.getSample(0,j)+original.getSample(1,j))) < 1.e-6f;
+    preview.stopAll();
+    bool noStaleStrike = true;
+    enum class Restart { stop, panic, rate, source };
+    for (auto why : {Restart::stop, Restart::panic, Restart::rate, Restart::source})
+    {
+        BuiltInInstrumentPreview restarted;
+        const auto prior = why==Restart::source ? std::make_shared<OpenStudioDrumInstrument>() : kit;
+        noStaleStrike &= restarted.send("restart",prior,38,true,why==Restart::rate ? 44100 : 48000,drums);
+        if (why==Restart::panic) restarted.stopAll();
+        if (why==Restart::stop) noStaleStrike &= restarted.send("restart",kit,-1,false,48000,drums);
+        noStaleStrike &= restarted.send("restart",kit,49,true,48000,drums);
+        noStaleStrike &= restarted.send("restart",kit,49,false,48000,drums);
+        buffer.clear();
+        restarted.render(buffer.getArrayOfWritePointers(),2,256,48000);
+        for (int ch=0; ch<2; ++ch)
+            for (int j=0; j<256; ++j)
+                noStaleStrike &= std::abs(buffer.getSample(ch,j)-original.getSample(ch,j)) < 1.e-6f;
+    }
+    // One-shots ignore note-off. Restarting after a rendered hit must also
+    // clear the old kit tail before the new first sample.
+    for (auto why : {Restart::stop, Restart::panic})
+    {
+        BuiltInInstrumentPreview restarted;
+        noStaleStrike &= restarted.send("tail",kit,38,true,48000,drums);
+        buffer.clear();
+        restarted.render(buffer.getArrayOfWritePointers(),2,256,48000);
+        noStaleStrike &= buffer.getMagnitude(0,256) > .0001f;
+        if (why==Restart::panic) restarted.stopAll();
+        else noStaleStrike &= restarted.send("tail",kit,-1,false,48000,drums);
+        noStaleStrike &= restarted.send("tail",kit,49,true,48000,drums);
+        buffer.clear();
+        restarted.render(buffer.getArrayOfWritePointers(),2,256,48000);
+        for (int ch=0; ch<2; ++ch)
+            for (int j=0; j<256; ++j)
+                noStaleStrike &= std::abs(buffer.getSample(ch,j)-original.getSample(ch,j)) < 1.e-6f;
+    }
+    // The hat pedal is local to one audition. Compare a partially closed
+    // strike and changes during its tail with ordinary CC4 on a fresh kit.
+    BuiltInInstrumentPreview hats;
+    auto referenceKit = drums();
+    referenceKit->studio.model = 14;
+    referenceKit->prepareToPlay(48000,256);
+    bool hatMatch = !hats.setHatPedal("hat",-1) && !hats.setHatPedal("hat",128)
+        && hats.setHatPedal("hat",127) && !hats.mayRender()
+        && !hats.send("hat",kit,46,true,48000,drums,{},accent,128) && !hats.mayRender();
+    for (int i=0; i<32; ++i)
+    {
+        midi.clear(); buffer.clear(); original.clear();
+        if (i==0)
+        {
+            hatMatch &= hats.send("hat",kit,46,true,48000,drums,{},accent,64);
+            midi.addEvent(juce::MidiMessage::controllerEvent(1,4,64),0);
+            midi.addEvent(juce::MidiMessage::noteOn(1,46,juce::uint8(accent)),0);
+        }
+        if (i==1)
+        {
+            hatMatch &= hats.send("hat",kit,46,false,48000,drums);
+            midi.addEvent(juce::MidiMessage::noteOff(1,46),0);
+        }
+        if (i==4) hatMatch &= hats.setHatPedal("another editor",127);
+        if (i==10 || i==18 || i==24)
+        {
+            const int value = i==10 ? 96 : i==18 ? 0 : 127;
+            hatMatch &= hats.setHatPedal("hat",value);
+            midi.addEvent(juce::MidiMessage::controllerEvent(1,4,value),0);
+        }
+        referenceKit->processBlock(original,midi);
+        hats.render(buffer.getArrayOfWritePointers(),2,256,48000);
+        if (i==23) hatMatch &= buffer.getMagnitude(0,256) > 1.e-6f;
+        for (int ch=0; ch<2; ++ch)
+            for (int j=0; j<256; ++j)
+                hatMatch &= std::abs(buffer.getSample(ch,j)-original.getSample(ch,j)) < 1.e-6f;
+    }
+    hatMatch &= !hats.mayRender();
+    // A held preview chord must track the two live controllers exactly as
+    // native playback, without changing the source or another editor.
+    bool motionMatch = true;
+    for (int model : {16,17,18})
+    {
+        BuiltInInstrumentPreview pad;
+        auto ambient = std::make_shared<OpenStudioBasicSynthInstrument>();
+        ambient->studio.model = model;
+        ambient->studio.attackMs = 100;
+        ambient->studio.releaseMs = 4400;
+        ambient->studio.colour = .65f;
+        ambient->studio.vibrato = .3f;
+        auto reference = make();
+        juce::MemoryBlock preset;
+        ambient->getStateInformation(preset);
+        reference->setStateInformation(preset.getData(),static_cast<int>(preset.getSize()));
+        reference->prepareToPlay(48000,256);
+        motionMatch &= !pad.setMotion("pad",-1,0) && !pad.setMotion("pad",64,128)
+            && !pad.send("pad",ambient,50,true,48000,make,{},accent,0,128,50)
+            && pad.setMotion("pad",0,0) && !pad.mayRender();
+        for (int i=0; i<80; ++i)
+        {
+            midi.clear(); buffer.clear(); original.clear();
+            if (i==0)
+            {
+                midi.addEvent(juce::MidiMessage::controllerEvent(1,74,92),0);
+                midi.addEvent(juce::MidiMessage::controllerEvent(1,1,18),0);
+                for (int key : {50,55})
+                {
+                    motionMatch &= pad.send("pad",ambient,key,true,48000,make,{},accent,0,92,18);
+                    midi.addEvent(juce::MidiMessage::noteOn(1,key,juce::uint8(accent)),0);
+                }
+            }
+            if (i==5) motionMatch &= pad.setMotion("other",1,127) && !pad.setHatPedal("pad",64);
+            if (i==17 || i==36 || i==66)
+            {
+                const int x=i==17 ? 0 : i==36 ? 127 : 64;
+                const int y=i==17 ? 127 : i==36 ? 98 : 0;
+                motionMatch &= pad.setMotion("pad",x,y);
+                midi.addEvent(juce::MidiMessage::controllerEvent(1,74,x),0);
+                midi.addEvent(juce::MidiMessage::controllerEvent(1,1,y),0);
+            }
+            if (i==54) for (int key : {50,55})
+            {
+                motionMatch &= pad.send("pad",ambient,key,false,48000,make);
+                midi.addEvent(juce::MidiMessage::noteOff(1,key),0);
+            }
+            reference->processBlock(original,midi);
+            pad.render(buffer.getArrayOfWritePointers(),2,256,48000);
+            if (i==45 || i==75) motionMatch &= buffer.getMagnitude(0,256)>1.e-6f;
+            for (int ch=0; ch<2; ++ch)
+                for (int j=0; j<256; ++j)
+                    motionMatch &= std::abs(buffer.getSample(ch,j)-original.getSample(ch,j)) < 1.e-6f;
+        }
+        motionMatch &= ambient->studio.colour.load()==.65f && ambient->studio.vibrato.load()==.3f;
+    }
+    passed = passed && studioBindings && padTail && kitMatch && mono && noStaleStrike && invalidStrike && hatMatch && motionMatch;
     passed = passed && previewEnergy > 0 && sourceEnergy == 0 && secondSurvives && stopped;
     passed = passed && bindingsMatch && previewRoutesIsolated && activityLifecycle;
     auto* result = new juce::DynamicObject(); result->setProperty("plugin", "Isolated preview leases"); result->setProperty("pass", passed);
+    result->setProperty("studioBindings", studioBindings);
+    result->setProperty("padTail", padTail);
+    result->setProperty("studioKitFromFirstImpactThroughRetirement",kitMatch);
+    result->setProperty("previewMonoFold",mono);
+    result->setProperty("previewRestartsWithoutStaleStrike",noStaleStrike);
+    result->setProperty("previewVelocityLatchedPerStrike",invalidStrike && kitMatch);
+    result->setProperty("previewKitHatFollowsIsolatedCC4",hatMatch);
+    result->setProperty("previewAmbientFollowsIsolatedCC74AndCC1",motionMatch);
     result->setProperty("sourceRemainsSilent", sourceEnergy == 0); result->setProperty("otherEditorSurvivesStop", secondSurvives); result->setProperty("panicClears", stopped); result->setProperty("liveParameterBindings", bindingsMatch);result->setProperty("previewRoutesStayStereo",previewRoutesIsolated);
     result->setProperty("activityLifecycle", activityLifecycle);
     return result;
@@ -4222,6 +4472,7 @@ juce::var runFreePluginRegression(const juce::File& fixtureDirectory, bool captu
             {"pitch-detector-parity", checkPitchDetectorSchedulingParity},
             {"pitch-realtime-contracts", checkPitchRealtimeContracts},
             {"synth-cached-work", checkSynthCachedWorkTransitions},
+            {"piano-expressive", checkPianoExpressivePerformance},
             {"signal-repairs", checkFreeSignalRepairs},
             {"audit-other-baseline", [&] { return auditOtherSuiteBaseline(fixtureDirectory); }},
             {"audit-other-heap", auditOtherSuiteCallbackHeap},

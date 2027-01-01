@@ -1,0 +1,17 @@
+# P2 · Portable input continuity and recording duration
+
+Private source work following `f8ef28f`. The browser host, packaged Android editor and Apple web app share this path. Desktop and the independent native Quick recorder do not use this worklet.
+
+## Failure cases and fixes
+
+- An audio track can disappear from a stream without ending. Its replacement can even present identical settings. `live/routeStatus.ts` follows the original track and stream from acquisition, including setup. It listens for mute, end, inactive and membership changes, checks track identity and reported channel count, device, group and rate, and stops the original track even after removal.
+- A transfer count could previously be truncated by array slicing. `processor.ts` adds a block number, cumulative dry sample count and final block total to the existing messages. It introduces no extra per-sample work or callback buffer allocation. `live/capturePackets.ts` checks sequence, count, capacity, pin spacing, clock timing representation and available project span before the host slices a packet. The timeline counts project frames once, including external-clock conforming.
+- `host.ts` checks the source again at each incoming packet, stops intake on a lost route or invalid transfer and drains writes already accepted. It never skips a missing packet and splices the next audio onto a shorter timeline. Incoming unconfirmed audio after the fault is intentionally omitted, including a possibly valid last partial block when its source cannot be proven. A malformed tail or message error during Stop still warns the user. This closes a late callback gap identified by staff review.
+- The sealed audio must have precisely the duration committed by the local journal and every plane must contain that many Float32 frames. A shorter readback leaves the intact journal available for Retry instead of silently publishing a shorter take. The transport clock and recording duration serve different purposes.
+
+## Evidence
+
+- Web TypeScript passed. The five focused Vitest files passed 35 checks covering the real worklet with transferred buffers, clock correction, journal progress, stream ownership and packet shape, including 1, 2, 4 and 8 input planes.
+- Chromium passed all 47 checks in `web/e2e/input.spec.ts` and `record.spec.ts`. The tests include detached input, missing and shortened transfers, an inconsistent reread, three late errors between Stop and finalization, single grouped Undo/Redo, repeated reopen, low-space and quota interruptions. A missing or damaged fourth transfer retained the first three complete blocks, exactly 24,576 frames on both mono tracks.
+- A focused cross-engine repeat passed 10 cases. Chromium and Firefox passed synthetic mic capture, clock-follow recording, external Stop and cold recovery. All three engines reopened synthetic stereo and split pairs. The runner skipped the two microphone cases on WebKit because it lacks a simulated microphone.
+- The isolated local build and logs live at `/Volumes/External/Developer/Builds/OpenStudio/platform-qa/phone-f8ef28f` in `packets-build.log`, `packets-tsc.log`, `packets-unit.log`, `packets-pw.log` and `packets-clock.log`. Staff re-review passed. Tests used only synthetic fixtures. Physical route timing, subjective monitoring quality and a silent internal hardware substitution with no observable route change remain outside this evidence.

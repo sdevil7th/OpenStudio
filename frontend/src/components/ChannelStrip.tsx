@@ -485,7 +485,8 @@ export const ChannelStrip = React.memo(function ChannelStrip({
           )}
           style={!isMaster ? { borderColor: track.color || "#666" } : undefined}
         >
-          {isMaster ? "● MASTER ●" : track.name}
+          {isMaster ? <button type="button" className="hover:underline" title="Mix & Master"
+            onClick={()=>useDAWStore.setState({showMasterFinish:true})}>MASTER ▾</button> : track.name}
         </div>
 
         {/* Pre-fader controls — scrollable when content exceeds available space */}

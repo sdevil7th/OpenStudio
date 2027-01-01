@@ -1,5 +1,7 @@
 // @ts-nocheck
 import { commandManager } from "../commands";
+import type { MIDIEvent } from "../useDAWStore";
+import { planStrum, type StrumOptions } from "../../utils/strum";
 import { logBridgeError } from "../../utils/bridgeErrorHandler";
 import { getMIDIClipSourceLoopLength, syncTrackMIDIClipsToBackend } from "../../utils/midiClipSerialization";
 import {
@@ -9,6 +11,7 @@ import {
   clampMIDIVelocity as clampSharedMIDIVelocity,
   clipboardItemsFromPairs,
   eventsFromClipboardItems,
+  matchMIDINotePairs,
   noteIdFor as sharedNoteIdFor,
   parseMIDINotePairs,
   parseNoteIdentity,
@@ -1694,6 +1697,94 @@ export const midiActions = (set: SetFn, get: GetFn) => ({
         startTime: Math.max(0, Math.min(clipDuration - pair.duration, pair.startTime + (Math.random() * 2 - 1) * timing)),
         velocity: clampSharedMIDIVelocity(pair.velocity + (Math.random() * 2 - 1) * velocityAmount),
       }));
+    },
+
+    strumSelectedMIDINotes: (trackId: string, clipId: string, options: StrumOptions) => {
+      const clip = getEditableClip(get, trackId, clipId);
+      const before: string[] = [...get().selectedNoteIds];
+      if (!clip || !before.length) return [];
+      const selected = new Set(before);
+      const original: MIDIEvent[] = cloneEvents(clip.events);
+      const pairs = parseMIDINotePairs(original, clipId);
+      const chordNotes = pairs.filter(pair => selected.has(pair.id));
+      if (!chordNotes.length) return [];
+
+      // Use the real release, not the display duration, which pads very short notes.
+      const units = 1_000_000;
+      const strokes = planStrum(chordNotes.map(pair => ({
+        start: Math.round(pair.startTime * units),
+        duration: Math.round((pair.noteOff.timestamp - pair.startTime) * units),
+        pitch: pair.noteNumber,
+        velocity: pair.velocity,
+      })), units, options);
+      // Per-note expression travels with an onset. Separate aftertouch events
+      // are key/channel-wide, so never let a delayed onset pass one of them.
+      const pressure = new Map<number, number[]>();
+      const key = (pitch: number, channel = 1) => channel * 128 + pitch;
+      for (const event of original) {
+        if (event.type !== "polyPressure" || event.muted || event.note == null) continue;
+        const id = key(event.note, event.channel);
+        if (!pressure.has(id)) pressure.set(id, []);
+        pressure.get(id)!.push(event.timestamp);
+      }
+      for (const times of pressure.values()) times.sort((a, b) => a - b);
+      const events = original.slice();
+      const after = new Set(chordNotes.map((pair, index) => {
+        const { delay, velocity } = strokes[index];
+        if (!delay) return pair.id;
+        const timestamp = pair.startTime + delay / units;
+        if (pair.noteOff.timestamp - timestamp < SHARED_MIDI_NOTE_MIN_DURATION - 1e-12) {
+          throw Error("Shorten the stroke to leave at least 10 ms on each delayed note.");
+        }
+        const times = pressure.get(key(pair.noteNumber, pair.channel));
+        if (times) {
+          let first = 0, end = times.length;
+          while (first < end) {
+            const middle = (first + end) >>> 1;
+            if (times[middle] < pair.startTime) first = middle + 1;
+            else end = middle;
+          }
+          if (times[first] < timestamp) throw Error("Shorten the stroke or move key pressure after the delayed note starts.");
+        }
+        events[pair.onIndex] = { ...pair.noteOn, timestamp, velocity };
+        return sharedNoteIdFor(clipId, timestamp, pair.noteNumber, pair.noteOn.notePairId);
+      }));
+      if (events.every((event, index) => event === original[index])) return [];
+
+      // Older clips pair repeated pitches in onset order. Reject a crossing
+      // before publishing if it would steal a release or merge two selections.
+      const ends = new Map(pairs.map(pair => [events[pair.onIndex], pair.noteOff]));
+      const collision = pairs.some(pair => !selected.has(pair.id) && after.has(pair.id));
+      events.sort((a, b) => a.timestamp - b.timestamp);
+      const matches = matchMIDINotePairs(events);
+      if (collision || after.size < new Set(chordNotes.map(pair => pair.id)).size ||
+          events.some((event, i) => ends.has(event) && ends.get(event) !== events[matches[i]])) {
+        throw Error("Shorten the stroke to avoid crossing repeated notes of the same pitch.");
+      }
+
+      const nextIds = [...after];
+      const publish = (next: MIDIEvent[], selection: string[]) => {
+        setClipPatch(set, trackId, clipId, { events: cloneEvents(next) });
+        set((state: any) => {
+          const session = state.midiEditorSessions?.find((s: any) => s.trackId === trackId && s.clipId === clipId);
+          const patch = { selectedNoteIds: [...selection] };
+          return {
+            ...patchSessionInState(state, session?.sessionId, patch),
+            ...(state.pianoRollClipId === clipId && state.pianoRollTrackId === trackId ? patch : {}),
+          };
+        });
+        scheduleMIDITrackSync(get, trackId, true);
+      };
+      publish(events, nextIds);
+      commandManager.push({
+        type: "midi_strum",
+        description: "Strum MIDI chords",
+        timestamp: Date.now(),
+        execute: () => publish(events, nextIds),
+        undo: () => publish(original, before),
+      });
+      set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
+      return nextIds;
     },
 
     setSelectedMIDINoteVelocity: (trackId, clipId, velocity) =>

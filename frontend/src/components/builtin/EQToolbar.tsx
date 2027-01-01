@@ -1,11 +1,12 @@
 import { editorButton, editorSelect } from "./PluginEditorControls";
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Power, Redo2, Save, Settings2, Undo2 } from "lucide-react";
 import { nativeBridge, type BuiltInPluginAddress, type BuiltInPluginSchema } from "../../services/NativeBridge";
 import { Modal } from "../ui";
 import { EQPresetBrowser, eqSettingsClipboardKey } from "./EQPresetBrowser";
 import { findBuiltInParameter } from "../../utils/builtInExpandedSelectors";
 import { PluginFeatureFinder } from "./PluginFeatureFinder";
+import { studioVoices } from "../../data/studioVoices";
 import "./EQToolbar.css";
 
 export type { PluginEditorToolbarProps as EQToolbarProps } from "./PluginEditorContracts";
@@ -17,14 +18,66 @@ export const capturePluginState = async (address: BuiltInPluginAddress) => {
 };
 const equalValues = (a: Record<string, number>, b: Record<string, number>) => Object.keys(a).every(id => Math.abs(a[id] - b[id]) < 1e-5) && Object.keys(a).length === Object.keys(b).length;
 
-export function EQToolbar({ schema, address, canUndo, canRedo, onUndo, onRedo, onApplyValues, onApplyState, onRecallPreset, onFlush, onHostBypass }: EQToolbarProps) {
-  const [presets, setPresets] = useState<string[]>([]);
-  const [preset, setPreset] = useState("");
-  const [savedValues, setSavedValues] = useState<Record<string, number> | null>(Object.fromEntries(schema.parameters.filter(p => p.type !== "meter").map(p => [p.id, p.defaultValue])));
+type PresetSelection = { preset: string; values: Record<string, number> };
+function useComparison() {
   const [compare, setCompare] = useState<"A" | "B">("A");
   const slots = useRef<{ A: string | null; B: string | null }>({ A: null, B: null });
+  const [selections, setSelections] = useState<Partial<Record<"A" | "B", PresetSelection>>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const run = async (operation: () => Promise<boolean>) => {
+    if (busy) return;
+    setBusy(true); setError("");
+    try { if (!await operation()) throw new Error("The processor did not accept the change"); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "Operation failed"); }
+    finally { setBusy(false); }
+  };
+  const remember = (selection: PresetSelection) => setSelections(previous => ({ ...previous, [compare]: selection }));
+  const copy = (snapshot: string) => {
+    const destination = compare === "A" ? "B" : "A";
+    slots.current[destination] = snapshot;
+    setSelections(previous => ({ ...previous, [destination]: previous[compare] }));
+  };
+  return { compare, setCompare, slots, selections, remember, copy, busy, error, setError, run };
+}
+
+// Original and Studio presets mount different editors for the same instrument.
+// Keep each side's snapshot and named preset alive for that instance only.
+const InstrumentComparison = createContext<ReturnType<typeof useComparison> | null>(null);
+export function InstrumentComparisonOwner({ children }: { children: ReactNode }) {
+  const comparison = useComparison();
+  return <InstrumentComparison.Provider value={comparison}>{children}</InstrumentComparison.Provider>;
+}
+
+// The voice strip uses the same guarded preset operation as the toolbar.
+// The parent editor captures the full native state before and after recall.
+export function useInstrumentPresets({ address, onRecallPreset }: EQToolbarProps) {
+  const instrument = useContext(InstrumentComparison);
+  return {
+    busy: !instrument || instrument.busy,
+    recall: (preset: string) => void instrument?.run(async () => {
+      if (!await onRecallPreset(preset)) return false;
+      instrument.remember({ preset, values: eqValues(await nativeBridge.getBuiltInPluginSchema(address)) });
+      return true;
+    }),
+  };
+}
+
+export function EQToolbar({ schema, address, canUndo, canRedo, onUndo, onRedo, onApplyValues, onApplyState, onRecallPreset, onFlush, onHostBypass }: EQToolbarProps) {
+  const [presets, setPresets] = useState<string[]>([]);
+  const [localSelection, setLocalSelection] = useState<PresetSelection>(() => ({
+    preset: "",
+    values: schema.parameters.some(parameter => parameter.id === "studioModel")
+      ? eqValues(schema)
+      : Object.fromEntries(schema.parameters.filter(p => p.type !== "meter").map(p => [p.id, p.defaultValue])),
+  }));
+  const localComparison = useComparison();
+  const instrument = useContext(InstrumentComparison);
+  const { compare, setCompare, slots, copy, busy, error, setError, run } = instrument ?? localComparison;
+  const current = eqValues(schema);
+  const selected = instrument?.selections[compare];
+  const { preset, values: savedValues } = selected && selected.values.studioModel === current.studioModel
+    ? selected : localSelection;
   const [savedProgramMap, setSavedProgramMap] = useState("");
   const [savedIR, setSavedIR] = useState<string | null>(null);
   const irFingerprint = schema.impulseResponse ? JSON.stringify(schema.impulseResponse) : null;
@@ -40,23 +93,26 @@ export function EQToolbar({ schema, address, canUndo, canRedo, onUndo, onRedo, o
     return () => { mounted.current = false; };
   }, [schema.name]);
   useEffect(() => {
+    if (slots.current.A !== null && slots.current.B !== null) return;
     let retired = false;
     void capturePluginState(address).then(snapshot => {
       if (!retired) { if (slots.current.A === null) slots.current.A = snapshot; if (slots.current.B === null) slots.current.B = snapshot; }
     }).catch(() => { if (!retired) setError("Could not capture comparison state"); });
     return () => { retired = true; };
-  }, [address.trackId, address.chain, address.fxIndex]);
-  const current = eqValues(schema);
-  const run = async (operation: () => Promise<boolean>) => {
-    if (busy) return;
-    setBusy(true); setError("");
-    try { if (!await operation()) throw new Error("The processor did not accept the change"); }
-    catch (reason) { if (mounted.current) setError(reason instanceof Error ? reason.message : "Operation failed"); }
-    finally { if (mounted.current) setBusy(false); }
+  }, [address.trackId, address.chain, address.fxIndex, slots]);
+  const remember = (preset: string, readback: BuiltInPluginSchema) => {
+    const selection = { preset, values: eqValues(readback) };
+    // Recall can replace this toolbar before the bridge returns. Its owner
+    // survives the switch and must receive the result on the original side.
+    instrument?.remember(selection);
+    if (!mounted.current) return;
+    if (!instrument) setLocalSelection(selection);
+    setSavedProgramMap(readback.midiPrograms?.fingerprint ?? "");
+    setSavedIR(readback.impulseResponse ? JSON.stringify(readback.impulseResponse) : null);
   };
   const recall = (next: string) => void run(async () => {
     const ok = next === "" ? await onApplyState(JSON.stringify({ factoryDefault: true })) : await onRecallPreset(next);
-    if (ok) { const readback = await nativeBridge.getBuiltInPluginSchema(address); if (mounted.current) { setPreset(next); setSavedValues(eqValues(readback)); setSavedProgramMap(readback.midiPrograms?.fingerprint ?? ""); setSavedIR(readback.impulseResponse ? JSON.stringify(readback.impulseResponse) : null); } }
+    if (ok) remember(next, await nativeBridge.getBuiltInPluginSchema(address));
     return ok;
   });
   const switchCompare = (next: "A" | "B") => void run(async () => {
@@ -66,7 +122,8 @@ export function EQToolbar({ schema, address, canUndo, canRedo, onUndo, onRedo, o
     slots.current[compare] = snapshot;
     if (slots.current[next] === null) slots.current[next] = snapshot;
     const ok = await onApplyState(slots.current[next]!);
-    if (ok && mounted.current) setCompare(next);
+    // A successful recall can have unmounted this toolbar during the await.
+    if (ok) setCompare(next);
     return ok;
   });
   const fileAction = (action: "folder" | "import" | "export") => void run(async () => {
@@ -96,8 +153,15 @@ export function EQToolbar({ schema, address, canUndo, canRedo, onUndo, onRedo, o
     setFileMessage("Complete preset exported, including embedded assets.");
     return true;
   });
-  const index = presets.indexOf(preset);
-  const dirty = savedProgramMap !== (schema.midiPrograms?.fingerprint ?? "") || (savedValues !== null && !equalValues(savedValues, current)) || (savedIR !== null ? savedIR !== irFingerprint : Boolean(schema.impulseResponse && (schema.impulseResponse.name !== "Studio room (generated)" || Math.abs(schema.impulseResponse.trimSeconds - 1.2) > .0001)));
+  // Loading a Studio voice from the original editor remounts this toolbar.
+  // Give the recalled sound a distinct display value so Default still fires
+  // a real factory reset through the normal preset and Undo transaction.
+  const studioModel = current.studioModel;
+  const showVoice = studioModel !== undefined && (!preset || savedValues.studioModel !== studioModel);
+  const currentVoice = showVoice ? studioVoices.find(voice => voice.model === studioModel)?.name ?? "Studio voice" : "";
+  const index = presets.indexOf(showVoice ? `Factory - Starter ${currentVoice}` : preset);
+  const dirty = savedProgramMap !== (schema.midiPrograms?.fingerprint ?? "") || !equalValues(savedValues, current) || (savedIR !== null ? savedIR !== irFingerprint : Boolean(schema.impulseResponse && (schema.impulseResponse.name !== "Studio room (generated)" || Math.abs(schema.impulseResponse.trimSeconds - 1.2) > .0001)));
+  const showCurrent = showVoice || (instrument && !preset && dirty);
   const signalPath = schema.parameters.find(p => p.id === "signalPath");
   const bypass = schema.parameters.find(p => p.id === "bypass");
   const reverbType = schema.pluginId === "reverb" ? findBuiltInParameter(schema, "algorithm") : undefined;
@@ -105,7 +169,12 @@ export function EQToolbar({ schema, address, canUndo, canRedo, onUndo, onRedo, o
   const voicedPreset = `Factory - Voiced ${reverbVoice}`;
   return <><div className="plugin-toolbar relative flex min-h-12 shrink-0 items-center gap-1.5 border-b border-daw-border-light bg-daw-panel px-3 py-2 text-xs" aria-label="Plugin toolbar">
     <button className={editorButton} title="Previous preset" aria-label="Previous preset" disabled={busy || presets.length === 0} onClick={() => recall(presets[index < 0 ? presets.length - 1 : (index - 1 + presets.length) % presets.length])}><ChevronLeft size={14} /></button>
-    <select className={`${editorSelect} plugin-preset min-w-0 w-48`} aria-label="Preset" disabled={busy} value={preset} onChange={e => recall(e.target.value)}><option value="">Default{preset === "" && dirty ? " *" : ""}</option>{presets.map(p => <option key={p} value={p}>{p}{p === preset && dirty ? " *" : ""}</option>)}</select>
+    <select className={`${editorSelect} plugin-preset min-w-0 w-48`} aria-label="Preset" disabled={busy}
+      value={showCurrent ? "studio:current" : preset} onChange={e => recall(e.target.value)}>
+      {showCurrent && <option disabled value="studio:current">{currentVoice || "Current settings"}{dirty ? " *" : ""}</option>}
+      <option value="">Default{!showCurrent && preset === "" && dirty ? " *" : ""}</option>
+      {presets.map(p => <option key={p} value={p}>{p}{!showVoice && p === preset && dirty ? " *" : ""}</option>)}
+    </select>
     <button className={editorButton} title="Next preset" aria-label="Next preset" disabled={busy || presets.length === 0} onClick={() => recall(presets[(index + 1) % presets.length])}><ChevronRight size={14} /></button>
     <button className={editorButton} aria-label="Save preset" title="Save preset" disabled={busy} onClick={() => { setName(""); setSaveOpen(!saveOpen); }}><Save size={14} /></button>
     {schema.pluginId === "eq" && <button data-feature="midi-programs" className={editorButton} aria-label="Browse EQ presets" title="Presets and MIDI programs" disabled={busy} onClick={() => setLibraryOpen(true)}>…</button>}
@@ -113,7 +182,7 @@ export function EQToolbar({ schema, address, canUndo, canRedo, onUndo, onRedo, o
     <PluginFeatureFinder schema={schema} />
     <span className="min-w-0 flex-1 truncate text-[10px] text-daw-text-muted" role="status" title={error}>{error || (busy ? "Applying…" : dirty ? "Modified" : "")}</span>
     <button className={editorButton} disabled={busy || !canUndo} onClick={onUndo} aria-label="Undo" title="Undo"><Undo2 size={14} /></button><button className={editorButton} disabled={busy || !canRedo} onClick={onRedo} aria-label="Redo" title="Redo"><Redo2 size={14} /></button>
-    <div className="flex shrink-0 gap-1 whitespace-nowrap" aria-label="Compare"><button className={editorButton} disabled={busy} aria-pressed={compare === "A"} onClick={() => switchCompare("A")}>A</button><button className={editorButton} disabled={busy} aria-pressed={compare === "B"} onClick={() => switchCompare("B")}>B</button><button className={editorButton} disabled={busy} aria-label={`Copy ${compare} to ${compare === "A" ? "B" : "A"}`} title={`Copy ${compare} to ${compare === "A" ? "B" : "A"}`} onClick={() => void run(async () => { if (!await onFlush()) return false; slots.current[compare === "A" ? "B" : "A"] = await capturePluginState(address); return true; })}>{compare === "A" ? "A → B" : "B → A"}</button></div>
+    <div className="flex shrink-0 gap-1 whitespace-nowrap" aria-label="Compare"><button className={editorButton} disabled={busy} aria-pressed={compare === "A"} onClick={() => switchCompare("A")}>A</button><button className={editorButton} disabled={busy} aria-pressed={compare === "B"} onClick={() => switchCompare("B")}>B</button><button className={editorButton} disabled={busy} aria-label={`Copy ${compare} to ${compare === "A" ? "B" : "A"}`} title={`Copy ${compare} to ${compare === "A" ? "B" : "A"}`} onClick={() => void run(async () => { if (!await onFlush()) return false; copy(await capturePluginState(address)); return true; })}>{compare === "A" ? "A → B" : "B → A"}</button></div>
     {onHostBypass && typeof schema.hostBypassed === "boolean" ? <button className={`${editorButton} plugin-bypass ml-1`} disabled={busy}
       aria-label="Host bypass" aria-pressed={schema.hostBypassed} title="Bypass this FX slot"
       onClick={() => void run(() => onHostBypass(!schema.hostBypassed))}><Power size={14} /><span>{schema.hostBypassed ? "Bypassed" : bypass && bypass.value >= .5 ? "DSP bypass" : "Active"}</span></button> : bypass && <button className={`${editorButton} plugin-bypass ml-1`} disabled={busy} aria-label={schema.pluginId === "eq" ? "Bypass equalizer" : "Bypass processor"} aria-pressed={bypass.value >= .5} title="Bypass" onClick={() => void run(() => onApplyValues({ bypass: bypass.value >= .5 ? 0 : 1 }))}><Power size={14} /><span>{bypass.value >= .5 ? "Bypassed" : "Active"}</span></button>}
@@ -138,7 +207,7 @@ export function EQToolbar({ schema, address, canUndo, canRedo, onUndo, onRedo, o
       const snapshot = await nativeBridge.getBuiltInPluginSchema(address);
       const route = await nativeBridge.resolveBuiltInAddress(address);
       const ok = await nativeBridge.saveBuiltInFXPreset(route.trackId ?? "", route.fxIndex ?? -1, route.chain === "input", trimmed, route.chain);
-      if (ok && mounted.current) { setPresets(previous => [...previous, trimmed]); setPreset(trimmed); setSavedValues(eqValues(snapshot)); setSavedProgramMap(snapshot.midiPrograms?.fingerprint ?? ""); setSavedIR(snapshot.impulseResponse ? JSON.stringify(snapshot.impulseResponse) : null); setSaveOpen(false); }
+      if (ok && mounted.current) { setPresets(previous => [...previous, trimmed]); remember(trimmed, snapshot); setSaveOpen(false); }
       return ok;
     }); }}><label className="flex flex-col gap-2">Preset name<input autoFocus maxLength={80} className={editorSelect} value={name} onChange={e => setName(e.target.value)} onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); setSaveOpen(false); } }} /></label><div className="flex justify-end gap-2"><button type="button" className={editorButton} onClick={() => setSaveOpen(false)}>Cancel</button><button className={editorButton} type="submit" disabled={busy || !name.trim()}>Save</button></div></form>}
     {libraryOpen && <EQPresetBrowser programs={schema.midiPrograms} onProgramEdit={async edit => await onFlush() && await onApplyState(JSON.stringify({ eqMidiProgram: edit }))} presets={presets} selected={preset} busy={busy} onClose={() => setLibraryOpen(false)}

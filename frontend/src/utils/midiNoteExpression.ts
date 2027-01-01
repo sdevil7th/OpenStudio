@@ -1,5 +1,5 @@
 import type { MIDIClip, MIDIEvent } from "../store/useDAWStore";
-import { getVisibleMIDIEventsForClip } from "./midiClipSerialization";
+import { getVisibleMIDIEventsForClip } from "./midiClipProjection";
 import { parseMIDINotePairs, type MIDINotePair } from "./midiNotes";
 
 export interface ExpressionPoint { position: number; value: number }

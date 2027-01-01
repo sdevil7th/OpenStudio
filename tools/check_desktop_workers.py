@@ -26,7 +26,13 @@ def check(app, root, name, *flags):
     args = [str(app), *flags]
     args.extend([str(folder)] if name == "isolation" else ["--report", str(report)])
     print(f"Checking {name}...", flush=True)
-    process = subprocess.run(args, cwd=folder, timeout=360, check=False)
+    environment = os.environ.copy()
+    if os.name == "nt" and name == "collaboration":
+        # Restrict only the child. A packaged worker must not depend on a
+        # developer shell. Keep the interpreter and Windows system DLLs.
+        environment["PATH"] = os.pathsep.join((str(Path(sys.executable).parent),
+                                               str(Path(os.environ["SystemRoot"]) / "System32")))
+    process = subprocess.run(args, cwd=folder, timeout=360, check=False, env=environment)
     if not report.is_file():
         raise RuntimeError(f"{name} produced no report (exit {process.returncode})")
     result = json.loads(report.read_text(encoding="utf-8-sig"))

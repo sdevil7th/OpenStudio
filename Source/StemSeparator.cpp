@@ -3,6 +3,9 @@
 #include "AIManagedRuntime.h"
 #include "AIStemWorkspace.h"
 #include "AIHardwareProbe.h"
+#if JUCE_WINDOWS
+ #include "WindowsGpuProbe.h"
+#endif
 #include "AIRuntimeMaintenance.h"
 #include "MacDiffusersRuntime.h"
 #include <filesystem>
@@ -265,16 +268,12 @@ juce::String makeAiLogEvent (const juce::String& component,
     return juce::JSON::toString(juce::var(payload.release()), true);
 }
 
-[[maybe_unused]] bool isLikelyNvidiaWindowsMachine()
-{
 #if JUCE_WINDOWS
-    juce::ChildProcess probe;
-    const auto command = "powershell -NoProfile -Command \"try { (Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join '\\n' } catch { '' }\"";
-    if (probe.start(command) && probe.waitForProcessToFinish(8000))
-        return probe.readAllProcessOutput().containsIgnoreCase("nvidia");
-#endif
-    return false;
+bool isLikelyNvidiaWindowsMachine()
+{
+    return OpenStudioAI::windowsNvidiaAdapter().vendor != 0;
 }
+#endif
 
 #if JUCE_LINUX
 bool isLikelyNvidiaLinuxMachine()
@@ -941,6 +940,27 @@ StemSeparator::HardwareStatus StemSeparator::probeHardwareStatus() const
 #else
     auto probeNvidia = [] (HardwareStatus& target)
     {
+       #if JUCE_WINDOWS
+        // DXGI identifies physical adapters. CUDA eligibility additionally
+        // requires the same driver memory query as the Python installer.
+        // Only launch the vendor utility directly from its installation path.
+        if (!isLikelyNvidiaWindowsMachine()) return;
+        juce::File utility;
+        const auto system = juce::File::getSpecialLocation(juce::File::windowsSystemDirectory);
+        if (system.isDirectory())
+            utility = system.getChildFile("nvidia-smi.exe");
+        if (!utility.existsAsFile())
+        {
+            const auto programs = juce::File::getSpecialLocation(juce::File::globalApplicationsDirectory);
+            if (programs.isDirectory())
+                utility = programs.getChildFile("NVIDIA Corporation/NVSMI/nvidia-smi.exe");
+        }
+        juce::String output;
+        if (!utility.existsAsFile() || !OpenStudioAI::readCommandOutput(
+                { utility.getFullPathName(), "--query-gpu=name,memory.total", "--format=csv,noheader,nounits" },
+                output, {}, 5000.0))
+            return;
+       #else
         juce::ChildProcess probe;
         const auto command = "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits";
         if (! probe.start(command) || ! probe.waitForProcessToFinish(5000))
@@ -950,6 +970,7 @@ StemSeparator::HardwareStatus StemSeparator::probeHardwareStatus() const
         if (probe.getExitCode() != 0)
             return;
 
+       #endif
         juce::StringArray lines;
         lines.addLines(output);
         for (const auto& line : lines)
@@ -2980,7 +3001,7 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
             const auto installRoot = AIManagedRuntime::audioReleaseRoot(runtimeRoot);
             const auto readyMarker = AIManagedRuntime::audioReleaseMarker(runtimeRoot);
             const bool needsSetup = !compilerRequested && !AIManagedRuntime::audioReleaseReady(runtimeRoot);
-            const juce::String backend = isLikelyNvidiaWindowsMachine() ? "cu128" : "cpu";
+            const juce::String backend = probeHardwareStatus().gpuBackend == "cuda" ? "cu128" : "cpu";
             const juce::String downloader = "huggingface_hub==2.8.0";
            #else
             const auto installRoot = runtimeRoot;
@@ -3497,11 +3518,12 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
 
     installWorkerActive.store(true);
     backgroundTasks.addJob ([this, devFallbackEnabled, installFeatures, cpuOnly = installOptions.cpuOnly,
+                             cudaAvailable = hardware.gpuBackend == "cuda",
         automaticRepair = installOptions.automaticRepair, requiredBackend = installOptions.requiredBackend,
         requestedFeatures = requestedFeatureSelection, requestedFeature = installOptions.requestedFeature]
     {
         const InstallWorkerLifetime workerLifetime { installWorkerActive };
-        juce::ignoreUnused(cpuOnly);
+        juce::ignoreUnused(cpuOnly, cudaAvailable);
         const auto installerScript = findInstallerScript();
         const auto systemPython = findSystemPython();
         const auto logFile = getAiToolsInstallLogFile();
@@ -3829,7 +3851,7 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
 #elif JUCE_WINDOWS
                     if (auto* windowsPlatformObject = platformNode.getDynamicObject())
                     {
-                        const auto likelyNvidia = isLikelyNvidiaWindowsMachine();
+                        const bool likelyNvidia = !cpuOnly && cudaAvailable;
                         const auto audioGenerationRequested = installFeatures.contains(kFeatureAudioGeneration);
                         appendAiToolsLogLine("windowsHardwareClass=" + juce::String(likelyNvidia ? "nvidia" : "non-nvidia"));
                         const auto baseNode = windowsPlatformObject->getProperty("base");
@@ -3844,7 +3866,7 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
 
                             if (hasBaseRuntime && ! cudaInstallPlan.isVoid() && ! directmlInstallPlan.isVoid())
                             {
-                                if (likelyNvidia && ! cpuOnly && ! cudaNode.isVoid() && ! cudaNode.isUndefined())
+                                if (likelyNvidia && ! cudaNode.isVoid() && ! cudaNode.isUndefined())
                                     runtimeCandidates.add(buildCandidateFromNode("windows-base-x64:cuda",
                                                                                  "Windows base runtime + CUDA",
                                                                                  "Selected first because NVIDIA hardware was detected.",
@@ -3856,33 +3878,24 @@ juce::var StemSeparator::installAiTools (const juce::String& optionsJson)
                                     runtimeCandidates.add(buildCandidateFromNode("windows-base-x64:cpu", "Windows base runtime + CPU",
                                         "CPU execution is supported without a DirectML device; RoFormer cannot run its complex STFT on DirectML.",
                                         baseNode, "cpu", cpuPlan));
-                                if (! audioGenerationRequested && runtimeCandidates.isEmpty() && ! directmlNode.isVoid() && ! directmlNode.isUndefined())
+                                if (! cpuOnly && ! audioGenerationRequested && runtimeCandidates.isEmpty() && ! directmlNode.isVoid() && ! directmlNode.isUndefined())
                                     runtimeCandidates.add(buildCandidateFromNode("windows-base-x64:directml",
                                                                                  "Windows base runtime + DirectML",
                                                                                  likelyNvidia ? "Prepared as fallback if the CUDA backend install or probe fails." : "Selected because no NVIDIA hardware was detected.",
                                                                                  baseNode,
                                                                                  "directml",
                                                                                  directmlInstallPlan));
-                                if (! likelyNvidia && ! cudaNode.isVoid() && ! cudaNode.isUndefined() && runtimeCandidates.isEmpty())
-                                    runtimeCandidates.add(buildCandidateFromNode("windows-base-x64:cuda",
-                                                                                 "Windows base runtime + CUDA",
-                                                                                 "Using the CUDA backend because it is the only published Windows backend plan.",
-                                                                                 baseNode,
-                                                                                 "cuda",
-                                                                                 cudaInstallPlan));
                             }
                             else
                             {
                                 if (likelyNvidia && ! cudaNode.isVoid() && ! cudaNode.isUndefined())
                                     runtimeCandidates.add(buildCandidateFromNode("windows-cuda-x64", "Windows CUDA runtime", "Selected first because NVIDIA hardware was detected.", cudaNode));
-                                if (! audioGenerationRequested && ! directmlNode.isVoid() && ! directmlNode.isUndefined())
+                                if (! cpuOnly && ! audioGenerationRequested && ! directmlNode.isVoid() && ! directmlNode.isUndefined())
                                     runtimeCandidates.add(buildCandidateFromNode("windows-directml-x64", "Windows DirectML runtime", likelyNvidia ? "Prepared as fallback if CUDA validation fails." : "Selected because no NVIDIA hardware was detected.", directmlNode));
-                                if (! likelyNvidia && ! cudaNode.isVoid() && ! cudaNode.isUndefined() && runtimeCandidates.isEmpty())
-                                    runtimeCandidates.add(buildCandidateFromNode("windows-cuda-x64", "Windows CUDA runtime", "Using CUDA runtime because it is the only published Windows candidate.", cudaNode));
                             }
                         }
 
-                        if (runtimeCandidates.isEmpty() && ! audioGenerationRequested && getPropertyString(platformNode, "url").isNotEmpty())
+                        if (! cpuOnly && runtimeCandidates.isEmpty() && ! audioGenerationRequested && getPropertyString(platformNode, "url").isNotEmpty())
                             runtimeCandidates.add(buildCandidateFromNode("windows-legacy", "Windows runtime", "Using legacy flat Windows runtime manifest entry.", platformNode));
                     }
 #else

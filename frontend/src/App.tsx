@@ -69,7 +69,10 @@ import { Timeline } from "./components/Timeline";
 import { TimelineRuler } from "./components/TimelineRuler";
 import { MixerPanel } from "./components/MixerPanel";
 import { MainToolbar } from "./components/MainToolbar";
+import { DesktopFinish } from "./components/DesktopFinish";
+import { DesktopImportTempo } from "./components/DesktopImportTempo";
 import { TransportBar as BottomTransportBar } from "./components/TransportBar";
+import { watchCloud } from "./services/desktopCloud";
 import { MenuBar } from "./components/MenuBar";
 import { MasterTrackHeader } from "./components/MasterTrackHeader";
 import { ProjectTabBar } from "./components/ProjectTabBar";
@@ -184,6 +187,7 @@ const selectAppLayoutState = createStateKeySelector<ReturnType<typeof useDAWStor
 ]);
 
 function App() {
+  useEffect(watchCloud, []);
   const startupReadyReportedRef = useRef(false);
   const autoSaveInFlightRef = useRef(false);
   const [isStartupLoading, setIsStartupLoading] = useState(true);
@@ -353,6 +357,7 @@ function App() {
   const prewarmedMidiEditorSessionRef = useRef<string | null>(null);
 
   // Project loading state (separate selector to avoid unnecessary re-renders)
+  const showMasterFinish=useDAWStore(s=>s.showMasterFinish);
   const { isProjectLoading, projectLoadingMessage, historyBusy, queueRenderId } = useDAWStore(useShallow(state => ({
     isProjectLoading: state.isProjectLoading, projectLoadingMessage: state.projectLoadingMessage, historyBusy: state.historyBusy,
     queueRenderId:state.renderQueueBusy?state.renderQueue.find(job=>job.status==="rendering")?.id:undefined,
@@ -1801,6 +1806,7 @@ function App() {
       <FirstSessionReminder />
       {/* Transport Bar (above Mixer like Reaper) */}
       <div data-workspace-region="transport" tabIndex={-1} onFocusCapture={()=>activateShortcutContext({kind:"application"})} role="contentinfo" aria-label="Transport controls" data-comfortable-controls>
+        <DesktopImportTempo />
         <BottomTransportBar />
       </div>
 
@@ -2105,6 +2111,7 @@ function App() {
         </Suspense>
       )}
 
+      {showMasterFinish && <DesktopFinish/>}
       {tempoDetectionTarget && (
         <Suspense fallback={null}>
           <TempoDetectionModal />

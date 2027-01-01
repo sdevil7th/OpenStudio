@@ -445,6 +445,21 @@ class Server(ThreadingHTTPServer):
             self.slots.release()
 
 
+def load_windows_identity(context, root):
+    # CPython requires a filename for its key. The owner-only directory contains a
+    # temporary decrypted key only while SSL loads it; persistent storage is DPAPI.
+    key = root / "startup-key.pem"
+    try:
+        plain(key).unlink(missing_ok=True)
+        # No random plaintext staging filename: stop/restart can remove this
+        # exact owner-only temporary path even after an interrupted key write.
+        with key.open("xb") as output:
+            output.write(crypt(plain(root / "key.dpapi").read_bytes()))
+        context.load_cert_chain(plain(root / "cert.pem"), key)
+    finally:
+        key.unlink(missing_ok=True)
+
+
 def serve(root):
     root = plain(root)
     config_file = root / "host.secret"
@@ -457,18 +472,7 @@ def serve(root):
         context.load_cert_chain(plain(root / "cert.pem"), plain(root / "server-key.pem"), password=password)
         del password
     else:
-        # CPython requires a filename for its key. The owner-only directory contains a
-        # temporary decrypted key only while SSL loads it; persistent storage is DPAPI.
-        key = root / "startup-key.pem"
-        try:
-            plain(key).unlink(missing_ok=True)
-            # No random plaintext staging filename: stop/restart can remove this
-            # exact owner-only temporary path even after an interrupted key write.
-            with key.open("xb") as output:
-                output.write(crypt((root / "key.dpapi").read_bytes()))
-            context.load_cert_chain(root / "cert.pem", key)
-        finally:
-            key.unlink(missing_ok=True)
+        load_windows_identity(context, root)
     server = Server(("127.0.0.1", config["port"]), context, Room(root, config["token"]))
     config.update(port=server.server_port, endpoint="https://localhost:" + str(server.server_port), cert=(root / "cert.pem").read_text(encoding="ascii"))
     seal(config_file, config)

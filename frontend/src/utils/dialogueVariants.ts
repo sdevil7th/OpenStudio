@@ -1,7 +1,7 @@
 import type { LyricCue } from "./productionDocument";
 import { isDialogueLanguage, type DialogueCharacter } from "./dialogue";
 import { languageMatches } from "./speechControls";
-import { parseCharacterVoiceBinding, type CharacterVoiceBinding } from "./characterVoice";
+import { parseCharacterVoiceBinding, type CharacterVoiceBinding } from "./characterVoiceBinding";
 
 export interface SourceRevision {
   id: string;

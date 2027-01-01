@@ -1,4 +1,5 @@
 #pragma once
+#include "MIDIChaseZones.h"
 #include <array>
 #include <limits>
 #include <vector>
@@ -15,6 +16,8 @@ void prepareMIDINoteLifetimes(Entries& events, MessageAt messageAt)
     for(auto& channel:last)channel.fill(none);
     std::array<size_t,16> sounding {}; sounding.fill(none);
     std::array<bool,16> sustain {}, sostenuto {};
+    std::array<size_t,16> memberKey {}; memberKey.fill(none);
+    MIDIChaseZones zones;
     std::vector<size_t> nextKey(events.size(),none), next(events.size(),none), previous(events.size(),none);
     std::vector<bool> released(events.size(),false), captured(events.size(),false);
     const auto finish = [&](size_t index,size_t channel,double time)
@@ -22,6 +25,17 @@ void prepareMIDINoteLifetimes(Entries& events, MessageAt messageAt)
         events[index].soundingEndTime=time;
         if(previous[index]!=none)next[previous[index]]=next[index];else sounding[channel]=next[index];
         if(next[index]!=none)previous[next[index]]=previous[index];
+    };
+    const auto releaseKey = [&](size_t channel,size_t note,size_t index)
+    {
+        const auto voice=first[channel][note];
+        if(voice==none)return;
+        first[channel][note]=nextKey[voice];
+        if(first[channel][note]==none)last[channel][note]=none;
+        events[voice].noteOffTime=events[index].time;
+        events[voice].noteOffEvent=index;
+        released[voice]=true;
+        if(!sustain[channel]&&!captured[voice])finish(voice,channel,events[index].time);
     };
     for(size_t index=0;index<events.size();++index)
     {
@@ -31,37 +45,57 @@ void prepareMIDINoteLifetimes(Entries& events, MessageAt messageAt)
         if(message.isNoteOn())
         {
             const auto note=static_cast<size_t>(message.getNoteNumber());
+            if(zones.member(channel))
+            {
+                // A new finger on an occupied member implicitly lifts the old
+                // key. Its own pedal tail may survive the incoming note.
+                if(memberKey[channel]!=none) releaseKey(channel,memberKey[channel],index);
+                memberKey[channel]=note;
+            }
             if(last[channel][note]!=none)nextKey[last[channel][note]]=index;else first[channel][note]=index;
             last[channel][note]=index;
             next[index]=sounding[channel];if(next[index]!=none)previous[next[index]]=index;sounding[channel]=index;
         }
         else if(message.isNoteOff())
         {
-            const auto note=static_cast<size_t>(message.getNoteNumber()), voice=first[channel][note];
-            if(voice==none)continue;
-            first[channel][note]=nextKey[voice];if(first[channel][note]==none)last[channel][note]=none;
-            events[voice].noteOffTime=event.time;events[voice].noteOffEvent=index;released[voice]=true;
-            if(!sustain[channel]&&!captured[voice])finish(voice,channel,event.time);
+            const auto note=static_cast<size_t>(message.getNoteNumber());
+            releaseKey(channel,note,index);
+            if(memberKey[channel]==note) memberKey[channel]=none;
         }
         else if(message.isController())
         {
-            const int controller=message.getControllerNumber();const bool down=message.getControllerValue()>=64;
-            if(controller==64)sustain[channel]=down;
-            const bool capture=controller==66&&down&&!sostenuto[channel];
-            if(controller==66)sostenuto[channel]=down;
-            if(controller==121){sustain[channel]=false;sostenuto[channel]=false;}
-            const bool kill=controller==120, allOff=controller==123||controller>=124;
-            if(controller!=64&&controller!=66&&controller!=121&&!kill&&!allOff)continue;
-            if(kill||allOff){first[channel].fill(none);last[channel].fill(none);}
-            for(size_t voice=sounding[channel];voice!=none;)
+            const auto controller=message.getControllerNumber();
+            const auto change=zones.control(channel,controller,message.getControllerValue());
+            if(!change.receivers)continue;
+            const bool allOff=controller>=123;
+            for(size_t target=0;target<16;++target)
             {
-                const size_t following=next[voice];
-                if(capture)captured[voice]=!released[voice];
-                if((controller==66&&!down)||controller==121)captured[voice]=false;
-                if((kill||allOff)&&!released[voice])
-                {events[voice].noteOffTime=event.time;events[voice].noteOffEvent=index;released[voice]=true;}
-                if(kill||(released[voice]&&!sustain[channel]&&!captured[voice]))finish(voice,channel,event.time);
-                voice=following;
+                if(!(change.receivers & (1u<<target)))continue;
+                const bool down=zones.sostenuto(target);
+                const bool capture=down&&!sostenuto[target];
+                sostenuto[target]=down;
+                sustain[target]=zones.sustain(target);
+                const bool kill=change.reassigned || controller==120 || (allOff && zones.zoned(target));
+                if(kill||allOff)
+                {
+                    memberKey[target]=none;
+                    first[target].fill(none);
+                    last[target].fill(none);
+                }
+                for(size_t voice=sounding[target];voice!=none;)
+                {
+                    const size_t following=next[voice];
+                    if(capture)captured[voice]=!released[voice];
+                    if(!down)captured[voice]=false;
+                    if((kill||allOff)&&!released[voice])
+                    {
+                        events[voice].noteOffTime=event.time;
+                        events[voice].noteOffEvent=index;
+                        released[voice]=true;
+                    }
+                    if(kill||(released[voice]&&!sustain[target]&&!captured[voice]))finish(voice,target,event.time);
+                    voice=following;
+                }
             }
         }
     }

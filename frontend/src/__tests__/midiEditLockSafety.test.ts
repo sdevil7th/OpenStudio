@@ -8,6 +8,7 @@ import {
   useDAWStore,
 } from "../store/useDAWStore";
 import { noteIdFor } from "../utils/midiNotes";
+import { defaultStrum } from "../utils/strum";
 
 const originalState = useDAWStore.getState();
 const TRACK_ID = "midi-lock-track";
@@ -126,6 +127,7 @@ const mutationCases: readonly MutationCase[] = [
   ["reset quantize", (s) => s.resetMIDIQuantize(TRACK_ID, CLIP_ID)],
   ["freeze quantize", (s) => s.freezeMIDIQuantize(TRACK_ID, CLIP_ID)],
   ["humanize", (s) => s.humanizeSelectedMIDINotes(TRACK_ID, CLIP_ID)],
+  ["strum", (s) => s.strumSelectedMIDINotes(TRACK_ID, CLIP_ID, defaultStrum)],
   ["set velocity", (s) => s.setSelectedMIDINoteVelocity(TRACK_ID, CLIP_ID, 40)],
   ["scale velocity", (s) => s.scaleSelectedMIDINoteVelocity(TRACK_ID, CLIP_ID, 0.5)],
   ["randomize velocity", (s) => s.randomizeSelectedMIDINoteVelocity(TRACK_ID, CLIP_ID)],

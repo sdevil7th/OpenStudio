@@ -13,6 +13,7 @@ export type TONE3000SessionState = {
   status: TONE3000AuthStatus | null;
   user: TONE3000User | null;
   busy: boolean;
+  picker?: "waiting" | "canceling";
   bootstrapped: boolean;
   lastError: string;
   lastUpdatedAt: number;
@@ -67,6 +68,7 @@ function getSnapshot() {
   return state;
 }
 
+let pickerGeneration = 0;
 let profileGeneration = 0;
 let profileKey = "";
 async function fetchStatus() {
@@ -193,23 +195,46 @@ export async function refreshTONE3000Session(clientId = "") {
   }
 }
 
+// Only the system-browser picker owns a cancellation handle. A token refresh,
+// profile lookup or manual login must never cancel another rack's sign-in.
+export async function cancelTONE3000Picker() {
+  if (state.picker !== "waiting") return;
+  const generation = pickerGeneration;
+  setState({ picker: "canceling" });
+  try {
+    const result = await nativeBridge.cancelTONE3000AuthFlow();
+    if (!result.success) throw Error(result.error || "Could not stop the TONE3000 request.");
+  } catch (error) {
+    if (generation !== pickerGeneration || getTONE3000SessionSnapshot().picker !== "canceling") return;
+    setState({ picker: "waiting" });
+    throw error;
+  }
+  // The pending start call owns the final outcome, including a simultaneous return.
+}
+
 export async function startTONE3000InteractiveAuth(options: TONE3000AuthFlowOptions | string = {}) {
-  setState({ busy: true, lastError: "" });
+  if (state.picker) throw Error("A TONE3000 picker is already open.");
+  ++pickerGeneration;
+  setState({ busy: true, picker: "waiting", lastError: "" });
   try {
     const result: TONE3000AuthFlowResult = await nativeBridge.startTONE3000AuthFlow(options);
-    if (result.success || result.status === "connected") {
-      await fetchStatus().catch(() => null);
+    setState({ picker: undefined });
+    if (result.status === "connected") {
+      // A successful exchange is distinct from reading the newly stored account.
+      // Retry a transient bridge failure once, without reopening the browser.
+      const account = await fetchStatus().catch(() => fetchStatus().catch(() => null));
       announceSessionChange();
+      if (!account?.authenticated || account.expired) return { ...result, status: "unverified" };
     } else {
-      setState({ lastError: result.error || "" });
+      // Provider callback details can include untrusted query text.
+      setState({ lastError: result.status === "canceled" ? "" : "Could not connect to TONE3000. Choose Browse to retry." });
     }
     return result;
   } catch (error) {
-    const message = error instanceof Error ? error.message : "TONE3000 sign-in could not start.";
-    setState({ lastError: message });
+    setState({ lastError: "TONE3000 sign-in could not start." });
     throw error;
   } finally {
-    setState({ busy: false });
+    setState({ busy: false, picker: undefined });
   }
 }
 

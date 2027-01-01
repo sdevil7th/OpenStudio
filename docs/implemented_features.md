@@ -275,7 +275,7 @@ See [built-in plugin contracts and limits](free-plugins.md); implemented feature
 | Piano Roll note hover shows pitch name/number and velocity without pointer-driven React updates (development) | M | L |
 | Load/open virtual instrument on instrument tracks | H | H |
 | Built-in basic synth, piano, clean-guitar, drum, and fallback sampler paths | M | H |
-| Starter Library with twelve complete-state factory instrument sounds, three original editable MIDI sessions, sound sketches, saved learning steps and recovery/document Undo (development) | H | H |
+| Starter Library with 30 factory sounds including [18 modeled Studio voices](platform/studio-instruments.md), three original editable MIDI sessions, sound sketches, saved learning steps and recovery/document Undo (development) | H | H |
 | Local user-audio catalog with chosen roots, bounded worker scans, search/tags/favourites, missing/changed paths, rescan/cancel, atomic restart persistence; starter insertion on new tracks with optional tempo-map-aware MIDI and native-confirmed Undo/Redo (development) | H | H |
 | Audio-to-MIDI creates an adjacent MIDI track with undo support | H | H |
 

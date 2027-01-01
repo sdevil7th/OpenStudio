@@ -1,0 +1,81 @@
+import {readFile} from 'node:fs/promises'
+import {expect,test} from '@playwright/test'
+import {RATE} from '../session'
+import {wav} from '../wav'
+
+for (const width of [320,1180]) test('live channel insert, isolated pre send, master analysis and history at '+width, async({page:p})=>{
+  await p.setViewportSize({width,height:820})
+  await p.goto('/')
+  const click=(name:string)=>p.getByRole('button',{name,exact:true}).click()
+  const open=async()=>{
+    await click('Mixer and recording settings')
+    await p.locator('summary').filter({hasText:'Channel FX & sends'}).click()
+  }
+  const ready=()=>expect(p.getByRole('button',{name:'Export',exact:true})).toBeEnabled()
+  await p.getByLabel('Import audio file').setInputFiles({name:'Test.wav', mimeType:'audio/wav',
+    buffer:Buffer.from(wav([new Float32Array(18*RATE).fill(.125)]))})
+  await ready()
+  await open()
+  await p.getByLabel('Add group send').selectOption('1')
+  await p.getByLabel('Send 2 tap').selectOption('pre')
+  // Wait for the routing save before trying to focus the strip. A key sent
+  // to a disabled range is lost and leaves the main path audible at unity.
+  await ready()
+  const fader=p.getByLabel('Strip 1 volume',{exact:true})
+  await expect(fader).toBeEnabled()
+  await fader.press('Home')
+  await expect(fader).toHaveValue('0')
+  await ready()
+  await expect(p.getByLabel('Channel output').locator('option[value="1"]')).toHaveJSProperty('disabled',true)
+  await p.locator('summary').filter({hasText:'Master analysis'}).click()
+  expect(await p.locator('.inspector').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true)
+  await click('Play')
+  const level=()=>p.getByRole('meter',{name:'Master output peak'}).evaluate((m:HTMLMeterElement)=>m.value)
+  await expect.poll(level).toBeCloseTo(-30.1,1)
+  await expect(p.getByLabel('Send 2 tap')).toBeDisabled()
+  const drive=p.getByLabel('Saturation',{exact:true})
+  await drive.press('End')
+  await expect(drive).toHaveValue('100')
+  await expect.poll(level).toBeGreaterThan(-18)
+  await expect(p.getByRole('table',{name:'Master signal'})).toContainText('-15.8')
+  await click('Bypass FX')
+  await expect.poll(level).toBeCloseTo(-30.1,1)
+  await click('Mute send 2')
+  await expect.poll(level).toBe(-60)
+  await click('Stop')
+  await click('Undo')
+  await expect(p.getByRole('button',{name:'Mute send 2'})).toHaveAttribute('aria-pressed','false')
+  await click('Undo')
+  await expect(p.getByRole('button',{name:'Bypass FX',exact:true})).toHaveAttribute('aria-pressed','false')
+  await ready()
+  await p.reload()
+  await open()
+  await expect(drive).toHaveValue('100')
+  await expect(p.getByLabel('Send 2 tap')).toHaveValue('pre')
+  await click('Close mixer settings')
+  await click('Export')
+  const pending=p.waitForEvent('download')
+  await click('Group 2 · Group 2 · WAV')
+  const bytes=await readFile(await (await pending).path())
+  expect(bytes.readInt16LE(44+128*4)/32768).toBeCloseTo(.125*13/2.5*.25,4)
+})
+
+test('track properties opens the requested Channel FX in view on a phone', async({page})=>{
+  await page.setViewportSize({width:360,height:740})
+  await page.goto('/')
+  await page.getByLabel('Import audio file').setInputFiles(['Voice','Kit'].map(name=>({
+    name:name+'.wav',mimeType:'audio/wav',buffer:Buffer.from(wav([new Float32Array(4800)])),
+  })))
+  await page.getByRole('button',{name:'Import selected tracks',exact:true}).click()
+  const click=(name:string)=>page.getByRole('button',{name,exact:true}).click()
+  await expect(page.locator('.audio-clip')).toHaveCount(2)
+  await click('Track mixer')
+  await click('Track properties for Kit')
+  await click('Channel FX')
+  const disclosure=page.locator('summary').filter({hasText:'Channel FX & sends · Kit'})
+  await expect(disclosure).toBeInViewport()
+  await expect(page.getByLabel('Add group send')).toBeVisible()
+  await click('Close mixer settings')
+  await click('Mixer and recording settings')
+  await expect(page.getByLabel('Add group send')).toBeHidden()
+})

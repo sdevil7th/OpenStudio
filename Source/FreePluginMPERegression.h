@@ -1,5 +1,62 @@
 #pragma once
 
+// Send the portable writer's lower-zone declaration through the real plug-in.
+// A -12 member bend plus a +2 manager bend must match an ordinary channel
+// configured for -10 on the same key, including the first attack and pedal.
+template<class Instrument>
+bool checkStudioZonePlayback(int model)
+{
+    auto zone = std::make_unique<Instrument>(), plain = std::make_unique<Instrument>();
+    constexpr int frames = 256;
+    for (auto* processor : {zone.get(),plain.get()})
+    {
+        processor->studio.model = model;
+        processor->prepareToPlay(48000,frames);
+    }
+    juce::AudioBuffer<float> a(2,frames), b(2,frames);
+    juce::MidiBuffer left, right;
+    using Midi = juce::MidiMessage;
+    left.addEvent(Midi::controllerEvent(1,101,0),0);
+    left.addEvent(Midi::controllerEvent(1,100,6),0);
+    left.addEvent(Midi::controllerEvent(1,6,15),0);
+    left.addEvent(Midi::controllerEvent(1,101,127),0);
+    left.addEvent(Midi::controllerEvent(1,100,127),0);
+    left.addEvent(Midi::pitchWheel(1,16383),0);
+    left.addEvent(Midi::pitchWheel(2,6144),0);
+    right.addEvent(Midi::controllerEvent(2,101,0),0);
+    right.addEvent(Midi::controllerEvent(2,100,0),0);
+    right.addEvent(Midi::controllerEvent(2,6,10),0);
+    right.addEvent(Midi::pitchWheel(2,0),0);
+    float peak = 0;
+    for (int block=0; block<14; ++block)
+    {
+        if (block == 1)
+            for (auto* midi : {&left,&right}) midi->addEvent(Midi::noteOn(2,69,.8f),17);
+        if (block == 8)
+        {
+            left.addEvent(Midi::controllerEvent(1,64,127),44);
+            right.addEvent(Midi::controllerEvent(2,64,127),44);
+            for (auto* midi : {&left,&right}) midi->addEvent(Midi::noteOff(2,69),55);
+        }
+        if (block == 13)
+        {
+            left.addEvent(Midi::controllerEvent(1,120,0),91);
+            right.addEvent(Midi::controllerEvent(2,120,0),91);
+        }
+        zone->processBlock(a,left);
+        plain->processBlock(b,right);
+        left.clear(); right.clear();
+        for (int ch=0; ch<2; ++ch)
+            for (int i=0; i<frames; ++i)
+            {
+                const float x = a.getSample(ch,i), y = b.getSample(ch,i);
+                if (!std::isfinite(x) || !std::isfinite(y) || std::abs(x-y)>1.e-6f) return false;
+                peak = juce::jmax(peak,std::abs(x));
+            }
+    }
+    return peak>.001f && !zone->studio.active() && !plain->studio.active();
+}
+
 inline juce::var checkSynthMPE()
 {
     auto* result = new juce::DynamicObject(); result->setProperty("plugin", "Synth fixed-storage MPE zones and expression");
@@ -126,18 +183,25 @@ inline juce::var checkSynthMPE()
         chase = chase && noteCount == 1 && chased.members(false) == 7 && chased.members(true) == 7;
     }
     for (bool upper : {false, true})
+    for (bool quickTap : {false, true})
     {
         auto source = std::make_shared<OpenStudioBasicSynthInstrument>(); source->mpeEnabled.store(1);
         source->mpeLowerMembers.store(upper ? 0.0f : 15.0f); source->mpeUpperMembers.store(upper ? 15.0f : 0.0f);
         source->prepareToPlay(48000, 256); BuiltInInstrumentPreview preview;
         previewPass = previewPass && preview.send("mpe", source, 60, true, 48000, [] { return std::make_unique<OpenStudioBasicSynthInstrument>(); });
+        if (quickTap)
+            previewPass = previewPass && preview.send("mpe", source, 60, false, 48000, {});
         juce::AudioBuffer<float> audio(2, 256); double energy = 0;
         for (int i = 0; i < 5; ++i) { audio.clear(); preview.render(audio.getArrayOfWritePointers(), 2, 256, 48000); energy += audio.getMagnitude(0, 256); }
         previewPass = previewPass && energy > .01;
     }
     const auto schema = describeFreePluginForRegression(*original); const auto* descriptors = schema["parameters"].getArray();
     const bool appended = descriptors && descriptors->size() >= 43 && (*descriptors)[35]["id"].toString() == "matrix3Amount" && (*descriptors)[36]["id"].toString() == "mpeEnabled";
-    result->setProperty("pass", zones && ownership && rpnPass && finite && recall && ordering && chase && previewPass && appended && partitionError == 0 && transposeError < 2e-5 && slideDifference > 1);
+    const bool studio = checkStudioZonePlayback<OpenStudioBasicSynthInstrument>(4)
+        && checkStudioZonePlayback<OpenStudioCleanGuitarInstrument>(7)
+        && checkStudioZonePlayback<OpenStudioPianoInstrument>(12);
+    result->setProperty("studioPortableZonePlayback",studio);
+    result->setProperty("pass", studio && zones && ownership && rpnPass && finite && recall && ordering && chase && previewPass && appended && partitionError == 0 && transposeError < 2e-5 && slideDifference > 1);
     result->setProperty("chasedConfigurationBeforeExpressionAndNotes", chase); result->setProperty("isolatedLowerUpperPreview", previewPass);
     result->setProperty("zonesAndMasterExpression", zones); result->setProperty("memberReuseAndReset", ownership); result->setProperty("rpnRangesZonesNullNRPN", rpnPass);
     result->setProperty("finite", finite); result->setProperty("stateAndLegacyMigration", recall); result->setProperty("equalTimeOrder", ordering); result->setProperty("appendedDescriptors", appended);

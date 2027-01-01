@@ -19,6 +19,11 @@ on:
 permissions:
   contents: read
 
+# Supersede stale PR checks without cancelling main, manual qualification or retries.
+concurrency:
+  group: verify-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
+
 jobs:
   diagnostic-snap:
     name: Diagnostic Snap (unqualified; no publication)
@@ -69,6 +74,13 @@ jobs:
 
       - name: Check UI coverage inventory
         run: python3 tools/check-ui-coverage-inventory.py
+
+      # Uses the runner's JDK and clang. No Android SDK, hardware or credentials.
+      - name: Check Android host adapters
+        timeout-minutes: 4
+        env:
+          CXX: clang++
+        run: python3 -m unittest discover -s apps/android/tests -p 'test_*.py'
 
       - name: Run Python tooling unit tests
         run: >-
@@ -260,15 +272,61 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      # Browser shards split Playwright only. Keep Vitest and tsc once per OS.
       - name: Run frontend unit tests
+        if: startsWith(matrix.shard, '1/')
         run: npm test
 
       - name: Typecheck interaction browser regressions
+        if: startsWith(matrix.shard, '1/')
         run: npm run test:e2e:types
 
-      - name: Install browsers on Linux
+      - name: Check shortcut documentation and website reference fixtures
+        if: matrix.os == 'ubuntu-24.04' && matrix.shard == '1/4'
+        run: node --test ../tools/validate-input-docs.test.mjs
+
+      # The portable readers share desktop schemas. Exercise both runtimes
+      # offline in an existing Linux checkout, including the worker boundary.
+      - name: Check portable editor and isolated desktop sync
+        if: matrix.os == 'ubuntu-24.04' && matrix.shard == '1/4'
+        run: |
+          npm run test:web
+          npx --no-install vitest run --config cloud/vitest.config.ts
+          npx --no-install tsc -p web/tsconfig.json --noEmit
+
+      # Azure's preferred mirror can trickle data for minutes without hitting
+      # an idle timeout. Use the same Ubuntu mirrors on both hosted Linux jobs.
+      - &ubuntu-mirrors
+        name: Prefer Ubuntu's HTTPS mirrors
         if: runner.os == 'Linux'
-        run: npx playwright install --with-deps chromium webkit
+        shell: bash
+        run: |
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\n' \
+              | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+          fi
+
+      # Distinguish an unresponsive apt mirror from a stalled browser download.
+      # Retry only package acquisition. Never retry a failed UI assertion.
+      - name: Install Linux browser dependencies
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          config=$(sudo mktemp /etc/apt/apt.conf.d/99openstudio-XXXXXXXX)
+          trap 'sudo rm -f -- "$config"' EXIT
+          sudo tee "$config" >/dev/null <<'APT'
+          Acquire::Retries "2";
+          Acquire::http::Timeout "30";
+          Acquire::https::Timeout "30";
+          DPkg::Lock::Timeout "120";
+          APT
+          ./node_modules/.bin/playwright install-deps chromium webkit
+
+      - name: Download Linux browsers
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        run: ./node_modules/.bin/playwright install chromium webkit
 
       - name: Install browsers on Windows and macOS
         if: runner.os != 'Linux'
@@ -301,6 +359,20 @@ jobs:
           }
           NODE
 
+      # Reuse the one shard that typechecked the portable editor and its
+      # already-installed browser. The spec intercepts the packaged origin.
+      - name: Check Android render review and Undo
+        if: matrix.os == 'ubuntu-24.04' && matrix.shard == '1/4'
+        timeout-minutes: 4
+        run: |
+          npx --no-install vite build --config web/vite.config.ts
+          npm run test:web:e2e -- --project=chromium web/e2e/android-render.spec.ts
+
+      - name: Verify cloud retention with an intercepted Drive worker
+        if: matrix.os == 'ubuntu-24.04' && matrix.shard == '1/4'
+        timeout-minutes: 3
+        run: node --test --test-name-pattern='^chromium managed Drive worker round trip$' web/sync/direct/retention.smoke.mjs
+
       - name: Run shortcut and input-profile browser tests
         run: npm run test:e2e -- --shard=${{ matrix.shard }}
 
@@ -323,6 +395,7 @@ jobs:
           name: control-ui-${{ matrix.artifact }}
           path: |
             output/playwright/test-results
+            output/platform-web/results
             output/linux-control-ui
           if-no-files-found: ignore
 
@@ -435,7 +508,7 @@ jobs:
           TONE3000_PUBLISHABLE_KEY: ${{ vars.TONE3000_PUBLISHABLE_KEY }}
         shell: pwsh
         run: |
-          cmake -S . -B $env:BUILD_DIR -A x64 `
+          cmake -S . -B $env:BUILD_DIR -DOPENSTUDIO_YSFX_ARCHIVES=ON -A x64 `
             "-DOPENSTUDIO_TONE3000_CLIENT_ID_VALUE=$env:TONE3000_PUBLISHABLE_KEY" `
             "-DOPENSTUDIO_APP_VERSION=$env:VERSION" `
             "-DJUCE_ASIOSDK_PATH=$env:GITHUB_WORKSPACE/$env:ASIO_SDK_DIR" `
@@ -523,7 +596,18 @@ jobs:
       - name: Verify desktop workers (Windows Release)
         shell: pwsh
         timeout-minutes: 15
-        run: python -B tools/check_desktop_workers.py --app "$env:BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio.exe"
+        run: |
+          cmake --build "$env:BUILD_DIR" --config Release --target openstudio_windows_runtime_checks
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:OPENSTUDIO_WINDOWS_RUNTIME_CHECKS = (Resolve-Path "$env:BUILD_DIR/Release/openstudio_windows_runtime_checks.exe").Path
+          python -B -m unittest tests.test_windows_runtime tests.test_install_ai_tools_runtime_repair
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location tools
+          try {
+            python -B -m unittest test_collaboration
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
+          python -B tools/check_desktop_workers.py --app "$env:BUILD_DIR/OpenStudio_artefacts/Release/OpenStudio.exe"
 
       - name: Verify signed updater and restart persistence (Windows Release)
         shell: pwsh
@@ -798,17 +882,17 @@ jobs:
   verify-macos:
     if: inputs.snap_source_run == ''
     needs: support-packages
-    name: macOS native windows (${{ matrix.os }}; callback diagnostics ${{ matrix.os == 'macos-15-intel' && 'ON' || 'OFF' }})
+    name: &macos-name macOS native windows (${{ matrix.os }}; callback diagnostics ${{ matrix.os == 'macos-15-intel' && 'ON' || 'OFF' }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]
-    env:
+        os: [macos-15]
+    env: &macos-env
       VERSION: ${{ inputs.version || '0.1.10' }}
       BUILD_DIR: build-verify-macos
       CALLBACK_DIAGNOSTICS: ${{ matrix.os == 'macos-15-intel' && 'ON' || 'OFF' }}
-    steps:
+    steps: &macos-steps
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Validate candidate release notes
@@ -844,7 +928,7 @@ jobs:
           TONE3000_PUBLISHABLE_KEY: ${{ vars.TONE3000_PUBLISHABLE_KEY }}
         shell: bash
         run: |
-          cmake -S . -B "$BUILD_DIR" \
+          cmake -S . -B "$BUILD_DIR" -DOPENSTUDIO_YSFX_ARCHIVES=ON \
             -DCMAKE_BUILD_TYPE=Release \
             -DOPENSTUDIO_ENABLE_CALLBACK_DIAGNOSTICS="$CALLBACK_DIAGNOSTICS" \
             -DOPENSTUDIO_TONE3000_CLIENT_ID_VALUE="$TONE3000_PUBLISHABLE_KEY" \
@@ -1028,10 +1112,21 @@ jobs:
           path: ${{ runner.temp }}/candidate-macos-installed/
           if-no-files-found: warn
 
+  # Intel runs diagnostics only. It never downloads the Support payload.
+  verify-macos-intel:
+    if: inputs.snap_source_run == ''
+    name: *macos-name
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [macos-15-intel]
+    env: *macos-env
+    steps: *macos-steps
+
   qualify-macos-candidate-intel:
     if: inputs.snap_source_run == ''
     name: Installed universal DMG (Intel)
-    needs: verify-macos
+    needs: [verify-macos, verify-macos-intel]
     runs-on: macos-15-intel
     timeout-minutes: 15
     env:
@@ -1070,16 +1165,12 @@ jobs:
       - name: Validate AppImage release notes
         run: python3 tools/validate-release-notes.py --version "$VERSION"
 
+      - *ubuntu-mirrors
+
       - name: Install system dependencies
         shell: bash
         timeout-minutes: 15
         run: |
-          # The hosted image prefers Azure's mirror, which has stalled package
-          # downloads in this job. Use its existing official HTTPS fallbacks.
-          if [ -f /etc/apt/apt-mirrors.txt ]; then
-            printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\n' \
-              | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
-          fi
           bash ./tools/setup-linux-prereqs.sh
           sudo apt-get install -y xvfb xauth openbox python3-tk dbus-daemon gnome-keyring
 
@@ -1110,7 +1201,7 @@ jobs:
           TONE3000_PUBLISHABLE_KEY: ${{ vars.TONE3000_PUBLISHABLE_KEY }}
         shell: bash
         run: |
-          cmake -S . -B "$BUILD_DIR" -G Ninja \
+          cmake -S . -B "$BUILD_DIR" -DOPENSTUDIO_YSFX_ARCHIVES=ON -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DOPENSTUDIO_TONE3000_CLIENT_ID_VALUE="$TONE3000_PUBLISHABLE_KEY" \
             -DOPENSTUDIO_APP_VERSION="$VERSION" \

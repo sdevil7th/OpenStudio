@@ -94,7 +94,7 @@ function buildHelpTexts(): Record<string, HelpEntry> {
     },
     "fx.tone3000Login": {
       title: "Connect NAM Rack to TONE3000",
-      description: "In the Amp or Cab library, choose Connect TONE3000 beside the connection status in the results panel. Sign in in your browser, then return to OpenStudio. Release builds provide the application configuration; users do not need an API key. Login is remembered for this OS user and computer. Local captures and IR files work without login. A new computer needs its own first login.",
+      description: "Choose Browse or Connect TONE3000 in the amp, pedal or cabinet IR library. Sign in to open the picker. Select a tone, or click × in TONE3000’s toolbar after signing in to connect without a tone. Keep the browser tab open until you see Connected to OpenStudio, then switch back to NAM Rack. If you closed the tab early, cancel the request in NAM Rack and choose Browse again. No API key is needed. Login is remembered for this OS user and computer. Local captures and IR files work without login. A new computer needs its own first login.",
     },
     "navigation.essentials": {
       title: "Navigation & Essential Controls",

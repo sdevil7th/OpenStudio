@@ -1,4 +1,6 @@
 // @ts-nocheck
+import { checkAssistedMix, sameStrip, stripParameters } from "../../utils/assistedStrip";
+import { checkFinish, finishParameters } from "../../utils/masterFinish";
 import { nativeBridge } from "../../services/NativeBridge";
 import { commandManager } from "../commands";
 import { getProjectEpoch } from "../../utils/projectLifetime";
@@ -395,6 +397,7 @@ export const routingActions = (set: SetFn, get: GetFn) => ({
       const state = get();
       const snapshot: MixerSnapshot = {
         name,
+        masterFinish: state.masterFinish ?? null,
         timestamp: Date.now(),
         tracks: state.tracks.map((t) => ({
           id: t.id,
@@ -402,6 +405,7 @@ export const routingActions = (set: SetFn, get: GetFn) => ({
           pan: t.pan,
           mute: t.muted,
           solo: t.soloed,
+          assistedMix: t.assistedMix ?? null,
         })),
       };
       set((s) => {
@@ -415,6 +419,52 @@ export const routingActions = (set: SetFn, get: GetFn) => ({
       const state = get();
       const snapshot = state.mixerSnapshots[index];
       if (!snapshot) return;
+      const recallFinish = Object.hasOwn(snapshot, "masterFinish");
+      const oldFinish = state.masterFinish;
+      if (recallFinish && snapshot.masterFinish !== null) {
+        try { checkFinish(snapshot.masterFinish); }
+        catch { get().showToast("Invalid master settings in this snapshot.", "error"); return; }
+      }
+      const epoch = getProjectEpoch();
+      const strips = [];
+      for (const saved of snapshot.tracks) {
+        if (!Object.hasOwn(saved, "assistedMix")) continue;
+        const previous = state.tracks.find(t => t.id === saved.id);
+        if (!previous) continue;
+        if (saved.assistedMix != null) {
+          try { checkAssistedMix(saved.assistedMix); }
+          catch { get().showToast("Invalid assisted balance in the mixer snapshot.", "error"); return; }
+        }
+        if (!sameStrip(saved.assistedMix?.strip, previous.assistedMix?.strip))
+          strips.push({id:saved.id, before:previous.assistedMix?.strip, after:saved.assistedMix?.strip});
+      }
+      const restoreMaster = recallFinish && (snapshot.masterFinish ?? undefined) !== oldFinish;
+      const recallWithFinish = (finish, update, forward) => async () => {
+        if (epoch !== getProjectEpoch()) return false;
+        const done = [];
+        let ok = true;
+        for (const row of strips) {
+          const params = stripParameters(forward ? row.after : row.before);
+          ok = await nativeBridge.setAssistedStrip(row.id, params).catch(() => false);
+          if (epoch !== getProjectEpoch()) return false;
+          if (!ok) break;
+          done.push(row);
+        }
+        if (ok && restoreMaster) ok = await nativeBridge.setStudioFinish(finishParameters(finish, get().transport.tempo))
+          .catch(() => false);
+        if (epoch !== getProjectEpoch()) return false;
+        if (!ok) {
+          for (const row of done) {
+            if (epoch !== getProjectEpoch()) return false;
+            await nativeBridge.setAssistedStrip(row.id, stripParameters(forward ? row.before : row.after)).catch(() => false);
+          }
+          if (epoch === getProjectEpoch()) get().showToast("Could not restore mixer processing.", "error");
+          return false;
+        }
+        if (restoreMaster) set({ masterFinish: finish, isModified: true });
+        update();
+        return true;
+      };
 
       // Capture old state for undo
       const oldTrackStates = state.tracks.map((t) => ({
@@ -424,6 +474,7 @@ export const routingActions = (set: SetFn, get: GetFn) => ({
         pan: t.pan,
         muted: t.muted,
         soloed: t.soloed,
+        assistedMix: t.assistedMix,
       }));
 
       const command: Command = {
@@ -443,6 +494,7 @@ export const routingActions = (set: SetFn, get: GetFn) => ({
                 pan: saved.pan,
                 muted: saved.mute,
                 soloed: saved.solo,
+                assistedMix: Object.hasOwn(saved, 'assistedMix') ? saved.assistedMix ?? undefined : t.assistedMix,
               };
             }),
           }));
@@ -466,6 +518,7 @@ export const routingActions = (set: SetFn, get: GetFn) => ({
                 pan: old.pan,
                 muted: old.muted,
                 soloed: old.soloed,
+                assistedMix: old.assistedMix,
               };
             }),
           }));
@@ -479,9 +532,21 @@ export const routingActions = (set: SetFn, get: GetFn) => ({
         },
       };
 
-      commandManager.execute(command);
-      set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
-      get().showToast(`Recalled mixer snapshot "${snapshot.name}"`, "success");
+      const notify = () => {
+        set({ canUndo: commandManager.canUndo(), canRedo: commandManager.canRedo() });
+        get().showToast(`Recalled mixer snapshot "${snapshot.name}"`, "success");
+      };
+      if (restoreMaster || strips.length) {
+        const pending = commandManager.execute({
+          ...command,
+          execute: recallWithFinish(snapshot.masterFinish ?? undefined, command.execute, true),
+          undo: recallWithFinish(oldFinish, command.undo, false)
+        });
+        void Promise.resolve(pending).then(ok => { if (ok && epoch === getProjectEpoch()) notify(); });
+      } else {
+        commandManager.execute(command);
+        notify();
+      }
     },
 
     deleteMixerSnapshot: (index: number) => {

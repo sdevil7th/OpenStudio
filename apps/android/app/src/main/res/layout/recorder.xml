@@ -1,0 +1,79 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:fitsSystemWindows="true">
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1" android:fillViewport="true">
+    <LinearLayout style="@style/Row" android:orientation="vertical"
+        android:gravity="center_vertical" android:paddingHorizontal="@dimen/gutter"
+        android:paddingVertical="24dp">
+        <LinearLayout style="@style/Row" android:gravity="center_vertical"
+            android:orientation="horizontal" android:layout_marginBottom="24dp">
+            <ImageView android:layout_width="36dp" android:layout_height="36dp"
+                android:layout_marginEnd="10dp" android:src="@drawable/openstudio"
+                android:importantForAccessibility="no" />
+            <TextView style="@style/Row" android:text="@string/title"
+                android:textSize="24sp" android:textStyle="bold" />
+        </LinearLayout>
+        <LinearLayout style="@style/Row" android:orientation="vertical"
+            android:background="#1B1D20" android:padding="16dp">
+            <TextView style="@style/Row" android:text="@string/track"
+                android:textColor="#72BFFF" android:textStyle="bold" />
+            <TextView style="@style/Row" android:id="@+id/clock"
+                android:fontFamily="monospace" android:textSize="@dimen/clock_size"
+                android:layout_marginVertical="14dp" android:gravity="center"
+                android:maxLines="1" android:autoSizeTextType="uniform"
+                android:autoSizeMinTextSize="18sp" android:autoSizeMaxTextSize="@dimen/clock_size" />
+            <TextView style="@style/Row" android:id="@+id/status"
+                android:accessibilityLiveRegion="polite" android:gravity="center" />
+            <ProgressBar android:id="@+id/level" style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent" android:layout_height="16dp"
+                android:layout_marginTop="8dp" android:max="32768" android:progressTint="#57D6A1"
+                android:contentDescription="@string/level" />
+            <TextView style="@style/Row" android:id="@+id/journal"
+                android:textSize="13sp" android:textColor="#BDC5CC"
+                android:layout_marginTop="6dp" android:gravity="center" />
+            <TextView style="@style/Row" android:id="@+id/format" android:text="@string/format"
+                android:textColor="#BDC5CC" android:layout_marginTop="8dp" android:gravity="center" />
+        </LinearLayout>
+        <Button style="@style/Row" android:id="@+id/input"
+            android:textAllCaps="false" android:saveEnabled="false"
+            android:minHeight="48dp" android:backgroundTint="#303236" />
+        <CheckBox android:id="@+id/background_take" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:minHeight="48dp"
+            android:visibility="gone" android:saveEnabled="false" android:text="@string/background_opt_in" />
+        <CheckBox android:id="@+id/monitor" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:minHeight="48dp"
+            android:saveEnabled="false" android:text="@string/monitor" />
+        <CheckBox android:id="@+id/low_cut" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:minHeight="48dp"
+            android:visibility="gone" android:saveEnabled="false" android:text="@string/low_cut" />
+        <TextView style="@style/Row" android:id="@+id/headphones"
+            android:layout_marginHorizontal="6dp" android:layout_marginBottom="10dp"
+            android:textSize="13sp" android:textColor="#BDC5CC" android:text="@string/headphones" />
+        <Button style="@style/Row" android:id="@+id/retry" android:text="@string/retry_recovery"
+            android:visibility="gone" android:saveEnabled="false" android:textAllCaps="false"
+            android:minHeight="48dp" android:backgroundTint="#5C3D21" />
+        <TextView style="@style/Row" android:id="@+id/selected"
+            android:padding="6dp" android:textStyle="bold" />
+        <LinearLayout style="@style/Row">
+            <Button style="@style/Action" android:id="@+id/takes" android:text="@string/takes" />
+            <Button style="@style/Action" android:id="@+id/export" android:text="@string/export" />
+        </LinearLayout>
+        <Button style="@style/Row" android:id="@+id/add_take"
+            android:text="@string/add_take" android:textAllCaps="false"
+            android:minHeight="56dp" android:backgroundTint="#0067B5" />
+        <TextView style="@style/Row" android:text="@string/studio_limit"
+            android:textSize="13sp" android:layout_marginVertical="6dp" android:textColor="#BDC5CC" />
+        <Button style="@style/Row" android:id="@+id/studio" android:text="@string/studio"
+            android:textAllCaps="false" android:minHeight="56dp" android:backgroundTint="#303236" />
+        <TextView style="@style/Row" android:text="@string/privacy"
+            android:layout_marginTop="18dp" android:textColor="#BDC5CC" />
+    </LinearLayout>
+    </ScrollView>
+        <LinearLayout style="@style/Row" android:layout_marginVertical="8dp" android:paddingHorizontal="@dimen/gutter">
+            <Button style="@style/Action" android:id="@+id/record"
+                android:text="@string/record" android:backgroundTint="#BB263C" />
+            <Button style="@style/Action" android:id="@+id/play"
+                android:text="@string/play" android:backgroundTint="#0067B5" />
+        </LinearLayout>
+</LinearLayout>

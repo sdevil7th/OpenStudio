@@ -1,4 +1,6 @@
 @import "tailwindcss";
+/* Only the standalone PWA consumes the web editor's utility classes. */
+@source not "../web";
 
 /* Custom DAW Theme */
 @theme {

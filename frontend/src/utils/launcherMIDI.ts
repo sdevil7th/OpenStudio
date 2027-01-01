@@ -1,7 +1,7 @@
 import type { MIDIClip, MIDIEvent, MIDITrackEffect, Track } from "../store/useDAWStore";
 import type { LauncherCapture, LauncherSlot } from "./clipLauncher";
 import { musicalWarpClock } from "./audioWarp";
-import { applyMIDITrackEffects, getMIDIClipSourceLoopLength, getVisibleMIDICCEventsForClip, getVisibleMIDIEventsForClip } from "./midiClipSerialization";
+import { applyMIDITrackEffects, getMIDIClipSourceLoopLength, getVisibleMIDICCEventsForClip, getVisibleMIDIEventsForClip } from "./midiClipProjection";
 import { matchMIDINotePairs } from "./midiNotes";
 
 const finite = (n: unknown, low: number, high: number): n is number => typeof n === "number" && Number.isFinite(n) && n >= low && n <= high;

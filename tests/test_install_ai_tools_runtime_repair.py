@@ -104,6 +104,79 @@ class AutomaticBackendValidationTests(unittest.TestCase):
                 self.assertIsNone(installer.resolve_fallback_backend_install_plan(root, "cuda", required_backend="cuda"))
 
 
+class NvidiaDriverTests(unittest.TestCase):
+    def test_windows_lookup_without_path_and_missing_or_unusable_driver(self):
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.dict(installer.os.environ, {"PATH": ""}),
+              patch.object(installer.platform, "system", return_value="Windows"),
+              patch.object(installer.ctypes, "windll", create=True) as windows,
+              patch.object(installer.subprocess, "run") as run):
+            system = Path(directory) / "System32"
+            programs = Path(directory) / "Program Files"
+            vendor = programs / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe"
+
+            def system_directory(buffer, capacity):
+                buffer.value = str(system)
+                return len(buffer.value)
+
+            def program_files(hwnd, folder_id, token, flags, buffer):
+                self.assertEqual(folder_id, 0x26)
+                buffer.value = str(programs)
+                return 0
+
+            windows.kernel32.GetSystemDirectoryW.side_effect = system_directory
+            windows.shell32.SHGetFolderPathW.side_effect = program_files
+            self.assertIsNone(installer._probe_nvidia_gpu())
+            self.assertFalse(installer.is_windows_nvidia_machine())
+            run.assert_not_called()
+            vendor.parent.mkdir(parents=True)
+            vendor.touch()
+            run.return_value = CompletedProcess([], 0, "NVIDIA Test, 8192")
+            self.assertEqual(installer._probe_nvidia_gpu()["gpuMemoryMb"], 8192)
+            self.assertTrue(installer.is_windows_nvidia_machine())
+            self.assertEqual([call.args[0][0] for call in run.call_args_list], [str(vendor)] * 2)
+            system.mkdir()
+            (system / "nvidia-smi.exe").touch()
+            run.return_value = CompletedProcess([], 1, "")
+            self.assertFalse(installer.is_windows_nvidia_machine())
+            self.assertEqual(run.call_args.args[0][0], str(system / "nvidia-smi.exe"))
+            windows.kernel32.GetSystemDirectoryW.side_effect = OSError()
+            windows.shell32.SHGetFolderPathW.side_effect = OSError()
+            run.reset_mock()
+            self.assertFalse(installer.is_windows_nvidia_machine())
+            run.assert_not_called()
+
+    def test_linux_uses_path(self):
+        with (patch.object(installer.platform, "system", return_value="Linux"),
+              patch.object(installer.subprocess, "run") as run):
+            run.return_value = CompletedProcess([], 0, "NVIDIA Test, 4096")
+            self.assertEqual(installer._probe_nvidia_gpu()["gpuMemoryMb"], 4096)
+            self.assertEqual(run.call_args.args[0][0], "nvidia-smi")
+
+
+class WindowsLockedFileTests(unittest.TestCase):
+    def test_short_lock_drains_without_enumerating_processes(self):
+        with (tempfile.TemporaryDirectory() as root,
+              patch.object(installer.platform, "system", return_value="Windows"),
+              patch.object(installer.shutil, "rmtree", side_effect=[PermissionError(), None]) as remove,
+              patch.object(installer.time, "sleep") as wait,
+              patch.object(installer.subprocess, "run", side_effect=AssertionError("unexpected process"))):
+            installer.remove_tree_with_retries(Path(root))
+            self.assertEqual(remove.call_count, 2)
+            wait.assert_called_once_with(1.0)
+
+    def test_persistent_lock_is_reported_after_bounded_retries(self):
+        with (tempfile.TemporaryDirectory() as root,
+              patch.object(installer.platform, "system", return_value="Windows"),
+              patch.object(installer.shutil, "rmtree", side_effect=PermissionError("still locked")) as remove,
+              patch.object(installer.time, "sleep") as wait,
+              patch.object(installer.subprocess, "run", side_effect=AssertionError("unexpected process"))):
+            with self.assertRaisesRegex(PermissionError, "still locked"):
+                installer.remove_tree_with_retries(Path(root))
+            self.assertEqual(remove.call_count, 3)
+            self.assertEqual(wait.call_count, 2)
+
+
 class RepairWindowsReusedRuntimeTests(unittest.TestCase):
     def make_runtime_layout(self, temp_dir: str) -> tuple[Path, Path, Path, Path]:
         runtime_root = Path(temp_dir) / "stem-runtime"
@@ -126,7 +199,6 @@ class RepairWindowsReusedRuntimeTests(unittest.TestCase):
                 patch.object(installer.platform, "system", return_value="Windows"),
                 patch.object(installer, "probe_windows_reused_runtime_health", return_value=True),
                 patch.object(installer, "run_step_process") as run_step_process,
-                patch.object(installer, "terminate_windows_runtime_lock_holders") as terminate_holders,
                 patch.object(installer, "emit", Mock()),
                 patch.object(installer, "log_event", Mock()),
             ):
@@ -146,7 +218,6 @@ class RepairWindowsReusedRuntimeTests(unittest.TestCase):
             self.assertEqual(returned_version, (3, 11, 9))
             self.assertTrue(reused)
             run_step_process.assert_not_called()
-            terminate_holders.assert_not_called()
 
     def test_locked_runtime_file_triggers_single_rebuild(self):
         with tempfile.TemporaryDirectory() as temp_dir:

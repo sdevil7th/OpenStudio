@@ -119,7 +119,7 @@ export const stepSequencerActions = (set: Set, get: () => Store) => {
         const added = await nativeBridge.addTrack(id, "instrument");
         if (added !== id) throw new Error("Could not create the drum track.");
         await syncTrackCoreToBackend(track);
-        if (!await nativeBridge.addTrackBuiltInFX(id, "OpenStudio Drums", false)) throw new Error("Could not load OpenStudio Drums.");
+        if (!await nativeBridge.addNewTrackBuiltInFX(id, "OpenStudio Drums", false)) throw new Error("Could not load OpenStudio Drums.");
       };
       try {
         await prepare();

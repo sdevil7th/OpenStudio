@@ -1,0 +1,17 @@
+# P2 · Android recording interruption protection
+
+Private development checkpoint following `f8ef28f`. This is host-based lifecycle and synthetic recording evidence. A phone, microphone, user project, remote account and distribution were not used.
+
+## Changes
+
+- `EditorMicrophone` and `StudioActivity` bind the WebView permission to the ready foreground editor. A positive Android dialog result while paused waits for resume and a fresh OS permission check. A stopped or replaced page cannot retain its request. Cancelling a WebView request leaves its outstanding system result unable to satisfy a second request.
+- `EditorInputGuard` snapshots visible input IDs, checks again on a worker before the initial grant and every renewal, and retires the lease on missing or additional sources. The additional worker comparisons address a staff review finding about unplugging between inventory and callback registration, or missed OEM callbacks. An unrelated input hot-plug can conservatively interrupt a take. The monitor still requires a single predicted wired output on API 33+. The check cannot guarantee physical output or identify an unreported OS reroute.
+- `CaptureEnvironment` and `CaptureRules` distinguish unreadable storage from actual low space. The native watchdog expires a blocked check after five seconds. The matching editor guard requires a renewed positive result after startup and interrupts if renewals disappear for eight seconds. A stale or unrelated response cannot extend a lease. These are main-thread and browser timers, subject to scheduling pauses. The existing host interruption path mutes monitoring and stops the take.
+- `RecorderActivity` now reads the sealed-take receipt on its serial worker on reopen and selection. A stale receipt at the same filename can no longer supply a stop reason or block count from a static path cache. A missing receipt leaves the WAV available. Quick tells the user that the first permission grant requires another tap on Record. No new permission, service, background capture or change to the audio callback was introduced.
+
+## Checks
+
+- `apps/android/tests/test_input_guard.py` + `EditorInputGuardTest.java` passed on the host JVM. Framework doubles covered delayed and denied permission, already-granted access, cancellation, backgrounding, API 32 dry versus monitored, API 33 wired, multiple and unsupported outputs, route drift, noisy broadcast, missing input callbacks, removed permission, storage, heat, memory, timeout, a late worker and a closed bridge.
+- `apps/android/tests/test_recorder.py` passed all six host checks, including the updated `CaptureRulesTest.java`, receipt identity after the mtime changed on the same valid WAV and synthetic 900-second mono and stereo PCM checks. This verifies deterministic file and queue behavior. Physical latency and listening quality remain unassessed.
+- `frontend/web/nativeInput/guard.test.ts` passed all seven checks and the web TypeScript check passed. A private Drive-enabled Android SDK 36 Debug Java compilation passed offline against an isolated source copy with a dummy client ID, excluding web staging. No APK was installed.
+- Logs are in `/Volumes/External/Developer/Builds/OpenStudio/platform-qa/phone-f8ef28f` under `lease-native.log`, `lease-web.log`, `lease-recorder.log`, `lease-tsc.log` and `isolated-android.FoF5x1/compile.log`. Staff re-review passed the registration-gap fix. Real screen lock, calls, OEM USB routing, full physical storage, abrupt process loss and actual WebView permission sequencing still need device checks.

@@ -2,6 +2,7 @@
 #include "MixerGain.h"
 #include "PluginAutomationDelivery.h"
 #include "PreparedMIDINoteLifetimes.h"
+#include "MIDIChaseGestures.h"
 #include "MIDIParameterChase.h"
 #include "MIDIOutputNotePolicy.h"
 #include "AppPaths.h"
@@ -2339,6 +2340,8 @@ void TrackProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     // Tracks are also prepared directly before a running graph adds its node.
     // Keep AudioProcessor's metadata in sync: the fallback sampler and automation
     // read getSampleRate(), which otherwise remains zero until graph preparation.
+    assistedStrip.reset();
+    assistedNextTime = -1.;
     setRateAndBufferSizeDetails(sampleRate, samplesPerBlock);
     realtimeFXTailSampleRateHz.store(
         juce::roundToInt(juce::jlimit(8000.0, 384000.0,
@@ -2634,9 +2637,10 @@ void TrackProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
     (void) tryProcessBlock(buffer, midiMessages);
 }
 
-bool TrackProcessor::tryProcessBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
+bool TrackProcessor::tryProcessBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages,
+                                     OfflineBalance* balance)
 {
-    return tryProcessTrackBlock(buffer, midiMessages, false);
+    return tryProcessTrackBlock(buffer, midiMessages, false, balance);
 }
 
 bool TrackProcessor::processFreezeCaptureBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
@@ -2645,7 +2649,7 @@ bool TrackProcessor::processFreezeCaptureBlock(juce::AudioBuffer<float>& buffer,
 }
 
 bool TrackProcessor::tryProcessTrackBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages,
-                                          bool freezeCapture)
+                                          bool freezeCapture, OfflineBalance* balance)
 {
     // Main-pair PDC and multichannel processor storage are prepared off-thread.
     // Reject before any DSP, pointer access or send tap can observe a malformed
@@ -2692,11 +2696,11 @@ bool TrackProcessor::tryProcessTrackBlock(juce::AudioBuffer<float>& buffer, juce
             const auto* graph = realtimeGraphSnapshotForAudio.load(std::memory_order_seq_cst);
             processTrackPDC(buffer);
             (void) processTrackOutput(buffer, graph != nullptr && !graph->sends.empty(),
-                blockStartTimeSeconds, juce::jmax(1.0, getSampleRate()), panLaw.load(std::memory_order_acquire));
+                blockStartTimeSeconds, juce::jmax(1.0, getSampleRate()), panLaw.load(std::memory_order_acquire), balance);
         }
     }
-    else if (!tryProcessTinyEmptyGraph(buffer, midiMessages))
-        processBlockInternal(buffer, midiMessages);
+    else if (balance || !tryProcessTinyEmptyGraph(buffer, midiMessages))
+        processBlockInternal(buffer, midiMessages, nullptr, false, balance);
     return true;
 }
 
@@ -3571,7 +3575,8 @@ juce::var TrackProcessor::runPreparedPDCRegression()
 }
 
 float TrackProcessor::processTrackOutput(juce::AudioBuffer<float>& buffer, bool capturePreFader,
-                                        double blockTimeSeconds, double processingSampleRate, PanLaw blockPanLaw)
+                                        double blockTimeSeconds, double processingSampleRate, PanLaw blockPanLaw,
+                                        OfflineBalance* balance)
 {
     const int bufferChannels = buffer.getNumChannels(), numSamps = buffer.getNumSamples();
     // ===== DC OFFSET REMOVAL (after FX, before gain) =====
@@ -3624,6 +3629,19 @@ float TrackProcessor::processTrackOutput(juce::AudioBuffer<float>& buffer, bool 
                 buffer.getWritePointer(ch),
                 buffer.getReadPointer(ch),
                 buffer.getNumSamples());
+    }
+
+    // Process program audio before the pre-fader tap. Inactive tracks keep
+    // the existing path, including JUCE's cleared-buffer flag.
+    if ((balance || hasAssistedStrip()) && bufferChannels > 0)
+    {
+        auto& strip = balance ? balance->strip : assistedStrip;
+        auto& nextTime = balance ? balance->nextTime : assistedNextTime;
+        if (std::abs(blockTimeSeconds - nextTime) * processingSampleRate > 1.)
+            strip.reset();
+        strip.process(buffer.getWritePointer(0), bufferChannels > 1 ? buffer.getWritePointer(1) : nullptr,
+                      numSamps, processingSampleRate);
+        nextTime = blockTimeSeconds + numSamps / std::max(1., processingSampleRate);
     }
 
     // ===== POST-FX WIDTH =====
@@ -3713,6 +3731,8 @@ float TrackProcessor::processTrackOutput(juce::AudioBuffer<float>& buffer, bool 
     {
         float leftGain  = cachedPanL.load(std::memory_order_relaxed);
         float rightGain = cachedPanR.load(std::memory_order_relaxed);
+        if (balance)
+            computePanLawGains(blockPanLaw, balance->pan, MixerGain::fromDecibels(balance->db), leftGain, rightGain);
 
         if (bufferChannels >= 1)
             buffer.applyGain(0, 0, numSamps, leftGain);
@@ -3815,7 +3835,8 @@ bool TrackProcessor::tryProcessTinyEmptyGraph(juce::AudioBuffer<float>& buffer, 
 }
 
 void TrackProcessor::processBlockInternal (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages,
-                                           const RealtimeGraphSnapshot* workerGraph, bool freezeCapture)
+                                           const RealtimeGraphSnapshot* workerGraph, bool freezeCapture,
+                                           OfflineBalance* balance)
 {
     markRealtimeDSPStage("track.enter");
  #if OPENSTUDIO_ENABLE_CALLBACK_DIAGNOSTICS
@@ -5316,7 +5337,7 @@ void TrackProcessor::processBlockInternal (juce::AudioBuffer<float>& buffer, juc
     }
     markRealtimeDSPStage("track.strip");
     const float peak = processTrackOutput(buffer, sendSnapshot && !sendSnapshot->empty(),
-        blockTimeSeconds, processingSampleRate, blockPanLaw);
+        blockTimeSeconds, processingSampleRate, blockPanLaw, balance);
     finishRealtimeFXTailDrain(peak);
     markRealtimeDSPStage("track.output");
 
@@ -7132,6 +7153,8 @@ void TrackProcessor::appendScheduledMIDIChaseToBuffer(juce::MidiBuffer& destinat
         return;
 
     MIDIParameterChase parameterChase;
+    MIDIChaseZones zones;
+    MIDIChaseGestures<ScheduledMIDISnapshot::Entry> gestures;
     std::array<std::array<bool,128>,16> soundingKeys {};
     std::array<const ScheduledMIDISnapshot::Entry*,16> sostenutoCapture {};
     std::array<std::array<const ScheduledMIDIEvent*, 128>, 16> ccChase {};
@@ -7140,9 +7163,14 @@ void TrackProcessor::appendScheduledMIDIChaseToBuffer(juce::MidiBuffer& destinat
     std::array<const ScheduledMIDIEvent*, 16> pressureChase {};
     std::array<const ScheduledMIDIEvent*, 16> programChase {};
     std::array<std::array<const ScheduledMIDIEvent*, 2>, 16> programBankChase {};
-    std::array<bool,16> sostenutoDown {};
     const double seekSample = std::round(blockTimeSeconds * sampleRate);
     const auto sampleOf = [sampleRate](double time) { return std::round(time * sampleRate); };
+    const auto eligible = [&](const ScheduledMIDISnapshot::Entry& entry)
+    {
+        const auto& clip=clips->clips[entry.clip];const auto& message=clip.events[entry.event].message;
+        return message.isNoteOn()&&sampleOf(entry.time)<seekSample&&sampleOf(clip.startTime+clip.duration)>seekSample
+            &&std::isfinite(entry.noteOffTime)&&sampleOf(entry.soundingEndTime)>=seekSample;
+    };
 
     for(const auto& ordered:clips->chronological)
     {
@@ -7156,15 +7184,49 @@ void TrackProcessor::appendScheduledMIDIChaseToBuffer(juce::MidiBuffer& destinat
         // per-note pressure retain the existing containing-clip lifetime: an
         // ended clip must never resurrect a voice, including a pedal-held one.
         const bool clipContainsSeek = sampleOf(clip.startTime + clip.duration) > seekSample;
+        const int channelIndex = juce::jlimit(0, 15, message.getChannel() - 1);
+        const auto sender = static_cast<size_t>(channelIndex);
+        if (zones.member(sender) && (clipContainsSeek || !message.isAftertouch())
+            && gestures.observe(sender,message,eligible(ordered) ? &ordered : nullptr))
+            continue;
         if (!clipContainsSeek && (message.isNoteOnOrOff() || message.isAftertouch())) continue;
         const double absoluteEventTime=ordered.time;
-        const int channelIndex = juce::jlimit(0, 15, message.getChannel() - 1);
         if (message.isNoteOn())
             polyPressureChase[static_cast<size_t>(channelIndex)][static_cast<size_t>(message.getNoteNumber())]=nullptr;
         else if (message.isController())
         {
             parameterChase.add(message, absoluteEventTime);
             const int number = message.getControllerNumber();
+            const auto change = zones.control(sender,number,message.getControllerValue());
+            if (change.receivers) for (size_t ch=0;ch<16;++ch)
+            {
+                if (!(change.receivers & (1u<<ch))) continue;
+                const bool reset = change.reassigned || (zones.zoned(ch) && number==121);
+                const bool silence = zones.zoned(ch) && (number==120 || number>=123);
+                if (reset || silence)
+                {
+                    gestures.clear(ch,change.reassigned || silence);
+                    ccChase[ch][64] = ccChase[ch][66] = nullptr;
+                    polyPressureChase[ch].fill(nullptr);
+                }
+                if (reset)
+                {
+                    pitchBendChase[ch] = pressureChase[ch] = nullptr;
+                    for (int cc : {1,4,11,67,74}) ccChase[ch][static_cast<size_t>(cc)] = nullptr;
+                }
+                if (change.reassigned)
+                {
+                    // Reset All Controllers preserves both parts of the
+                    // channel volume. A new owner starts with its own mix.
+                    ccChase[ch][7] = ccChase[ch][39] = nullptr;
+                    for (size_t cc=120;cc<128;++cc) ccChase[ch][cc] = nullptr;
+                }
+                // Use the first effective rise, even if the physical pedal
+                // changes from local to manager while held, or vice versa.
+                auto& edge = sostenutoCapture[ch];
+                if (!zones.sostenuto(ch)) edge = nullptr;
+                else if (!edge || change.reassigned) edge = &ordered;
+            }
             if (MIDIParameterChase::isParameterController(number)) continue;
             if (number == 121)
             {
@@ -7179,16 +7241,9 @@ void TrackProcessor::appendScheduledMIDIChaseToBuffer(juce::MidiBuffer& destinat
                 pitchBendChase[static_cast<size_t>(channelIndex)] = nullptr;
                 pressureChase[static_cast<size_t>(channelIndex)] = nullptr;
                 polyPressureChase[static_cast<size_t>(channelIndex)].fill(nullptr);
-                sostenutoDown[static_cast<size_t>(channelIndex)]=false; sostenutoCapture[static_cast<size_t>(channelIndex)]=nullptr;
             }
             else if (number == 120)
                 polyPressureChase[static_cast<size_t>(channelIndex)].fill(nullptr);
-            else if(number==66)
-            {
-                const auto channel=static_cast<size_t>(channelIndex);const bool down=message.getControllerValue()>=64;
-                if(down&&!sostenutoDown[channel])sostenutoCapture[channel]=&ordered;
-                sostenutoDown[channel]=down;
-            }
             ccChase[static_cast<size_t>(channelIndex)]
                    [static_cast<size_t>(juce::jlimit(0, 127, number))] = &event;
         }
@@ -7215,7 +7270,7 @@ void TrackProcessor::appendScheduledMIDIChaseToBuffer(juce::MidiBuffer& destinat
     for (size_t channel = 0; channel < 16; ++channel)
     {
         if (const auto* reset = ccChase[channel][121]) destination.addEvent(reset->message, 0);
-        if(sostenutoDown[channel])destination.addEvent(juce::MidiMessage::controllerEvent(static_cast<int>(channel)+1,66,0),0);
+        if(zones.sourceDown(channel))destination.addEvent(juce::MidiMessage::controllerEvent(static_cast<int>(channel)+1,66,0),0);
         if (const auto* event = programChase[channel])
         {
             for (const auto* bank : programBankChase[channel]) if (bank != nullptr) destination.addEvent(bank->message, 0);
@@ -7223,7 +7278,17 @@ void TrackProcessor::appendScheduledMIDIChaseToBuffer(juce::MidiBuffer& destinat
         }
     }
 
-    parameterChase.append(destination);
+    parameterChase.append(destination,zones);
+
+    // A zone panic clears inherited pedals. Replay it before the later pedal
+    // state, instead of letting the numerical CC order undo that state.
+    for (size_t channel=0;channel<16;++channel) if (zones.zoned(channel))
+        for (size_t cc=120;cc<128;++cc) if (cc==120 || cc>=123)
+            if (auto& event=ccChase[channel][cc])
+            {
+                destination.addEvent(event->message,0);
+                event=nullptr;
+            }
 
     for (const auto* event : pitchBendChase)
         if (event != nullptr)
@@ -7239,16 +7304,10 @@ void TrackProcessor::appendScheduledMIDIChaseToBuffer(juce::MidiBuffer& destinat
                 && !(event->message.getControllerNumber()==66&&event->message.getControllerValue()>=64))
                 destination.addEvent(event->message, 0);
 
-    const auto eligible = [&](const ScheduledMIDISnapshot::Entry& entry)
-    {
-        const auto& clip=clips->clips[entry.clip];const auto& message=clip.events[entry.event].message;
-        return message.isNoteOn()&&sampleOf(entry.time)<seekSample&&sampleOf(clip.startTime+clip.duration)>seekSample
-            &&std::isfinite(entry.noteOffTime)&&sampleOf(entry.soundingEndTime)>=seekSample;
-    };
     const auto captured = [&](const ScheduledMIDISnapshot::Entry& entry,size_t channel)
     {
         const auto* capture=sostenutoCapture[channel];
-        return sostenutoDown[channel]&&capture!=nullptr&& &entry<capture
+        return capture!=nullptr&& &entry<capture
             &&entry.noteOffEvent>=static_cast<size_t>(capture-clips->chronological.data());
     };
     const auto release = [&](const ScheduledMIDISnapshot::Entry& entry)
@@ -7273,16 +7332,17 @@ void TrackProcessor::appendScheduledMIDIChaseToBuffer(juce::MidiBuffer& destinat
             if(!eligible(entry))continue;
             const auto& message=clips->clips[entry.clip].events[entry.event].message;const auto channel=static_cast<size_t>(message.getChannel()-1);
             const bool heldBySostenuto=captured(entry,channel);
-            const bool beforeCapture=sostenutoDown[channel]&&sostenutoCapture[channel]!=nullptr&& &entry<sostenutoCapture[channel];
+            const bool beforeCapture=sostenutoCapture[channel]!=nullptr&& &entry<sostenutoCapture[channel];
             const int group=heldBySostenuto?1:beforeCapture?0:2;
             if(group!=phase)continue;
+            if (zones.member(channel)) gestures.beforeNote(destination,channel,entry);
             destination.addEvent(message,0);soundingKeys[channel][static_cast<size_t>(message.getNoteNumber())]=true;
             if(phase!=1)release(entry);
         }
         if(phase==1)
         {
             for(size_t channel=0;channel<16;++channel)
-                if(sostenutoDown[channel]&&ccChase[channel][66]!=nullptr)destination.addEvent(ccChase[channel][66]->message,0);
+                if(zones.sourceDown(channel)&&ccChase[channel][66]!=nullptr)destination.addEvent(ccChase[channel][66]->message,0);
             for(const auto& entry:clips->chronological)
             {
                 if(sampleOf(entry.time)>=seekSample)break;
@@ -7290,6 +7350,8 @@ void TrackProcessor::appendScheduledMIDIChaseToBuffer(juce::MidiBuffer& destinat
             }
         }
     }
+    for (size_t channel=0;channel<16;++channel)
+        if (zones.member(channel)) gestures.pending(destination,channel);
     // Poly pressure belongs to a sounding key, unlike channel pressure. Emit
     // it after chased Note On so instruments can bind it to the restored voice.
     for (size_t channel = 0; channel < 16; ++channel)
@@ -7942,6 +8004,8 @@ void TrackProcessor::resetPDCDelayState()
 
 void TrackProcessor::resetOfflineRenderState()
 {
+    assistedStrip.reset();
+    assistedNextTime = -1.;
     // Every fresh offline pass must reconstruct notes/controllers at its start.
     queueAllNotesOff(true);
     resetPDCDelayState();

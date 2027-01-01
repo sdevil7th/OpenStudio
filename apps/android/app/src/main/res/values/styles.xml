@@ -1,0 +1,23 @@
+<resources>
+    <style name="RecorderTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#121212</item>
+        <item name="android:colorAccent">#65BAFF</item>
+        <item name="android:textColor">#F3F5F7</item>
+    </style>
+    <style name="Action" parent="@android:style/Widget.Material.Button">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">60dp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:backgroundTint">#303236</item>
+    </style>
+    <style name="Row">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+    </style>
+    <dimen name="gutter">16dp</dimen>
+    <dimen name="clock_size">46sp</dimen>
+</resources>

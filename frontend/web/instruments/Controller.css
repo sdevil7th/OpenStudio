@@ -1,0 +1,17 @@
+.os-controller {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  margin-inline: 14px;
+  padding: 14px 0 16px;
+  overflow-wrap: anywhere;
+  border-top: 1px solid #404249;
+}
+.os-controller h3, .os-controller-actions { display: flex; align-items: center; gap: 9px; }
+.os-controller h3 { font-size: 14px; font-weight: 600; }
+.os-controller h3 svg { color: #90eac6; }
+.os-controller-ports { display: grid; grid-template-columns: minmax(0, 1fr) 82px; gap: 9px; }
+.os-controller-actions { justify-content: flex-end; }
+/* WebKit can include a long selected device name in the dialog's scroll area. */
+.os-controller-ports label { overflow: hidden; }
+.os-controller-ports select { text-overflow: ellipsis; }

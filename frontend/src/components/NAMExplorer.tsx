@@ -1,4 +1,4 @@
-import { TONE3000Introduction, TONE3000LibraryHeader } from "./TONE3000Branding";
+import { TONE3000Introduction, TONE3000LibraryHeader, TONE3000PickerNotice } from "./TONE3000Branding";
 import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -39,6 +39,7 @@ import {
   nativeBridge,
 } from "../services/NativeBridge";
 import {
+  cancelTONE3000Picker,
   clearTONE3000Session,
   completeTONE3000ManualAuth,
   ensureTONE3000Session,
@@ -2738,6 +2739,8 @@ export function NAMExplorer({
   const [rackTransactionBusy, setRackTransactionBusy] = useState(() => isNAMRackTransactionBusy(rackTransactionKey));
   const [installedLibraryMutationPending, setInstalledLibraryMutationPending] = useState(false);
   const [queuedRackActionLabel, setQueuedRackActionLabel] = useState("");
+  const [pickerMessage, setPickerMessage] = useState("");
+  useEffect(() => { setPickerMessage(""); }, [sessionViewKey]);
   const [authBusy, setAuthBusy] = useState(false);
   const [authAdvancedOpen, setAuthAdvancedOpen] = useState(false);
   const [fallbackAuthUrl, setFallbackAuthUrl] = useState("");
@@ -2765,7 +2768,7 @@ export function NAMExplorer({
   );
   const tone3000Session = useTONE3000Session();
   const authStatus = tone3000Session.status;
-  const authUiBusy = authBusy || tone3000Session.busy;
+  const authUiBusy = authBusy || tone3000Session.busy || Boolean(tone3000Session.picker);
   const rackActionsBusy = rackTransactionBusy || installedLibraryMutationPending || saveToneBusy;
   const {
     hostTrack,
@@ -3571,7 +3574,13 @@ export function NAMExplorer({
     }
   };
 
+  const showPickerResult = (message: string) => {
+    setPickerMessage(message);
+    setStatus(message);
+  };
+
   const startAuth = async (skipIntroduction = false) => {
+    if (authUiBusy) return;
     if (!skipIntroduction && (!authStatus?.authenticated || authStatus.expired)) {
       setTone3000IntroductionOpen(true);
       return;
@@ -3581,7 +3590,8 @@ export function NAMExplorer({
     setAuthBusy(true);
     setFallbackAuthUrl("");
     setCallbackValue("");
-    setStatus("Opening TONE3000 in your browser. Sign in or create an account there; OpenStudio never sees your password.");
+    setPickerMessage("");
+    setStatus("");
     try {
       const result = await startTONE3000InteractiveAuth({
         ...(clientId.trim() ? { clientId: clientId.trim() } : {}),
@@ -3591,20 +3601,30 @@ export function NAMExplorer({
         architecture: sourceFlow === "ir" ? "" : architecture === "a1" ? "1" : "2",
       });
       if (!isCurrent()) return;
-      if (!result.success && result.status !== "connected") {
-        if (result.authUrl) setFallbackAuthUrl(result.authUrl);
-        if (result.fallbackRequired) setAuthAdvancedOpen(true);
-        setStatus(result.error || (result.status === "canceled" ? "TONE3000 sign-in canceled" : "Could not connect TONE3000"));
+      if (result.status === "canceled") {
+        showPickerResult("TONE3000 request canceled. Choose Browse to try again.");
         return;
       }
-      await refreshLibrary(true, isCurrent);
-      if (!isCurrent()) return;
+      if (result.status === "unverified") {
+        showPickerResult("TONE3000 accepted the sign-in, but NAM Rack could not verify this account. Reopen the library to check again.");
+        return;
+      }
+      if (result.status !== "connected") {
+        if (result.authUrl) setFallbackAuthUrl(result.authUrl);
+        if (result.fallbackRequired) setAuthAdvancedOpen(true);
+        showPickerResult(/timed out waiting/i.test(result.error ?? "")
+          ? "TONE3000 timed out. Choose Browse again and keep the tab open until you see Connected to OpenStudio."
+          : "Could not connect to TONE3000. Choose Browse to retry.");
+        return;
+      }
+      // The shared session has already refreshed authentication. The local
+      // library hasn't changed and must not block a successful browser return.
       const toneId = Number(result.toneId);
       if (Number.isSafeInteger(toneId) && toneId > 0 && !result.selectionCanceled) {
-        const detail = await nativeBridge.getTONE3000ToneDetail(toneId, sourceFlow === "ir" ? "" : architecture);
+        const detail = await nativeBridge.getTONE3000ToneDetail(toneId, sourceFlow === "ir" ? "" : architecture).catch(() => null);
         if (!isCurrent()) return;
-        if (!detail.success || !detail.tone) {
-          setStatus(detail.error || "Connected, but the selected tone details could not be loaded. Browse TONE3000 to retry.");
+        if (!detail?.success || !detail.tone) {
+          showPickerResult("Connected to TONE3000. Could not load the selected tone. Choose Browse to retry.");
           return;
         }
         const selectedTone = { ...detail.tone, models: detail.models ?? detail.tone.models ?? [], source: "tone3000-live", searchArchitecture: architecture };
@@ -3614,15 +3634,16 @@ export function NAMExplorer({
         setHostedTone(selectedTone);
         setCatalogMode("live");
         setSelectedKey(`${toneId}:0`);
-        setStatus("Tone selected from TONE3000. Choose a capture to audition or use in this rack.");
+        showPickerResult(sourceFlow === "ir"
+          ? "TONE3000 selection received. Choose a cabinet IR to audition or use."
+          : "TONE3000 selection received. Choose a capture to audition or use.");
       } else {
-        setStatus(result.selectionCanceled ? "Connected to TONE3000. Tone selection canceled." : "TONE3000 connected");
+        showPickerResult("Connected to TONE3000. No tone selected. Your rack is unchanged.");
       }
-    } catch (error) {
-      console.error("[NAMExplorer] TONE3000 auth flow failed:", error);
+    } catch {
       if (!isCurrent()) return;
       setAuthAdvancedOpen(true);
-      setStatus("TONE3000 sign-in failed. Advanced / Developer fallback is available.");
+      showPickerResult("TONE3000 sign-in failed. Choose Browse to try again.");
     } finally {
       if (mountedRef.current) setAuthBusy(false);
     }
@@ -3630,13 +3651,20 @@ export function NAMExplorer({
 
   const cancelAuth = async () => {
     try {
-      await nativeBridge.cancelTONE3000AuthFlow();
-      setStatus("TONE3000 sign-in canceled");
-    } finally {
-      setAuthBusy(false);
-      void refreshLibrary(true).catch((error) => console.error("[NAMExplorer] Auth status refresh failed:", error));
+      await cancelTONE3000Picker();
+    } catch {
+      if (mountedRef.current) setPickerMessage("Could not stop the request. Try again or wait for it to finish.");
     }
   };
+
+  const pickerNotice = sourceFlow !== "fx" && (tone3000Session.picker || pickerMessage) ? (
+    <TONE3000PickerNotice
+      picker={tone3000Session.picker}
+      message={pickerMessage}
+      onCancel={() => void cancelAuth()}
+      onDismiss={() => setPickerMessage("")}
+    />
+  ) : null;
 
   const startManualAuth = async () => {
     if (!clientId.trim()) {
@@ -3704,6 +3732,7 @@ export function NAMExplorer({
   };
 
   const clearAuth = async () => {
+    setPickerMessage("");
     setAuthBusy(true);
     setStatus("");
     try {
@@ -7029,6 +7058,7 @@ export function NAMExplorer({
     authState: sourceFlow === "fx" ? "local" : sourceFlowRateLimited ? "warning" : authConnected ? "connected" : "offline",
     authTitle: sourceFlow === "fx"
       ? "Local library"
+      : tone3000Session.picker ? "Waiting for TONE3000"
       : authChecking
         ? "Checking"
         : sourceFlowRateLimited
@@ -7042,9 +7072,11 @@ export function NAMExplorer({
       ? "Factory and installed presets"
       : tone3000Session.lastError || (authConnected ? status || "TONE3000 session ready" : authRefreshAvailable ? "Reconnect to resume your saved session." : "Connect TONE3000 to browse online. Local files remain available."),
     statusAction: sourceFlow === "fx" ? undefined
+      : tone3000Session.picker ? undefined
       : !authConnected ? { id: "connect", label: authUiBusy ? "Connecting..." : "Connect TONE3000" }
       : canRetryStatus ? { id: "retry", label: sourceFlowRateLimited ? "Retry search" : "Retry" } : undefined,
     authBusy: authUiBusy,
+    authNotice: pickerNotice,
     signedInUser: tone3000Session.user,
     actionBusy: rackActionsBusy,
     loading: liveBusy || catalogBusy || query !== committedQuery,
@@ -8052,8 +8084,8 @@ export function NAMExplorer({
       return (
         <NAMEmptyState
           icon={<RefreshCw size={26} />}
-          title="Checking TONE3000"
-          body="Looking for a saved TONE3000 session before asking you to connect."
+          title={tone3000Session.picker ? "Waiting for TONE3000" : "Checking TONE3000"}
+          body={tone3000Session.picker ? "Finish in the browser or cancel the request above." : "Looking for a saved TONE3000 session before asking you to connect."}
         />
       );
     }
@@ -8179,7 +8211,7 @@ export function NAMExplorer({
       data-source-mode={sourceFlowConfig?.sourceMode}
     >
       <TONE3000Introduction open={tone3000IntroductionOpen} onClose={() => setTone3000IntroductionOpen(false)} onContinue={() => { setTone3000IntroductionOpen(false); void startAuth(true); }} />
-      {sourceFlow !== "fx" && <TONE3000LibraryHeader user={tone3000Session.user} connected={authConnected} busy={authUiBusy || rackActionsBusy} onBrowse={() => void startAuth()} />}
+      {sourceFlow !== "fx" && <TONE3000LibraryHeader user={tone3000Session.user} connected={authConnected} busy={authUiBusy || rackActionsBusy} notice={pickerNotice} onBrowse={() => void startAuth()} />}
       {sourceFlowConfig && (
         <div className="tone-source-flow-head">
           <button
@@ -8325,11 +8357,6 @@ export function NAMExplorer({
                 >
                   <LogIn size={14} />
                   {!authClientConfigured ? "Configure" : authExpired ? "Reconnect" : "Connect"}
-                </Button>
-              )}
-              {authUiBusy && (
-                <Button variant="ghost" size="sm" onClick={() => void cancelAuth()} title="Cancel TONE3000 sign-in">
-                  Cancel
                 </Button>
               )}
               <Button variant="ghost" size="icon-sm" onClick={() => void refreshAuth()} disabled={authUiBusy || !authStatus?.hasRefreshToken} title="Refresh token">

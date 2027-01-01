@@ -595,3 +595,7 @@ run directories. Re-indexing unchanged reports adds no rows.
 ```powershell
 python tools/index_nam_live_runs.py D:/OpenStudio-QA/nam-stages-dec14
 ```
+
+## Browser monitoring
+
+The [browser A1 monitoring review](../frontend/web/live/nam-performance.md) records the separate worker timing gate, muted AudioWorklet comparisons and local allocation instrumentation. These trials produced no native live probe reports.

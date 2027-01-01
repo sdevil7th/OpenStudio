@@ -1,7 +1,6 @@
 # Stock sounds and starter sessions
 
-Source-checkout behavior, reviewed 16 November 2026. These are unshipped changes
-after app commit `e989f7af0371e445be88fe5af112bf433fc7d640`.
+Development branch, reviewed 1 January 2027. The [Studio voices](platform/studio-instruments.md) are unshipped.
 
 Open **File > Starter Library / Stock Sounds…**, the same Help entry, or the
 **Starter Library — Stock Sounds & Sessions** palette command. Search sessions
@@ -15,11 +14,11 @@ Opening never plays, records, arms tracks or enables monitoring automatically.
 | Keys and strings | Felt sketch, Clean pick, Round bass | 8 bars / 92 BPM |
 | Rhythm workshop | Studio kit, Round bass | 4 bars / 100 BPM |
 
-All sessions use 4/4 and C minor. Each of the twelve sounds also opens a separate
-four-bar, 100 BPM sketch: Round bass, Soft pad, Glass pluck, Clear lead, Studio
+All sessions use 4/4 and C minor. Each of the 30 sounds also opens a separate
+four-bar, 100 BPM sketch. Alongside the 18 Studio voices are 12 original
+sounds including Round bass, Soft pad, Glass pluck, Clear lead, Studio
 keys, Felt sketch, Bright keys, Clean pick, Muted pulse, Wide chorus, Studio kit
-and Electronic kit. The four existing instruments synthesize their sound;
-there is no bundled sampled piano, orchestral library or third-party sound pack.
+and Electronic kit. All four instrument hosts synthesize sound locally.
 
 The same sounds appear under **Factory - Starter …** in the instrument editor's
 Preset selector, when the instrument is inserted in a track FX chain. Recall,
@@ -49,7 +48,7 @@ Starter creation explicitly asks for the authored factory state, so a user file
 with the same name cannot change the included arrangement. Generated factory
 entries cannot be overwritten; save edited sounds under a new name.
 
-The original MIDI and twelve authored parameter tables are **CC0-1.0**, available
+The original MIDI and authored starter parameter choices are **CC0-1.0**, available
 for use and adaptation in commercial music without attribution. See the bundled
 [content dedication](../frontend/public/content/starter-content-license.txt).
 Application/instrument software and dependencies retain their own licenses.

@@ -1,0 +1,181 @@
+import { readFile } from 'node:fs/promises'
+import { expect, test, type Page } from '@playwright/test'
+import { RATE } from '../session'
+import { wav } from '../wav'
+
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+
+async function setup(page: Page) {
+  await page.goto('/')
+  await expect(button(page, 'Session options')).toBeEnabled()
+  for (const [i, name] of ['Bed', 'Overdub'].entries()) {
+    const bytes = wav([new Float32Array(RATE).fill(i === 0 ? 0.5 : -0.25)])
+    await page.getByLabel('Import audio file').setInputFiles({
+      name: name + '.wav', mimeType: 'audio/wav', buffer: Buffer.from(bytes),
+    })
+    await expect(page.locator('.audio-clip')).toHaveCount(i + 1)
+    await expect(button(page, 'Export')).toBeEnabled()
+  }
+}
+async function open(page: Page) {
+  await button(page, 'Export').click()
+  await page.getByText('Render settings', { exact: true }).click()
+}
+async function save(page: Page, name: string) {
+  const pending = page.waitForEvent('download')
+  await button(page, name).click()
+  const download = await pending
+  return { name: download.suggestedFilename(), bytes: await readFile(await download.path()) }
+}
+
+test('phone isolates a selected clip, validates output settings and writes normalized mono PCM', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  await setup(page)
+  await open(page)
+  await page.getByLabel('Render source').selectOption('selected')
+  await page.getByLabel('Channels').selectOption('1')
+  await page.getByLabel('WAV depth').selectOption('24')
+  await page.getByLabel('Normalize peak').check()
+  await page.getByLabel('Sample peak (dBFS)').fill('1')
+  await expect(button(page, 'Render selection · WAV')).toBeDisabled()
+  await page.getByLabel('Sample peak (dBFS)').fill('-6')
+  await expect(button(page, 'Render selection · WAV')).toBeEnabled()
+  expect(await page.getByRole('dialog').evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
+  const { bytes, name } = await save(page, 'Render selection · WAV')
+  expect(name).toContain('selected-mono-24bit.wav')
+  expect(bytes.readUInt16LE(22)).toBe(1)
+  expect(bytes.readUInt16LE(34)).toBe(24)
+  expect(bytes.readIntLE(44, 3) / 8388608).toBeCloseTo(-(10 ** (-6 / 20)), 6)
+  expect(bytes.length).toBe(44 + RATE * 3)
+  await expect(page.locator('.audio-clip')).toHaveCount(2)
+})
+
+test('tablet region matrix renders the requested intersection and custom range renders the mix', async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 960 })
+  await setup(page)
+  await page.keyboard.press('Shift+r')
+  await page.getByLabel('Region name').fill('Verse')
+  await page.getByLabel('Start in seconds').fill('0.5')
+  await page.getByLabel('End in seconds').fill('0.75')
+  await button(page, 'Save region').click()
+  await open(page)
+  await page.getByLabel('Render source').selectOption('matrix')
+  await button(page, 'All in region').click()
+  await expect(page.getByText('Region render matrix · 2 selected')).toBeVisible()
+  await page.getByLabel('Overdub', { exact: true }).uncheck()
+  await page.getByLabel('WAV depth').selectOption('32')
+  const { bytes, name } = await save(page, 'Render matrix · ZIP')
+  expect(name).toContain('matrix-stereo-32bit.zip')
+  expect(bytes.readUInt16LE(bytes.length - 12)).toBe(1)
+  const first = 30 + bytes.readUInt16LE(26)
+  expect(bytes.toString('ascii', 30, first)).toBe('001-Verse-Bed.wav')
+  expect(bytes.readUInt32LE(first + 46)).toBe(RATE / 4)
+  expect(bytes.readFloatLE(first + 58)).toBeCloseTo(0.5, 3)
+
+  await open(page)
+  await page.getByLabel('Export interval').selectOption('custom')
+  await page.getByLabel('Start (seconds)').fill('0.25')
+  await page.getByLabel('End (seconds)').fill('0.12')
+  await expect(button(page, 'Range mix · WAV')).toBeDisabled()
+  await page.getByLabel('End (seconds)').fill('0.75')
+  const output = await save(page, 'Range mix · WAV')
+  expect(output.bytes.length).toBe(44 + RATE * 2)
+  expect(output.bytes.readInt16LE(44)).toBeCloseTo(8192, -1)
+})
+
+test('output presets recall only encoding across reload with explicit replacement and deletion', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await setup(page)
+  await open(page)
+  await page.getByLabel('Render source').selectOption('tracks')
+  await page.getByLabel('Channels').selectOption('1')
+  await page.getByLabel('WAV depth').selectOption('24')
+  await page.getByLabel('WAV sample rate').selectOption('88200')
+  await page.getByLabel('TPDF dither').check()
+  await page.getByLabel('Normalize peak').check()
+  await page.getByLabel('Sample peak (dBFS)').fill('-4.5')
+  await page.getByText('Output presets', { exact: true }).click()
+  await page.getByLabel('Output preset name').fill('Draft')
+  await button(page, 'Save preset').click()
+  await expect(page.getByText('Preset saved on this device.')).toBeVisible()
+  await page.reload()
+  await open(page)
+  await page.getByLabel('Export interval').selectOption('custom')
+  await page.getByLabel('Start (seconds)').fill('0.125')
+  await page.getByText('Output presets', { exact: true }).click()
+  await page.getByLabel('Load output preset').selectOption('Draft')
+  await expect(page.getByLabel('Render source')).toHaveValue('master')
+  await expect(page.getByLabel('Start (seconds)')).toHaveValue('0.125')
+  await expect(page.getByLabel('Channels')).toHaveValue('1')
+  await expect(page.getByLabel('WAV depth')).toHaveValue('24')
+  await expect(page.getByLabel('WAV sample rate')).toHaveValue('88200')
+  await expect(page.getByLabel('TPDF dither')).toBeChecked()
+  await expect(page.getByLabel('Sample peak (dBFS)')).toHaveValue('-4.5')
+  await page.getByLabel('WAV depth').selectOption('32')
+  await button(page, 'Replace preset').click()
+  await button(page, 'Confirm replacement').click()
+  await page.getByLabel('WAV depth').selectOption('16')
+  await page.getByLabel('Load output preset').selectOption('Draft')
+  await expect(page.getByLabel('WAV depth')).toHaveValue('32')
+  await button(page, 'Delete preset').click()
+  await button(page, 'Cancel').click()
+  await button(page, 'Delete preset').click()
+  await button(page, 'Confirm deletion').click()
+  await expect(page.getByLabel('Load output preset')).toHaveCount(0)
+  await expect(page.getByText('Preset removed.')).toBeVisible()
+})
+
+test('phone exports a desktop arrangement at the project clock without changing its editable backup',async({page:p})=>{
+  await p.setViewportSize({width:390,height:800})
+  await setup(p)
+  await button(p,'Session options').click()
+  await button(p,'Project Settings').click()
+  const settings=p.getByRole('dialog',{name:'Project Settings'})
+  await settings.getByLabel('Project BPM').fill('137.3')
+  for(const [title,value] of [[/^Beats per bar/,'7'],[/^Beat value/,'8']] as const) {
+    await settings.getByTitle(title).fill(value)
+    await settings.getByTitle(title).blur()
+  }
+  await settings.getByLabel('Project notes').fill('Draft kept in the backup')
+  await button(p,'Apply').click()
+
+  // These archives use the stored ZIP dialect with the descriptor first.
+  function project(bytes:Buffer) {
+    expect(bytes.readUInt32LE(0)).toBe(0x04034b50)
+    expect(bytes.readUInt16LE(8)).toBe(0)
+    const start=30+bytes.readUInt16LE(26)+bytes.readUInt16LE(28)
+    return JSON.parse(bytes.toString('utf8',start,start+bytes.readUInt32LE(18)))
+  }
+  await button(p,'Export').click()
+  const desk=await save(p,'Desktop arrangement · ZIP')
+  expect(desk.name).toMatch(/-desktop\.zip$/)
+  expect(desk.bytes.includes('OpenStudio-arrangement.osproj')).toBe(true)
+  expect(desk.bytes.includes('Draft kept in the backup')).toBe(false)
+  const descriptor=project(desk.bytes)
+  expect(descriptor.tempo).toBe(137.3)
+  expect(descriptor.timeSignature).toEqual({numerator:7,denominator:8})
+  expect(descriptor.tracks).toHaveLength(2)
+  await button(p,'Export').click()
+  const backup=await save(p,'Editable project · ZIP')
+  expect(project(backup.bytes).tempo).toBe(120)
+  expect(backup.bytes.includes('Draft kept in the backup')).toBe(true)
+  await p.reload()
+  await button(p,'Session options').click()
+  await button(p,'Project Settings').click()
+  await expect(settings.getByLabel('Project BPM')).toHaveValue('137.3')
+})
+
+test('WAV sample rate affects rendered data and leaves the session clock intact',async({page})=>{
+  await page.setViewportSize({width:320,height:670})
+  await setup(page)
+  await open(page)
+  await page.getByLabel('Export interval').selectOption('all')
+  await page.getByLabel('WAV sample rate').selectOption('44100')
+  const {name,bytes}=await save(page,'Render mix · WAV')
+  expect(name).toContain('44100Hz.wav')
+  expect(bytes.readUInt32LE(24)).toBe(44100)
+  expect(bytes.length).toBe(44+4*44100)
+  expect(bytes.readInt16LE(44)).toBeCloseTo(8192,-1)
+  await open(page)
+  await expect(page.getByLabel('WAV sample rate')).toHaveValue('48000')
+})

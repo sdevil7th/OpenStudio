@@ -1,4 +1,7 @@
 // @ts-nocheck
+import { checkAssistedMix, stripParameters } from "../../utils/assistedStrip";
+import { checkFinish, finishParameters } from "../../utils/masterFinish";
+import { isTempoIntent } from "../../utils/importTempo";
 import { emptyProductionDocument, parseProductionDocument } from "../../utils/productionDocument";
 import { projectPathOwners } from "../../utils/projectTabPaths";
 import { parseStemHistory } from "../../utils/stemWorkflow";
@@ -540,6 +543,7 @@ function buildSerializedProjectData(
     projectBitDepth: state.projectBitDepth,
     processingPrecision: state.processingPrecision,
     tempo: state.transport.tempo,
+    tempoIntent: state.transport.tempoIntent ?? "inherited",
     timeSignature: state.timeSignature,
     metronomeEnabled: state.metronomeEnabled,
     metronomeVolume: state.metronomeVolume,
@@ -561,6 +565,7 @@ function buildSerializedProjectData(
     tempoMarkers: state.tempoMarkers,
     masterVolume: state.masterVolume,
     masterPan: state.masterPan,
+    masterFinish:state.masterFinish,
     masterTrimVolumeDB: normalizeTrimDB(state.masterTrimVolumeDB),
     isMasterMuted: state.isMasterMuted,
     masterMono: state.masterMono,
@@ -806,6 +811,7 @@ async function teardownCurrentProject(get: GetFn, set: SetFn, transaction = fals
   await nativeBridge.setMasterVolume(freshProjectState.masterVolume).catch(logBridgeError("sync"));
   await nativeBridge.setAutomationTrimValue("master", 0).catch(logBridgeError("sync"));
   await nativeBridge.setMasterMute(false).catch(logBridgeError("sync"));
+  await nativeBridge.setStudioFinish([]);
   await nativeBridge.setMasterPan(freshProjectState.masterPan).catch(logBridgeError("sync"));
   await nativeBridge.setMasterMono(Boolean(freshProjectState.masterMono)).catch(logBridgeError("sync"));
   await nativeBridge.setMIDILearnMappings([]).catch(logBridgeError("sync"));
@@ -1338,6 +1344,13 @@ export async function applyProjectDocument(json: string, path: string, options: 
         const loadedTimeSignature = data.timeSignature || freshProjectState.timeSignature;
         const loadedMasterVolume = data.masterVolume ?? 1.0;
         const loadedMasterPan = data.masterPan ?? 0.0;
+        if(data.masterFinish!==undefined) checkFinish(data.masterFinish);
+        for (const track of data.tracks || []) if (track.assistedMix !== undefined) checkAssistedMix(track.assistedMix);
+        if (Array.isArray(data.mixerSnapshots)) for (const snapshot of data.mixerSnapshots) {
+          if (snapshot?.masterFinish != null) checkFinish(snapshot.masterFinish);
+          if (Array.isArray(snapshot?.tracks)) for (const row of snapshot.tracks)
+            if (row.assistedMix != null) checkAssistedMix(row.assistedMix);
+        }
         const loadedProcessingPrecision =
           data.processingPrecision || freshProjectState.processingPrecision;
         const loadedMetronomeVolume = data.metronomeVolume ?? freshProjectState.metronomeVolume;
@@ -1394,6 +1407,7 @@ export async function applyProjectDocument(json: string, path: string, options: 
         await bridge.setMetronomeEnabled(Boolean(data.metronomeEnabled)).catch(logBridgeError("sync"));
         if (!await bridge.setMasterVolume(loadedMasterVolume).catch(logBridgeError("sync")))
           routingIssues.push("Master volume could not be restored");
+        if(!await bridge.setStudioFinish(finishParameters(data.masterFinish,loadedTempo))) throw Error("Cannot restore master processing.");
         await bridge.setMasterPan(loadedMasterPan).catch(logBridgeError("sync"));
         await bridge.setAutomationTrimValue("master", normalizeTrimDB(data.masterTrimVolumeDB)).catch(logBridgeError("sync"));
         await bridge.setMasterMono(Boolean(data.masterMono)).catch(logBridgeError("sync"));
@@ -1412,7 +1426,8 @@ export async function applyProjectDocument(json: string, path: string, options: 
           processingPrecision: loadedProcessingPrecision,
           projectAuthor: data.projectAuthor || "",
           projectRevisionNotes: data.projectRevisionNotes || [],
-          transport: { ...freshProjectState.transport, tempo: loadedTempo },
+          transport: { ...freshProjectState.transport, tempo: loadedTempo,
+            tempoIntent: isTempoIntent(data.tempoIntent) ? data.tempoIntent : "inherited" },
           timeSignature: loadedTimeSignature,
           metronomeEnabled: Boolean(data.metronomeEnabled),
           metronomeVolume: loadedMetronomeVolume,
@@ -1435,6 +1450,7 @@ export async function applyProjectDocument(json: string, path: string, options: 
           tempoMarkers: Array.isArray(data.tempoMarkers) ? data.tempoMarkers : freshProjectState.tempoMarkers,
           masterVolume: loadedMasterVolume,
           masterPan: loadedMasterPan,
+          masterFinish:data.masterFinish,
           masterTrimVolumeDB: normalizeTrimDB(data.masterTrimVolumeDB),
           automationTrimLiveValues: {},
           automationPreviewSession: null,
@@ -1567,6 +1583,8 @@ export async function applyProjectDocument(json: string, path: string, options: 
             if (!await bridge.setTrackVolume(trackData.id, trackData.volumeDB))
               routingIssues.push(`${trackData.name}: volume could not be restored`);
             await bridge.setTrackPan(trackData.id, trackData.pan);
+            if (trackData.assistedMix?.strip && !await bridge.setAssistedStrip(trackData.id, stripParameters(trackData.assistedMix.strip)))
+              throw new Error(`Could not restore channel processing on ${trackData.name}`);
             await bridge.setAutomationTrimValue(trackData.id, normalizeTrimDB(trackData.trimVolumeDB));
             if (trackData.frozen === true && trackData.freezeCaptureStage === "postInsert"
                 && !await bridge.setTrackFreezePlayback(trackData.id, true))
@@ -2704,6 +2722,9 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
             };
           });
           persistRecentProjects(get().recentProjects);
+          // The cloud job must never hold the local save transaction open.
+          if (!get().isModified && typeof window !== "undefined" && window.__JUCE__?.backend?.desktopCloud)
+            window.dispatchEvent(new Event("openstudio:desktop-saved"));
           if (!get().isModified)
             await nativeBridge.dismissProjectRecovery(documentId, true).catch(logBridgeError("sync"));
         } else {
@@ -2814,7 +2835,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
       return replaceWithStartingPoint(`Load template "${template.name}"`, async () => {
         const fresh = createFreshProjectDocumentState();
         const data = structuredClone(template.document ?? buildSerializedProjectData({ ...fresh,
-          transport: { ...fresh.transport, tempo: template.tempo }, timeSignature: template.timeSignature,
+          transport: { ...fresh.transport, tempoIntent:"inherited", tempo: template.tempo }, timeSignature: template.timeSignature,
           masterVolume: template.masterVolume, masterPan: template.masterPan, projectName: template.name }, template.tracks, [], []));
         const ids = new Map(data.tracks.map(track => [track.id, crypto.randomUUID()]));
         for (const track of data.tracks) {
@@ -2846,7 +2867,7 @@ export const projectActions = (set: SetFn, get: GetFn) => ({
         const fresh = createFreshProjectDocumentState();
         const tracks = buildStarterTracks(entry, states, (trackId, name, color) => createDefaultTrack(trackId, name, color, "instrument"));
         const duration = entry.bars * 4 * 60 / entry.tempo;
-        return buildSerializedProjectData({ ...fresh, transport: { ...fresh.transport, tempo: entry.tempo },
+        return buildSerializedProjectData({ ...fresh, transport: { ...fresh.transport, tempoIntent:"inherited", tempo: entry.tempo },
           timeSignature: { numerator: 4, denominator: 4 }, projectName: entry.name,
           projectNotes: starterNotes(entry), projectRange: { start: 0, end: duration } }, tracks, [], []);
       }, get, set, "LOAD_STARTER_CONTENT");

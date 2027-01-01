@@ -897,6 +897,7 @@ export interface TONE3000AuthFlowOptions {
 
 export interface TONE3000AuthFlowResult {
   success: boolean;
+  selectionCanceled?: boolean;
   status: "opened_browser" | "connected" | "failed" | "canceled" | string;
   error?: string;
   authUrl?: string;
@@ -2383,12 +2384,22 @@ export interface ProjectRateCopyResult {
   cancelled?: boolean; error?: string;
 }
 
+export interface FinishWindowRequest {
+  start: number;
+  end: number;
+  finish?: number[];
+  tracks?: {id:string; db:number; pan:number; strip:number[]}[];
+}
+
 export interface ClipTempoAnalysis {
+  abstained?: boolean;
+  attacks?:number[];
+  rival?: number;
   analysisStartSeconds?: number;
   analysisDurationSeconds?: number;
   analyzedDurationSeconds?: number;
   tempoSpreadBpm?: number;
-  segments?: Array<{startSeconds: number; durationSeconds: number; bpm: number; confidence: number}>;
+  segments?: Array<{startSeconds: number; durationSeconds: number; rawBpm?:number; bpm: number; confidence: number}>;
   bpm: number;
   confidence: number;
   beatOffsetSeconds: number;
@@ -2494,6 +2505,7 @@ declare global {
         ) => Promise<boolean>;
         setAutomationTrimValue?: (trackId: string, db: number, param?: string) => Promise<boolean>;
         getAutomationTrimValue?: (trackId: string) => Promise<number>;
+        setAssistedStrip?: (trackId: string, coefficients: number[]) => Promise<boolean>;
         setTrackPan?: (trackId: string, pan: number) => Promise<boolean>;
         setTrackMute?: (trackId: string, muted: boolean) => Promise<boolean>;
         setTrackSolo?: (trackId: string, soloed: boolean) => Promise<boolean>;
@@ -2616,6 +2628,7 @@ declare global {
         openMasterFXEditor?: (fxIndex: number) => Promise<boolean>;
         setMasterVolume?: (volume: number) => Promise<boolean>;
         setMasterMute?: (muted: boolean) => Promise<boolean>;
+        setStudioFinish?: (parameters:number[])=>Promise<boolean>;
         setMasterPan?: (pan: number) => Promise<boolean>;
         getMasterPan?: () => Promise<number>;
         setMasterMono?: (mono: boolean) => Promise<boolean>;
@@ -2894,7 +2907,9 @@ declare global {
         getAudioDebugSnapshot?: () => Promise<AudioDebugSnapshot>;
         getRealtimeAudioTelemetry?: () => Promise<AudioDebugSnapshot>;
         setNAMTunerActive?: (trackId: string, active: boolean, subscriberId: string) => Promise<boolean>;
-        sendBuiltInPreview?: (trackId: string, chain: string, fxIndex: number, session: string, note: number, on: boolean) => Promise<boolean>;
+        sendBuiltInPreview?: (trackId: string, chain: string, fxIndex: number, session: string, note: number, on: boolean, velocity?: number, hatPedal?: number, colour?: number, depth?: number) => Promise<boolean>;
+        setBuiltInPreviewMotion?: (session: string, colour: number, depth: number) => Promise<boolean>;
+        setBuiltInPreviewHat?: (session: string, value: number) => Promise<boolean>;
       sendMidiNote?: (
           trackId: string,
           note: number,
@@ -2939,6 +2954,8 @@ declare global {
         downloadUpdate?: () => Promise<AppUpdateStatus>;
         cancelUpdateDownload?: () => Promise<boolean>;
         installDownloadedUpdate?: () => Promise<AppUpdateStatus>;
+        desktopInbox?: (id: string, command: string) => Promise<unknown>;
+        desktopCloud?: (command: string) => Promise<unknown>;
         openExternalURL?: (url: string) => Promise<boolean>;
         revealLocalPath?: (path: string) => Promise<boolean>;
 
@@ -2963,6 +2980,7 @@ declare global {
 
         // Render/Export (F3)
         showRenderSaveDialog?: (defaultFileName: string, formatExtension: string, initialDirectory?: string) => Promise<string>;
+        renderFinishWindow?: (request: FinishWindowRequest, jobId: string) => Promise<string>;
         renderProject?: (
           source: string, startTime: number, endTime: number,
           filePath: string, format: string, sampleRate: number,
@@ -3126,7 +3144,7 @@ declare global {
         setTrackFreezePlayback?: (trackId: string, postInsert: boolean) => Promise<boolean>;
 
         // Phase 4.3: Built-in Effects
-        addTrackBuiltInFX?: (trackId: string, effectName: string, isInputFX?: boolean) => Promise<boolean>;
+        addTrackBuiltInFX?: (trackId: string, effectName: string, isInputFX?: boolean, initialInstrumentPreset?: string) => Promise<boolean>;
         addMasterBuiltInFX?: (effectName: string) => Promise<boolean>;
         getAvailableBuiltInFX?: () => Promise<Array<{ name: string; category: string; isInstrument?: boolean; instrumentMode?: number }>>;
         resolveBuiltInPluginRoute?: (trackId: string, chain: string, index: number, identity: string) => Promise<number>;
@@ -3359,6 +3377,13 @@ export interface StretchResult {
   duration?: number;
   sampleRate?: number;
 }
+
+const newInstrumentPresets = new Map([
+  ["OpenStudio Basic Synth", "Factory - Starter Analogue poly"],
+  ["OpenStudio Piano", "Factory - Starter Concert grand"],
+  ["OpenStudio Clean Guitar", "Factory - Starter Steel acoustic"],
+  ["OpenStudio Drums", "Factory - Starter Acoustic kit"],
+]);
 
 class NativeBridge {
   // The native reader owns one bounded snapshot per WebView. Keep its lifetime
@@ -4759,6 +4784,13 @@ class NativeBridge {
     }
   }
 
+  async setAssistedStrip(trackId: string, coefficients: number[]): Promise<boolean> {
+    if (!this.isNative) return true;
+    const apply = window.__JUCE__?.backend.setAssistedStrip;
+    if (!apply) return coefficients.length === 0;
+    return await apply(trackId, coefficients);
+  }
+
   async setTrackPan(trackId: string, pan: number): Promise<boolean> {
     if (this.isNative && window.__JUCE__?.backend.setTrackPan) {
       return await window.__JUCE__.backend.setTrackPan(trackId, pan);
@@ -5948,6 +5980,13 @@ class NativeBridge {
     }
   }
 
+  async setStudioFinish(parameters:number[]): Promise<boolean> {
+    if (!this.isNative) return true;
+    const apply=window.__JUCE__?.backend.setStudioFinish;
+    if (!apply) return !parameters.length;
+    return await apply(parameters);
+  }
+
   async setMasterPan(pan: number): Promise<boolean> {
     if (this.isNative && window.__JUCE__?.backend.setMasterPan) {
       return await window.__JUCE__.backend.setMasterPan(pan);
@@ -6842,6 +6881,26 @@ class NativeBridge {
     }
   }
 
+  async renderFinishWindow(request: FinishWindowRequest, signal: AbortSignal): Promise<string> {
+    const render = this.getBackend()?.renderFinishWindow;
+    if (!this.isNative || !render) throw Error("This preview requires the current desktop audio engine.");
+    // Reserve the engine while rendering, but do not run the export preflight.
+    // It would cancel a user's tentative automation edits. Native admission
+    // rejects an active preview under the same lock used to create one.
+    ++this.automationSnapshotRequests;
+    try {
+      let wav = "";
+      const ok = await this.runAudioRender(signal, async jobId => {
+        if (!jobId) return false;
+        wav = await render(request, jobId);
+        return typeof wav === "string" && wav.length > 0;
+      });
+      signal.throwIfAborted();
+      if (!ok) throw Error("Cannot compare this passage. Stop playback, finish automation edits and check media and effects.");
+      return wav;
+    } finally { --this.automationSnapshotRequests; }
+  }
+
   async renderProject(options: {
     source: string;
     startTime: number;
@@ -7005,9 +7064,33 @@ class NativeBridge {
   }
 
   // MIDI
-  async sendBuiltInPreview(address: BuiltInPluginAddress, session: string, note: number, on: boolean): Promise<boolean> {
+  async setBuiltInPreviewHat(session: string, value: number): Promise<boolean> {
+    if (!session || !Number.isInteger(value) || value < 0 || value > 127) return false;
+    if (!this.isNative) return true;
+    return await window.__JUCE__?.backend?.setBuiltInPreviewHat?.(session, value) ?? false;
+  }
+
+  async setBuiltInPreviewMotion(session: string, colour: number, depth: number): Promise<boolean> {
+    if (!session || ![colour, depth].every(value => Number.isInteger(value) && value >= 0 && value <= 127)) return false;
+    if (!this.isNative) return true;
+    return await window.__JUCE__?.backend?.setBuiltInPreviewMotion?.(session, colour, depth) ?? false;
+  }
+
+  async sendBuiltInPreview(address: BuiltInPluginAddress, session: string, note: number, on: boolean, velocity?: number, hatPedal?: number, motion?: readonly [number, number]): Promise<boolean> {
+    if (motion && (!on || velocity === undefined || hatPedal !== undefined || motion.length !== 2 ||
+        !motion.every(value => Number.isInteger(value) && value >= 0 && value <= 127))) return false;
+    if (on && velocity !== undefined && (!Number.isInteger(velocity) || velocity < 1 || velocity > 127)) return false;
+    if (hatPedal !== undefined && (!on || velocity === undefined || !Number.isInteger(hatPedal) || hatPedal < 0 || hatPedal > 127)) return false;
     if (note >= 0) address = await this.resolveBuiltInAddress(address);
-    if (this.isNative) return await window.__JUCE__?.backend.sendBuiltInPreview?.(address.trackId ?? "", address.chain, address.fxIndex ?? -1, session, note, on) ?? false;
+    if (this.isNative) {
+      const args = [address.trackId ?? "", address.chain, address.fxIndex ?? -1, session, note, on] as const;
+      const backend = window.__JUCE__?.backend;
+      if (motion) return await backend?.sendBuiltInPreview?.(...args, velocity, 0, motion[0], motion[1]) ?? false;
+      if (hatPedal !== undefined) return await backend?.sendBuiltInPreview?.(...args, velocity, hatPedal) ?? false;
+      return await (on && velocity !== undefined
+        ? backend?.sendBuiltInPreview?.(...args, velocity)
+        : backend?.sendBuiltInPreview?.(...args)) ?? false;
+    }
     return true;
   }
 
@@ -8001,9 +8084,20 @@ class NativeBridge {
   }
 
   // Phase 4.3: Built-in Effects
-  async addTrackBuiltInFX(trackId: string, effectName: string, isInputFX?: boolean): Promise<boolean> {
-    if (this.isNative && window.__JUCE__?.backend.addTrackBuiltInFX)
-      return await window.__JUCE__.backend.addTrackBuiltInFX(trackId, effectName, isInputFX);
+  // Use only for new user insertions and their Redo. Restore, duplication and
+  // explicit preset loading own the initial state and call addTrackBuiltInFX.
+  addNewTrackBuiltInFX(trackId: string, effectName: string, isInputFX: boolean): Promise<boolean> {
+    const preset = isInputFX ? undefined : newInstrumentPresets.get(effectName);
+    return preset ? this.addTrackBuiltInFX(trackId, effectName, false, preset)
+      : this.addTrackBuiltInFX(trackId, effectName, isInputFX);
+  }
+
+  async addTrackBuiltInFX(trackId: string, effectName: string, isInputFX?: boolean, initialInstrumentPreset?: string): Promise<boolean> {
+    if (this.isNative && window.__JUCE__?.backend.addTrackBuiltInFX) {
+      return initialInstrumentPreset
+        ? window.__JUCE__.backend.addTrackBuiltInFX(trackId, effectName, isInputFX, initialInstrumentPreset)
+        : window.__JUCE__.backend.addTrackBuiltInFX(trackId, effectName, isInputFX);
+    }
     console.log("[NativeBridge] Mock addTrackBuiltInFX:", trackId, effectName, isInputFX);
     return true;
   }

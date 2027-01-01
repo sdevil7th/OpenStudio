@@ -211,11 +211,35 @@ def _get_system_memory_mb() -> int:
     return 0
 
 
+def _windows_nvidia_candidates():
+    # Match JUCE's Windows system and Program Files locations. Never resolve a
+    # driver executable relative to an imported project, the cwd or PATH.
+    buffer = ctypes.create_unicode_buffer(260)
+    try:
+        length = ctypes.windll.kernel32.GetSystemDirectoryW(buffer, len(buffer))
+        if 0 < length < len(buffer) and Path(buffer.value).is_absolute():
+            yield Path(buffer.value) / "nvidia-smi.exe"
+    except (AttributeError, OSError):
+        pass
+    try:
+        # CSIDL_PROGRAM_FILES, SHGFP_TYPE_CURRENT
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 0x26, None, 0, buffer) == 0:
+            if Path(buffer.value).is_absolute():
+                yield Path(buffer.value) / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe"
+    except (AttributeError, OSError):
+        pass
+
+
 def _probe_nvidia_gpu() -> dict[str, Any] | None:
     try:
+        utility = "nvidia-smi"
+        if platform.system() == "Windows":
+            utility = next((str(path) for path in _windows_nvidia_candidates() if path.is_file()), "")
+            if not utility:
+                return None
         result = subprocess.run(
             [
-                "nvidia-smi",
+                utility,
                 "--query-gpu=name,memory.total",
                 "--format=csv,noheader,nounits",
             ],
@@ -630,123 +654,7 @@ def find_windows_python_311() -> Path | None:
 
 
 def is_windows_nvidia_machine() -> bool:
-    if platform.system() != "Windows":
-        return False
-
-    try:
-        result = subprocess.run(
-            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=10,
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError, subprocess.SubprocessError):
-        return False
-
-    return result.returncode == 0 and bool(result.stdout.strip())
-
-
-def terminate_windows_runtime_lock_holders(runtime_root: Path) -> list[str]:
-    if platform.system() != "Windows":
-        return []
-
-    resolved_runtime_root = safe_resolve(runtime_root)
-    runtime_python = safe_resolve(runtime_root / "Scripts" / "python.exe")
-    runtime_root_text = str(resolved_runtime_root).replace("\\", "\\\\").replace("'", "''")
-    runtime_python_text = str(runtime_python).replace("\\", "\\\\").replace("'", "''")
-    powershell_script = f"""
-$runtimeRoot = [System.IO.Path]::GetFullPath('{runtime_root_text}')
-$runtimePython = [System.IO.Path]::GetFullPath('{runtime_python_text}')
-Get-CimInstance Win32_Process | ForEach-Object {{
-    $exe = $_.ExecutablePath
-    $cmd = $_.CommandLine
-    $matchesRuntime = $false
-
-    if ($exe) {{
-        try {{
-            $resolvedExe = [System.IO.Path]::GetFullPath($exe)
-            if ($resolvedExe -ieq $runtimePython -or $resolvedExe.StartsWith($runtimeRoot, [System.StringComparison]::OrdinalIgnoreCase)) {{
-                $matchesRuntime = $true
-            }}
-        }} catch {{
-        }}
-    }}
-
-    if (-not $matchesRuntime -and $cmd) {{
-        if (
-            $cmd.IndexOf('generate_music.py --worker', [System.StringComparison]::OrdinalIgnoreCase) -ge 0
-            -or $cmd.IndexOf($runtimeRoot, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
-        ) {{
-            $matchesRuntime = $true
-        }}
-    }}
-
-    if ($matchesRuntime) {{
-        [PSCustomObject]@{{
-            ProcessId = $_.ProcessId
-            Name = $_.Name
-        }}
-    }}
-}} | ConvertTo-Json -Compress
-"""
-
-    try:
-        result = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", powershell_script],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=15,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return []
-
-    if result.returncode != 0:
-        return []
-
-    stdout = (result.stdout or "").strip()
-    if not stdout:
-        return []
-
-    try:
-        parsed = json.loads(stdout)
-    except json.JSONDecodeError:
-        return []
-
-    if isinstance(parsed, dict):
-        process_rows = [parsed]
-    elif isinstance(parsed, list):
-        process_rows = [row for row in parsed if isinstance(row, dict)]
-    else:
-        return []
-
-    killed: list[str] = []
-    for row in process_rows:
-        pid = row.get("ProcessId")
-        name = str(row.get("Name", "")).strip() or "process"
-        try:
-            pid_int = int(pid)
-        except (TypeError, ValueError):
-            continue
-
-        try:
-            subprocess.run(
-                ["taskkill", "/PID", str(pid_int), "/F", "/T"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=10,
-                check=False,
-            )
-            killed.append(f"{pid_int}:{name}")
-        except (OSError, subprocess.SubprocessError):
-            continue
-
-    return killed
+    return platform.system() == "Windows" and _probe_nvidia_gpu() is not None
 
 
 def _handle_remove_readonly(func: Any, path: str, exc_info: Any) -> None:
@@ -757,33 +665,19 @@ def _handle_remove_readonly(func: Any, path: str, exc_info: Any) -> None:
     func(path)
 
 
-def remove_tree_with_retries(target: Path, *, retries: int = 3, retry_delay_seconds: float = 1.0) -> list[str]:
-    terminated_processes: list[str] = []
+def remove_tree_with_retries(target: Path, *, retries: int = 3, retry_delay_seconds: float = 1.0) -> None:
+    # The app retires its own workers. A path or script name is not proof of
+    # process ownership. Let short-lived Windows file locks drain, then fail.
     if not target.exists():
-        return terminated_processes
-
-    if platform.system() == "Windows":
-        terminated_processes.extend(terminate_windows_runtime_lock_holders(target))
-        if terminated_processes:
-            time.sleep(retry_delay_seconds)
-
-    last_error: OSError | None = None
-    for attempt in range(1, retries + 1):
+        return
+    for attempt in range(max(1, retries)):
         try:
             shutil.rmtree(target, onerror=_handle_remove_readonly)
-            return terminated_processes
-        except OSError as exc:
-            last_error = exc
-            if platform.system() == "Windows":
-                terminated_processes.extend(terminate_windows_runtime_lock_holders(target))
-                if attempt < retries:
-                    time.sleep(retry_delay_seconds)
-                    continue
-            raise
-
-    if last_error is not None:
-        raise last_error
-    return terminated_processes
+            return
+        except OSError:
+            if platform.system() != "Windows" or attempt + 1 >= retries:
+                raise
+            time.sleep(retry_delay_seconds)
 
 
 def get_candidate_ace_text_encoder_dirs() -> list[Path]:
@@ -2042,16 +1936,6 @@ def repair_windows_reused_runtime(
         )
         return runtime_python, runtime_python_version, True
 
-    terminated_before_repair = terminate_windows_runtime_lock_holders(runtime_root)
-    if terminated_before_repair:
-        log_event(
-            "installer",
-            "installing",
-            "runtime_lock_holders_terminated_before_repair",
-            runtimeRoot=str(runtime_root),
-            terminatedProcesses=terminated_before_repair,
-        )
-
     repair_result = run_step_process(
         [
             str(runtime_python),
@@ -2111,10 +1995,10 @@ def repair_windows_reused_runtime(
     )
 
     try:
-        terminated_runtime_processes = remove_tree_with_retries(runtime_root)
+        remove_tree_with_retries(runtime_root)
     except OSError as exc:
         fail(
-            f"OpenStudio could not rebuild the managed runtime because '{runtime_root}' could not be removed: {exc}",
+            f"OpenStudio could not rebuild the managed runtime because '{runtime_root}' could not be removed: {exc}. Close applications using this runtime and try again.",
             state="installing",
             progress=0.31,
             error_code="runtime_rebuild_remove_failed",
@@ -2122,15 +2006,6 @@ def repair_windows_reused_runtime(
             requiresExternalPython=requires_external_python,
             pythonDetected=python_detected,
             buildRuntimeMode=build_runtime_mode,
-        )
-
-    if terminated_runtime_processes:
-        log_event(
-            "installer",
-            "installing",
-            "runtime_lock_holders_terminated",
-            runtimeRoot=str(runtime_root),
-            terminatedProcesses=terminated_runtime_processes,
         )
 
     log_event(
@@ -3278,10 +3153,10 @@ def bootstrap_runtime(runtime_root: Path, bootstrap_python: Path, selected_featu
                         buildRuntimeMode=build_runtime_mode,
                     )
                     try:
-                        terminated_runtime_processes = remove_tree_with_retries(runtime_root)
+                        remove_tree_with_retries(runtime_root)
                     except OSError as exc:
                         fail(
-                            f"OpenStudio could not rebuild the managed runtime because '{runtime_root}' is still locked or could not be removed: {exc}",
+                            f"OpenStudio could not rebuild the managed runtime because '{runtime_root}' is still locked or could not be removed: {exc}. Close applications using this runtime and try again.",
                             state="creating_venv",
                             progress=0.18,
                             error_code="runtime_rebuild_remove_failed",
@@ -3290,14 +3165,7 @@ def bootstrap_runtime(runtime_root: Path, bootstrap_python: Path, selected_featu
                             pythonDetected=python_detected,
                             buildRuntimeMode=build_runtime_mode,
                         )
-                    if terminated_runtime_processes:
-                        log_event(
-                            "installer",
-                            "creating_venv",
-                            "runtime_lock_holders_terminated",
-                            runtimeRoot=str(runtime_root),
-                            terminatedProcesses=terminated_runtime_processes,
-                        )
+
                     run_step(
                         [str(bootstrap_python), "-m", "venv", str(runtime_root)],
                         state="creating_venv",
@@ -3377,7 +3245,7 @@ def bootstrap_runtime(runtime_root: Path, bootstrap_python: Path, selected_featu
                     remove_tree_with_retries(runtime_root)
                 except OSError as exc:
                     fail(
-                        f"OpenStudio could not rebuild the managed runtime because '{runtime_root}' could not be removed: {exc}",
+                        f"OpenStudio could not rebuild the managed runtime because '{runtime_root}' could not be removed: {exc}. Close applications using this runtime and try again.",
                         state="creating_venv",
                         progress=0.18,
                         error_code="runtime_rebuild_remove_failed",
@@ -3426,7 +3294,7 @@ def bootstrap_runtime(runtime_root: Path, bootstrap_python: Path, selected_featu
                 remove_tree_with_retries(runtime_root)
             except OSError as exc:
                 fail(
-                    f"OpenStudio could not rebuild the managed runtime because '{runtime_root}' could not be removed: {exc}",
+                    f"OpenStudio could not rebuild the managed runtime because '{runtime_root}' could not be removed: {exc}. Close applications using this runtime and try again.",
                     state="creating_venv",
                     progress=0.18,
                     error_code="runtime_rebuild_remove_failed",

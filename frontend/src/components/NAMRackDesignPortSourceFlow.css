@@ -768,6 +768,19 @@
   background: rgba(9,11,14,.9);
   box-shadow: 0 26px 70px rgba(0,0,0,.48), inset 0 1px rgba(255,255,255,.03);
 }
+/* Keep the browser instructions and library independently reachable at short
+   rack heights. The library retains its own result scroll and pagination. */
+.nam-rack-source-flow-design-port .source-flow-workspace .tone-source-v2:has(.tone3000-picker-notice) {
+  grid-template-rows: max-content minmax(190px, 1fr);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.nam-rack-source-flow-design-port .tone-source-v2 .tone3000-picker-notice button {
+  min-height: 30px;
+  padding: 4px 9px;
+  font-size: 11px;
+  white-space: nowrap;
+}
 .nam-rack-source-flow-design-port .tone-source-v2 .tone-source-header {
   min-height: 58px;
   flex-wrap: wrap;
@@ -1375,6 +1388,14 @@
 }
 @container nam-source-flow (max-height: 500px) {
   .nam-rack-source-flow-design-port .tone-source-v2 .tone-source-header { min-height: 50px; }
+  .nam-rack-source-flow-design-port .tone-source-v2 .tone-source-header:has(.tone3000-picker-notice) {
+    padding-block: 2px;
+    row-gap: 2px;
+  }
+  .nam-rack-source-flow-design-port .tone-source-v2 .tone3000-picker-notice {
+    padding: 4px 8px;
+    line-height: 16px;
+  }
   .nam-rack-source-flow-design-port .tone-source-v2 .tone-library-panel { gap: 4px; padding: 8px 10px; }
   .nam-rack-source-flow-design-port .tone-source-v2 .tone-feed-list { flex-basis: 88px; min-height: 88px; padding-bottom: 0; -webkit-mask-image: none; mask-image: none; }
   .nam-rack-source-flow-design-port .tone-source-v2 .tone-row-stats { display: none; }

@@ -2254,6 +2254,7 @@ export function getRegisteredActions(): ActionDef[] {
     { id: "mixer.detach", name: "Detach Mixer", category: "Mixer", shortcutScope: "mixer", canHandleShortcut: () => !s().detachedPanels.includes("mixer"), execute: () => s().detachPanel("mixer") },
     { id: "mixer.attach", name: "Attach Mixer", category: "Mixer", shortcutScope: "mixer", canHandleShortcut: () => s().detachedPanels.includes("mixer"), execute: () => s().attachPanel("mixer") },
     availableScopedComponentAction("mixer.close", "Close Active Mixer", "Mixer", "mixer"),
+    { id: "mixer.masterFinish", name: "Mix & Master", category: "FX", execute: () => useDAWStore.setState({showMasterFinish:true}) },
     activeScopedComponentAction("mixer.openMasterFxChain", "Open Master FX Chain", "FX", "mixer", ["mixer", "track_control_panel", "plugin"]),
     activeScopedComponentAction("mixer.addMonitorFx", "Add Monitoring FX...", "FX", "mixer"),
     activeScopedComponentAction(
@@ -2269,6 +2270,7 @@ export function getRegisteredActions(): ActionDef[] {
     activeScopedComponentAction("midi.configureControllerLanes", "Configure MIDI Controller Lanes...", "MIDI", "piano_roll"),
     activeScopedComponentAction("midi.toggleGhostReference", "Toggle Ghost / Reference Notes", "MIDI", "piano_roll"),
     activeScopedComponentAction("midi.openQuantizePanel", "Open MIDI Quantize Panel", "MIDI", "piano_roll"),
+    activeScopedComponentAction("midi.strumChords", "Strum Chords...", "MIDI", "piano_roll"),
     activeScopedComponentAction("midi.quantizeLength", "Quantize Selected MIDI Note Lengths", "MIDI", "piano_roll"),
     activeScopedComponentAction("midi.controllerLine", "Draw Controller Ramp / Step / Curve...", "MIDI Controller", "piano_roll"),
     activeScopedComponentAction("midi.controllerSineLfo", "Generate Controller Sine LFO...", "MIDI Controller", "piano_roll"),

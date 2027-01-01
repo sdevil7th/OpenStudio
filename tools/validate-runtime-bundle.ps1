@@ -314,7 +314,9 @@ if ([version]$bundleVersion -ge [version]'0.1.10') {
         'cue_translation.py','translation-m2m100-MIT.txt','stock_speech.py','stock-speech-licenses.md',
         'desktop_protection.py','collaboration_server.py','collaboration_client.py','collaboration_private.py'
     )
-    if ($Platform -eq 'windows') { $workers += 'collaboration-certificate.ps1' }
+    if (Test-Path -LiteralPath (Join-Path $runtimeRoot 'scripts/collaboration-certificate.ps1')) {
+        throw 'Obsolete localhost certificate helper in the desktop runtime.'
+    }
     foreach ($name in $workers) {
         $file = Join-Path $runtimeRoot "scripts/$name"
         Assert-Exists -Path $file -Description "desktop worker, model manifest or licence"

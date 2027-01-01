@@ -7,8 +7,8 @@ import { advanceProjectEpoch } from "../utils/projectLifetime";
 
 describe("original stock content", () => {
   it("has unique, resolvable identities and no external media dependency", () => {
-    expect(new Set(STARTER_CONTENT.map(e => e.id)).size).toBe(15);
-    expect(new Set(STOCK_SOUNDS.map(e => `${e.plugin}:${e.preset}`)).size).toBe(12);
+    expect(new Set(STARTER_CONTENT.map(e => e.id)).size).toBe(33);
+    expect(new Set(STOCK_SOUNDS.map(e => `${e.plugin}:${e.preset}`)).size).toBe(30);
     for (const entry of STARTER_CONTENT) {
       expect(entry.sounds.every(id => STOCK_SOUNDS.some(s => s.id === id))).toBe(true);
       expect(starterNotes(entry)).toContain("CC0-1.0");

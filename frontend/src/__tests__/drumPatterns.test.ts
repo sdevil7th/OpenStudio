@@ -152,8 +152,10 @@ describe("native stock drum track creation", () => {
     const id = await state().createDrumTrack(); expect(id).toBeTruthy();
     expect(state().tracks.find(track => track.id === id)).toMatchObject({ type: "instrument", inputType: "midi", trackFxCount: 1 });
     expect(state().tracks.find(track => track.id === id)?.builtInInstrument).toBeUndefined();
-    expect(nativeBridge.addTrackBuiltInFX).toHaveBeenCalledWith(id, "OpenStudio Drums", false);
+    const insert = [id, "OpenStudio Drums", false, "Factory - Starter Acoustic kit"];
+    expect(nativeBridge.addTrackBuiltInFX).toHaveBeenCalledWith(...insert);
     state().undo(); state().redo(); state().undo(); await flush();
+    expect(vi.mocked(nativeBridge.addTrackBuiltInFX).mock.calls).toEqual([insert, insert]);
     expect(state().tracks.some(track => track.id === id)).toBe(false);
     expect(nativeBridge.addTrack).toHaveBeenCalledTimes(2); expect(nativeBridge.removeTrack).toHaveBeenCalledTimes(2);
     expect(state().drumTrackBusy).toBeNull();

@@ -1,0 +1,18 @@
+# Copy to wrangler.toml here. Only public/_worker.js belongs in the upload.
+name = "openstudio-authorization-edge"
+pages_build_output_dir = "./public"
+compatibility_date = "2026-01-01"
+send_metrics = false
+upload_source_maps = false
+services = []
+
+[env.preview]
+services = []
+
+[env.production.vars]
+WEB_PILOT_ONLY = "true"
+ANDROID_PRIVATE_PILOT = "false"
+
+[[env.production.services]]
+binding = "AUTH"
+service = "openstudio-authorization"

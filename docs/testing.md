@@ -5069,11 +5069,17 @@ Run this with a clean OS user or after removing only OpenStudio's saved
 TONE3000 session:
 
 1. Install the release candidate and open the NAM Rack.
-2. Select Connect TONE3000.
-3. Confirm the default browser opens the official TONE3000 page.
-4. Create a new account or sign in as a first-time OpenStudio user.
-5. Confirm the browser success page returns control to the app without copying
-   a token or entering developer settings.
+2. Select **Connect TONE3000**, read the introduction and choose **Continue**.
+3. Check the browser opens the official picker and instructions remain visible in
+   NAM Rack. Before signing in, click **×** in the provider toolbar. Expect a
+   cancelled request. Retry and close the browser tab itself. Check that **Cancel
+   request** followed by **Browse** opens a fresh request.
+4. Sign in, then click **×** in TONE3000’s toolbar. Wait for **Connected to
+   OpenStudio** and switch back manually. Verify the account connects, no tone
+   was selected and no rack audio changed.
+5. Choose **Browse**, select a tone and wait for the same confirmation. Switch
+   back and check the selected pack opens without loading a capture. Repeat for
+   amp, pedal and cabinet IR, including compact windows.
 6. Search separately for A1 and A2; confirm combined results are bounded,
    paginated, attributed, and responsive to rate limits.
 7. Open a tone pack that declares multiple captures. Confirm the pack appears

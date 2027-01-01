@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import type { TONE3000User } from "../services/NativeBridge";
 import { Modal, Button } from "./ui";
 import logo from "../assets/tone3000/tone3000-logo.svg";
@@ -29,8 +29,8 @@ export function TONE3000Creator({ username, avatarUrl, account = false }: { user
   return <span className={`tone3000-creator inline-flex min-w-0 items-center gap-1.5 text-[11px] text-[#c9d0db] ${account ? "tone3000-account rounded-full border border-white/10 bg-white/5 py-1 pl-1 pr-2.5" : ""}`} role={account ? "group" : undefined} aria-label={account ? label : undefined} title={label}><TONE3000Avatar username={username} url={avatarUrl} /><span className="min-w-0 truncate">{handle}</span></span>;
 }
 
-export function TONE3000LibraryHeader({ user, connected, busy, onBrowse, embedded = false }: {
-  user?: TONE3000User | null; connected: boolean; busy: boolean; onBrowse: () => void; embedded?: boolean;
+export function TONE3000LibraryHeader({ user, connected, busy, onBrowse, notice, embedded = false }: {
+  user?: TONE3000User | null; connected: boolean; busy: boolean; onBrowse: () => void; notice?: ReactNode; embedded?: boolean;
 }) {
   return <section className={`tone3000-library-header @container/tone3000 flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-md text-[#f1f1f1] ${embedded ? "ml-auto max-w-[28rem] flex-1 basis-[20rem] py-1.5" : "border border-[#303741] bg-[#11151b] p-3"}`} aria-label="TONE3000 community library">
     <div className="tone3000-library-identity flex min-w-0 flex-1 basis-[12rem] items-center gap-2.5">
@@ -40,19 +40,52 @@ export function TONE3000LibraryHeader({ user, connected, busy, onBrowse, embedde
     <button type="button" className="tone3000-browse-button ml-auto flex min-h-8 flex-none items-center justify-center gap-2 rounded border border-[#525d69] bg-[#222a34] px-2 py-1 text-[11px] text-white enabled:cursor-pointer enabled:hover:bg-[#303a47] disabled:cursor-wait disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-[#80bdff]" onClick={onBrowse} disabled={busy} aria-busy={busy || undefined} aria-label="Browse TONE3000" title={busy ? "Opening TONE3000 library…" : "Browse TONE3000"}>
       <span>Browse</span><TONE3000Logo compact size="small" />
     </button>
+    {notice}
   </section>;
 }
 
+function PickerInstructions() {
+  return <>
+    <p>Sign in to open the tone picker. <strong>Select a tone</strong> to bring it back. To connect without a tone, click <strong>× in TONE3000’s toolbar</strong> after sign-in.</p>
+    <p>Keep the browser tab open until you see <strong>Connected to OpenStudio</strong>, then switch back to NAM Rack.</p>
+  </>;
+}
+
+export function TONE3000PickerNotice({ picker, message, onCancel, onDismiss }: {
+  picker?: "waiting" | "canceling";
+  message: string;
+  onCancel: () => void;
+  onDismiss: () => void;
+}) {
+  const stopping = picker === "canceling";
+  return <div className="tone3000-picker-notice flex min-w-0 basis-full flex-wrap items-center gap-x-3 gap-y-1 rounded border border-sky-300/25 bg-sky-400/10 px-3 py-2 text-xs leading-relaxed text-neutral-200">
+    <div className="min-w-0 flex-1 basis-72 space-y-1 [overflow-wrap:anywhere]" role="status" aria-atomic="true">
+      {stopping ? <p>Stopping the TONE3000 request…</p> : picker ? <>
+        <PickerInstructions />
+        <p>Closed the tab? <strong>Cancel request</strong> here, then <strong>Browse</strong> again.</p>
+        {message && <p>{message}</p>}
+      </> : <p>{message}</p>}
+    </div>
+    <Button size="sm" variant="ghost" className="ml-auto" disabled={stopping} onClick={picker ? onCancel : onDismiss}>
+      {picker ? "Cancel request" : "Dismiss"}
+    </Button>
+  </div>;
+}
+
 export function TONE3000Introduction({ open, onClose, onContinue }: { open: boolean; onClose: () => void; onContinue: () => void }) {
-  return <Modal isOpen={open} onClose={onClose} title="Explore the TONE3000 community" size="md">
-    <div className="tone3000-introduction flex flex-col gap-5 p-5">
-      <div className="flex flex-wrap items-center justify-center gap-6">
-        <img className="size-14 object-contain" src="/icon.png" alt="OpenStudio" />
+  return <Modal isOpen={open} onClose={onClose} title="Explore the TONE3000 community" size="md"
+    footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button onClick={onContinue}>Continue</Button></>}>
+    <div className="tone3000-introduction flex flex-col gap-4 text-sm leading-relaxed text-neutral-300">
+      <div className="flex flex-wrap items-center justify-center gap-4">
+        <img className="size-12 object-contain" src="/icon.png" alt="OpenStudio" />
         <TONE3000Logo size="introduction" />
       </div>
-      <p className="text-sm leading-relaxed text-neutral-300">OpenStudio connects you to TONE3000’s library of Neural Amp Modeler (NAM) captures and cabinet impulse responses of real analog gear, shared by a global community of musicians.</p>
-      <p className="text-xs leading-relaxed text-neutral-400">Continue to TONE3000 to sign in and choose a tone. You’ll return here to select a capture and audition it in your rack.</p>
-      <div className="flex justify-end gap-3"><Button variant="ghost" onClick={onClose}>Cancel</Button><Button onClick={onContinue}>Continue</Button></div>
+      <p>Explore Neural Amp Modeler (NAM) captures and cabinet impulse responses shared by musicians on TONE3000.</p>
+      <div className="space-y-2 rounded-md border border-white/10 bg-white/5 p-3">
+        <h3 className="font-semibold text-white">In your browser</h3>
+        <PickerInstructions />
+        <p className="text-xs text-neutral-300">Closing the browser tab won’t send your choice or sign-in back to OpenStudio.</p>
+      </div>
     </div>
   </Modal>;
 }

@@ -68,6 +68,7 @@ describe("component-owned scoped action wiring", () => {
       "midi.toggleGhostReference",
       "midi.configureControllerLanes",
       "midi.openQuantizePanel",
+      "midi.strumChords",
       "midi.quantizeLength",
       "midi.controllerLine",
       "midi.controllerTransform",

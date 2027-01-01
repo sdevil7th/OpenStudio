@@ -2,6 +2,7 @@
 #pragma once
 #include "AIResourceCoordinator.h"
 #include "LocalAssistant.h"
+#include "StudioFinish.h"
 #include "RealtimeTrackExecutor.h"
 #include "RealtimeCallbackTrace.h"
 #include "RealtimeDiagnosticsConfig.h"
@@ -143,6 +144,7 @@ public:
     
     // Volume/Pan/Mute/Solo (Phase 1) - ID-based
     void setTrackVolume(const juce::String& trackId, float volumeDB);
+    bool setAssistedStrip(const juce::String& trackId, float low, float high, float compression);
     void setTrackPan(const juce::String& trackId, float pan);
     void setTrackMute(const juce::String& trackId, bool muted);
     void setTrackSolo(const juce::String& trackId, bool soloed);
@@ -264,7 +266,8 @@ public:
     bool addTrackFX(const juce::String& trackId, const juce::String& pluginPath, bool openEditor = true);
 
     // Built-in Effects (Phase 4.3)
-    bool addTrackBuiltInFX(const juce::String& trackId, const juce::String& effectName, bool isInputFX = false);
+    bool addTrackBuiltInFX(const juce::String& trackId, const juce::String& effectName, bool isInputFX = false,
+                           const juce::String& initialInstrumentPreset = {});
     bool addMasterBuiltInFX(const juce::String& effectName);
     juce::var getAvailableBuiltInFX();
 
@@ -336,7 +339,9 @@ public:
     BuiltInIRPreview irPreview;
     MediaPreviewPlayer mediaPreview;
     juce::var prepareIRAudition(const juce::var&, BuiltInIRPreview::Ticket, const std::function<bool()>&);
-    bool sendBuiltInPreview(const juce::String&, const juce::String&, int, const juce::String&, int, bool);
+    bool sendBuiltInPreview(const juce::String&, const juce::String&, int, const juce::String&, int, bool,
+                            int velocity = BuiltInInstrumentPreview::defaultVelocity, int hatPedal = 0,
+                            int colour = 64, int depth = 0);
     bool sendMidiNote(const juce::String& trackId, int note, int velocity, bool isNoteOn);
     juce::var getTrackMIDINoteActivity(const juce::String& trackId, int maxAgeMs = 1200) const;
     bool panicMIDI();
@@ -420,6 +425,7 @@ public:
         return masterVolume.load(std::memory_order_relaxed);
     }
     void setMasterPan(float pan);
+    bool setStudioFinish(const StudioFinishControl::Params& settings) noexcept { return finishControl.publish(settings); }
     float getMasterPan() const
     {
         return masterPan.load(std::memory_order_acquire);
@@ -499,6 +505,8 @@ public:
                                 juce::int64 startSample = 0);
 
     // Offline Render/Export
+    struct OfflineFinishPreview;
+    juce::String renderFinishWindow(const juce::var& request, const std::function<bool()>& keepRunning);
     bool renderProject(const juce::String& source, double startTime, double endTime,
                        const juce::String& filePath, const juce::String& format,
                        double renderSampleRate, int bitDepth, int numChannels,
@@ -512,7 +520,8 @@ public:
                        const juce::String& filePath, const juce::String& format, double renderSampleRate, int bitDepth, int numChannels,
                        bool normalize, bool addTail, double tailLengthMs, bool includeMetronome, const juce::StringArray& includedClipIds,
                        const std::function<bool()>& keepRunning, const juce::var& metadata, juce::int64 maximumOutputBytes,
-                       const std::function<bool()>& beginPublication, const juce::var& expectedItems);
+                       const std::function<bool()>& beginPublication, const juce::var& expectedItems,
+                       OfflineFinishPreview* preview = nullptr);
     bool encodeRenderQueueMaster(const juce::File& master, const juce::File& output,
                                  const juce::String& format, int bits, int ditherMode,
                                  const juce::var& metadata, const std::function<bool()>& keepRunning);
@@ -1385,6 +1394,8 @@ private:
     std::atomic<double> monitoringStageLastBuildMs { 0.0 };
     std::atomic<float> masterVolume { 1.0f };
     std::atomic<float> masterPan { 0.0f };
+    StudioFinishControl finishControl;
+    StudioFinish liveFinish;
     std::atomic<float> masterOutputLevel { 0.0f }; // Peak level of master output
     std::atomic<float> lastPostTrackPlaybackPeak { 0.0f };
     std::atomic<float> lastPostMonitoringInputPeak { 0.0f };

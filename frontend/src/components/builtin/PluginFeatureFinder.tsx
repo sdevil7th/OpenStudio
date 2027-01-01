@@ -23,14 +23,16 @@ export function pluginSearchFeatures(schema: BuiltInPluginSchema): Feature[] {
     const expanded = expandedBuiltInParamId(schema, semanticId);
     return expanded !== semanticId ? expanded : expandedBuiltInParamId(schema, id);
   };
+  // Studio instruments retain their plug-in ID, but expose a different editor.
+  const studioVoice = schema.parameters.some(parameter => parameter.id === "studioModel");
   const controls = schema.parameters.filter(parameter => ["continuous", "enum", "toggle"].includes(parameter.type)
-    && parameter.graphRole !== "stateBank" && !["signalPath", "bypass"].includes(parameter.id) && canonicalId(parameter.id) === parameter.id);
+    && parameter.graphRole !== "stateBank" && !["signalPath", "bypass", "studioModel"].includes(parameter.id) && canonicalId(parameter.id) === parameter.id);
   return [...controls.map(parameter => ({ id: parameter.id, parameterId: parameter.id, label: parameter.label,
     detail: [
       parameter.graphRole?.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, initial => initial.toUpperCase()),
       parameter.enumOptions?.map(option => option.label).join(" · "),
     ].filter(Boolean).join(" · ") || (parameter.type === "toggle" ? "On / Off" : "Parameter") })),
-  ...(workflows[schema.pluginId ?? ""] ?? []).map(([id, label, detail]) => ({ id: `workflow:${id}`, workflowId: id, label, detail }))];
+  ...(studioVoice ? [] : workflows[schema.pluginId ?? ""] ?? []).map(([id, label, detail]) => ({ id: `workflow:${id}`, workflowId: id, label, detail }))];
 }
 
 export function PluginFeatureFinder({ schema }: { schema: BuiltInPluginSchema }) {

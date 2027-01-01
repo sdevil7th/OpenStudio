@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <meta name="theme-color" content="#121212">
+    <meta name="description" content="Record, arrange and export audio locally with OpenStudio.">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+    <link rel="icon" href="/icon-32x32.png">
+    <title>OpenStudio</title>
+  </head>
+  <body>
+    <div id="root">
+      <section class="workspace-boot" aria-label="Opening OpenStudio">
+        <h1>OpenStudio</h1>
+        <p id="boot-phase" role="status">Loading the editor…</p>
+        <button type="button" id="open-local" hidden>Open local copy now</button>
+        <details>
+          <summary>Taking longer than expected?</summary>
+          Large projects can take a moment. Close other Studio tabs first.
+          If this screen stays open, reopen Studio. Keep your site data to protect local recordings.
+          <button type="button" id="retry-open" hidden>Reload Studio</button>
+        </details>
+      </section>
+    </div>
+    <script type="module" src="/main.tsx"></script>
+  </body>
+</html>

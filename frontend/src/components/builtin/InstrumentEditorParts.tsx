@@ -1,4 +1,7 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { StudioMotionPad, restPad, type PadPosition } from "./StudioMotionPad";
+import { auditionVelocities } from "../../data/studioVoices";
 import { nativeBridge, type BuiltInPluginAddress, type BuiltInPluginSchema } from "../../services/NativeBridge";
 import { findBuiltInParameter } from "../../utils/builtInExpandedSelectors";
 import { EQToolbar } from "./EQToolbar";
@@ -112,70 +115,213 @@ export function InstrumentSlider({ props, id, label, disabled = false }: { props
       onDoubleClick={() => { props.onGestureStart(parameter.id); set(parameter.defaultValue); props.onGestureEnd(); }} /></div>;
 }
 
-/** A preview session owns only its audition notes, including across address changes. */
-export function useInstrumentPreview(address: BuiltInPluginAddress) {
+
+/** An audition clone owns its model for the lifetime of the native session. */
+export function useInstrumentPreview(address: BuiltInPluginAddress, model?: number) {
+  const [velocity, setVelocity] = useState<number>(auditionVelocities.Firm);
+  const [hatPedal, selectHat] = useState(0);
+  const kit = model === 14;
+  const ambient = model !== undefined && model >= 16 && model <= 18;
+  const position = useRef(restPad);
+  const pendingMotion = useRef<PadPosition | null>(null);
+  const [hold, setHold] = useState(false);
   const [pressed, setPressed] = useState<ReadonlySet<number>>(new Set());
   const [error, setError] = useState("");
-  const active = useRef(new Set<number>()), queue = useRef(Promise.resolve());
-  const session = useRef(crypto.randomUUID());
-  const mounted = useRef(true);
-  const send = (note: number, on: boolean) => {
-    if (!address.trackId || active.current.has(note) === on) return;
-    if (on) active.current.add(note); else active.current.delete(note);
-    setPressed(new Set(active.current));
-    const token = session.current;
+  type Owner = number | "key" | "click" | "latch";
+  const active = useRef(new Map<number, Set<Owner>>()), queue = useRef(Promise.resolve());
+  const session = useRef("");
+  const generation = useRef(0);
+  const clickTimers = useRef(new Map<number, number>());
+  const clearContacts = () => {
+    ++generation.current;
+    pendingMotion.current = null;
+    active.current.clear();
+    for (const timer of clickTimers.current.values()) window.clearTimeout(timer);
+    clickTimers.current.clear();
+  };
+  const send = (note: number, on: boolean, owner: Owner = "key") => {
+    if (!address.trackId) return;
+    // A captured finger keeps playing when another key gains focus. Share
+    // one native strike until the last contact on that pitch is released.
+    const contacts = active.current.get(note);
+    if (on) {
+      if (contacts) { contacts.add(owner); return; }
+      active.current.set(note, new Set([owner]));
+    } else {
+      if (!contacts?.delete(owner) || contacts.size) return;
+      active.current.delete(note);
+    }
+    setPressed(new Set(active.current.keys()));
+    const token = session.current, epoch = generation.current;
+    const motion = on && ambient ? [position.current.x, position.current.y] as const : undefined;
+    // Never coalesce a controller move across an intervening key event.
+    pendingMotion.current = null;
     queue.current = queue.current.then(async () => {
-      const accepted = await nativeBridge.sendBuiltInPreview(address, token, note, on);
-      if (!accepted && mounted.current) setError("Audition unavailable for this instance.");
-    }).catch(() => { if (mounted.current) setError("Audition unavailable for this instance."); });
+      if (on && (session.current !== token || generation.current !== epoch)) return;
+      // Capture the strength at key-down, even if the bridge is still
+      // delivering the previous strike. Never retrigger held notes.
+      const accepted = await nativeBridge.sendBuiltInPreview(address, token, note, on,
+        on && model !== undefined ? velocity : undefined, on && kit ? hatPedal : undefined, motion);
+      if (!accepted && session.current === token) setError("Audition unavailable for this instance.");
+    }).catch(() => { if (session.current === token) setError("Audition unavailable for this instance."); });
   };
   const stopAll = () => {
-    active.current.clear(); setPressed(new Set());
+    clearContacts(); setPressed(new Set()); setHold(false);
     const token = session.current;
     queue.current = queue.current.then(() => nativeBridge.sendBuiltInPreview(address, token, -1, false)).then(() => undefined).catch(() => undefined);
   };
-  useEffect(() => {
-    mounted.current = true;
-    const notes = active.current, token = session.current;
+  useLayoutEffect(() => {
+    // Even two presets covering the same keyboard range need distinct
+    // sessions. Retire the old clone before queuing the next audition.
+    const notes = active.current, token = crypto.randomUUID();
+    session.current = token;
+    selectHat(0);
+    setHold(false);
+    position.current = restPad;
+    setPressed(previous => previous.size ? new Set<number>() : previous);
+    setError("");
     const stop = () => {
-      notes.clear();
-      if (mounted.current) setPressed(new Set());
+      clearContacts();
+      if (session.current === token) { setPressed(new Set()); setHold(false); }
       queue.current = queue.current.then(() => nativeBridge.sendBuiltInPreview(address, token, -1, false)).then(() => undefined).catch(() => undefined);
     };
     const visibility = () => { if (document.hidden) stop(); };
     const heartbeat = window.setInterval(() => { if (notes.size) void nativeBridge.sendBuiltInPreview(address, token, -2, false).catch(() => undefined); }, 1000);
     window.addEventListener("blur", stop); document.addEventListener("visibilitychange", visibility);
-    return () => { mounted.current = false; window.clearInterval(heartbeat); window.removeEventListener("blur", stop); document.removeEventListener("visibilitychange", visibility); stop(); };
-  }, [address.trackId, address.chain, address.fxIndex, address.instanceId]);
-  return { pressed, error, start: (note: number) => send(note, true), stop: (note: number) => send(note, false), stopAll };
+    return () => { session.current = ""; window.clearInterval(heartbeat); window.removeEventListener("blur", stop); document.removeEventListener("visibilitychange", visibility); stop(); };
+  }, [address.trackId, address.chain, address.fxIndex, address.instanceId, model]);
+  const toggleLatch = (note: number) => send(note, !active.current.get(note)?.has("latch"), "latch");
+  return {
+    pressed, error, stopAll, velocity, setVelocity,
+    hold, toggleHold: () => {
+      if (!ambient || !address.trackId) return;
+      if (hold) {
+        // Let go of latched notes only. A live finger still owns its gate.
+        for (const note of active.current.keys()) send(note, false, "latch");
+      } else for (const contacts of active.current.values()) contacts.add("latch");
+      setHold(!hold);
+    },
+    setMotion: (x: number, y: number) => {
+      if (!ambient || !address.trackId) return;
+      position.current = { x, y };
+      // Bound an uninterrupted drag to one in-flight request and one
+      // pending position, even when the host bridge is busy.
+      if (pendingMotion.current) {
+        pendingMotion.current.x = x;
+        pendingMotion.current.y = y;
+        return;
+      }
+      const point = pendingMotion.current = { x, y };
+      const token = session.current, epoch = generation.current;
+      const report = () => {
+        if (session.current === token && generation.current === epoch) setError("Motion preview unavailable.");
+      };
+      queue.current = queue.current.then(async () => {
+        if (pendingMotion.current === point) pendingMotion.current = null;
+        if (session.current !== token || generation.current !== epoch) return;
+        if (!await nativeBridge.setBuiltInPreviewMotion(token, point.x, point.y)) report();
+      }).catch(report);
+    },
+    hatPedal, setHatPedal: (value: number) => {
+      if (!kit || !address.trackId) return;
+      selectHat(value);
+      // The open hat keeps ringing after pointer-up. Deliver changes to
+      // that lease in strike order without creating a new audition voice.
+      const token = session.current, epoch = generation.current;
+      queue.current = queue.current.then(async () => {
+        if (session.current !== token || generation.current !== epoch) return;
+        const ok = await nativeBridge.setBuiltInPreviewHat(token, value);
+        if (!ok && session.current === token) setError("Hi-hat pedal preview unavailable.");
+      }).catch(() => { if (session.current === token) setError("Hi-hat pedal preview unavailable."); });
+    },
+    // Assistive activation can dispatch just a click, with no corresponding
+    // pointer or keyboard release. Give that contact a short bounded hold.
+    click: (note: number, detail: number) => {
+      if (detail || clickTimers.current.has(note) || !address.trackId) return;
+      if (hold) return toggleLatch(note);
+      send(note, true, "click");
+      clickTimers.current.set(note, window.setTimeout(() => {
+        clickTimers.current.delete(note);
+        send(note, false, "click");
+      }, 750));
+    },
+    start: (note: number, pointerId?: number) => hold ? toggleLatch(note) : send(note, true, pointerId),
+    stop: (note: number, pointerId?: number) => send(note, false, pointerId),
+  };
+}
+
+export function AuditionVelocity({ preview }: { preview: ReturnType<typeof useInstrumentPreview> }) {
+  return <label className="instrument-audition-velocity">
+    Audition velocity
+    <select value={preview.velocity} onChange={event => preview.setVelocity(Number(event.currentTarget.value))}
+      aria-label="Audition velocity" title="Sets the strength of the next preview. Recorded notes are unchanged.">
+      {Object.entries(auditionVelocities).map(([name, value]) =>
+        <option key={value} value={value}>{name} · {value}</option>)}
+    </select>
+  </label>;
 }
 
 const noteNames = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
 export const instrumentNoteName = (note: number) => `${noteNames[note % 12]}${Math.floor(note / 12) - 1}`;
 
-export function InstrumentKeyboard({ address, piano = false, output }: { address: BuiltInPluginAddress; piano?: boolean; output?: ReactNode }) {
-  const preview = useInstrumentPreview(address);
+// Keep pointer-rate updates local to this component. The keyboard and
+// parameter controls should not redraw for every pixel of a pad gesture.
+function MotionAudition({ change, disabled }: { change(x: number, y: number): void; disabled: boolean }) {
+  const [point, setPoint] = useState(restPad);
+  return <StudioMotionPad RangeInput={ProfiledRangeInput} {...point} disabled={disabled} change={(x, y) => {
+    setPoint({ x, y });
+    change(x, y);
+  }} />;
+}
+
+export function InstrumentKeyboard({ address, piano = false, baseNote = 48, model, output, motionTarget }: {
+  address: BuiltInPluginAddress; piano?: boolean; baseNote?: 24 | 36 | 48; model?: number; output?: ReactNode;
+  motionTarget?: HTMLElement | null;
+}) {
+  const preview = useInstrumentPreview(address, model);
   const [hidden, setHidden] = useState(false);
   const cells: { white: number; black?: number }[] = [];
-  let note = 48;
+  let note: number = baseNote;
   for (let index = 0; index < (piano ? 29 : 22); ++index) {
     while (noteNames[note % 12].includes("♯")) ++note;
     cells.push({ white: note, black: noteNames[(note + 1) % 12].includes("♯") && index < (piano ? 28 : 21) ? note + 1 : undefined });
     ++note;
   }
-  const key = (midi: number, black: boolean) => <button key={midi} type="button" className={black ? "instrument-key instrument-black-key" : "instrument-key instrument-white-key"}
+  const key = (midi: number, black: boolean) => <button key={midi} type="button" className={black ? "instrument-key instrument-black-key touch-none" : "instrument-key instrument-white-key touch-none"}
     aria-label={`Audition ${instrumentNoteName(midi)}, MIDI ${midi}`} aria-pressed={preview.pressed.has(midi)} disabled={!address.trackId}
-    onPointerDown={event => { if (event.button !== 0) return; event.preventDefault(); event.currentTarget.focus(); event.currentTarget.setPointerCapture(event.pointerId); preview.start(midi); }}
-    onPointerUp={() => preview.stop(midi)} onPointerCancel={() => preview.stop(midi)} onLostPointerCapture={() => preview.stop(midi)} onBlur={() => preview.stop(midi)}
+    onPointerDown={event => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.currentTarget.focus({ preventScroll: true });
+      event.currentTarget.setPointerCapture(event.pointerId);
+      preview.start(midi, event.pointerId);
+    }}
+    onPointerUp={event => preview.stop(midi, event.pointerId)} onPointerCancel={event => preview.stop(midi, event.pointerId)}
+    onLostPointerCapture={event => preview.stop(midi, event.pointerId)} onBlur={() => preview.stop(midi)}
+    onClick={event => preview.click(midi, event.detail)}
     onKeyDown={event => { if (["Enter", " "].includes(event.key)) { event.preventDefault(); if (!event.repeat) preview.start(midi); } }}
     onKeyUp={event => { if (["Enter", " "].includes(event.key)) { event.preventDefault(); preview.stop(midi); } }}>
     {!black && midi % 12 === 0 ? instrumentNoteName(midi) : ""}</button>;
   return <div className="instrument-keyboard-section shrink-0 px-4 py-2">
-    <div className="instrument-keyboard-bar flex min-w-0 items-center gap-3">
-      <div className="instrument-keyboard-actions flex shrink-0 flex-col gap-1 text-xs"><span>Audition</span><button className="instrument-text-button" type="button" aria-expanded={!hidden} onClick={() => { preview.stopAll(); setHidden(!hidden); }}>{hidden ? "Show keys" : "Hide keys"}</button></div>
+    <div className="instrument-keyboard-bar flex min-w-0 items-center gap-3" data-studio={model !== undefined}>
+      <div className="instrument-keyboard-actions flex shrink-0 flex-col gap-1 text-xs">
+        {model !== undefined && !hidden ? <AuditionVelocity preview={preview} /> : <span>Audition</span>}
+        <div className={motionTarget && !hidden ? "flex items-center justify-between gap-3" : "contents"}>
+          {motionTarget && !hidden && <button type="button" className="instrument-text-button studio-pad-latch"
+            disabled={!address.trackId} aria-pressed={preview.hold} title="Keep audition keys sounding while you move the pad"
+            onClick={() => {
+              if (!preview.hold) motionTarget.scrollIntoView({ block: "nearest" });
+              preview.toggleHold();
+            }}>Hold keys</button>}
+          <button className="instrument-text-button" type="button" aria-expanded={!hidden} onClick={() => { preview.stopAll(); setHidden(!hidden); }}>{hidden ? "Show keys" : "Hide keys"}</button>
+        </div>
+      </div>
       {!hidden && <div className="instrument-keyboard flex min-w-0 flex-1" aria-label="Audition keyboard">{cells.map(cell => <div key={cell.white} className="instrument-key-cell relative min-w-0 flex-1">{key(cell.white, false)}{cell.black !== undefined && key(cell.black, true)}</div>)}</div>}
       {output && <div className="instrument-output-control ml-auto shrink-0">{output}</div>}
     </div>
+    {motionTarget && createPortal(
+      <MotionAudition change={preview.setMotion} disabled={!address.trackId} />, motionTarget,
+      JSON.stringify([model, address.trackId, address.chain, address.fxIndex, address.instanceId]))}
     {preview.error && <p role="status" className="mt-1 text-xs">{preview.error}</p>}
   </div>;
 }

@@ -2,6 +2,7 @@ import type { ModelSetupTarget } from "../services/aiSetup";
 import { hasLinkedVideoAudio } from "../utils/linkedVideo";
 import { emptyProductionDocument, type ProductionDocument, type LyricCue } from "../utils/productionDocument";
 import type { StemRecord } from "../utils/stemWorkflow";
+import type { StrumOptions } from "../utils/strum";
 import { createAIStatusRefresher } from "../utils/aiStatusRefresh";
 import type { PitchEditSession } from "../utils/pitchEditSession";
 import { aiModelReadiness, audioRuntimeSetup, canUpdateAudioRuntime } from "../utils/aiReadiness";
@@ -879,6 +880,7 @@ export interface Region {
 }
 
 export interface Track {
+  assistedMix?: import("../utils/assistedStrip").AssistedMix;
   linkedVideoOwner?: boolean;
   id: string;
   name: string;
@@ -1051,6 +1053,8 @@ export interface TransportState {
   isPaused: boolean;
   currentTime: number; // Playhead position in seconds
   tempo: number; // BPM
+  tempoIntent?: import("../utils/importTempo").TempoIntent;
+  importBatch?: string[];
   loopEnabled: boolean;
   loopStart: number; // seconds
   loopEnd: number; // seconds
@@ -1429,9 +1433,11 @@ export interface RenderDialogOptions {
 // ============================================
 
 export interface MixerSnapshot {
+  /** Absent on legacy track-only snapshots. Null captures an empty master stage. */
+  masterFinish?: import("../utils/masterFinish").Finish | null;
   name: string;
   timestamp: number;
-  tracks: Array<{ id: string; volume: number; pan: number; mute: boolean; solo: boolean }>;
+  tracks: Array<{ id: string; volume: number; pan: number; mute: boolean; solo: boolean; assistedMix?: import("../utils/assistedStrip").AssistedMix | null }>;
 }
 
 // ============================================
@@ -1446,6 +1452,7 @@ export interface ProjectTemplate {
   tracks: Track[];
   masterVolume: number;
   masterPan: number;
+  masterFinish?: import("../utils/masterFinish").Finish;
   tempo: number;
   timeSignature: { numerator: number; denominator: number };
 }
@@ -1514,6 +1521,7 @@ export interface DAWState {
   // Master
   masterVolume: number;
   masterPan: number;
+  masterFinish?: import("../utils/masterFinish").Finish;
   masterLevel: number;
   masterFxCount: number;
   isMasterMuted: boolean;
@@ -1887,6 +1895,7 @@ export interface DAWState {
   grooveExchangeId: string;
   grooveExchangeError: string;
   mixerHeight: number; // Preferred docked mixer height; local UI preference
+  showMasterFinish:boolean;
   tempoDetectionTarget: { trackId: string; clipId: string } | null;
   audioConversionJobs: Record<string, AudioConversionJob>;
   scriptConsoleOutput: string[];
@@ -2249,7 +2258,7 @@ export interface DAWActions {
   setCurrentTime: (time: number) => void;
   seekTo: (time: number) => Promise<void>;
   goToStart: () => Promise<void>;
-  setTempo: (tempo: number) => Promise<void>;
+  setTempo: (tempo: number, intent?: import("../utils/importTempo").TempoIntent) => Promise<void>;
   toggleLoop: () => void;
   setLoopRegion: (start: number, end: number) => void;
   togglePunch: () => void;
@@ -3016,6 +3025,7 @@ export interface DAWActions {
   resetMIDIQuantize: (trackId: string, clipId: string) => boolean;
   freezeMIDIQuantize: (trackId: string, clipId: string) => boolean;
   humanizeSelectedMIDINotes: (trackId: string, clipId: string, options?: { timingMs?: number; velocity?: number }) => string[];
+  strumSelectedMIDINotes: (trackId: string, clipId: string, options: StrumOptions) => string[];
   setSelectedMIDINoteVelocity: (trackId: string, clipId: string, velocity: number) => string[];
   scaleSelectedMIDINoteVelocity: (trackId: string, clipId: string, factor: number) => string[];
   randomizeSelectedMIDINoteVelocity: (trackId: string, clipId: string, amount?: number) => string[];
@@ -3289,6 +3299,7 @@ export const initialTransport: TransportState = {
   isPaused: false,
   currentTime: 0,
   tempo: 120,
+  tempoIntent: "unset",
   loopEnabled: false,
   loopStart: 0,
   loopEnd: 16,
@@ -3412,6 +3423,8 @@ export function createFreshProjectDocumentState(): Partial<DAWState> {
     tempoMarkers: [],
     masterVolume: 1.0,
     masterPan: 0.0,
+    masterFinish: undefined,
+    showMasterFinish:false,
     masterLevel: 0,
     masterFxCount: 0,
     isMasterMuted: false,
@@ -3696,6 +3709,8 @@ export const useDAWStore = create<DAWState & DAWActions>()(
     tempoMarkers: [],
     masterVolume: 1.0,
     masterPan: 0.0,
+    masterFinish: undefined,
+    showMasterFinish:false,
     masterLevel: 0,
     masterFxCount: 0,
     isMasterMuted: false,
