@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { studioKitBanks, studioKitNames } from "../../data/studioKit";
 import { studioVoices, type StudioVoice } from "../../data/studioVoices";
 import { createEffectParameterRenderer, type ApprovedEffectEditorProps } from "./ApprovedEffectEditor";
 import { useInstrumentPresets } from "./EQToolbar";
@@ -9,12 +10,14 @@ import {
 } from "./InstrumentEditorParts";
 import "./StudioVoiceEditor.css";
 
-// The melodic keyboard starts on C3. Offer the actual low GM keys for the kit.
-const kitPads = [
-  [36, "Kick", 0], [38, "Snare", 1], [42, "Closed hat", 2], [46, "Open hat", 3],
-  [41, "Low tom", 4], [45, "Mid tom", 5], [49, "Crash", 6], [51, "Ride", 7],
-  [37, "Side stick", 1], [44, "Pedal hat", 2], [50, "High tom", 5], [53, "Ride bell", 7],
-] as const;
+// Keep descriptive desktop names where a compact pad label could be ambiguous.
+const kitNames: Record<number, string> = {
+  ...studioKitNames, 37: "Side stick", 42: "Closed hat", 44: "Pedal hat", 45: "Low-mid tom", 46: "Open hat", 53: "Ride bell",
+};
+const kitAccent: Partial<Record<number, number>> = {
+  35: 0, 36: 0, 37: 1, 38: 1, 39: 1, 40: 1, 22: 2, 26: 3, 42: 2, 44: 2, 46: 3,
+  41: 4, 43: 4, 45: 5, 47: 5, 48: 5, 50: 5,
+};
 
 // Only offer presets native to this processor. This is a full preset recall,
 // never a write to the read-only model marker or a change to another slot.
@@ -64,7 +67,7 @@ function PlayingInput({ drums, grand }: { drums: boolean; grand: boolean }) {
   const soft = performance.soft.some(value => value >= .5);
   return <div className="studio-playing-input" role="group" aria-label="MIDI input">
     <span>{notes.length ? notes.slice(0, 5).map(note => drums
-      ? kitPads.find(([key]) => key === note.note)?.[1] ?? `MIDI ${note.note}`
+      ? kitNames[note.note] ?? `MIDI ${note.note}`
       : instrumentNoteName(note.note)).join(" · ") + (notes.length > 5 ? ` +${notes.length - 5}` : "") : "No keys held"}</span>
     {grand ? <div className="studio-pedals" role="group" aria-label="Piano pedals">
       <span data-active={soft}>Soft {soft ? "on" : "off"}</span>
@@ -77,32 +80,47 @@ function PlayingInput({ drums, grand }: { drums: boolean; grand: boolean }) {
 
 function StudioKitPreview({ props }: { props: ApprovedEffectEditorProps }) {
   const preview = useInstrumentPreview(props.address, instrumentValue(props.schema, "studioModel"));
+  const [bank, setBank] = useState(studioKitBanks[0]);
   return <div className="instrument-keyboard-section shrink-0 px-4 py-2">
     <div className="studio-kit-preview flex items-center gap-3">
-      <div className="studio-kit-pads grid min-w-0 flex-1 grid-cols-4 gap-1.5" role="group" aria-label="Audition kit">
-        {kitPads.map(([note, name, piece]) => {
-          const lift = (event: React.PointerEvent) => preview.stop(note, event.pointerId);
-          return <button key={note} type="button" className="drums-pad touch-none" data-piece={piece}
-            disabled={!props.address.trackId} aria-pressed={preview.pressed.has(note)}
-            aria-label={`Audition ${name}, MIDI input ${note}`}
-            onPointerDown={event => {
-              if (event.button !== 0) return;
-              event.preventDefault();
-              event.currentTarget.focus({ preventScroll: true });
-              event.currentTarget.setPointerCapture(event.pointerId);
-              preview.start(note, event.pointerId);
-            }}
-            onPointerUp={lift} onPointerCancel={lift} onLostPointerCapture={lift} onBlur={() => preview.stop(note)}
-            onClick={event => preview.click(note, event.detail)}
-            onKeyDown={event => {
-              if (event.key !== "Enter" && event.key !== " ") return;
-              event.preventDefault();
-              if (!event.repeat) preview.start(note);
-            }}
-            onKeyUp={event => { if (event.key === "Enter" || event.key === " ") preview.stop(note); }}>
-            {name} <span className="instrument-subtle">{note}</span>
-          </button>;
-        })}
+      <div className="min-w-0 flex-1">
+        <div className="studio-kit-banks" role="group" aria-label="Kit bank">
+          {studioKitBanks.map(choice => <button type="button" key={choice.name} aria-pressed={choice === bank}
+            onClick={() => {
+              if (choice === bank) return;
+              // Released cymbals keep ringing when the player changes banks.
+              if (preview.pressed.size) preview.stopAll();
+              setBank(choice);
+            }}>{choice.name}</button>)}
+        </div>
+        <div className="studio-kit-pads grid grid-cols-4 gap-1.5" role="group" aria-label="Audition kit"
+          data-count={bank.pitches.length}>
+          {bank.pitches.map(note => {
+            const name = kitNames[note];
+            const piece = kitAccent[note] ?? (note < 60 ? 6 : note < 67 ? 4 : 1);
+            const lift = (event: React.PointerEvent) => preview.stop(note, event.pointerId);
+            return <button key={note} type="button" className="drums-pad touch-none" data-piece={piece}
+              disabled={!props.address.trackId} aria-pressed={preview.pressed.has(note)}
+              aria-label={`Audition ${name}, MIDI input ${note}`}
+              onPointerDown={event => {
+                if (event.button !== 0) return;
+                event.preventDefault();
+                event.currentTarget.focus({ preventScroll: true });
+                event.currentTarget.setPointerCapture(event.pointerId);
+                preview.start(note, event.pointerId);
+              }}
+              onPointerUp={lift} onPointerCancel={lift} onLostPointerCapture={lift} onBlur={() => preview.stop(note)}
+              onClick={event => preview.click(note, event.detail)}
+              onKeyDown={event => {
+                if (event.key !== "Enter" && event.key !== " ") return;
+                event.preventDefault();
+                if (!event.repeat) preview.start(note);
+              }}
+              onKeyUp={event => { if (event.key === "Enter" || event.key === " ") preview.stop(note); }}>
+              {name} <span className="instrument-subtle">{note}</span>
+            </button>;
+          })}
+        </div>
       </div>
       <div className="instrument-output-control shrink-0">
         <AuditionVelocity preview={preview} />
@@ -162,7 +180,7 @@ export function StudioVoiceEditor(props: ApprovedEffectEditorProps) {
       </InstrumentControls>
       <PlayingInput drums={drums} grand={model === 12} />
       <p className="studio-voice-mode" role="status">
-        {drums ? "Use the pads to audition the kit. Select Default in Preset for individual drum controls and routing."
+        {drums ? "Use the pads to audition all five banks. Choose Default in Preset for drum controls and routing."
           : fretted && glide && travel <= 25 ? "Overlap notes to hammer on going up or pull off going down. Raise Glide above 25 ms for slides."
           : glide ? "Overlap notes to glide. Leave a gap for a new attack. Set Glide to zero for chords."
           : fretted ? "Play chords freely. Use 1–25 ms for hammer-ons and pull-offs or raise Glide above 25 ms to slide."
@@ -176,7 +194,7 @@ export function StudioVoiceEditor(props: ApprovedEffectEditorProps) {
       <dl className="studio-voice-guide">
         {drums ? <>
           <dt>Kit</dt><dd>General MIDI notes 35–81</dd>
-          <dt>Hi-hats</dt><dd>Closed 42 · Pedal 44 · Open 46</dd>
+          <dt>Hi-hats</dt><dd>Closed 42 · Pedal 44 · Open 46 · Edge 22 / 26</dd>
           <dt>Foot control</dt><dd>CC4 moves from open (0) to closed (127). Close it while 46 or 26 rings to choke the hat. Use 44 for a foot strike.</dd>
           <dt>Velocity</dt><dd>Strike harder for a stronger attack.</dd>
         </> : <>

@@ -192,6 +192,49 @@ test("kit pad releases its own note and does not offer melodic controls", async 
     .toEqual(notes.flatMap(note => [{ note, on: true }, { note, on: false }]));
 });
 
+test("all five kit banks fit and retire a held audition on switch", async ({ page }, info) => {
+  await page.setViewportSize({ width: 640, height: 480 });
+  const editor = await mountFreeSuiteEditor(page, "drums");
+  const banks = editor.getByRole("group", { name: "Kit bank" }).getByRole("button");
+  const pads = editor.getByRole("group", { name: "Audition kit" }).getByRole("button");
+  await expect(banks).toHaveText(["Core", "Shells", "Cymbals", "Hand drums", "Percussion"]);
+  const notes: number[] = [];
+  for (let i = 0; i < 5; ++i) {
+    await banks.nth(i).press("Enter");
+    await expect(banks.nth(i)).toHaveAttribute("aria-pressed", "true");
+    const pitches = await pads.evaluateAll(buttons => buttons.map(button =>
+      Number(button.getAttribute("aria-label")?.split("MIDI input ")[1])));
+    notes.push(...pitches);
+    await expect(pads.last()).toBeInViewport({ ratio: 1 });
+    expect(await pads.evaluateAll(buttons => buttons.filter(button =>
+      button.scrollWidth > button.clientWidth + 1 || button.scrollHeight > button.clientHeight + 1)
+      .map(button => button.textContent))).toEqual([]);
+    for (const pad of await pads.all()) await pad.press("Enter");
+  }
+  expect([...notes].sort((a, b) => a - b)).toEqual([22, 26, ...Array.from({ length: 47 }, (_, i) => i + 35)]);
+  await expect.poll(() => page.evaluate(() => window.freeSuiteQA.audition.filter(event => event.note >= 0)))
+    .toEqual(notes.flatMap(note => [{ note, on: true }, { note, on: false }]));
+  // A completed one-shot (such as a China) should keep ringing on a bank change.
+  const before = await page.evaluate(() => window.freeSuiteQA.audition.length);
+  await banks.first().click();
+  await banks.last().click();
+  expect(await page.evaluate(() => window.freeSuiteQA.audition.length)).toBe(before);
+  await page.screenshot({ path: info.outputPath("percussion-640.png") });
+  const held = editor.getByRole("button", { name: "Audition Open triangle, MIDI input 81" });
+  await held.hover();
+  await page.mouse.down();
+  await expect(held).toHaveAttribute("aria-pressed", "true");
+  await banks.first().press("Enter");
+  await expect.poll(() => page.evaluate(() => window.freeSuiteQA.audition.slice(-1)[0])).toEqual({ note: -1, on: false });
+  await page.mouse.up();
+  await banks.last().click();
+  await expect(held).toHaveAttribute("aria-pressed", "false");
+  await held.press("Enter");
+  await expect.poll(() => page.evaluate(() => window.freeSuiteQA.audition.slice(-2)))
+    .toEqual([{ note: 81, on: true }, { note: 81, on: false }]);
+  expect(await page.evaluate(() => window.freeSuiteQA.writes)).toEqual([]);
+});
+
 test("Acoustic kit CC4 changes stay in one audition session through release", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   const editor = await mountFreeSuiteEditor(page, "drums");

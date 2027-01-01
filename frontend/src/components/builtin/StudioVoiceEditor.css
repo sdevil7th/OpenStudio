@@ -131,7 +131,33 @@
   font-weight: 600;
   color: var(--instrument-accent);
 }
+.studio-kit-banks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.studio-kit-banks button {
+  flex: 1 1 auto;
+  padding: 4px;
+  min-height: 28px;
+  font-size: clamp(12px, 1cqi, 16px);
+  border-radius: 4px;
+  color: var(--instrument-muted);
+  border: 1px solid var(--instrument-line);
+}
+.studio-kit-banks button:hover { color: #eef3f7; }
+.studio-kit-banks button[aria-pressed=true] {
+  border-color: currentColor;
+  color: var(--instrument-accent);
+  background: #b9a88615;
+}
+.studio-kit-pads[data-count="9"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.studio-kit-pads[data-count="6"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .studio-kit-pads .drums-pad {
+  line-height: 1.1;
   min-height: 38px;
   font-size: clamp(12px, 1cqi, 16px);
   padding: 4px;
@@ -147,6 +173,8 @@
 }
 @container instrument (min-width: 880px) {
   .studio-kit-pads { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .studio-kit-pads[data-count="6"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .studio-kit-pads[data-count="9"] { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .studio-kit-preview .instrument-output-control { grid-template-columns: 1fr 1fr; width: 244px; }
   .studio-kit-preview .instrument-slider { grid-column: 1 / -1; }
 }
