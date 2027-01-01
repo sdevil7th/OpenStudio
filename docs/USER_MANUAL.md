@@ -343,17 +343,34 @@ sound. The keyboard and pads audition the sound without writing MIDI to the trac
 
 - In **Basic Synth**, start with Analogue poly or choose a lead, strings,
   woodwinds or an ambient pad. For a slow swell, choose Velvet horizon,
-  Glass aurora or Distant tide. Hold the keys while adjusting Motion. Increase
-  Rise for a slower entrance on the next note. Release sets the fade after key-up.
+  Glass aurora or Distant tide. Use **Hold keys** to leave a chord ringing.
+  Drag right on the pad for Colour and up for Motion. The sliders also
+  accept arrow keys. Reset returns to Colour 64 and Motion 0. Turn Hold off
+  to release the chord. Rise sets the entrance time for the next attack.
+  Release sets the fade after key-up.
 - **Clean Guitar** opens on Steel acoustic. The other choices include Clean
   electric, Driven electric, Palm-muted drive and Fingerstyle bass. Use the
-  pitch wheel to bend a held note. Leave Glide at zero for chords. Set it above
-  zero and overlap notes on the same MIDI channel for a continuous transition.
+  pitch wheel to bend a held note. Choose **Chords** for independent notes.
+  For **Hammer / pull** or **Slide**, overlap keys on the same MIDI channel.
+  The two buttons set Glide to 12 or 80 ms when you change technique.
+  Fine-tune with Glide. Use 1–25 ms for hammer-ons and pull-offs, or 26 ms
+  and above for slides. Pressing the active button keeps your custom time.
+  For a strum, select notes starting together in the Piano Roll, right-click
+  and choose **Strum Chords…**. Set Direction, Total spread (ms) and Velocity
+  drop. Undo restores the chord.
 - **Piano** opens on Concert grand. Press CC66 while holding a chord. Release
   those keys and play short notes over the ringing chord. Let go of CC66 to
-  damp the first chord. CC64 also holds new notes while pressed.
-- In **Drums**, play Acoustic kit from the pads or GM notes 35–81. Close a
-  ringing open hi-hat with the closed or pedal hat.
+  damp the first chord. CC64 controls the dampers. Compare a partial
+  pedal with full sustain, then press again while the strings are fading.
+  CC67 softens the attack.
+- In **Drums**, Acoustic kit has 49 sounds across Core, Shells, Cymbals,
+  Hand drums and Percussion. Use GM notes 35–81 plus 22 and 26. Move the
+  hi-hat pedal from 0 (open) toward 127 (closed). Crossing 112 chokes an
+  open hat. The pedal strike is a separate sound.
+
+Try Soft, Medium, Firm and Accent on the same key. Preview strength, held
+keys and the pad position are performance controls. Changing them in the
+desktop preview leaves the preset unchanged.
 
 Choose **Default** in Preset to work with the original instrument controls.
 
@@ -2640,6 +2657,10 @@ Gain Phase **Align tracks > Channels** defaults to Independent L/R. **Stereo lin
 **Modulation sync and modes (development):** Chorus/Flanger/Phaser now keep manual Rate in Hz separate from Sync Cycle length (straight, triplet and dotted choices). Old synced states map to their previous duration. The running-rate readout uses the actual smoothed LFO rate; the drawn wave is schematic. Flanger exposes Voices; Phaser exposes Stage pairs (2-12 stages, with fractional pairs blending adjacent even counts) and hides unused Spread. Last valid tempo is retained when the host supplies none, initially 120 BPM. Existing unsynced defaults and audio remain unchanged.
 
 #### Instruments and pitch
+
+Choose **Default** in **Preset** for the original instrument controls below.
+The Studio voices have a separate playing guide. Among them, Concert grand
+responds to CC66.
 
 The audition keys and pads use separate instrument voices in the live monitor/master route. They do not enter track MIDI recording or offline export. The clone follows the instrument controls without sharing its note ownership. Hold with the pointer or **Enter**, then release; blur/close fades out the preview. Four editor leases can coexist; a five-second heartbeat timeout recovers interrupted sessions. Preview does not include the track's FX chain.
 
