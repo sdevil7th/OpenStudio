@@ -126,3 +126,8 @@ the original sustained-note analysis above, independent of that tap.
 
 Local reports live under `instruments-219c4894/atmosphere`. Musical preference,
 speech intelligibility in a mix and hardware playback remain `not_asserted`.
+### Continuous pad control
+
+[GarageBand's iPad keyboard guide](https://support.apple.com/en-az/guide/garageband-ipad/chs39282dbe/ipados) illustrates the benefit of moving two dimensions together while playing. On Velvet horizon, Glass aurora and Distant tide, right increases Colour and up increases Motion. CC74 at 64 and CC1 at zero recall the patch's starting values. The same surface offers focused range controls. Desktop Hold keys sustains an audition while the pointer moves to the pad. Web and mobile keep the most recent value of each controller per sixteenth. Use the MPE manager to record CC1.
+
+Qualification includes the four corners, reset during a held sound, starting a take away from centre, switching away from Bend before release, gesture limits and reopening the project's timbre and modulation lanes. The listening room's single held note sweeps both axes and can be compared with an unmodulated print.

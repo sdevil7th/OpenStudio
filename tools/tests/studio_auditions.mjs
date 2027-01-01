@@ -2,6 +2,7 @@
 // Node 26: studio_auditions.mjs new-folder [path-to-219c4894-voices.wasm]
 import {mkdirSync,readFileSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
+import {studioKitBanks,studioKitNames} from '../../frontend/src/data/studioKit.ts'
 import {auditionVelocities,studioVoices} from '../../frontend/src/data/studioVoices.ts'
 
 const output=process.argv[2]
@@ -62,7 +63,7 @@ function render(profile,pitch,name,events,seconds=2,glide=profile.glide){
   const alternate=before && capture(before,profile,dry,seconds,glide).wav
   const other=alternate && !alternate.equals(wav)?alternate.toString('base64'):undefined
   const filename=String(model).padStart(2,'0')+' '+profile.name+' - '+name+'.wav'
-  writeFileSync(join(output,filename),wav)
+  writeFileSync(join(output,filename),wav,{flag:'wx'})
   results.push({filename,pitch,peak,rms,channels,model,other,control,label:name==='connected interval'
     ? 'connected '+pitch+' → '+(pitch+5)+' · '+glide+' ms glide'
     : name==='bend and return' ? 'bend up 2 semitones and return' : name})
@@ -70,13 +71,26 @@ function render(profile,pitch,name,events,seconds=2,glide=profile.glide){
 for(const p of studioVoices){
   if(p.model>=16){
     render(p,48,'early release',[[0,4,48,92],[350,0,48,0]],7)
+    const sweep=[[0,4,48,92]]
+    for(let i=0;i<=72;i++){
+      const at=900+85*i
+      sweep.push([at,3,74,Math.round(63.5*(1-Math.cos(Math.PI*i/36)))],
+        [at,3,1,Math.round(63.5*(1-Math.cos(Math.PI*i/18)))])
+    }
+    render(p,48,'colour and motion',[...sweep,[7400,0,48,0]],10)
     render(p,48,'swell and tail',[[0,4,48,92],[10000,0,48,0]],17)
     continue
   }
   if(p.model===14){
-    for(const [key,label] of [[36,'kick'],[38,'snare'],[42,'closed hat'],[46,'open hat'],[41,'floor tom'],[45,'tom'],
+    for(const [key,label] of [[36,'kick'],[38,'snare'],[42,'closed hat'],[46,'open hat'],[41,'low tom'],[45,'tom'],
       [49,'crash'],[51,'ride'],[37,'stick'],[44,'pedal hat'],[50,'high tom'],[53,'ride bell']])
       render(p,key,label,[[0,4,key,102]],4)
+    for(const {pitches} of studioKitBanks.slice(1))for(const key of pitches)
+      render(p,key,studioKitNames[key].toLowerCase(),[[0,4,key,102]],key===81||key===57||key===59?4:2)
+    for(const [key,label] of [[81,'triangle'],[63,'conga'],[79,'cuica']])
+      render(p,key,label+' mute',[[0,4,key,102],[280,4,key-1,82]])
+    render(p,38,'flam',[[0,4,38,42],[26,4,38,118]])
+    render(p,38,'drag',[[0,4,38,37],[24,4,38,53],[48,4,38,117]])
     render(p,46,'partly closed pedal',[[0,3,4,64],[0,4,46,105]])
     render(p,46,'pedal closing',[[0,4,46,105],[200,3,4,38],[290,3,4,80],[350,3,4,120]])
     render(p,46,'hat choke',[[0,4,46,105],[380,4,44,92]])
