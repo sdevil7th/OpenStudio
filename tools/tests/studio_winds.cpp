@@ -101,6 +101,40 @@ void connected(int kind)
     check(rms(render(voice, 175, 4800)) > 2 * rms(render(quiet, 175, 4800)), "slur lost dynamics");
 }
 
+void heldColour(int kind, int sr)
+{
+    // Isolate the first strike of each stock patch. The original held
+    // tones had pitch movement but little independent change in these
+    // partials. Divide by the root to exclude a simple volume swell.
+    const bool bow = kind == Voice::violin;
+    const int key = bow ? 60 : 55;
+    const unsigned seed = (unsigned(key)+1u)*2654435761u ^ 2246822519u;
+    const float hz = 440.f*std::exp2(float(key-69)/12.f);
+    const float colour = bow ? .54f : .52f;
+    const float wheel = bow ? 0.f : .05f;
+    Voice v;
+    v.start(kind, float(sr), hz, 100.f/127.f, seed);
+    render(v, hz, sr/2, 0, colour, wheel);
+    double low = 100, high = 0;
+    // Continue past the two-second attack timer. Forty-millisecond
+    // windows admit pitch vibrato while resolving neighbouring partials.
+    for (int i = 0; i < 52; ++i)
+    {
+        const auto x = render(v, hz, sr/25, 0, colour, wheel);
+        const double root = at(x, hz, sr);
+        check(root > .01, "held note lost its fundamental");
+        const double ratio = at(x, (bow ? 2 : 4)*hz, sr)/root;
+        low = std::min(low, ratio);
+        high = std::max(high, ratio);
+    }
+    check(high > (bow ? 1.35 : 2.5)*low, "held tone lost its changing harmonic balance");
+    auto pressure = v, brightness = v, vibrato = v;
+    const auto steady = render(v, hz, sr/16, 0, colour, wheel);
+    check(render(pressure, hz, sr/16, 1, colour, wheel) != steady, "held pressure ignored");
+    check(render(brightness, hz, sr/16, 0, 1, wheel) != steady, "held colour ignored");
+    check(render(vibrato, hz, sr/16, 0, colour, 1) != steady, "held vibrato ignored");
+}
+
 void registerResponse()
 {
     const auto flute = [](float hz, float pressure) {
@@ -216,6 +250,11 @@ int main()
     for (int kind : {Voice::violin, Voice::section, Voice::flute, Voice::tenor}) connected(kind);
     for (int kind : {Voice::violin, Voice::section, Voice::spiccato, Voice::flute, Voice::tenor}) upperRegister(kind);
     registerResponse();
-    for (int sr : {44100,48000,96000}) fluteBreath(sr);
+    for (int sr : {44100,48000,96000})
+    {
+        fluteBreath(sr);
+        heldColour(Voice::violin, sr);
+        heldColour(Voice::tenor, sr);
+    }
     shortStrokes();
 }

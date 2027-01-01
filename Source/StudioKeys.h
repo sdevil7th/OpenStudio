@@ -210,13 +210,19 @@ class Voice
         const float bass = 1.f / (1.f + noteHz*.009f);
         const float treble = unit(noteHz / 2600.f);
         const float hammer = .14f + .86f*v*v;
+        // A harder strike briefly couples upper string modes into the
+        // bridge. Taper both ends of the scale. The heavy bass hammer and
+        // the light, already bright treble need less mid-register bite.
+        const float touch = unit((v-.38f)/.62f);
+        const float low = 84.f/noteHz, high = noteHz*.00135f;
+        brightness = touch*touch*(3.f-2.f*touch)/(1.f+low*low+high*high);
         // Felt compresses on a hard strike. The short contact sound, the
         // initial bright string motion and the held string decay separately.
-        attackPole = pole(.00052f + .0015f*bass + .00083f*(1.f-hammer));
-        burstPole = pole(.0031f + .0022f*bass + .0016f*(1.f-v));
+        attackPole = pole((.00052f + .0015f*bass + .00083f*(1.f-hammer))*(1.f-.23f*brightness));
+        burstPole = pole((.0031f + .0022f*bass + .0016f*(1.f-v))*(1.f-.16f*brightness));
         sweepPole = pole(.052f + .026f*bass);
-        sweepDepth = .13f + .99f*hammer;
-        impact = (.024f + .078f*hammer)/std::sqrt(48000.f*invRate);
+        sweepDepth = .13f + .99f*hammer + .31f*brightness;
+        impact = (.024f + .078f*hammer + .063f*brightness)/std::sqrt(48000.f*invRate);
         // Fixed soundboard response. A broad low-mid dip and a brighter
         // bridge band colour different partials as the player changes keys.
         body.tune(518.f*invRate,.52f);
@@ -240,9 +246,15 @@ class Voice
             const float shape = std::sin(.5f*turn*n*point) / (.5f*turn*n*point);
             const float rolloff = (n-1.f) / (1.15f + hammer*6.7f + 3.f*bass);
             const float bridge = frequency / (frequency + 52.f);
-            const float amplitude = .335f*bridge*shape / (1.f + rolloff*rolloff)
+            // Let the bridge carry the middle string modes beyond the
+            // first tap. Keep the hammer notch and the four unison groups.
+            const float crown = unit((n-5.f)/6.f)*brightness;
+            const float ridge = k > 4 ? unit((11.f-n)*.2f)*brightness : 0.f;
+            const float amplitude = .335f*bridge*shape*(1.f+.56f*ridge+2.7f*crown)
+                                  / (1.f + rolloff*rolloff)
                                   / (1.f + (.22f + .24f*(1.f-v))*(n-1.f));
-            const float lifetime = life / (1.f + .19f*(n-1.f) + frequency*.00032f);
+            const float lifetime = life*(1.f+.58f*ridge+.18f*crown)
+                                 / (1.f + .19f*(n-1.f) + frequency*.00032f);
             const float tint = .86f*(1.f - 1.f/n);
             const float phase = .75f + noise()*(.03f+.16f*unit((n-1.f)*.125f));
             // The common motion loses energy to the bridge first. The residual
@@ -279,10 +291,11 @@ class Voice
         }
         // A single rounded force pulse drives the board during contact.
         // Keep the string path running through both bands after the tap.
-        const float pulse = .16f*contact*(1.f-contact);
+        const float pulse = (.16f+.96f*brightness*contact)*contact*(1.f-contact);
         const float wood = body.band(pulse+knock-.19f*strings);
         const float bridge = air.band((.62f+colour)*knock+(.13f+.17f*edge)*strings);
-        return gain*(1.f-contact)*(strings + wood + bridge);
+        const float tap = brightness*contact*(1.26f*wood+1.12f*bridge);
+        return gain*(1.f-contact)*(strings + wood + bridge + tap);
     }
 
     // The normalized band-pass has white-noise power gain qInv*b. Match the

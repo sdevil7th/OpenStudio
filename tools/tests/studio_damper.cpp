@@ -79,13 +79,13 @@ double contact(int sr, int key=60, int velocity=108, int pedal=0, int ageMs=180)
     }
     return std::sqrt(difference/energy);
 }
-void gestures(int sr)
+void gestures(int sr, int velocity)
 {
     Bank single, repeated;
     for (auto* b : {&single,&repeated})
     {
         b->configure(float(sr), {12,.53f,0,0,320,-6});
-        b->noteOn(0,60,108);
+        b->noteOn(0,60,velocity);
         b->control(0,64,127);
         render(*b,sr/5);
         b->noteOff(0,60);
@@ -97,9 +97,18 @@ void gestures(int sr)
         repeated.control(0,64,40);
         check(render(single,sr/500)==render(repeated,sr/500,37),"half pedal restarted");
     }
+    auto dry=single;
+    const auto uncaught=render(dry,sr/5);
     for (auto* b : {&single,&repeated}) b->control(0,64,127);
     auto caught=render(single,sr/5);
     check(caught==render(repeated,sr/5,59) && caught!=Buffer(sr/5),"early catch changed with blocking");
+    auto energy=[](const Buffer& audio)
+    {
+        double total=0;
+        for (float x : audio) total+=double(x)*x;
+        return total;
+    };
+    check(energy(caught)>energy(uncaught),"pedal catch did not preserve the moving strings");
     single.control(0,120,0);
     check(!single.active() && render(single,sr/10)==Buffer(sr/10),"panic left a tail");
     repeated.control(0,64,0);
@@ -120,7 +129,8 @@ int main()
     for (int sr : {8000,22050,44100,48000,96000,192000,384000,768000})
     {
         check(std::abs(contact(sr)/firm-1.)<.02,"rate-dependent contact");
-        gestures(sr);
+        gestures(sr,108);
+        gestures(sr,8);
     }
     Bank spent;
     spent.configure(8000,{12,.53f,0,0,320,-6});

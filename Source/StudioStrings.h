@@ -29,15 +29,19 @@ struct Voice
         // Sample the point of contact once. Moving the wheel after the attack
         // can colour the ringing string, but cannot move the original pluck.
         const float edge = std::clamp(2.f * colour - 1.f, -1.f, 1.f);
-        const float centre = bass ? .258f : steel ? .154f - .043f * v : kind == Clean ? .183f : .113f;
-        const float reach = edge > 0 ? (bass ? .103f : kind == Clean ? .087f : .050f)
+        const float centre = bass ? .275f - .112f * v * v : steel ? .154f - .043f * v
+                                   : kind == Clean ? .192f - .056f * v : .113f;
+        const float reach = edge > 0 ? (bass ? .103f : kind == Clean ? .073f : .050f)
                                     : (bass ? .129f : kind == Clean ? .125f : muted ? .044f : .115f);
         const float position = centre - reach * edge + (bass ? .026f : .014f) * touch;
         const float width = 1.f + (edge > 0 ? -.19f : -.63f) * edge;
-        const float pickup = bass ? .235f : kind == Clean ? .207f : .105f;
+        // A clean pickup hears the velocity at a fixed point on the
+        // string. Blend bridge and neck taps before the electrical rolloff.
+        const float bridgeMix = kind == Clean ? .37f + .21f * edge + .10f * v : 0.f;
+        const float pickup = bass ? .196f : kind == Clean ? .226f : .105f;
         const float stiffness = (steel ? .000061f : bass ? .000115f : .000036f)
                               * std::clamp(.67f + hz * .003f, .8f, 2.2f);
-        const float cutoff = (bass ? 920.f : steel ? 4450.f : 2750.f) * (.51f + .64f * v);
+        const float cutoff = (bass ? 1450.f : steel ? 4450.f : kind == Clean ? 4180.f : 2750.f) * (.51f + .64f * v);
         // Short, soft palm-muted strokes lose more energy at the bridge.
         // A hard accent retains the original tight damping and attack.
         const float loss = (muted ? 16.4f + 6.8f * (1.f - v) : bass ? .63f : steel ? .87f : .72f)
@@ -57,16 +61,18 @@ struct Voice
         {
             const float n = float(i);
             const float ratio = n * std::sqrt(1.f + stiffness * (n * n - 1.f));
-            const float rel = n * width / ((bass ? 3.1f : 5.f) + v * (bass ? 3.7f : 10.f));
+            const float rel = n * width / ((bass ? 3.3f : 5.f) + v * (bass ? 8.4f : 10.f));
             const float roll = hz * ratio / cutoff;
-            const float output = steel ? 1.f + (.18f + .24f * v) * (n - 1.f) / (n + 4.f)
-                               : std::sin(pi * n * pickup)
+            const float output = steel ? 1.f + (.18f + .88f * v) * (n - 1.f) / (n + 4.f)
+                               : (1.f - bridgeMix) * std::sin(pi * n * pickup)
+                               + (kind == Clean ? bridgeMix * std::sin(pi * n * .084f) : 0.f)
                                + (i == 1 ? rootSupport : 0.f);
-            const float amplitude = output * std::sin(pi * n * position)
+            const float winding = bass ? 1.f + (n - 1.f) / (n + 4.f) * 1.45f * v : 1.f;
+            const float amplitude = winding * output * std::sin(pi * n * position)
                                   / (n * (1.f + rel * rel + roll * roll));
             const float angle = (steel ? .06f : .48f) + noise() * (.018f + .009f * n);
-            const float damping = loss + (n - 1.f) * (steel ? .102f + n * .007f
-                                : (muted ? 1.7f + .65f * (1.f - v) : bass ? .32f : .14f) + n * .012f)
+            const float damping = loss + (n - 1.f) * (steel ? .087f + n * .0068f
+                                : (muted ? 1.7f + .65f * (1.f - v) : bass ? .235f : .14f) + n * .012f)
                                 + std::min(180.f, 2.8f * roll * roll);
             modesBank[count++] = {angle < 0.f ? angle + 2.f : angle, ratio, amplitude, std::exp(-damping / sampleRate)};
             power += amplitude * amplitude;
@@ -105,36 +111,53 @@ struct Voice
         attackPole = std::exp(-1.f / (sampleRate * (bass ? .0031f : .00095f) * (1.4f - .68f * v)));
         tension = (bass ? .0095f : muted ? .008f : .0053f) * v * v;
         tensionPole = std::exp(-1.f / (sampleRate * (bass ? .061f : .037f)));
-        transient = strength * (bass ? .078f : steel ? .157f : .108f) * (.35f + .65f * v) / width;
+        transient = strength * (bass ? .105f : steel ? .235f : driven() ? .18f : .108f) * (.35f + .65f * v) / width;
         transientPole = std::exp(-1.f / (sampleRate * (bass ? .014f : steel ? .009f : .005f)));
         vibratoPhase = 0;
         vibratoStep = (5.35f + .36f * touch) * frequencyScale;
         pickLow = pickHigh = tone = preampLow = previous = biasLow = 0;
-        previousRoot = 1.f;
-        pickHighPole = coefficient(bass ? 1100.f : 7400.f, sampleRate);
-        pickLowPole = coefficient(bass ? 210.f : 1850.f, sampleRate);
+        previousRoot = powerRoot = 1.f;
+        powerInput = interstage = 0.f;
+        pickHighPole = coefficient(bass ? 2150.f : 7400.f, sampleRate);
+        pickLowPole = coefficient(bass ? 450.f : 1850.f, sampleRate);
         tonePole = coefficient(bass ? 550.f : steel ? 1620.f : 1160.f, sampleRate);
         drivePole = coefficient(muted ? 210.f : 158.f, sampleRate);
         dcPole = coefficient(34.f, sampleRate);
         if (steel)
         {
-            // Air cavity, soundboard and two broader bands of bridge colour.
+            // Air cavity, soundboard, and four bridge and plate resonances.
             body[0].prepare(98.f, 6.1f, sampleRate);
             body[1].prepare(193.f, 5.3f, sampleRate);
             body[2].prepare(391.f, 3.9f, sampleRate);
             body[3].prepare(1810.f, 2.1f, sampleRate);
+            body[4].prepare(735.f, 5.1f, sampleRate);
+            body[5].prepare(3230.f, 3.4f, sampleRate);
         }
         else if (driven())
         {
             body[0].prepare(115.f, 1.55f, sampleRate);
-            body[1].prepare(1970.f, 1.25f, sampleRate);
+            body[1].prepare(2190.f, 2.25f, sampleRate);
+            body[4].prepare(3650.f, 3.7f, sampleRate);
+            body[5].prepare(660.f, 1.32f, sampleRate);
+            bite = v * v;
+            biteFall = std::exp(-1.f / (.019f * sampleRate));
+            interstagePole = coefficient(1030.f, sampleRate);
             body[2].prepare(4130.f, .86f, sampleRate);
             body[3].prepare(5100.f, .61f, sampleRate);
         }
         else
         {
-            body[0].prepare(bass ? 740.f : 2580.f, 1.25f, sampleRate);
+            body[0].prepare(bass ? 970.f : 2960.f, bass ? 1.25f : 2.6f, sampleRate);
             body[1].prepare(bass ? 3100.f : 6200.f, .66f, sampleRate);
+            if (bass)
+            {
+                // Larger excursions can graze the frets during the initial
+                // decay. Couple a brief impact to the wound string's motion.
+                fretEdge = std::max(0.f, (v - .49f) * 2.f);
+                fretEdgePole = std::exp(-1.f / (sampleRate * .035f));
+                body[2].prepare(1360.f, 1.95f, sampleRate);
+                body[3].prepare(2180.f, 2.7f, sampleRate);
+            }
         }
     }
 
@@ -260,21 +283,34 @@ struct Voice
                               + .08f * cosine(2.f * hand.rasp - (hand.rasp >= 1.f ? 2.f : 0.f)));
             transient = decay(transient, transientPole);
         }
-        attack = decay(attack, attackPole);
-        const float raw = (1.f - attack) * (vibration * level + contact);
+        // Evaluate at the strike boundary before advancing. A smooth
+        // entrance also covers the plate and fret excitation at low rates.
+        const float open = 1.f - attack;
+        const float onset = open * open * (1.f + 2.f * attack);
+        const float raw = onset * (vibration * level + contact);
         tone += tonePole * (raw - tone);
         const float string = (tone + (.26f + 1.3f * brightness + .26f * push) * (raw - tone))
                            * (1.f + .19f * push);
         float out;
         if (kind == Steel)
         {
-            out = .72f * string + .42f * body[0].band(string) + .51f * body[1].band(string)
-                + .37f * body[2].band(string) + .52f * body[3].band(string);
+            // The pick excites a fixed plate even as the player changes
+            // pitch. The initial scrape couples more strongly than the tail.
+            const float bridge = string + onset * (1.1f * contact + .42f * (raw - tone));
+            out = .67f * string + .45f * body[0].band(string) + .58f * body[1].band(string)
+                + .37f * body[2].band(string) + .50f * body[3].band(bridge)
+                + .35f * body[4].band(bridge) + .53f * body[5].band(bridge);
         }
         else if (driven())
         {
             preampLow += drivePole * (string - preampLow);
-            const float signal = string - .68f * preampLow;
+            bite = decay(bite, biteFall);
+            // Fade the pick edge out along with the extra clipping. At high
+            // member bends the existing linear path should see only the string.
+            const float window = std::clamp(1.45f - 13.f * step, 0.f, 1.f);
+            const float headroom = window * window * (3.f - 2.f * window);
+            const float signal = string - .74f * preampLow
+                               + headroom * (.28f * driveTouch + 1.7f * bite) * (raw - tone);
             // Divide the difference of sqrt(1+x^2) by the input interval.
             // Rationalizing gives an antialiased soft clip without either
             // a zero-difference branch or cancellation at equal samples.
@@ -302,17 +338,36 @@ struct Voice
                 const float linear = .5f * pair / std::sqrt(1.f+.55f*peak*peak);
                 asym += mix * (linear-asym);
             }
+            // AC-coupled, bright second gain stage. A light attack bypasses
+            // most of the clipping, while firm strokes drive the upper mids.
+            interstage += interstagePole * (asym - interstage);
+            const float power = (asym - .62f * interstage) * (1.4f + 3.7f * driveTouch + 1.4f * push);
+            const float norm = std::sqrt(1.f + power * power);
+            const float saturated = (power + powerInput) / (norm + powerRoot);
+            powerInput = power;
+            powerRoot = norm;
+            const float amount = driveTouch * (.30f + .59f * driveTouch) * headroom;
+            asym += amount * (saturated - asym);
             // Both paths share DC rejection and the same closed cabinet.
             biasLow += dcPole * (asym - biasLow);
             const float amp = asym - biasLow;
-            const float cab = .79f * amp + .34f * body[0].band(amp) + .31f * body[1].band(amp);
+            const float cab = .70f * amp + .38f * body[0].band(amp) + .58f * body[1].band(amp)
+                            + .35f * body[4].band(amp) - .16f * body[5].band(amp);
             out = .308f * body[3].low(body[2].low(cab));
         }
         else
         {
-            const float pickup = string + (kind == FingerBass ? .18f : .33f) * body[0].band(string);
-            out = body[1].low(pickup);
+            const float pickup = string + (kind == FingerBass ? .36f : .92f) * body[0].band(string);
+            float impact = 0;
+            if (kind == FingerBass && fretEdge > 0.f)
+            {
+                const float energy = fretEdge * (8.f * onset * contact + 1.45f * (raw - tone));
+                impact = body[2].band(energy) + .52f * body[3].band(energy);
+                fretEdge = decay(fretEdge, fretEdgePole);
+            }
+            out = body[1].low(pickup + impact);
         }
+        attack = decay(attack, attackPole);
         if (hand.active) moveFinger();
         // Preserve quiet harmonics. Round only the occasional coincident peak.
         const float excess = std::max(0.f, std::abs(out) - .35f);
@@ -431,9 +486,12 @@ private:
     Model kind = Steel;
     Hand hand;
     std::array<float, fingerModes> shape {}, targets {};
+    float fretEdge = 0, fretEdgePole = 0;
     float contactPole = 0, fretPole = 0, driveTouch = 0;
     std::array<Mode, 33> modesBank {};
-    std::array<Resonance, 4> body {};
+    std::array<Resonance, 6> body {};
+    float bite = 0, biteFall = 0;
+    float powerInput = 0, powerRoot = 1, interstage = 0, interstagePole = 0;
     unsigned count = 0;
     std::uint32_t random = 1;
     float frequencyScale = 0, level = 0, attack = 0, attackPole = 0;

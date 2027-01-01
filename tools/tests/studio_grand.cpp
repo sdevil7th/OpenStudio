@@ -25,6 +25,35 @@ struct Window
     double relativeEdge() const { return difference/energy; }
 };
 
+void hammerAndStrings()
+{
+    // Average several deterministic strike positions. Compare the first
+    // 4 ms and the subsequent 50–280 ms separately. More overall gain alone
+    // must not satisfy either change in the normalized rate of motion.
+    constexpr float hz = 261.625565f;
+    constexpr int rate = 48000;
+    Window contact[2], strings[2];
+    for (int intensity=0;intensity<2;++intensity)
+        for (unsigned strike=1;strike<=6;++strike)
+        {
+            StudioKeys::Voice piano;
+            piano.start(0,rate,hz,(intensity ? 100.f : 48.f)/127.f,
+                        61u*2654435761u ^ strike*2246822519u);
+            float previous=0;
+            for (int i=0;i<rate*280/1000;++i)
+            {
+                const float x=piano.next(hz,0,.53f,0);
+                if (i<rate*4/1000) contact[intensity].observe(x,previous);
+                if (i>=rate*50/1000) strings[intensity].observe(x,previous);
+                previous=x;
+            }
+        }
+    require(contact[1].relativeEdge()>1.6*contact[0].relativeEdge(),
+            "Missing velocity response in the first hammer contact");
+    require(strings[1].relativeEdge()>1.55*strings[0].relativeEdge(),
+            "Missing velocity response after the hammer leaves the string");
+}
+
 Window middleC(int velocity)
 {
     constexpr float hz = 261.625565f;
@@ -52,6 +81,7 @@ Window middleC(int velocity)
 
 int main()
 {
+    hammerAndStrings();
     const auto soft=middleC(52), firm=middleC(108);
     require(firm.energy>soft.energy && firm.relativeEdge()>soft.relativeEdge(),
             "Firm strike should excite more upper partials");

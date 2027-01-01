@@ -217,6 +217,53 @@ void drive()
     check(ghost[1] < accent[1] * .4 && accent[1] < strong[1] * .2, "palm damping");
 }
 
+// The contact filter and saturators must clear on reuse. A pick adds
+// attack detail, but driving the contact directly on the first sample can
+// cause a step at low rates, particularly on a wound bass string.
+void contactAndDrive()
+{
+    Voice reused;
+    for (int sr : {8000, 16000, 44100, 48000, 96000, 192000})
+        for (int kind : {Voice::Steel, Voice::FingerBass, Voice::Driven, Voice::Clean, Voice::Muted})
+            for (unsigned seed = 1; seed <= 9; ++seed)
+            {
+                Voice fresh;
+                for (Voice* voice : {&fresh, &reused})
+                    voice->start(kind, float(sr), 110.f, 1.f, seed, 1.f);
+                for (int i = 0; i < 1200; ++i)
+                {
+                    const float x = reused.next(110, 0, 1, .9f);
+                    check(x == fresh.next(110, 0, 1, .9f), "prior pickup or cabinet leaked into a new voice");
+                    check(std::isfinite(x) && std::abs(x) < .56f, "contact exceeded the output knee");
+                    if (i == 0) check(x == 0.f, "pick contact bypassed the start ramp");
+                }
+            }
+
+    // Check relative transient response independently of the output gain.
+    for (int kind : {Voice::Driven, Voice::Muted, Voice::FingerBass})
+    {
+        const auto detail = [kind](float velocity) {
+            double power = 0, change = 0;
+            const float hz = kind == Voice::FingerBass ? 82.407f : 164.814f;
+            for (unsigned seed = 1; seed <= 8; ++seed)
+            {
+                Voice v;
+                v.start(kind, rate, hz, velocity, seed);
+                double last = 0;
+                for (int i = 0; i < 1600; ++i)
+                {
+                    const double x = v.next(hz, 0, .5f, 0);
+                    power += x * x;
+                    change += (x-last) * (x-last);
+                    last = x;
+                }
+            }
+            return change / power;
+        };
+        check(detail(1) > 2 * detail(.33f), "attack lost velocity-dependent upper partials");
+    }
+}
+
 double strongest(const Buffer& x, double centre, int bins)
 {
     // Search both sides of the nominal frequency. Tension and the second
@@ -282,6 +329,7 @@ int main()
     }
     releaseDuringSlide();
     drive();
+    contactAndDrive();
     driveBends(8);
     driveBends(11);
 }

@@ -18,6 +18,45 @@ The first firm Middle C audition had a very even held tone. The revision separat
 
 `not_asserted` for the revised sound's realism. Compare the attack, the change through the first half second and the quieter tail at matched levels.
 
+### Hammer contact and early sustain
+
+At velocities 48, 80, 100 and 127, listen for two things on Middle C. The
+tap changes first. After the tap, listen for the ring from the string before
+the softer tail settles in. Compare it to the same touch in the bass and
+high treble.
+
+[Askenfelt and Jansson](https://www.speech.kth.se/music/5_lectures/askenflt/stricont.html)
+measured shorter hammer contact as playing intensity rises.
+[Hall’s string measurements](https://www.speech.kth.se/music/5_lectures/hall/compare.html)
+show how the string motion develops during the impact.
+[Russell’s account of piano dynamics](https://www.acs.psu.edu/drussell/Piano/Dynamics.html)
+explains why both register and striking speed matter for the upper partials.
+
+OpenStudio gradually shortens and strengthens the tap above velocity 48,
+with the largest change in the middle register. The bridge excites the
+upper modes and keeps the fifth through tenth partials moving longer after
+the initial impulse. The first four unison groups keep their tuning, decay
+times and balance. The original dip near the eighth partial stays in place.
+These are design choices for the shared model.
+
+`pass` for the [attack and sustain](../../tools/tests/studio_grand.cpp)
+and [damper](../../tools/tests/studio_damper.cpp) checks. An isolated
+8–768 kHz sweep also checked finite and repeatable output. In a separate
+630-case sweep, catching the note with the pedal preserved more energy than
+leaving the pedal up. All 360 catches at velocities 1, 8, 24 and 48 matched
+the previous model sample for sample.
+
+`diagnostic_only` for six strike positions at 48 kHz, Middle C velocity 100,
+Colour 0.53, before output gain. Relative to the preceding model, the share
+of signal power in the 2–5 kHz band rose 6.9 dB during the first 4 ms and
+6.6 dB over 50–280 ms. Total RMS over 700 ms rose 0.17 dB. The longer
+ring also brightens the later tail. A simultaneous 16-key stress cluster
+at maximum velocity and brightness reached 0.9984 after stereo peak
+protection at 8 kHz.
+
+`not_asserted` for realism or preference. Listen at matched levels on the
+intended output and check dense chords as well as single notes.
+
 ### Sympathetic strings
 
 Hold middle C very softly, tap the C above firmly, then let go of the upper
