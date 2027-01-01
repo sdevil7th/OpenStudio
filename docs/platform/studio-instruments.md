@@ -111,6 +111,8 @@ Each row is one wall-clock run covering all 18 Studio voices. The bank column id
 
 After the Apple string change, the native probe completed two passes of six seconds per voice with matching signatures and no subnormal samples. Four of 40,500 blocks exceeded 5.333 ms. The highest per-voice p99 was 3.052 ms and the maximum was 12.841 ms. In a separate short portable check, two four-second passes had zero processing overruns in 54,000 blocks. The p99 was 0.291 ms and the maximum was 1.151 ms. Scheduling and validation together produced 25 late finishes. These runs used different event patterns and overlapping work. Sound quality and device latency remain outside the measurements.
 
+With the builds, emulators and other stress probes stopped, a final native control ran two passes of two seconds per voice. The 13,500 blocks had zero processing overruns. The worst per-voice p99 was 3.275 ms, with a maximum of 4.871 ms. This short control does not rule out occasional stalls in longer sessions.
+
 ### Documentation checks
 
 The app shortcut documentation validator passed. The website guide for Studio instruments passed type checking, lint and 10 local layout checks across five viewport widths and both motion settings. The private preview checklist also passed five width checks. In the separate optional combined shortcut test, eight of nine tests passed. The failure predates this instrument work. Six other website guides reference a coordinated 0.1.10 review at `9d99538b` and the shortcut validator accepts only development guides. The three source files it checks match the 0.1.10 tag. This work did not relabel the six guides or change the provenance rule.
