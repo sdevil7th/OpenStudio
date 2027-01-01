@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { Fretboard, StringPress } from './Fretboard'
+import { Fretboard, FretPages, StringPress } from './Fretboard'
 
 function output() {
   const events: [string, ...number[]][] = []
@@ -19,7 +19,8 @@ describe('fretted performance', () => {
     { bass: false, open: ['E4', 'B3', 'G3', 'D3', 'A2', 'E2'] },
     { bass: true, open: ['G2', 'D2', 'A1', 'E1'] },
   ])('offers standard tuning and one roving keyboard stop, bass=$bass', ({ bass, open }) => {
-    const markup = renderToStaticMarkup(createElement(Fretboard, { ...output().sound, bass }))
+    const board = createElement(Fretboard, { ...output().sound, bass })
+    const markup = renderToStaticMarkup(createElement(FretPages, { children: board }))
     open.forEach((note, i) => expect(markup).toContain(`aria-label="${note}, string ${i + 1}, open"`))
     expect(markup.match(/, open"/g)).toHaveLength(open.length)
     expect(markup.match(/tabindex="0"/gi)).toHaveLength(1)

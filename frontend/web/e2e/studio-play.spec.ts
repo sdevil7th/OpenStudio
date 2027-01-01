@@ -901,6 +901,9 @@ for(const grand of [true,false])test('carry Play controls into monitoring and th
   await button(panel,'Record this instrument').click()
   const take=recorder(page)
   await expect(take.getByLabel('Record expression')).toHaveValue('43')
+  const stop=await button(take,'Stop take').boundingBox()
+  const progress=await take.getByRole('progressbar',{name:'Recording progress'}).boundingBox()
+  expect(stop!.y+stop!.height).toBeLessThanOrEqual(progress!.y)
   await expect(take.getByRole('checkbox',{name:grand?/Half pedal/:/Sustain pedal/})).toBeChecked()
   if(grand)await expect(take.getByRole('checkbox',{name:/Sostenuto/})).not.toBeChecked()
   else {

@@ -296,7 +296,17 @@
   background-color: #6addaa;
 }
 
-.os-commit button.os-note-count { min-width: 0; flex: 1; padding-inline: 3px; color: #9cd5ff; }
+.os-commit button.os-note-count {
+  min-width: 0; flex: 1; padding-inline: 3px; color: #9cd5ff; gap: 8px;
+}
+.os-note-count b { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
+.os-commit .os-note-count span { font-variant-numeric: tabular-nums; }
+@media (max-width: 460px) {
+  .os-commit { gap: 5px; }
+  .os-commit > button:first-child { min-width: 68px; }
+  .os-commit .primary { min-width: 102px; }
+  .os-commit button.os-note-count { flex-direction: column; gap: 1px; line-height: 1.15; }
+}
 .os-note-tools {
   margin: auto; width: min(350px, 96vw); max-height: 93dvh; border-radius: 12px;
   background: #202226; color: #f7f8fc; border: 1px solid #474a52; padding: 12px;
@@ -374,7 +384,8 @@
 .os-take-head h2 { line-height:18px; }
 .os-rec-status { display:flex; align-items:center; gap:5px; font-size:11px; color:#d6deeb;
   font-variant-numeric:tabular-nums; white-space:nowrap; }
-.os-midi .os-title progress { position:absolute; left:0; bottom:0; height:3px; min-height:0; }
+.os-midi .os-take-keys > .os-title { padding-bottom: 5px; min-height: 51px; }
+.os-midi .os-title progress { pointer-events:none; position:absolute; left:0; bottom:0; height:3px; min-height:0; }
 .os-rec-status svg { color: #ff7378; }
 .os-lane { display: grid; grid-template-columns: repeat(8,minmax(0,1fr)); gap: 2px; }
 .os-lane button { padding: 4px 1px; height: 78px; flex-direction: column; justify-content: flex-end;
@@ -386,7 +397,7 @@
 @media (max-width: 370px) {
   .os-meter { gap: 4px; }
   .os-meter .os-page span { min-width: 44px; font-size: 11px; }
-  .os-meter .os-tempo input { width: 56px; }
+  .os-meter .os-tempo input { appearance: textfield; width: 56px; }
   .os-meter .os-tempo input::-webkit-inner-spin-button { appearance: none; }
 }
 

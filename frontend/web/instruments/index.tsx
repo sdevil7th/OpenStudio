@@ -2,7 +2,7 @@ import { changeVelocity } from './transform'
 import { tempoAtPosition } from '../metronome/tempoMap'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
-  AudioWaveform, ChevronLeft, ChevronRight, Drum, Guitar, Piano, Play, Redo2,
+  AudioWaveform, ChevronLeft, ChevronRight, Drum, Guitar, Pencil, Piano, Play, Redo2,
   Square, Trash2, Undo2, X, type LucideIcon,
 } from 'lucide-react'
 import { CommandManager } from '../../src/store/commands/CommandManager'
@@ -128,6 +128,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
   const {input:surface,loading:preparingKeys}=useStudioInput(player,pattern,!perform&&!midi&&!saving&&!browse&&!patch&&!tools&&!prompt,-1,midiActive)
   const device=studio ? studio.name+' controls' : drums?'Drum kit':acoustic?starters[pattern.starter!].family+' controls':'Basic Synth'
   const chosen = notes.filter(n=>selection.has(noteKey(n)))
+  const noteCount=multi && chosen.length ? chosen.length+' selected' : notes.length+(notes.length===1?' note':' notes')
   const selected = chosen[0]
   const mixedLength=chosen.some(n=>n.length!==selected.length||n.releaseTrim!==selected.releaseTrim)
   const gatedLength=selected?.releaseTrim?Number((selected.length-selected.releaseTrim/120).toFixed(3)):undefined
@@ -472,9 +473,10 @@ export default function Instruments({ starter='Concert grand',context, meter=com
           onClick={() => void toggle()}>
           {playing >= 0 ? <Square size={15}/> : <Play size={16}/>}{playing >= 0 ? 'Stop' : 'Loop'}
         </button>
-        <button className="os-note-count" aria-label="Edit notes" disabled={!notes.length}
+        <button className="os-note-count" aria-label="Edit notes" aria-description={noteCount} disabled={!notes.length}
           onClick={() => { stop(); openTools(true) }}>
-          {multi && chosen.length ? chosen.length+' selected' : notes.length+(notes.length===1?' note':' notes')}
+          <b><Pencil size={13} aria-hidden/> Edit</b>
+          <span>{noteCount}</span>
         </button>
         <button className="primary" disabled={!notes.length} onClick={() => void commit()}>
           {saving ? 'Rendering…' : initial && !asNew ? 'Update track' : 'Add track'}
