@@ -181,6 +181,36 @@ function room(file,voices){
   writeFileSync(file,template.replace('__STUDIO_FILES__',()=>json),{flag:'wx'})
 }
 room(join(output,'Listening-room.html'),bank)
+
+// Keep these separate from the historical comparison bank. Every reference
+// slot starts empty. Only the listener can supply a matching local recording.
+function referenceChecks(profile){
+  const violin=profile.model===1
+  const clips=[]
+  function add(label,pitch,events,glide=profile.glide){
+    const {wav}=capture(current,profile,events,3,glide)
+    clips.push({label,pitch,wav:wav.toString('base64')})
+  }
+  for(const [pitch,note] of [[55,'G3'],[62,'D4'],[69,'A4'],[76,'E5']]){
+    for(const [touch,velocity] of [['soft',auditionVelocities.Soft],['firm',auditionVelocities.Firm]])
+      add(note+' · '+touch,pitch,[[0,4,pitch,velocity],[1950,0,pitch,0]])
+  }
+  if(violin){
+    // Keep pitches, entry times and velocities fixed. Change only the
+    // overlap or travel time. Short glide approximates a finger change.
+    for(const [gesture,release,travel] of [
+      ['new stroke',950,8],['short glide · 8 ms',1080,8],['slide · 140 ms',1080,140],
+    ]) add('A4 → B4 · '+gesture,69,[[0,4,69,80],[release,0,69,0],[1000,4,71,80],[2180,0,71,0]]
+      .sort((a,b)=>a[0]-b[0]),travel)
+  }else{
+    for(const [pedal,depth] of [['dry',0],['part pedal',40],['full pedal',127]])
+      add('D4 · short lift · '+pedal,62,[[0,4,62,80],[120,3,64,depth],[285,0,62,0],[1950,3,64,0]])
+  }
+  return {name:profile.name,clips,tip:violin
+    ?'Start with a held note. Compare a new bow with two glide lengths. Short glide is an approximation of a finger change.'
+    :'Compare the hammer attack at two strengths. Compare how long each note rings after key release at 285 ms. The full pedal lifts at 1.95 s.'}
+}
+room(join(output,'Violin-and-piano.html'),studioVoices.filter(p=>p.model===1||p.model===12).map(referenceChecks))
 const pages=join(output,'Individual instruments')
 mkdirSync(pages)
 for(const [i,voice] of bank.entries()){

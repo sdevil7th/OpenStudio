@@ -55,6 +55,32 @@ Run `node tools/tests/studio_auditions.mjs <new-output-folder>` with Node 26. Th
 
 The optional comparison accepts one local uncompressed mono or stereo WAV of up to 20 seconds and 12 MB. It shuffles A and B, hides the waveform, and uses active-window RMS and peak headroom to attenuate the louder sample. This is an approximate match. Make a choice before revealing the identity. Revisit soft attacks, repetitions, overlapping keys and the end of each note. A single isolated-note choice cannot establish a preferred full instrument.
 
+### Violin and piano listening target · 1 January 2027
+
+The user rejected the Solo violin sound in the original room. The result for
+violin realism is **fail**. The previous SWAM chapter notes informed the
+controls only. No external instrument recording was used for comparison.
+
+The new target for both voices is [Artur Sekura’s Stradivari Violin and Maverick Piano demo](https://www.youtube.com/watch?v=h9GmnnUiOmE).
+The instrument names and manuals inform the checks below. The video audio
+was neither imported nor auditioned. Matching its tone is **not_asserted**.
+
+The generator also writes **Violin-and-piano.html**. Each instrument has
+soft and firm G3, D4, A4 and E5 strikes. Start by matching the held note
+to an authorized dry recording at the same pitch. The comparison slot is
+empty until a local WAV is selected. The following checks are diagnostic.
+
+- For violin, listen to the A4 to B4 change after a gap, with 8 ms Glide
+  and with 140 ms Glide. The [articulation guide](https://docs.native-instruments.com/online-guides/stradivari-violin-manual/en/articulation.html)
+  distinguishes a new bow, a finger change and a slide. OpenStudio approximates
+  these with separate attacks and glide times. It has no dedicated finger
+  change or continuous rebow model.
+- For piano, compare the same D4 strike released at 285 ms with the pedal
+  up, partway down and fully down. Listen for the hammer, the tail after
+  key release and damping when the pedal lifts at 1.95 seconds. See the
+  [Maverick manual](https://docs.native-instruments.com/pdf-guides/THE_MAVERICK_Manual_English.pdf#page=10)
+  for the distinction between pedal resonance and overtones.
+
 ## Boundaries
 
 - These are synthesized instruments. String attacks, finger transitions and cabinet drive approximate specific playing actions. Drive processes each note separately. Concert grand models sympathetic ringing, variable damper lift from CC64 values 1–63, sustain and catching a fading note at 64 or above, sostenuto on CC66 and soft pedal on CC67. It models a limited set of string interactions.
