@@ -88,7 +88,7 @@ struct Voice
             const float size = kind == section || kind == pizzicato
                 ? .55f + .45f*smooth(unit((hz - 80.f) / 150.f)) : 1.f;
             const float width = kind == section ? .58f : 1.0f;
-            const float focus = kind == violin ? 1.26f : 1.f;
+            const float focus = kind == violin ? .94f : 1.f;
             formant[0].tune(277*size, 4.8f * width, inverseRate);
             formant[1].tune(466*size, 6.4f * width * focus, inverseRate);
             formant[2].tune(552*size, 5.7f * width * focus, inverseRate);
@@ -103,14 +103,19 @@ struct Voice
                     // a few draws would just offset the same pressure curve.
                     const unsigned stream = randomState ^ (0x9e3779b9u*(i+1));
                     deskPressure[i].start(stream ? stream : i+1, initial);
-                    entry[i] = (.011f + .009f*i + .007f*noise())*(1.18f-.44f*level);
+                    // The front pair enter within one bow attack. Keep
+                    // the first 2 ms centred, then open out to the left
+                    // before the back desks join in their own time.
+                    const float jitter = noise();
+                    entry[i] = i == 0 ? .0028f + .00045f*jitter
+                                      : (.011f + .009f*i + .007f*jitter)*(1.18f-.44f*level);
                 }
             }
             if (kind == violin || kind == spiccato)
             {
                 // Irregular resonances between the signature body modes
                 // and the bridge hill. Tune once, never follow the pitch.
-                const float peak = kind == violin ? 2.65f : 1.f;
+                const float peak = kind == violin ? 2.26f : 1.f;
                 plate[0].tune(736, 11*peak, inverseRate);
                 plate[1].tune(1018, 14*peak, inverseRate);
                 plate[2].tune(1310, 13*peak, inverseRate);
@@ -163,6 +168,15 @@ struct Voice
         // Bound the transition noise independently of a very slow portamento.
         changeStep = 1.f/std::fmax(1.f,std::fmin(float(frames), (wind?.026f:.051f)/inverseRate));
         changePhase = 0;
+        // The finger stops rocking as it travels, even if the bow keeps
+        // going. Use the actual glide length, independent of the short
+        // noise at the change. Preserve the current lift during a trill.
+        if (kind == violin && interval != 0)
+        {
+            travelLeft = std::max(1,frames);
+            liftTarget = .57f + .28f*distance;
+            returnRate = inverseRate / (.066f + .074f*distance);
+        }
     }
 
     float next(float hz, float pressure, float colour, float vibrato) noexcept
@@ -185,7 +199,8 @@ struct Voice
         if (seconds < 2.0f) ++age;
         onsetPhase = unit(onsetPhase + attackSpeed);
         const float attack = smooth(onsetPhase);
-        const float gesture = unit((seconds - (kind == tenor ? .32f : .115f)) * 3.5f);
+        const float delay = kind == tenor ? .32f : kind == violin ? .074f+.046f*(1.f-level) : .115f;
+        const float gesture = unit((seconds-delay)*3.5f);
         const float swell = smooth(gesture);
         const float motion = sine(advance(drift, .79f * inverseRate));
         const bool sustainedBow = kind == violin || kind == section;
@@ -293,12 +308,16 @@ struct Voice
             // can still shade it while the string rings.
             // A finger rolls into the centre of the pitch. Width changes
             // during the stroke, independently of the pressure controller.
-            const float bowWidth = .014f + .004f*support + .003f*level;
-            const float violinPitch = cycle*(bowWidth*swell*(1.f+.09f*motion) + .013f*depth);
+            const float bowWidth = .012f + .0045f*support + .0045f*level;
+            // Give the two halves of the finger roll different curvature.
+            // The second term averages to zero over a complete cycle.
+            const float roll = cycle + .19f*(.5f-cycle*cycle);
+            const float violinPitch = roll*(bowWidth*swell*(1.f+.09f*motion)
+                * (1.f-fingerLift) + .013f*depth);
             const float inflection = shortNote
                 ? (kind == pizzicato ? .004f : .002f) * transient + .009f * depth * cycle
                 : kind == violin ? violinPitch*(1.f-1.55f*contactDip)
-                    - .013f*transient + .0016f*point - .002f*contactDip
+                    - .029f*transient + .0036f*point - .002f*contactDip
                 : .0076f * wave - .004f * transient;
             const float step = pitch * (1 + .009f * wander + inflection);
             const float phase = advance(players[0], step);
@@ -306,7 +325,7 @@ struct Voice
             // Bow force drives the upper partials. Keep pressure from the
             // player in command as it rises, even on an emphatic stroke.
             const float frictionEnergy = kind == violin
-                ? unit(energy + support*(.30f-.15f*force) + 1.42f*wander) : energy;
+                ? unit(energy + support*(.305f-.16f*force) + 1.42f*wander) : energy;
             if (kind == pizzicato)
             {
                 // The slower second polarization emerges after the hard
@@ -323,9 +342,17 @@ struct Voice
                 // The bow starts on the string before the Helmholtz motion
                 // settles. A quiet attack takes longer to reach full weight.
                 const float seat = smooth(unit(seconds*(4.2f+4.8f*level)));
-                const float bow = (.45f+.55f*seat) * (1.f + .11f*motion + .12f*support + .054f*wave);
-                const float rub = (.056f + .05f*force + .025f*support + .33f*transient)*texture;
+                const float bow = (.25f+.75f*seat) * (1.f + .066f*motion + .095f*support + .115f*wave);
+                const float rub = (.082f + .049f*force + .046f*support + .49f*transient)*texture;
                 string = bow*bowed(phase,step,BowRegister(hz),frictionEnergy,point,transient) + rub;
+                // Move after the sample so interrupted gestures stay continuous.
+                if (travelLeft > 0)
+                {
+                    fingerLift += smoothing*(liftTarget-fingerLift);
+                    --travelLeft;
+                }
+                else
+                    fingerLift = std::max(0.f,fingerLift-returnRate);
             }
             else
             {
@@ -348,7 +375,7 @@ struct Voice
             const float box = .48f * formant[0].process(string)
                 + .61f * formant[1].process(string) + .49f * formant[2].process(string);
             float body = (kind == section ? .61f * string + .68f * box : .53f * string + box)
-                       + (.32f + .90f * frictionEnergy * edge) * formant[3].process(string);
+                       + ((kind==violin ? .46f : .32f) + .90f * frictionEnergy * edge) * formant[3].process(string);
             if (kind == violin || kind == spiccato)
             {
                 // The moving harmonics pass through different peaks and
@@ -356,15 +383,17 @@ struct Voice
                 const float wood = .74f*plate[0].process(string) - .55f*plate[1].process(string)
                     + .73f*plate[2].process(string) + .49f*plate[3].process(string);
                 const float bridge = .71f*plate[4].process(string) + .59f*plate[5].process(string);
-                const float plateScale = kind == violin ? 1.78f : 1.f;
+                const float plateScale = kind == violin ? 1.45f : 1.f;
                 body = .89f*body + plateScale*(.47f + .51f*frictionEnergy)*wood + plateScale*frictionEnergy*edge*bridge;
             }
             if (kind == violin)
             {
-                const float frame = .34f*ribs[0].process(string) + .96f*ribs[1].process(string)
+                const float frame = .47f*ribs[0].process(string) + .96f*ribs[1].process(string)
                                   - 1.13f*ribs[2].process(string) + 1.03f*ribs[3].process(string)
                                   - .89f*ribs[4].process(string) + .95f*ribs[5].process(string);
-                body = .88f*body + (.90f+.31f*support)*frame;
+                // Keep a broad path around the narrow modes. Otherwise a
+                // semitone can move the fundamental from a notch to a peak.
+                body = .75f*body + .29f*string + (.66f+.28f*support)*frame;
             }
             const float volume = kind == pizzicato ? .28f : kind == section ? .31f : .374f;
             const float initial = kind == violin ? .25f * transient * texture * unit(seconds*240) : 0.f;
@@ -519,14 +548,16 @@ private:
         const float drive = .27f + .78f*pressure + .30f*catchNoise;
         const float h1 = sine(phase), twiceCos = 2.f*sine(wrap(phase+.25f));
         const float h2 = twiceCos*h1, h3 = twiceCos*h2-h1;
-        const float second = (.34f+.4f*low-.27f*high)*(.81f+.35f*pressure+.41f*point);
-        const float third = (.22f+.048f*low-.145f*high)*drive;
-        const float core = (.58f-.43f*low+.1f*high)*h1
+        const float second = (.17f+.43f*low-.136f*high)*(.87f+.43f*pressure+.61f*point);
+        const float third = (.147f+.021f*low-.128f*high)*drive;
+        const float core = (.64f-.54f*low+.24f*high)*h1
             + second*h2*unit((.48f-2.f*step)*12.5f)
             + third*h3*unit((.48f-3.f*step)*12.5f);
-        const float shift = .078f+.049f*point+.032f*(1.f-pressure);
+        const float shift = .06f+.06f*point+.045f*(1.f-pressure);
         const float edge = StudioSaw::saw(phase,step)-StudioSaw::saw(wrap(phase+shift),step);
-        return -core + (.36f+.26f*low+.11f*point)*drive*edge;
+        const float h4 = twiceCos*h3-h2;
+        const float scratch = (.117f+.041f*low-.104f*high)*drive*h4*unit((.48f-4.f*step)*12.5f);
+        return -core - scratch + (.52f+.19f*low+.16f*point)*drive*edge;
     }
 
     float ensemble(float phase, float step, float pitch, float hz, float seconds, float swell,
@@ -603,6 +634,8 @@ private:
     float transient = 1, transientLoss = 1, amplitude = 1, stringLoss = 1, edge = 1, edgeLoss = 1, contact = 0;
     float force = 0, tone = .5f, depth = 0, dark = 0, bright = 0, filtered = 0;
     float pitchDrift = 0, smoothing = 0, onsetPhase = 0, attackSpeed = 0, breathPole = 0, breathBase = 0;
+    int travelLeft = 0;
+    float fingerLift = 0, liftTarget = 0, returnRate = 0;
     float contactPoint = 0;
     Resonance formant[4], plate[6], ribs[6];
 };

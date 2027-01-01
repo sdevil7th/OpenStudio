@@ -81,7 +81,11 @@ class Voice
             s2 = 2.f*low - s2;
             return qInv*v;
         }
-    } body, air;
+        void clearIfSpent() noexcept
+        {
+            if (std::abs(s1)+std::abs(s2) < 1.e-16f) s1 = s2 = low = 0.f;
+        }
+    } body, air, pianoPlate, pianoRim;
 
     // Ratios are relative to the key for piano, absolute Hz for a drumhead
     // or plate. Each mode has independent phase, damping and colour response.
@@ -108,7 +112,11 @@ class Voice
     void add(float frequency, float amplitude, float seconds, float tint, float phase) noexcept
     {
         if (count < maxModes)
-            partials[count++] = {phase, frequency, amplitude, pole(seconds), tint};
+        {
+            // The first oscillator sample reads the initial phase before
+            // advance() wraps it. Include the unison offset in this wrap.
+            partials[count++] = {phase - std::floor(phase), frequency, amplitude, pole(seconds), tint};
+        }
     }
     // Mean of sin²(n*pi*x) from x=.12 to .18 along the speaking string.
     // A partial with a node near the felt, such as n=7, keeps ringing.
@@ -205,6 +213,25 @@ class Voice
         }
     }
 
+    // Short, undamped string segments beyond the speaking length answer
+    // the hammer through the bridge. Their frequencies are near, but do
+    // not coincide with, the regular upper string modes. Their attack
+    // follows the impact so they don't make a second key click.
+    Mode duplex[3] {};
+    float afterlength(float scale) noexcept
+    {
+        float sum = 0;
+        for (auto& m : duplex)
+        {
+            if (m.level < 1.e-10f) continue;
+            const float step = scale*m.ratio;
+            if (step < .48f)
+                sum += m.level*cosine(advance(m.phase,step))*unit((.48f-step)*16.f);
+            m.level *= m.damping;
+        }
+        return sum;
+    }
+
     void strikePiano(float v) noexcept
     {
         const float bass = 1.f / (1.f + noteHz*.009f);
@@ -219,22 +246,30 @@ class Voice
         // Felt compresses on a hard strike. The short contact sound, the
         // initial bright string motion and the held string decay separately.
         attackPole = pole((.00052f + .0015f*bass + .00083f*(1.f-hammer))*(1.f-.23f*brightness));
-        burstPole = pole((.0031f + .0022f*bass + .0016f*(1.f-v))*(1.f-.16f*brightness));
-        sweepPole = pole(.052f + .026f*bass);
+        burstPole = pole((.014f + .008f*bass + .005f*(1.f-v))*(1.f-.16f*brightness));
+        sweepPole = pole(.073f + .039f*bass);
         sweepDepth = .13f + .99f*hammer + .31f*brightness;
-        impact = (.024f + .078f*hammer + .063f*brightness)/std::sqrt(48000.f*invRate);
+        impact = (.104f + .125f*hammer + .06f*brightness)/std::sqrt(48000.f*invRate);
         // Fixed soundboard response. A broad low-mid dip and a brighter
         // bridge band colour different partials as the player changes keys.
         body.tune(518.f*invRate,.52f);
         air.tune(2340.f*invRate,.77f);
+        // The felt impulse also reaches the frame through the action.
+        // These modes stay fixed when the pitched strings change register.
+        pianoPlate.tune(186.f*invRate,.087f);
+        pianoRim.tune(1280.f*invRate,.071f);
         gain = v*(.46f + .54f*v);
         // Stiff strings stretch the upper modes; n=1 stays exactly on pitch.
         // The strike position leaves a dip around partial eight. Small changes
         // affect the excitation, while the tuning remains fixed across strikes.
-        const float stiff = .000095f + .008f*treble*treble + .00026f*bass*bass;
-        const float point = .119f + .004f*noise() + .019f*treble;
-        const float life = 2.25f / (1.f + noteHz*.00115f);
-        const float spread = .00069f / (1.f + noteHz*.0006f);
+        const float stiff = .00024f + .009f*treble*treble + .00026f*bass*bass;
+        const float point = .134f + .005f*noise() + .012f*treble;
+        // The lower register rings longer after the initial impact. Above middle
+        // C the hammer felt progressively absorbs the high string modes.
+        const float life = 2.76f / (1.f + noteHz*.00141f);
+        const float registerLift = unit((noteHz-155.f)/375.f);
+        const float feltWidth = .22f + 1.5f*registerLift + .42f*(1.f-v);
+        const float spread = .00124f / (1.f + noteHz*.00107f);
         pianoStrings = noteHz < 56.f ? 1 : (noteHz < 115.f ? 2 : 3);
         transferRate = 1.f-pole(.011f+.006f*bass);
         const int harmonics = noteHz < 155.f ? 20 : (noteHz < 530.f ? 15 : 10);
@@ -249,28 +284,52 @@ class Voice
             // Let the bridge carry the middle string modes beyond the
             // first tap. Keep the hammer notch and the four unison groups.
             const float crown = unit((n-5.f)/6.f)*brightness;
-            const float ridge = k > 4 ? unit((11.f-n)*.2f)*brightness : 0.f;
-            const float amplitude = .335f*bridge*shape*(1.f+.56f*ridge+2.7f*crown)
+            const float ridge = k > 4 ? unit((11.f-n)*.2f)*(.25f+.75f*brightness) : 0.f;
+            // The first four partials lose different amounts to the felt
+            // and bridge. Let the upper register keep a clear fundamental
+            // as velocity changes, without suppressing the attack band.
+            const float lowModes = 1.f/(1.f+feltWidth*(n-1.f)*(.67f+.34f*(1.f-v)));
+            const float loss = lowModes + brightness*unit((n-1.f)*.32f)*(.65f-.36f*registerLift);
+            // Two bridge modes pass nearby partials more strongly than
+            // their neighbours. Tune in absolute Hz rather than by key.
+            const auto mode = [frequency](float centre,float width) {
+                const float d=(frequency-centre)/width;
+                return 1.f/(1.f+d*d);
+            };
+            const float coupling = 1.f-.27f*mode(895.f,150.f)+.28f*mode(1170.f,110.f)-.31f*mode(1570.f,190.f)
+                                     + .84f*mode(2720.f,250.f);
+            const float amplitude = .365f*coupling*bridge*shape*loss*(1.f+.19f*ridge+3.05f*crown)
                                   / (1.f + rolloff*rolloff)
                                   / (1.f + (.22f + .24f*(1.f-v))*(n-1.f));
-            const float lifetime = life*(1.f+.58f*ridge+.18f*crown)
-                                 / (1.f + .19f*(n-1.f) + frequency*.00032f);
-            const float tint = .86f*(1.f - 1.f/n);
-            const float phase = .75f + noise()*(.03f+.16f*unit((n-1.f)*.125f));
+            const float lifetime = life*(1.f+.21f*ridge+.7f*crown)
+                                 / (1.f + .23f*(n-1.f) + frequency*.00032f);
+            const float tint = (1.12f+.4f*brightness)*(1.f - 1.f/n);
+            // Vary the phase of the transverse modes as the hammer rebounds.
+            // Start the low partials together but disperse the upper ones.
+            const float phase = .75f + noise()*(.022f+.31f*unit((n-1.f)*.32f));
             // The common motion loses energy to the bridge first. The residual
             // unison motion beats slowly and survives the initial bright attack.
             if (k <= receivingModes && pianoStrings > 1)
             {
-                add(ratio, .62f*amplitude, lifetime*(.57f-.075f*(n-1.f)), tint, phase);
-                add(ratio*(1.f-spread), (pianoStrings == 2 ? .38f : .215f)*amplitude, lifetime*1.17f, tint, phase+.022f);
+                add(ratio, .60f*amplitude, lifetime*(.41f-.023f*(n-1.f)), tint, phase);
+                add(ratio*(1.f-spread), (pianoStrings == 2 ? .40f : .235f)*amplitude, lifetime*1.17f, tint, phase+.043f);
                 if (pianoStrings == 3)
-                    add(ratio*(1.f+spread*.83f), .165f*amplitude, lifetime*1.33f, tint, phase-.022f);
+                    add(ratio*(1.f+spread*.83f), .165f*amplitude, lifetime*1.33f, tint, phase-.031f);
             }
-            else add(ratio, amplitude, lifetime*(k <= 3 ? 1.f : 2.45f/n), tint, phase);
+            else add(ratio, amplitude, lifetime*(k <= 3 ? 1.f : 3.63f/n), tint, phase);
+        }
+        // Shorter afterlengths at the treble end are less prominent.
+        const float band = unit((noteHz-68.f)*.012f)*unit((1750.f-noteHz)*.0011f);
+        const float voice = band*(.008f+.01f*v+.012f*brightness);
+        for (int j=0; j<3; ++j)
+        {
+            const float ratio = (j==0 ? 2.011f : j==1 ? 4.028f : 5.957f) + .003f*noise();
+            const float time = (.79f-.14f*j)/(1.f+.00065f*noteHz);
+            duplex[j] = {.5f+.45f*noise(),ratio,voice*(1.f-.22f*j),pole(time),0.f};
         }
         // A low soundboard impulse below the pitched string group.
-        add(111.f/noteHz, (.025f+.025f*hammer)*(1.f-treble), .065f, -.25f, .78f);
-        add(285.f/noteHz, .018f+.016f*hammer, .032f, 0.f, .67f);
+        add(111.f/noteHz, (.143f+.042f*hammer)*(1.f-treble), .048f, -.25f, .78f);
+        add(285.f/noteHz, .085f+.040f*hammer, .022f, 0.f, .67f);
     }
 
     float piano(float hz) noexcept
@@ -279,23 +338,38 @@ class Voice
         const float knock = impact*decay(burst,burstPole)*noise();
         const float edge = sweepDepth*decay(sweep,sweepPole);
         const float tone = colour-.5f + pressure*.28f + edge;
-        const float strings = contactLeft ? ring<true>(hz*invRate,tone,closing())
-                                          : ring(hz*invRate,tone);
+        const float travel = hz*invRate*(1.f + .0012f*edge*edge);
+        const float strings = (contactLeft ? ring<true>(travel,tone,closing()) : ring(travel,tone))
+                            + (1.f-burst)*afterlength(travel);
         if (coupled) transfer();
         // Very high keys can exhaust every string while the pedal is
         // still down. Retire each spent filter before it reaches denormals.
         if (strings == 0.f && burst == 0.f)
         {
-            if (std::abs(body.s1)+std::abs(body.s2) < 1.e-16f) body.s1 = body.s2 = 0.f;
-            if (std::abs(air.s1)+std::abs(air.s2) < 1.e-16f) air.s1 = air.s2 = 0.f;
+            body.clearIfSpent();
+            air.clearIfSpent();
+        }
+        // The frame can go quiet several seconds before the strings.
+        if (burst == 0.f && contact == 0.f)
+        {
+            pianoPlate.clearIfSpent();
+            pianoRim.clearIfSpent();
         }
         // A single rounded force pulse drives the board during contact.
         // Keep the string path running through both bands after the tap.
-        const float pulse = (.16f+.96f*brightness*contact)*contact*(1.f-contact);
+        const float pulse = (.30f+.83f*brightness*contact)*contact*(1.f-contact);
         const float wood = body.band(pulse+knock-.19f*strings);
         const float bridge = air.band((.62f+colour)*knock+(.13f+.17f*edge)*strings);
         const float tap = brightness*contact*(1.26f*wood+1.12f*bridge);
-        return gain*(1.f-contact)*(strings + wood + bridge + tap);
+        // Motion reaches the board after the first hammer contact. Allow
+        // the percussive knock to lead the slower build of string energy.
+        const float bloom = 1.f-.91f*contact;
+        // Only the hammer drives these longer-lived frame modes. A brief
+        // contact of the dampers must not imprint a second ringing tail
+        // on the plate when the pedal is caught again.
+        const float frame = pianoPlate.band(2.3f*pulse+3.2f*knock)
+                          - pianoRim.band(2.6f*knock);
+        return gain*(1.f-contact)*(bloom*strings + wood + bridge + tap + frame);
     }
 
     // The normalized band-pass has white-noise power gain qInv*b. Match the
@@ -913,7 +987,7 @@ public:
         }
         // Unity small-signal gain and a smooth knee on coincident transients.
         const float limited = value/std::sqrt(1.f + 2.f*value*value);
-        if ((model == poly || model == lead) && frequency*invRate > .12f)
+        if ((model == grand || model == poly || model == lead) && frequency*invRate > .12f)
         {
             // At these pitches even soft saturation after the filter would
             // fold a new third harmonic. Match the usual level by touch

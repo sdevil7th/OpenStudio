@@ -101,6 +101,22 @@ void connected(int kind)
     check(rms(render(voice, 175, 4800)) > 2 * rms(render(quiet, 175, 4800)), "slur lost dynamics");
 }
 
+void fingerTravel()
+{
+    Voice quick;
+    quick.start(Voice::violin,rate,440,.78f,178);
+    render(quick,440,rate/2);
+    auto slow = quick;
+    // Hold external pitch constant. The bow-change sound is capped at
+    // 51 ms in both cases, so only finger recovery can distinguish them.
+    quick.connect(.78f,7,rate/16);
+    slow.connect(.78f,7,rate/3);
+    check(render(quick,440,rate/16)==render(slow,440,rate/16),
+          "slur changed before the shorter glide arrived");
+    check(render(quick,440,rate/8)!=render(slow,440,rate/8),
+          "violin vibrato recovery ignored finger travel");
+}
+
 void heldColour(int kind, int sr)
 {
     // Isolate the first strike of each stock patch. The original held
@@ -183,10 +199,18 @@ void bowedRegisterAndSeating(int sr)
     check(ratio(196.f) > 2*ratio(440.f), "bowed register lost its low-string response");
 
     Voice section;
-    section.start(Voice::section,float(sr),440,.78f,178);
-    // The principal starts in the centre. The other desks enter later.
-    render(section,440,sr/500);
-    check(section.side()==0, "all desks started together");
+    for (unsigned seed=173; seed<=178; ++seed)
+    {
+        section.start(Voice::section,float(sr),440,.78f,seed);
+        double centre=0, front=0;
+        for (int i=0; i<sr/250; ++i)
+        {
+            section.next(440,0,.5f,0);
+            (i<sr/500 ? centre : front) += std::abs(section.side());
+        }
+        check(centre==0, "all desks started together");
+        check(front>0, "front desks stayed mono throughout the opening 4 ms");
+    }
     double side=0;
     for (int i=0;i<sr/2;++i)
     {
@@ -285,6 +309,7 @@ int main()
     for (int kind : {Voice::violin, Voice::section, Voice::flute, Voice::tenor}) connected(kind);
     for (int kind : {Voice::violin, Voice::section, Voice::spiccato, Voice::flute, Voice::tenor}) upperRegister(kind);
     registerResponse();
+    fingerTravel();
     for (int sr : {44100,48000,96000})
     {
         bowedRegisterAndSeating(sr);
@@ -292,5 +317,6 @@ int main()
         heldColour(Voice::violin, sr);
         heldColour(Voice::tenor, sr);
     }
+    bowedRegisterAndSeating(384000);
     shortStrokes();
 }

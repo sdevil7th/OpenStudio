@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 
 namespace
 {
@@ -54,6 +55,36 @@ void hammerAndStrings()
             "Missing velocity response after the hammer leaves the string");
 }
 
+void upperRegister()
+{
+    // At .202 cycles per sample the third harmonic would fold to .394.
+    // Inspect it after both a direct strike and an upward pitch change.
+    constexpr double turn = 6.283185307179586;
+    for (int rate : {8000,16000,22050,48000,96000})
+        for (bool bent : {false,true})
+        {
+            const float hz = .202f*rate, start = bent ? .25f*hz : hz;
+            StudioKeys::Voice voice;
+            voice.start(0,float(rate),start,1,43);
+            double re[2] {}, im[2] {};
+            for (int i=0;i<int(rate*.15);++i)
+            {
+                const float x = voice.next(i<int(rate*.015) ? start : hz,0,.53f,0);
+                if (i<int(rate*.045)) continue;
+                const double weight = .5-.5*std::cos(turn*(double(i)/rate-.045)/.105);
+                for (int j : {0,1})
+                {
+                    const double angle = turn*i*.202*(1+2*j);
+                    re[j] += weight*x*std::cos(angle);
+                    im[j] += weight*x*std::sin(angle);
+                }
+            }
+            const double root = std::hypot(re[0],im[0]);
+            require(root > .001 && std::hypot(re[1],im[1]) < .003*root,
+                    "Upper piano generated a folded third harmonic");
+        }
+}
+
 Window middleC(int velocity)
 {
     constexpr float hz = 261.625565f;
@@ -82,6 +113,7 @@ Window middleC(int velocity)
 int main()
 {
     hammerAndStrings();
+    upperRegister();
     const auto soft=middleC(52), firm=middleC(108);
     require(firm.energy>soft.energy && firm.relativeEdge()>soft.relativeEdge(),
             "Firm strike should excite more upper partials");
