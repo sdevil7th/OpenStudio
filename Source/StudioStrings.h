@@ -74,7 +74,16 @@ struct Voice
             const float damping = loss + (n - 1.f) * (steel ? .087f + n * .0068f
                                 : (muted ? 1.7f + .65f * (1.f - v) : bass ? .235f : .14f) + n * .012f)
                                 + std::min(180.f, 2.8f * roll * roll);
-            modesBank[count++] = {angle < 0.f ? angle + 2.f : angle, ratio, amplitude, std::exp(-damping / sampleRate)};
+            // A one-ULP difference in a pole near unity can retire a muted
+            // partial one frame early. Its frozen phase then comes back on
+            // the next hammer-on or slide. On Apple platforms narrow the
+            // double exponential once at note start to match the WASI pole.
+           #if defined(__APPLE__)
+            const float decayPole = static_cast<float>(std::exp(static_cast<double>(-damping / sampleRate)));
+           #else
+            const float decayPole = std::exp(-damping / sampleRate);
+           #endif
+            modesBank[count++] = {angle < 0.f ? angle + 2.f : angle, ratio, amplitude, decayPole};
             power += amplitude * amplitude;
             // A second, slower-decaying polarization on the first three
             // partials adds gentle beating as the initial attack falls away.
