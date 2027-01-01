@@ -168,6 +168,34 @@ it('uses the same captured pressure, colour, wheel, soft and damper controls acr
   expect(split.block(300).every(x=>x===0)).toBe(true)
 })
 
+for(const cc of [120,123]) it('recording grand CC'+cc+' lifts only the damper on the other channel',()=>{
+  const split=monitor(true,true),lift=monitor(true,true),audition=monitor(false,true)
+  for(const m of [split,lift,audition]){
+    m.send(145,48,88)
+    m.send(177,66,127)
+    m.send(177,64,100)
+    m.send(145,60,95)
+    m.send(145,64,86)
+    m.send(161,64,88)
+    m.send(209,76,0)
+    m.block(32)
+    m.send(129,48,0)
+    m.send(129,60,0)
+  }
+  split.send(176,cc,0)
+  lift.send(177,64,0)
+  audition.send(176,cc,0)
+  const after=split.block(100)
+  expect(after).toEqual(lift.block(100))
+  expect(after).not.toEqual(audition.block(100))
+  for(const m of [split,lift]){
+    m.send(129,64,0)
+    expect(m.block(200).some(x=>x!==0)).toBe(true)
+    m.send(177,66,0)
+    expect(m.block(300).every(x=>x===0)).toBe(true)
+  }
+})
+
 it('shared lane reset leaves a held pedal on another input channel intact',()=>{
   const voice=monitor(true)
   voice.send(145,60,98)

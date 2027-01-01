@@ -305,19 +305,24 @@ export class MidiTake {
       return
     }
     if (kind===11 && pitch===121) this.checkReset(channel,manager,step)
+    // Reserve the shared lift before releasing any keys. A full controller
+    // lane must leave both the held notes and the recorded pedal intact.
+    if (!member && kind===11 && (pitch===120 || pitch===123) && this.changed.has('damper'))
+      this.point(step,'damper',0)
     if (kind===8 || kind===9 && !value) this.lift(channel,pitch,edge)
     if (member && kind===11 && pitch===67 && this.pattern.starter && starters[this.pattern.starter]?.studio)
       this.zoneSoft[channel]=value
     if (kind===11 && ([64,120,121,123].includes(pitch) || (pitch===66 && this.pattern.starter==='Concert grand'))) {
       if (this.zone) this.zoneControl(manager,channel,pitch,value,edge)
-      else if(this.pattern.starter==='Concert grand' && (pitch===64 || pitch===66 || pitch===121)) {
+      else if(this.pattern.starter==='Concert grand') {
         for(let ch=0;ch<16;ch++){
-          if(pitch===121 && ch!==channel){
-            // Split inputs share the grand's pedals. Pressure is local
-            // to the key and must only reset on the originating input.
+          if(ch===channel || pitch===64 || pitch===66) this.control(ch,pitch,value,edge)
+          else {
+            // Piano panic lifts the shared damper, not other channels'
+            // fingers, pressure or sostenuto. Reset lifts both pedals.
             this.control(ch,64,0,edge)
-            this.control(ch,66,0,edge)
-          } else this.control(ch,pitch,value,edge)
+            if (pitch===121) this.control(ch,66,0,edge)
+          }
         }
       } else this.control(channel,pitch,value,edge)
     }
@@ -336,7 +341,6 @@ export class MidiTake {
         const lane=laneForCC(pitch)
         if (lane==='modulation' || lane==='soft' || lane==='timbre' ||
             (lane==='damper' && studio.model===12)) this.point(step,lane,value)
-        if ((pitch===120 || pitch===123) && this.changed.has('damper')) this.point(step,'damper',0)
       }
     }
   }

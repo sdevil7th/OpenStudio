@@ -148,6 +148,11 @@ class StudioLive extends AudioWorkletProcessor {
         return
       }
       this.route(ch,kind,a,b)
+      if (this.capture && this.piano && kind===11 && (a===120 || a===123)) {
+        // MidiTake clears the single damper lane, but the panic and its
+        // sostenuto release belong only to the sending keyboard.
+        for (let i=0;i<16;i++) if (i!==ch) this.kernel.studioMidi(176|i,64,0,2)
+      }
       if (this.capture && kind===11 && a===121) {
         // Do not clear polyphonic pressure or channel-local holds.
         for (let i=0;i<16;i++) if (i!==ch) {

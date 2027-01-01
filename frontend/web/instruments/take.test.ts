@@ -204,6 +204,51 @@ it('applies the on-screen grand pedals to split keyboard input',()=>{
   expect(take.finish(625).notes[0].length).toBe(3)
 })
 
+for (const cc of [120,123]) it('grand CC'+cc+' lifts the shared damper without silencing another keyboard',()=>{
+  const take=new MidiTake({...emptyPattern(),starter:'Concert grand'})
+  const send=(step:number,...bytes:number[])=>take.receive(Uint8Array.from(bytes),step*125)
+  send(0,145,48,88)
+  send(0,177,66,127)
+  send(0,176,64,100)
+  send(0,145,60,90)
+  send(0,145,64,85)
+  send(0,144,50,95)
+  send(1,129,48,0)
+  send(1,129,60,0)
+  send(1,161,64,88)
+  send(1,209,76)
+  send(2,176,cc,0)
+  expect(take.held).toEqual([48,64])
+  send(3,129,64,0)
+  expect(take.held).toEqual([48])
+  send(4,177,66,0)
+  expect(take.held).toEqual([])
+  const saved=take.finish(5*125)
+  expect(saved.notes.map(n=>[n.pitch,n.length])).toEqual([[48,4],[50,2],[60,2],[64,3]])
+  expect(saved.notes[3].mpe?.at(-1)).toMatchObject({keyPressure:true,pressure:88})
+  expect(saved.controls).toEqual([{step:0,lane:'damper',value:100},{step:1,lane:'pressure',value:76},
+    {step:2,lane:'damper',value:0}])
+})
+
+it('rejects a shared piano panic at controller capacity before changing the take',()=>{
+  const take=new MidiTake({...emptyPattern(),starter:'Concert grand',bars:8})
+  const send=(step:number,...bytes:number[])=>take.receive(Uint8Array.from(bytes),step*125)
+  send(0,144,50,95)
+  send(0,145,60,90)
+  send(0,176,64,127)
+  for(let i=0;i<127;++i){
+    if(i===1)send(1,129,60,0)
+    send(i,176,11,i)
+    send(i,208,i)
+  }
+  send(126,176,74,85)
+  expect(()=>send(127,176,123,0)).toThrow(TakeFull)
+  expect(take.held).toEqual([50,60])
+  const saved=take.finish(128*125)
+  expect(saved.notes.map(n=>n.length)).toEqual([128,128])
+  expect(saved.controls?.length).toBe(256)
+})
+
 it('a loose MPE attack contributes its delay once to rendered and exported points',async()=>{
   const {take,send}=record('lower')
   take.quantize=false
