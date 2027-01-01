@@ -2,6 +2,7 @@
 // Node 26: studio_auditions.mjs new-folder [path-to-219c4894-voices.wasm]
 import {mkdirSync,readFileSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
+import {registerHooks} from 'node:module'
 import {studioKitBanks,studioKitNames} from '../../frontend/src/data/studioKit.ts'
 import {auditionVelocities,studioVoices} from '../../frontend/src/data/studioVoices.ts'
 
@@ -23,14 +24,20 @@ const baseline=process.argv[3] && load(process.argv[3])
 const results=[]
 function capture(k,profile,events,seconds,glide){
   const {model,colour,vibrato,release,gain}=profile
-  const data=new Float32Array(k.memory.buffer,k.studioData(events.length),6*events.length)
+  const address=k.studioData(events.length)
+  if(!address)throw Error('No space for '+profile.name+' events')
+  const data=new Float32Array(k.memory.buffer,address,6*events.length)
   for(const [i,[ms,kind,key,value]] of events.entries()) data.set([48*ms,kind,key,value,0,0],6*i)
   const n=seconds*rate
   const stereo=k===current && [2,12,13,14,16,17,18].includes(model)
-  const channels=stereo?2:1,frameBytes=2*channels
+  const channels=stereo?2:1
   const ptr=k.studioRender(model,colour,vibrato,glide,release,gain,n,events.length,profile.attack??0,Number(stereo))
   if(!ptr) throw Error('Invalid events for '+profile.name)
   const samples=new Float32Array(k.memory.buffer,ptr,n*channels)
+  return encode(profile.name,samples,channels)
+}
+function encode(name,samples,channels){
+  const n=samples.length/channels, frameBytes=2*channels
   const wav=Buffer.alloc(44+n*frameBytes)
   wav.write('RIFF')
   wav.writeUInt32LE(wav.length-8,4)
@@ -47,11 +54,12 @@ function capture(k,profile,events,seconds,glide){
   let sum=0,peak=0
   for(let channel=0;channel<channels;channel++) for(let i=0;i<n;i++){
     const x=samples[channel*n+i]
+    if(!Number.isFinite(x)||Math.abs(x)>1)throw Error('Invalid signal in '+name+' at frame '+i)
     sum+=x*x
     peak=Math.max(peak,Math.abs(x))
     wav.writeInt16LE(Math.round(x*32767),44+i*frameBytes+2*channel)
   }
-  if(!(peak>0 && peak<=1 && Number.isFinite(sum))) throw Error('Invalid signal in '+profile.name)
+  if(!(peak>0 && peak<=1 && Number.isFinite(sum))) throw Error('Invalid signal in '+name)
   return {wav,peak,rms:Math.sqrt(sum/samples.length),channels}
 }
 function render(profile,pitch,name,events,seconds=2,glide=profile.glide){
@@ -77,7 +85,7 @@ for(const p of studioVoices){
       sweep.push([at,3,74,Math.round(63.5*(1-Math.cos(Math.PI*i/36)))],
         [at,3,1,Math.round(63.5*(1-Math.cos(Math.PI*i/18)))])
     }
-    render(p,48,'colour and motion',[...sweep,[7400,0,48,0]],10)
+    render(p,48,'colour and motion',[...sweep,[7400,0,48,0]],Math.ceil(7.4+p.release/1000))
     render(p,48,'swell and tail',[[0,4,48,92],[10000,0,48,0]],17)
     continue
   }
@@ -130,12 +138,52 @@ for(const p of studioVoices){
       render(p,key,'hammer-on and pull-off',[[0,4,key,98],[360,4,key+2,83],[840,0,key+2,0],[1390,0,key,0]],2,14)
   }
 }
-const bank=studioVoices.map(({model,name,tip})=>({
+// Use the actual portable renderer for the twelve older presets. Supply
+// Vite's asset URL and TypeScript extensions only during this local import.
+const hooks=registerHooks({resolve(specifier,context,next){
+  if(specifier==='./voices.wasm?url')
+    return {url:"data:text/javascript,export%20default%20'voices.wasm'",shortCircuit:true}
+  if(specifier.startsWith('.')&&!/\.\w+$/.test(specifier))return next(specifier+'.ts',context)
+  return next(specifier,context)
+}})
+const {VoiceBank}=await import('../../frontend/web/instruments/render.ts')
+const {starters}=await import('../../frontend/web/instruments/starters.ts')
+const {lanes}=await import('../../frontend/web/instruments/kit.ts')
+hooks.deregister()
+const classic=new VoiceBank(new WebAssembly.Module(readFileSync(new URL('../../frontend/web/instruments/voices.wasm',import.meta.url))))
+const list=studioVoices.map(({name,model,tip})=>({name,model,tip}))
+for(const [name,{voice,family,studio}] of Object.entries(starters)){
+  if(studio)continue
+  const drums=voice==='drums', model=list.length+1
+  const pitch=voice==='bass'?40:family==='Clean Guitar'?52:60
+  list.push({name,model,tip:drums?'Compare individual hits with their pedal, edge and stick articulations.'
+    :'Compare the same key at two strengths. The key is released after one second.'})
+  const hits=drums?lanes.map(n=>[n,102,studioKitNames[n].toLowerCase()]):
+    [[pitch,auditionVelocities.Soft,'soft'],[pitch,auditionVelocities.Firm,'firm']]
+  for(const [key,velocity,label] of hits){
+    const pad=name==='Soft pad'
+    const pcm=classic.renderPattern({voice,starter:name,version:1,bars:pad?2:1,tempo:120,
+      notes:[{pitch:key,velocity,step:0,length:drums?1:8}]})
+    const {wav,peak,rms,channels}=encode(name,pad?pcm.subarray(0,Math.round(2.1*rate)):pcm,1)
+    const filename=model+' '+name+' - '+label+'.wav'
+    writeFileSync(join(output,filename),wav,{flag:'wx'})
+    results.push({model,filename,label,pitch:key,peak,rms,channels})
+  }
+}
+const bank=list.map(({model,name,tip})=>({
   name,tip,clips:results.filter(item=>item.model===model).map(({filename,label,pitch,control,other})=>({
     label,pitch,control,other,wav:readFileSync(join(output,filename)).toString('base64'),
   })),
 }))
 const template=readFileSync(new URL('./studio_listening.html',import.meta.url),'utf8')
-const json=JSON.stringify(bank).replaceAll('<','\\u003c')
-writeFileSync(join(output,'Listening-room.html'),template.replace('__STUDIO_FILES__',()=>json))
+function room(file,voices){
+  const json=JSON.stringify(voices).replaceAll('<','\\u003c')
+  writeFileSync(file,template.replace('__STUDIO_FILES__',()=>json),{flag:'wx'})
+}
+room(join(output,'Listening-room.html'),bank)
+const pages=join(output,'Individual instruments')
+mkdirSync(pages)
+for(const [i,voice] of bank.entries()){
+  room(join(pages,String(i+1).padStart(2,'0')+' '+voice.name+'.html'),[voice])
+}
 console.table(results.map(({filename,channels,peak,rms})=>({filename,channels,peak:peak.toFixed(3),rms:rms.toFixed(4)})))

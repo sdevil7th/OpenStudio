@@ -5,7 +5,7 @@ juce::var AudioEngine::runStockContentRegression()
     ScopedBuiltInPresetTestDirectories isolatedPresetStorage;
     juce::ignoreUnused(isolatedPresetStorage);
     auto* report = new juce::DynamicObject();
-    juce::Array<juce::var> checks;
+    juce::Array<juce::var> checks, strikeLevels;
     bool passed = true;
     const auto check = [&] (const juce::String& id, bool ok)
     {
@@ -54,6 +54,48 @@ juce::var AudioEngine::runStockContentRegression()
         }
         check(prefix + "finite_nonsilent_output", finite && energy > 1.0e-9);
         processor->releaseResources();
+
+        // Exercise recalled processors directly. Use a fresh instance at
+        // each pitch so no pedal, random seed or effect tail carries over.
+        // RMS and peak are diagnostic. They do not grade musical quality.
+        const bool drum = juce::String(voice.category) == "Drums";
+        bool sweepOk = true;
+        for (const int key : drum ? std::array<int, 3>{36, 38, 46} : std::array<int, 3>{40, 60, 84})
+            for (const int velocity : {48, 112})
+            {
+                auto strike = createBuiltInEffect(voice.plugin);
+                if (strike == nullptr) { sweepOk = false; continue; }
+                strike->setStateInformation(bytes.getData(), static_cast<int>(bytes.getSize()));
+                strike->prepareToPlay(48000, 128);
+                double squares = 0, peak = 0;
+                constexpr int blocks = 188;
+                for (int block = 0; block < blocks; ++block)
+                {
+                    buffer.clear();
+                    juce::MidiBuffer midi;
+                    if (block == 0)
+                        midi.addEvent(juce::MidiMessage::noteOn(1, key, static_cast<juce::uint8>(velocity)), 0);
+                    strike->processBlock(buffer, midi);
+                    for (int channel = 0; channel < 2; ++channel)
+                        for (int frame = 0; frame < buffer.getNumSamples(); ++frame)
+                        {
+                            const double sample = buffer.getSample(channel, frame);
+                            squares += sample * sample;
+                            peak = std::max(peak, std::abs(sample));
+                        }
+                }
+                strike->releaseResources();
+                const bool valid = std::isfinite(squares) && squares > 1.e-12 && peak <= 1.0;
+                sweepOk = sweepOk && valid;
+                auto* row = new juce::DynamicObject();
+                row->setProperty("name", voice.name);
+                row->setProperty("note", key);
+                row->setProperty("velocity", velocity);
+                row->setProperty("peak", std::isfinite(peak) ? peak : -1.);
+                row->setProperty("rms", std::isfinite(squares) ? std::sqrt(squares / (blocks * 256.)) : -1.);
+                strikeLevels.add(juce::var(row));
+            }
+        check(prefix + "isolated_strikes", sweepOk);
         if (voice.studio)
         {
             // Exercise the actual JUCE adapter at block boundaries. The onset,
@@ -138,6 +180,7 @@ juce::var AudioEngine::runStockContentRegression()
         && deviceManager.getCurrentAudioDevice() == nullptr && hardwareCallbackRegistrationCount.load() == 0
         && audioDeviceStartCount.load() == 0 && audioCallbackCounter.load() == 0);
     report->setProperty("id", "stock-content"); report->setProperty("pass", passed);
+    report->setProperty("strikeLevels", strikeLevels);
     report->setProperty("checks", checks); report->setProperty("audioQuality", "not_asserted");
     return juce::var(report);
 }
