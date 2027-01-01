@@ -1,11 +1,24 @@
-import { useLayoutEffect, useRef, type PointerEvent } from "react";
+import { useLayoutEffect, useRef, type ComponentType, type PointerEvent } from "react";
 import { RotateCcw } from "lucide-react";
 import "./StudioMotionPad.css";
 
 export type PadPosition = { x: number; y: number };
 export const restPad: PadPosition = { x: 64, y: 0 };
 
+// Keep the shared gesture surface independent of desktop mouse profiles
+// and the desktop DAW store. The host supplies its accessible range control.
+export type PadRangeProps = {
+  "aria-label": string;
+  dir: "ltr";
+  min: number;
+  max: number;
+  value: number;
+  disabled: boolean;
+  onValueChange(value: number): void;
+};
+
 type Props = PadPosition & {
+  RangeInput: ComponentType<PadRangeProps>;
   disabled?: boolean;
   change(x: number, y: number): void;
 };
@@ -14,7 +27,7 @@ const value = (ratio: number) => Math.max(0, Math.min(127, Math.round(127 * rati
 
 // Live controller values only. The caller owns routing and recording. Map to
 // the centre of the thumb, leaving room to reach every corner on a phone.
-export function StudioMotionPad({ x, y, change, disabled = false }: Props) {
+export function StudioMotionPad({ x, y, change, RangeInput, disabled = false }: Props) {
   const owner = useRef<number | null>(null);
   const sent = useRef({ x, y });
   useLayoutEffect(() => { sent.current = { x, y }; }, [x, y]);
@@ -60,12 +73,12 @@ export function StudioMotionPad({ x, y, change, disabled = false }: Props) {
     </div>
     <div className="studio-motion-values">
       <label>Colour <b>{x}</b>
-        <input type="range" aria-label="Pad colour" dir="ltr" min={0} max={127} value={x}
-          disabled={disabled} onChange={event => change(event.currentTarget.valueAsNumber, y)} />
+        <RangeInput aria-label="Pad colour" dir="ltr" min={0} max={127} value={x}
+          disabled={disabled} onValueChange={next => change(next, y)} />
       </label>
       <label>Motion <b>{y}</b>
-        <input type="range" aria-label="Pad motion" dir="ltr" min={0} max={127} value={y}
-          disabled={disabled} onChange={event => change(x, event.currentTarget.valueAsNumber)} />
+        <RangeInput aria-label="Pad motion" dir="ltr" min={0} max={127} value={y}
+          disabled={disabled} onValueChange={next => change(x, next)} />
       </label>
       <button type="button" aria-label="Reset colour and motion" disabled={disabled}
         onClick={() => change(restPad.x, restPad.y)}>

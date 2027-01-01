@@ -1,6 +1,7 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {ChevronLeft,ChevronRight,Circle,Grid3X3,Guitar,Piano,VolumeX} from 'lucide-react'
 import {restPad,StudioMotionPad,type PadPosition} from '../../src/components/builtin/StudioMotionPad'
+import {PadRange} from './PadRange'
 import {auditionVelocities,studioVoices,type StudioVoice} from '../../src/data/studioVoices'
 import {Performance} from './Surfaces'
 import {HatPedal} from './HatPedal'
@@ -159,7 +160,7 @@ function LiveDeck({pattern,player,kit,frets,technique,dynamic,octave,sound,descr
         !dynamic?'Touch near the bottom for a firmer hit, near the top for a softer one.':kit?kitHints[padBank??0]:sound.tip)}</span>
     </div>
     {kit&&<HatPedal value={hat} disabled={!input} change={value=>{setHat(value);send(176,4,value)}}/>}
-    {spatial&&<StudioMotionPad {...pad} disabled={!input} change={(x,y)=>movePad({x,y})}/>}
+    {spatial&&<StudioMotionPad RangeInput={PadRange} {...pad} disabled={!input} change={(x,y)=>movePad({x,y})}/>}
     {!frets&&!kit&&<div className="os-play-wheels" data-xy={spatial}>
       {!spatial&&<label><span>Bend <output>{(bend/4096).toFixed(2)} st</output></span>
         <input aria-label="Pitch bend" type="range" min={-8192} max={8191} value={bend} disabled={!input}

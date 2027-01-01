@@ -268,7 +268,7 @@ export const instrumentNoteName = (note: number) => `${noteNames[note % 12]}${Ma
 // parameter controls should not redraw for every pixel of a pad gesture.
 function MotionAudition({ change, disabled }: { change(x: number, y: number): void; disabled: boolean }) {
   const [point, setPoint] = useState(restPad);
-  return <StudioMotionPad {...point} disabled={disabled} change={(x, y) => {
+  return <StudioMotionPad RangeInput={ProfiledRangeInput} {...point} disabled={disabled} change={(x, y) => {
     setPoint({ x, y });
     change(x, y);
   }} />;

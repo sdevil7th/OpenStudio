@@ -1,4 +1,5 @@
 import {restPad,StudioMotionPad,type PadPosition} from '../../src/components/builtin/StudioMotionPad'
+import {PadRange} from './PadRange'
 import {usesMembers} from './mpe'
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { Circle, Square } from 'lucide-react'
@@ -286,7 +287,7 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
           {take.started?(backing.current?'Backing on':'Backing off'):preparing?'Preparing backing…':'Record with backing'}
         </button>}
       {solo&&blocked&&<span role="status">{timing.full?'Pattern full':'Repeat on a new step'}</span>}
-      {ambient&&!zone&&<StudioMotionPad {...pad} disabled={preparing||lead>0} change={(x,y)=>{
+      {ambient&&!zone&&<StudioMotionPad RangeInput={PadRange} {...pad} disabled={preparing||lead>0} change={(x,y)=>{
         const at=performance.now()
         if(x!==lastPad.current.x)local.current?.(Uint8Array.of(176,74,x),at)
         if(y!==lastPad.current.y)local.current?.(Uint8Array.of(176,1,y),at)
