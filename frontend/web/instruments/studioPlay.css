@@ -14,10 +14,21 @@
 .os-instrument .os-performance-tools [aria-label="Record performance"]::before {
   content:''; background:#fc7779; width:9px; height:9px; border-radius:50%;
 }
-.os-instrument .os-performance-tools button:first-child { min-height:44px; text-wrap:balance; }
+.os-instrument .os-performance-tools .os-starter {
+  flex:1; min-width:0; height:44px; padding-inline:8px 2px; text-overflow:ellipsis;
+}
+.os-instrument .os-performance-tools button.os-find-sound { flex:none; min-height:44px; min-width:44px; padding-inline:10px; }
+@media(max-width:460px) {
+  .os-instrument .os-find-sound span { display:none; }
+}
 @media(max-width:560px) {
   .os-instrument .os-performance-tools .os-rec-long { display:none }
   .os-instrument .os-performance-tools :is(.os-open-deck, [aria-label="Record performance"]) { padding: 0 8px; }
+}
+@media(max-width:369px) {
+  .os-instrument .os-performance-tools .os-open-deck { min-width:44px; padding-inline:4px; }
+  .os-instrument .os-performance-tools .os-open-deck svg { display:none; }
+  .os-instrument .os-performance-tools .os-starter { padding-inline:4px 1px; }
 }
 .os-play-deck {
   margin:auto;

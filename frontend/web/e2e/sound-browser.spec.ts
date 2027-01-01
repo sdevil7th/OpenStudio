@@ -56,3 +56,59 @@ test('record a new instrument over a playing project and keep the opening rest',
   await p.getByRole('dialog').getByRole('button',{name:'Add track',exact:true}).click()
   await expect(p.locator('.audio-clip')).toHaveCount(2)
 })
+
+test('current sound, search and two pages of shortcuts stay reachable on narrow screens',async({page},info)=>{
+  await page.setViewportSize({width:320,height:640})
+  await page.goto('/')
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await button('Instruments & drums').click()
+  const select=page.getByLabel('Starter sound',{exact:true})
+  const next=button('Next instrument shortcuts'),previous=button('Previous instrument shortcuts')
+  await expect(button('Keys')).toBeInViewport({ratio:.99})
+  await expect(button('Drums')).toBeInViewport({ratio:.99})
+  await expect(previous).toBeDisabled()
+  await button('Drums').focus()
+  // macOS WebKit's default tab preference skips buttons. Exercise the
+  // same focus transfer directly there, like Full Keyboard Access.
+  if(info.project.name==='webkit')await button('Organ').focus()
+  else await page.keyboard.press('Tab')
+  await expect(button('Organ')).toBeFocused()
+  await expect(button('Organ')).toBeInViewport({ratio:.99})
+  if(info.project.name==='webkit')await button('Drums').focus()
+  else await page.keyboard.press('Shift+Tab')
+  await expect(button('Drums')).toBeFocused()
+  await expect(button('Drums')).toBeInViewport({ratio:.99})
+  await next.click()
+  await expect(button('Bells')).toBeInViewport({ratio:.99})
+  await expect(next).toBeDisabled()
+  await button('Pad').click()
+  await expect(select).toHaveValue('Velvet horizon')
+  await select.selectOption('Soft pad')
+  await expect(button('Pad')).toHaveAttribute('aria-pressed','false')
+  await previous.click()
+  await button('Drums').click()
+  await expect(select).toHaveValue('Acoustic kit')
+  await expect(button('Drums')).toHaveAttribute('aria-pressed','true')
+  for(const [width,height] of [[320,640],[390,844],[640,320],[768,1024],[861,600],[1440,900]]){
+    await page.setViewportSize({width,height})
+    await expect(button('Browse instruments')).toBeInViewport({ratio:.99})
+    await expect(select).toBeInViewport({ratio:.99})
+    await expect(button('Drums')).toBeInViewport({ratio:.99})
+    if(width===640){
+      await expect(next).toBeVisible()
+      const grid=await page.locator('.os-roll').boundingBox()
+      const actions=await page.locator('.os-commit').boundingBox()
+      expect(actions!.y-grid!.y).toBeGreaterThanOrEqual(100)
+    }
+    const layout=await page.locator('.os-instrument').evaluate(el=>({
+      overflow:el.scrollWidth-el.clientWidth,
+      clipped:[...el.querySelectorAll('.os-voices button,.os-performance-tools button')].filter(n=>
+        n.scrollWidth>n.clientWidth+1).map(n=>n.textContent),
+    }))
+    expect(layout).toEqual({overflow:0,clipped:[]})
+    if(info.project.name==='chromium' || width===320)
+      await page.screenshot({path:info.outputPath('quick-sounds-'+width+'.png'),animations:'disabled'})
+  }
+  await button('Browse instruments').click()
+  await expect(page.getByLabel('Search sounds')).toBeVisible()
+})

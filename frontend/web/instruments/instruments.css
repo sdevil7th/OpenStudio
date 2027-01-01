@@ -215,8 +215,8 @@
 @media (max-width: 860px) {
   .os-instrument { --pad: 9px; --side: 54px; }
   .os-options { flex-wrap: wrap; padding-block: 5px; gap: 2px; }
-  .os-voices, .os-meter { width: 100%; justify-content: space-between; }
-  .os-voices button { flex: 1; padding-inline: 1px; gap: 4px; }
+  .os-options .os-quick { flex: none; width: 100%; }
+  .os-meter { width: 100%; justify-content: space-between; }
   .os-pads small { display: none; }
   .os-keys button.black { width: 9.5%; }
 }
@@ -241,7 +241,6 @@
   .os-instrument { --pad: 6px; --side: 48px; font-size: 12px; }
   .os-note > span { min-width: 28px; }
   .os-velocity { font-size: 10px; }
-  .os-voices svg { display: none; }
   .os-page button { width: 32px; }
 }
 @media (hover: hover) {
@@ -319,16 +318,37 @@
 .os-note-tools button[aria-pressed=true] { color: #9cd5ff; background: #163750; }
 
 /* Keep pitch entry and the transport visible while browsing stock sounds. */
-.os-voices {
-  min-width: 0;
-  max-width: 100%;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scrollbar-width: thin;
-  scrollbar-color: #495568 #131417;
+.os-quick {
+  container: shortcuts / inline-size;
+  display: flex; align-items: center; gap: 2px;
+  min-width: 0; flex: 1;
 }
-.os-voices button { flex: 0 0 auto; min-width: 68px; }
+.os-quick .os-voices {
+  flex: 1; min-width: 0; display: grid;
+  grid-auto-flow: column; grid-auto-columns: calc((100% - 14px)/8);
+  overflow-x: auto; overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity; scroll-padding-inline: 3px; scrollbar-width: none;
+}
+.os-quick .os-voices::-webkit-scrollbar { display: none; }
+.os-quick .os-voices button { min-width: 0; padding: 0; gap: 4px; min-height: 44px; scroll-snap-align: start; }
+.os-quick .os-voices button:focus-visible { outline: 2px solid #9cd5ff; outline-offset: -2px; }
+.os-quick button.os-quick-nav { display: none; padding: 0; width: 44px; min-height: 44px; flex: none; }
+@container shortcuts (max-width: 635px) {
+  .os-voices svg { display: none; }
+}
+@container shortcuts (max-width: 479px) {
+  .os-quick button.os-quick-nav { display: inline-flex; }
+  .os-quick .os-voices { grid-auto-columns: calc((100% - 6px)/4); }
+}
 .os-meter { flex-shrink: 0; }
+@media(max-height:500px) and (max-width:860px) {
+  .os-options { container: tools / inline-size; }
+  @container tools (min-width:615px) {
+    .os-options .os-quick { flex: 1; width: auto; }
+    .os-options .os-meter { width:auto; margin-left:4px; }
+    .os-meter .os-tempo input { width:60px; }
+  }
+}
 .os-midi fieldset[hidden] { display: none; }
 .os-seq-actions, .os-seq-parts > div, .os-seq-progress {
   display: flex;
@@ -417,7 +437,7 @@
 .os-midi .os-title .os-stop-take { flex:none; padding-inline:7px; min-height:44px; }
 .os-midi .os-take-surfaces { display:contents; }
 .os-find { max-height:calc(100dvh - 48px); overflow:auto; }
-.os-voices select[data-studio="true"] { background:#143d5e; border-color:#2a75ac; color:#cceaff; }
+.os-performance-tools select.os-starter[data-studio="true"] { background:#143d5e; border-color:#2a75ac; color:#cceaff; }
 .os-find[open] {
   display:flex;
   flex-direction:column;

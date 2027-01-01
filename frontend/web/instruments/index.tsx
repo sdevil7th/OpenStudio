@@ -1,9 +1,10 @@
+import {QuickSounds} from './QuickSounds'
 import { changeVelocity } from './transform'
 import { tempoAtPosition } from '../metronome/tempoMap'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
-  AudioWaveform, ChevronLeft, ChevronRight, Drum, Guitar, Pencil, Piano, Play, Redo2,
-  Square, Trash2, Undo2, X, type LucideIcon,
+  ChevronLeft, ChevronRight, Drum, Guitar, Pencil, Piano, Play, Redo2, Search,
+  Square, Trash2, Undo2, X,
 } from 'lucide-react'
 import { CommandManager } from '../../src/store/commands/CommandManager'
 import { commonTime, noteKey, noteKeys, toggleKey, type Meter } from './grid'
@@ -41,16 +42,8 @@ interface Props {
 }
 interface Prompt { message: string; label: string; accept(): void }
 
-const icons: Record<Voice, LucideIcon> = {
-  keys: Piano, pluck: Guitar, bass: AudioWaveform, drums: Drum, organ: Piano,
-  lead: AudioWaveform, pad: AudioWaveform, bell: Drum,
-}
 const wide = '(min-width: 730px)'
 const sounds = Object.entries(starters)
-const quickSounds: Partial<Record<Voice,string>> = {
-  keys:'Concert grand', pluck:'Steel acoustic', drums:'Acoustic kit',
-  bass:'Fingerstyle bass', pad:'Velvet horizon', lead:'Analogue lead',
-}
 const studioSounds = sounds.filter(([,sound])=>sound.studio)
 
 function Tempo({ value, change }: { value: number; change(value: number): void }) {
@@ -158,14 +151,6 @@ export default function Instruments({ starter='Concert grand',context, meter=com
     }
   }, [player])
 
-  useEffect(() => {
-    const item = dialog.current?.querySelector<HTMLElement>('.os-voices [data-studio="true"], .os-voices [aria-pressed="true"]')
-    const row = item?.parentElement
-    if (!item || !row) return
-    const left = item.getBoundingClientRect().left - row.getBoundingClientRect().left
-    if (left < 0 || left+item.offsetWidth > row.clientWidth)
-      row.scrollLeft += left - (row.clientWidth-item.offsetWidth)/2
-  }, [voice,studio])
 
   function publish(next: Pattern, keys=new Set<string>(), selecting=false) {
     stop()
@@ -372,37 +357,30 @@ export default function Instruments({ starter='Concert grand',context, meter=com
         <button aria-label="Close instruments" onClick={close}><X size={19}/></button>
       </div>
       <div className="os-performance-tools">
-        <button aria-label="Browse instruments" onClick={()=>{stop();openBrowse(true)}}>{pattern.starter??'Find a sound'} ▾</button>
+        <select className="os-starter" aria-label="Starter sound" value={pattern.starter ?? ''} data-studio={!!studio}
+          onChange={e => {
+            const key = e.currentTarget.value
+            if (key) choose(starters[key].voice,key)
+            else choose(voice)
+          }}>
+          <option value="">{drums?'Drum kit designer':'Basic Synth designer'}</option>
+          <optgroup label="Studio voices">
+            {studioSounds.map(([name])=><option key={name}>{name}</option>)}
+          </optgroup>
+          {['Basic Synth','Piano','Clean Guitar','Drums'].map(family => <optgroup key={family} label={family}>
+            {sounds.filter(([,entry]) => !entry.studio && entry.family===family)
+              .map(([name]) => <option key={name}>{name}</option>)}
+          </optgroup>)}
+        </select>
+        <button className="os-find-sound" aria-label="Browse instruments" title="Browse instruments" aria-haspopup="dialog"
+          onClick={()=>{stop();openBrowse(true)}}><Search size={17}/><span>Browse</span></button>
         {studio&&<button aria-label="Play instrument" className="os-open-deck" onClick={()=>{stop();openPlay(true)}}>
-          {studio.family==='Clean Guitar'?<Guitar size={16}/>:<Piano size={16}/>}Play</button>}
+          {drums?<Drum size={16}/>:studio.family==='Clean Guitar'?<Guitar size={16}/>:<Piano size={16}/>}Play</button>}
         <button aria-label="Record performance" onClick={()=>{stop();report('');showMidi('take')}}>
           Record<span className="os-rec-long"> performance</span></button>
       </div>
       <div className="os-options">
-        <div className="os-voices" role="group" aria-label="Instrument sound">
-          <select className="shrink-0 max-w-36" aria-label="Starter sound" value={pattern.starter ?? ''} data-studio={!!studio}
-            onChange={e => {
-              const key = e.currentTarget.value
-              if (key) choose(starters[key].voice,key)
-              else choose(voice)
-            }}>
-            <option value="">{drums?'Drum kit designer':'Basic Synth designer'}</option>
-            <optgroup label="Studio voices">
-              {studioSounds.map(([name])=><option key={name}>{name}</option>)}
-            </optgroup>
-            {['Basic Synth','Piano','Clean Guitar','Drums'].map(family => <optgroup key={family} label={family}>
-              {sounds.filter(([,entry]) => !entry.studio && entry.family===family)
-                .map(([name]) => <option key={name}>{name}</option>)}
-            </optgroup>)}
-          </select>
-          {(Object.keys(voices) as Voice[]).map(id => {
-            const Icon = icons[id]
-            return <button key={id} aria-pressed={voice===id && (!studio || quickSounds[id]===pattern.starter)}
-              onClick={() => choose(id,quickSounds[id])}>
-              <Icon size={16}/>{voices[id]}
-            </button>
-          })}
-        </div>
+        <QuickSounds voice={voice} starter={pattern.starter} choose={choose}/>
         <div className="os-meter">
           <Tempo value={pattern.tempo} change={tempo => edit('Change tempo', { tempo })}/>
           <select aria-label={common?'Bars':'Pattern length'} value={bars} onChange={e => changeBars(Number(e.target.value) as Pattern['bars'])}>
