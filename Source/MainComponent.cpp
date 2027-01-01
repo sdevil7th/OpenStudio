@@ -11500,10 +11500,16 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                     })
                     .withNativeFunction ("sendBuiltInPreview", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         const int velocity = args.size() >= 7 ? static_cast<int>(args[6]) : BuiltInInstrumentPreview::defaultVelocity;
-                        const int hatPedal = args.size() == 8 ? static_cast<int>(args[7]) : 0;
-                        completion(args.size() >= 6 && args.size() <= 8
+                        const int hatPedal = args.size() >= 8 ? static_cast<int>(args[7]) : 0;
+                        const int colour = args.size() == 10 ? static_cast<int>(args[8]) : 64;
+                        const int depth = args.size() == 10 ? static_cast<int>(args[9]) : 0;
+                        completion(((args.size() >= 6 && args.size() <= 8) || args.size() == 10)
                             && audioEngine.sendBuiltInPreview(args[0].toString(), args[1].toString(), static_cast<int>(args[2]),
-                                args[3].toString(), static_cast<int>(args[4]), static_cast<bool>(args[5]), velocity, hatPedal));
+                                args[3].toString(), static_cast<int>(args[4]), static_cast<bool>(args[5]), velocity, hatPedal, colour, depth));
+                    })
+                    .withNativeFunction ("setBuiltInPreviewMotion", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        completion(args.size() == 3 && args[0].isString()
+                            && audioEngine.instrumentPreview.setMotion(args[0].toString(), static_cast<int>(args[1]), static_cast<int>(args[2])));
                     })
                     .withNativeFunction ("setBuiltInPreviewHat", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         completion(args.size() == 2 && args[0].isString()

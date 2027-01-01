@@ -90,6 +90,31 @@
   gap: 8px;
   font-variant-numeric: tabular-nums;
 }
+.studio-pad-preview {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(140px, 28%) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0 2px;
+  font-size: clamp(12px, 1cqi, 15px);
+  line-height: 1.4;
+  color: var(--instrument-muted);
+}
+.studio-pad-preview strong { color: var(--instrument-accent); }
+.studio-pad-preview > div:last-child { scroll-margin-block: 6px; }
+.instrument-keyboard-bar[data-studio=true] .instrument-output-control { min-width: 148px; }
+.instrument-keyboard-bar[data-studio=true] .instrument-slider label > span:first-child { white-space: nowrap; }
+.studio-pad-preview p { margin-top: 4px; }
+.instrument-keyboard-actions .studio-pad-latch {
+  padding: 1px 5px;
+  border: 1px solid var(--instrument-line);
+  border-radius: 4px;
+}
+.studio-pad-latch[aria-pressed=true] {
+  background: var(--instrument-accent);
+  color: #151d23;
+}
 .instrument-audition-velocity {
   display: flex;
   flex-direction: column;
@@ -197,6 +222,31 @@
 @container voices (max-width: 460px) {
   .studio-voice-family { grid-column: 1 / -1; }
   .studio-voice-family > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container instrument (min-width: 556px) and (max-width: 800px) {
+  .approved-instrument-editor:has(.studio-voice) > .plugin-toolbar .plugin-preset { width: 144px; }
+}
+@container instrument (max-width: 555px) {
+  /* Keep the preset picker readable and Compare reachable even in a
+     phone-width floating editor. Never squeeze the dB unit onto a new line. */
+  .approved-instrument-editor:has(.studio-voice) > .plugin-toolbar {
+    flex-wrap: wrap;
+    padding-block: 5px;
+  }
+  .approved-instrument-editor:has(.studio-voice) > .plugin-toolbar .plugin-preset { flex: 1 0 calc(100% - 148px); }
+}
+@container instrument (max-width: 470px) {
+  .studio-pad-preview { grid-template-columns: 1fr; gap: 6px; }
+  .instrument-keyboard-bar[data-studio=true] .instrument-keyboard-actions {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+  .instrument-keyboard-bar[data-studio=true] .instrument-white-key {
+    padding-inline: 0;
+    justify-content: center;
+    font-size: 9px;
+  }
 }
 @container instrument (max-width: 540px) {
   .studio-kit-preview { flex-direction: column; align-items: stretch; gap: 4px; }

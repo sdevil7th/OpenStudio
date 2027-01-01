@@ -486,3 +486,78 @@ test("Compare preserves the original and edited Studio sound across editor chang
   await expect(voice).toHaveCount(0);
   await expect(output).toHaveValue("-8");
 });
+
+test("ambient audition latches keys, follows the motion pad and retires on blur", async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 480 });
+  await page.evaluate(() => {
+    const { schemas } = window.freeSuiteQA;
+    const index = schemas.findIndex(item => item.parameters.some(p => p.id === "studioModel" && p.value === 16));
+    schemas.unshift(...schemas.splice(index, 1));
+  });
+  const editor = await mountFreeSuiteEditor(page, "synth");
+  const hold = editor.getByRole("button", { name: "Hold keys", exact: true });
+  const c = editor.getByRole("button", { name: "Audition C4, MIDI 60", exact: true });
+  const e = editor.getByRole("button", { name: "Audition E4, MIDI 64", exact: true });
+  const x = editor.getByRole("slider", { name: "Pad colour" });
+  const y = editor.getByRole("slider", { name: "Pad motion" });
+  const field = editor.locator(".studio-motion-field");
+  const events = await page.evaluateHandle(async () => {
+    const url = "/src/services/NativeBridge.ts";
+    const { nativeBridge } = await import(/* @vite-ignore */ url) as typeof import("../src/services/NativeBridge");
+    const log: { token: string; data: number[] }[] = [];
+    nativeBridge.sendBuiltInPreview = async (_address, token, note, on, _velocity, _pedal, motion) => {
+      if (note !== -2) log.push({ token, data: [note, Number(on), ...motion ?? []] });
+      return true;
+    };
+    nativeBridge.setBuiltInPreviewMotion = async (token, colour, depth) => {
+      log.push({ token, data: [colour, depth] });
+      return true;
+    };
+    return log;
+  });
+  await expect(x).toHaveValue("64");
+  await expect(y).toHaveValue("0");
+  for (const [width, height] of [[320, 640], [390, 844], [768, 1024], [640, 480]]) {
+    await page.setViewportSize({ width, height });
+    const preset = editor.getByRole("combobox", { name: "Preset", exact: true });
+    await expect(preset).toBeInViewport({ ratio: 1 });
+    expect((await preset.boundingBox())!.width).toBeGreaterThan(100);
+    await expect(editor.getByRole("button", { name: "Copy A to B" })).toBeInViewport({ ratio: 1 });
+    await expect(hold).toBeInViewport({ ratio: 1 });
+    await expect(editor.getByRole("spinbutton", { name: "Output · dB value" })).toBeInViewport({ ratio: 1 });
+  }
+  await hold.click();
+  await expect(hold).toHaveAttribute("aria-pressed", "true");
+  await expect(field).toBeInViewport({ ratio: .98 });
+  await expect(c).toBeInViewport({ ratio: 1 });
+  await field.click({ position: { x: 6, y: 6 } });
+  await expect(x).toHaveValue("0");
+  await expect(y).toHaveValue("127");
+  await c.press("Enter");
+  await e.click({ position: { x: 4, y: (await e.boundingBox())!.height * .84 } });
+  await expect(c).toHaveAttribute("aria-pressed", "true");
+  await expect(e).toHaveAttribute("aria-pressed", "true");
+  await x.press("End");
+  await expect(x).toHaveValue("127");
+  await editor.getByRole("button", { name: "Reset colour and motion" }).click();
+  await expect(x).toHaveValue("64");
+  await expect(y).toHaveValue("0");
+  await c.press("Enter");
+  await expect(c).toHaveAttribute("aria-pressed", "false");
+  await expect(e).toHaveAttribute("aria-pressed", "true");
+  await hold.click();
+  await expect(e).toHaveAttribute("aria-pressed", "false");
+  await hold.click();
+  await c.press("Enter");
+  await expect(c).toHaveAttribute("aria-pressed", "true");
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect(hold).toHaveAttribute("aria-pressed", "false");
+  await expect(c).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(() => events.evaluate(log => log.map(entry => entry.data))).toEqual([
+    [0, 127], [60, 1, 0, 127], [64, 1, 0, 127], [127, 127], [64, 0],
+    [60, 0], [64, 0], [60, 1, 64, 0], [-1, 0],
+  ]);
+  expect(new Set(await events.evaluate(log => log.map(entry => entry.token))).size).toBe(1);
+  await events.dispose();
+  expect(await page.evaluate(() => window.freeSuiteQA.writes)).toEqual([]);
+});

@@ -16,8 +16,28 @@ class BuiltInInstrumentPreview
         const unsigned generation = (prior & ~(nextGeneration - 1u)) + nextGeneration;
         return generation | (static_cast<unsigned>(velocity) << velocityShift) | downBit;
     }
+    static bool validMotion(int colour, int depth) noexcept
+    {
+        return colour >= 0 && colour <= 127 && depth >= 0 && depth <= 127;
+    }
+    static int motionWord(int colour, int depth) noexcept { return colour | (depth << 7); }
 public:
     static constexpr int defaultVelocity = 100;
+    // One atomic value publishes both axes. No held lease is a valid state:
+    // a silent pad is prepared by including these coordinates at key-down.
+    bool setMotion(const juce::String& session, int colour, int depth)
+    {
+        if (session.isEmpty() || session.length() > 128 || !validMotion(colour,depth)) return false;
+        const juce::ScopedLock lock(controlLock);
+        for (auto& slot : slots)
+            if (slot.session == session && slot.state.load() > 0 && !slot.stop.load())
+            {
+                if (!slot.ambient) return false;
+                slot.motion.store(motionWord(colour,depth));
+                break;
+            }
+        return true;
+    }
     // Change only an already ringing Studio kit. With no live lease the
     // editor holds the value and includes it on the next strike.
     bool setHatPedal(const juce::String& session, int value)
@@ -37,9 +57,10 @@ public:
               int note, bool on, double rate,
               const std::function<std::unique_ptr<juce::AudioProcessor>()>& create,
               const std::function<std::function<void()>(juce::AudioProcessor&)>& bind = {},
-              int velocity = defaultVelocity, int hatPedal = 0)
+              int velocity = defaultVelocity, int hatPedal = 0, int colour = 64, int depth = 0)
     {
-        if (on && (note < 0 || note >= 128 || velocity < 1 || velocity > 127 || hatPedal < 0 || hatPedal > 127)) return false;
+        if (on && (note < 0 || note >= 128 || velocity < 1 || velocity > 127 || hatPedal < 0 || hatPedal > 127
+                   || !validMotion(colour,depth))) return false;
         const juce::ScopedLock lock(controlLock);
         for (auto& slot : slots)
             if (slot.session == session && slot.state.load() > 0)
@@ -76,6 +97,7 @@ public:
                     auto& key = slot.notes[static_cast<size_t>(note)];
                     const unsigned current = key.load();
                     if (on && slot.kit) slot.hatPedal.store(hatPedal);
+                    if (on && slot.ambient) slot.motion.store(motionWord(colour,depth));
                     key.store(on ? (current & downBit ? current : strikeWord(current, velocity)) : current & ~downBit);
                     if (on)
                     {
@@ -119,10 +141,15 @@ public:
             attach(dynamic_cast<const OpenStudioPianoInstrument*>(slot.processor.get()));
             attach(dynamic_cast<const OpenStudioCleanGuitarInstrument*>(slot.processor.get()));
             attach(drums);
+            const int model = slot.studio ? slot.studio->model.load() : 0;
+            slot.ambient = model >= 16 && model <= 18;
+            slot.motion.store(motionWord(colour,depth));
+            slot.renderedMotion = 64;
             slot.processor->setRateAndBufferSizeDetails(rate, 256);
             slot.processor->prepareToPlay(rate, 256);
             slot.synchronize = bind ? bind(*slot.processor) : std::function<void()>();
-            slot.audio.setSize(2, 256); slot.midi.ensureSize(4096);
+            // Up to 128 off/on pairs, each preceded by two moving controls.
+            slot.audio.setSize(2, 256); slot.midi.ensureSize(slot.ambient ? 8192 : 4096);
             for (auto& value : slot.notes) value.store(0);
             slot.playing.fill(0); slot.channel = 1;
             slot.notes[static_cast<size_t>(note)].store(strikeWord(0, velocity));
@@ -177,16 +204,27 @@ public:
                     slot.midi.addEvent(juce::MidiMessage::allSoundOff(slot.channel), 0);
                     for (auto& key : slot.playing) key &= ~downBit;
                     slot.channel = previewChannel;
+                    if (moved) slot.renderedMotion = -1;
                     if (restarted && slot.studio) slot.gain = 1.f;
                 }
-                const auto syncHat = [&] {
-                    if (stop || !slot.kit) return;
+                const auto syncControls = [&] {
+                    if (stop) return;
+                    if (slot.ambient)
+                    {
+                        const int word = slot.motion.load();
+                        if (word == slot.renderedMotion) return;
+                        slot.midi.addEvent(juce::MidiMessage::controllerEvent(slot.channel,74,word & 127),0);
+                        slot.midi.addEvent(juce::MidiMessage::controllerEvent(slot.channel,1,word >> 7),0);
+                        slot.renderedMotion = word;
+                        return;
+                    }
+                    if (!slot.kit) return;
                     const int pedal = slot.hatPedal.load();
                     if (pedal == slot.renderedHat) return;
                     slot.midi.addEvent(juce::MidiMessage::controllerEvent(slot.channel,4,pedal),0);
                     slot.renderedHat = pedal;
                 };
-                syncHat();
+                syncControls();
                 for (size_t note = 0; note < 128; ++note)
                 {
                     const unsigned key = slot.notes[note].load();
@@ -202,7 +240,7 @@ public:
                         // A restart published mid-scan must precede its first
                         // strike. Leave that strike for the next segment.
                         if (slot.restart.load()) break;
-                        syncHat(); // A new strike can arrive during the key scan.
+                        syncControls(); // A new strike can arrive during the key scan.
                         const auto velocity = static_cast<juce::uint8>((key >> velocityShift) & velocityMask);
                         slot.midi.addEvent(juce::MidiMessage::noteOn(slot.channel, static_cast<int>(note), velocity),0);
                     }
@@ -244,6 +282,9 @@ private:
         std::atomic<int> hatPedal { 0 };
         int renderedHat = 0;
         bool kit = false;
+        std::atomic<int> motion { 64 };
+        int renderedMotion = 64;
+        bool ambient = false;
         std::array<std::atomic<unsigned>, 128> notes {};
         std::array<unsigned, 128> playing {};
         std::atomic<juce::uint32> heartbeat { 0 };

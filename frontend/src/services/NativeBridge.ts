@@ -2907,7 +2907,8 @@ declare global {
         getAudioDebugSnapshot?: () => Promise<AudioDebugSnapshot>;
         getRealtimeAudioTelemetry?: () => Promise<AudioDebugSnapshot>;
         setNAMTunerActive?: (trackId: string, active: boolean, subscriberId: string) => Promise<boolean>;
-        sendBuiltInPreview?: (trackId: string, chain: string, fxIndex: number, session: string, note: number, on: boolean, velocity?: number, hatPedal?: number) => Promise<boolean>;
+        sendBuiltInPreview?: (trackId: string, chain: string, fxIndex: number, session: string, note: number, on: boolean, velocity?: number, hatPedal?: number, colour?: number, depth?: number) => Promise<boolean>;
+        setBuiltInPreviewMotion?: (session: string, colour: number, depth: number) => Promise<boolean>;
         setBuiltInPreviewHat?: (session: string, value: number) => Promise<boolean>;
       sendMidiNote?: (
           trackId: string,
@@ -7069,13 +7070,22 @@ class NativeBridge {
     return await window.__JUCE__?.backend?.setBuiltInPreviewHat?.(session, value) ?? false;
   }
 
-  async sendBuiltInPreview(address: BuiltInPluginAddress, session: string, note: number, on: boolean, velocity?: number, hatPedal?: number): Promise<boolean> {
+  async setBuiltInPreviewMotion(session: string, colour: number, depth: number): Promise<boolean> {
+    if (!session || ![colour, depth].every(value => Number.isInteger(value) && value >= 0 && value <= 127)) return false;
+    if (!this.isNative) return true;
+    return await window.__JUCE__?.backend?.setBuiltInPreviewMotion?.(session, colour, depth) ?? false;
+  }
+
+  async sendBuiltInPreview(address: BuiltInPluginAddress, session: string, note: number, on: boolean, velocity?: number, hatPedal?: number, motion?: readonly [number, number]): Promise<boolean> {
+    if (motion && (!on || velocity === undefined || hatPedal !== undefined || motion.length !== 2 ||
+        !motion.every(value => Number.isInteger(value) && value >= 0 && value <= 127))) return false;
     if (on && velocity !== undefined && (!Number.isInteger(velocity) || velocity < 1 || velocity > 127)) return false;
     if (hatPedal !== undefined && (!on || velocity === undefined || !Number.isInteger(hatPedal) || hatPedal < 0 || hatPedal > 127)) return false;
     if (note >= 0) address = await this.resolveBuiltInAddress(address);
     if (this.isNative) {
       const args = [address.trackId ?? "", address.chain, address.fxIndex ?? -1, session, note, on] as const;
       const backend = window.__JUCE__?.backend;
+      if (motion) return await backend?.sendBuiltInPreview?.(...args, velocity, 0, motion[0], motion[1]) ?? false;
       if (hatPedal !== undefined) return await backend?.sendBuiltInPreview?.(...args, velocity, hatPedal) ?? false;
       return await (on && velocity !== undefined
         ? backend?.sendBuiltInPreview?.(...args, velocity)

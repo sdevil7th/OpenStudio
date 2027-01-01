@@ -2939,7 +2939,63 @@ juce::var checkPreviewOwnership()
                 hatMatch &= std::abs(buffer.getSample(ch,j)-original.getSample(ch,j)) < 1.e-6f;
     }
     hatMatch &= !hats.mayRender();
-    passed = passed && studioBindings && padTail && kitMatch && mono && noStaleStrike && invalidStrike && hatMatch;
+    // A held preview chord must track the two live controllers exactly as
+    // native playback, without changing the source or another editor.
+    bool motionMatch = true;
+    for (int model : {16,17,18})
+    {
+        BuiltInInstrumentPreview pad;
+        auto ambient = std::make_shared<OpenStudioBasicSynthInstrument>();
+        ambient->studio.model = model;
+        ambient->studio.attackMs = 100;
+        ambient->studio.releaseMs = 4400;
+        ambient->studio.colour = .65f;
+        ambient->studio.vibrato = .3f;
+        auto reference = make();
+        juce::MemoryBlock preset;
+        ambient->getStateInformation(preset);
+        reference->setStateInformation(preset.getData(),static_cast<int>(preset.getSize()));
+        reference->prepareToPlay(48000,256);
+        motionMatch &= !pad.setMotion("pad",-1,0) && !pad.setMotion("pad",64,128)
+            && !pad.send("pad",ambient,50,true,48000,make,{},accent,0,128,50)
+            && pad.setMotion("pad",0,0) && !pad.mayRender();
+        for (int i=0; i<80; ++i)
+        {
+            midi.clear(); buffer.clear(); original.clear();
+            if (i==0)
+            {
+                midi.addEvent(juce::MidiMessage::controllerEvent(1,74,92),0);
+                midi.addEvent(juce::MidiMessage::controllerEvent(1,1,18),0);
+                for (int key : {50,55})
+                {
+                    motionMatch &= pad.send("pad",ambient,key,true,48000,make,{},accent,0,92,18);
+                    midi.addEvent(juce::MidiMessage::noteOn(1,key,juce::uint8(accent)),0);
+                }
+            }
+            if (i==5) motionMatch &= pad.setMotion("other",1,127) && !pad.setHatPedal("pad",64);
+            if (i==17 || i==36 || i==66)
+            {
+                const int x=i==17 ? 0 : i==36 ? 127 : 64;
+                const int y=i==17 ? 127 : i==36 ? 98 : 0;
+                motionMatch &= pad.setMotion("pad",x,y);
+                midi.addEvent(juce::MidiMessage::controllerEvent(1,74,x),0);
+                midi.addEvent(juce::MidiMessage::controllerEvent(1,1,y),0);
+            }
+            if (i==54) for (int key : {50,55})
+            {
+                motionMatch &= pad.send("pad",ambient,key,false,48000,make);
+                midi.addEvent(juce::MidiMessage::noteOff(1,key),0);
+            }
+            reference->processBlock(original,midi);
+            pad.render(buffer.getArrayOfWritePointers(),2,256,48000);
+            if (i==45 || i==75) motionMatch &= buffer.getMagnitude(0,256)>1.e-6f;
+            for (int ch=0; ch<2; ++ch)
+                for (int j=0; j<256; ++j)
+                    motionMatch &= std::abs(buffer.getSample(ch,j)-original.getSample(ch,j)) < 1.e-6f;
+        }
+        motionMatch &= ambient->studio.colour.load()==.65f && ambient->studio.vibrato.load()==.3f;
+    }
+    passed = passed && studioBindings && padTail && kitMatch && mono && noStaleStrike && invalidStrike && hatMatch && motionMatch;
     passed = passed && previewEnergy > 0 && sourceEnergy == 0 && secondSurvives && stopped;
     passed = passed && bindingsMatch && previewRoutesIsolated && activityLifecycle;
     auto* result = new juce::DynamicObject(); result->setProperty("plugin", "Isolated preview leases"); result->setProperty("pass", passed);
@@ -2950,6 +3006,7 @@ juce::var checkPreviewOwnership()
     result->setProperty("previewRestartsWithoutStaleStrike",noStaleStrike);
     result->setProperty("previewVelocityLatchedPerStrike",invalidStrike && kitMatch);
     result->setProperty("previewKitHatFollowsIsolatedCC4",hatMatch);
+    result->setProperty("previewAmbientFollowsIsolatedCC74AndCC1",motionMatch);
     result->setProperty("sourceRemainsSilent", sourceEnergy == 0); result->setProperty("otherEditorSurvivesStop", secondSurvives); result->setProperty("panicClears", stopped); result->setProperty("liveParameterBindings", bindingsMatch);result->setProperty("previewRoutesStayStereo",previewRoutesIsolated);
     result->setProperty("activityLifecycle", activityLifecycle);
     return result;

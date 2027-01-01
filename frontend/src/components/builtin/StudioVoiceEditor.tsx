@@ -152,6 +152,7 @@ export function StudioVoiceEditor(props: ApprovedEffectEditorProps) {
     ?.find(option => option.value === model)?.label ?? schema.name;
   const drums = schema.pluginId === "drums";
   const ambient = schema.parameters.some(parameter => parameter.id === "studioAttack");
+  const [motionTarget, setMotionTarget] = useState<HTMLDivElement | null>(null);
   // Keep the open E strings in reach for both tunings, E1 (28) and E2 (40).
   const baseNote = voice?.role === "bass" ? 24 : voice?.family === "Clean Guitar" ? 36 : 48;
   const travel = instrumentValue(schema, "studioGlide");
@@ -165,7 +166,7 @@ export function StudioVoiceEditor(props: ApprovedEffectEditorProps) {
     onReveal={({ parameterId }) => { if (!overview && parameterId !== "outputGain") setTab("Sound"); }}
     footer={drums ? <StudioKitPreview props={props} /> :
       <InstrumentKeyboard address={props.address} piano={schema.pluginId === "piano"} baseNote={baseNote} model={model}
-        output={<InstrumentSlider props={props} id="outputGain" label="Output · dB" />} />}>
+        motionTarget={model >= 16 && model <= 18 ? motionTarget : null} output={<InstrumentSlider props={props} id="outputGain" label="Output · dB" />} />}>
     {!guide && <InstrumentSection title={name} detail={mode} className={drums ? "studio-voice studio-kit-sound" : "studio-voice"}>
       {voice && <StudioVoicePicker voice={voice} props={props} />}
       {voice && <p className="studio-voice-summary">{voice.description}</p>}
@@ -212,5 +213,13 @@ export function StudioVoiceEditor(props: ApprovedEffectEditorProps) {
       </dl>
       <InstrumentHelp>Choose a Factory - Starter voice from Preset. Select Default to return to the original controls.</InstrumentHelp>
     </InstrumentSection>}
+    {model >= 16 && model <= 18 && <div className="studio-pad-preview">
+      <div>
+        <strong>Audition motion</strong>
+        <p>Turn on Hold keys. Tap keys to hold or release them as you drag.</p>
+        <p>Reset returns Colour (CC74) and Motion (CC1) to the dial settings.</p>
+      </div>
+      <div ref={setMotionTarget} />
+    </div>}
   </InstrumentShell>;
 }

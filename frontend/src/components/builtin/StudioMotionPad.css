@@ -1,0 +1,45 @@
+.studio-motion-pad {
+  display:grid; grid-template-columns:minmax(0,1fr) 88px; gap:8px;
+  height:125px; width:100%; min-width:0; flex:none;
+  color:#c2d2e5; font-size:12px; line-height:1.25; user-select:none;
+}
+.studio-motion-pad[aria-disabled="true"] {opacity:.6}
+.studio-motion-field {
+  position:relative; cursor:crosshair; touch-action:none; border-radius:8px;
+  overflow:hidden; box-shadow:inset 0 0 0 1px #7185af70;
+  background:linear-gradient(to top,#10131ade,transparent),
+    linear-gradient(120deg,#135369,#264d80 48%,#72568c);
+}
+.studio-motion-grid {
+  position:absolute; inset:12px; pointer-events:none;
+  background:radial-gradient(circle,#c0e0ff67 .9px,transparent 1.2px) center/12.5% 25%;
+}
+.studio-motion-top,.studio-motion-bottom {position:absolute; color:#e2efff; font-weight:500; text-shadow:0 1px 2px #0c142a}
+.studio-motion-top {left:0;top:0}
+.studio-motion-bottom {right:0;bottom:0}
+.studio-motion-dot {
+  position:absolute; transform:translate(-50%,50%);
+  width:17px; height:17px; border:2px solid #d1f1ff; background:#248bdf;
+  box-shadow:0 0 0 4px #80dcff3b,0 0 16px #83dfff80; border-radius:50%;
+}
+.studio-motion-dot::before,.studio-motion-dot::after {
+  position:absolute; content:""; background:#bfebff77; z-index:-1;
+}
+.studio-motion-dot::before {width:1px;left:50%;top:-160px;bottom:-160px}
+.studio-motion-dot::after {height:1px;top:50%;left:-900px;right:-900px}
+.studio-motion-values {display:grid;grid-template-rows:1fr 1fr 44px;gap:2px}
+.studio-motion-pad .studio-motion-values label {
+  position:relative; display:flex; gap:4px; align-items:center; justify-content:space-between;
+  margin:0; min-width:0; padding:0 3px; color:inherit; border-radius:4px; font-size:12px;
+}
+.studio-motion-pad .studio-motion-values b {font-variant-numeric:tabular-nums;color:#a5d7ff}
+.studio-motion-pad .studio-motion-values input[type=range] {
+  position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); pointer-events:none;
+  margin:0; padding:0; border:0;
+}
+.studio-motion-values label:focus-within {outline:2px solid #88c7ff}
+.studio-motion-pad .studio-motion-values button {
+  display:flex; align-items:center; justify-content:center; gap:4px; padding:0 4px;
+  border-radius:7px; font-size:12px; background:#252d39; color:#e0edfb; border:1px solid #394859;
+}
+.studio-motion-values button:focus-visible {outline:2px solid #88c7ff}
