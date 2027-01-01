@@ -66565,17 +66565,18 @@ static bool setBuiltInProcessorParam(juce::AudioProcessor* processor, const juce
     if (! std::isfinite(value))
         return false;
 
-    if (paramId.startsWith("studio"))
+    // Reverb owns studioDecay*, studioOutput* and indexed studioTone
+    // memories. Only an instrument may consume the prefix here.
+    if (auto* bank = paramId.startsWith("studio") ? studioControls(processor).voice : nullptr)
     {
-        const auto studio = studioControls(processor);
-        if (!studio.voice || !studio.voice->model.load()) return false;
-        auto& bank = *studio.voice;
-        if (paramId == "studioColour") return storeClamped(bank.colour,value,0,1);
-        if (bank.model.load() == 14) return false;
-        if (paramId == "studioAttack" && bank.model.load()>=16) return storeClamped(bank.attackMs,value,10,8000);
-        if (paramId == "studioVibrato") return storeClamped(bank.vibrato,value,0,1);
-        if (paramId == "studioGlide") return storeClamped(bank.glide,value,0,400);
-        if (paramId == "studioRelease") return storeClamped(bank.releaseMs,value,20,bank.model.load()>=16?10000:1800);
+        const auto model = bank->model.load();
+        if (!model) return false;
+        if (paramId == "studioColour") return storeClamped(bank->colour, value, 0, 1);
+        if (model == 14) return false;
+        if (paramId == "studioAttack" && model >= 16) return storeClamped(bank->attackMs, value, 10, 8000);
+        if (paramId == "studioVibrato") return storeClamped(bank->vibrato, value, 0, 1);
+        if (paramId == "studioGlide") return storeClamped(bank->glide, value, 0, 400);
+        if (paramId == "studioRelease") return storeClamped(bank->releaseMs, value, 20, model >= 16 ? 10000 : 1800);
         return false;
     }
 
@@ -79723,6 +79724,14 @@ juce::var AudioEngine::runRenderExportRegression(const juce::File& outputDirecto
         if(rateReverb)for(const auto& bank:rateReverb->clearControls)for(size_t field=0;field<bank.size();++field)recalled=recalled&&bank[field].load()==OpenStudioReverb::clearDefaults[field];
         addCheck("clear_reverb_state_factory_"+juce::String(clearType),recalled,"Each clear type recalls its contextual controls and returns to neutral factory/default memories.");
     }
+    const bool indexedTone = rateReverb
+        && setBuiltInPluginParam(phaseTrack, "track", 1, "studioTone4.1", 1450)
+        && rateReverb->studioToneControls[4][1].load() == 1450
+        && !setBuiltInPluginParam(phaseTrack, "track", 1, "studioTone5.1", 3100)
+        && !setBuiltInPluginParam(phaseTrack, "track", 1, "studioColour", .25f)
+        && rateReverb->studioToneControls[4][1].load() == 1450;
+    addCheck("studio_reverb_parameter_owner", indexedTone,
+             "Reverb accepts its own indexed tone controls and rejects instrument controls and invalid banks.");
     const bool studioFiltered=rateReverb&&setBuiltInPluginParam(phaseTrack,"track",1,"reverbTypeExtended",1)
         &&setBuiltInPluginParam(phaseTrack,"track",1,"spaceEngine",1)&&setBuiltInPluginParam(phaseTrack,"track",1,"studioDecayFilter",2)
         &&setBuiltInPluginParam(phaseTrack,"track",1,"studioDecayCutoff",1200)&&setBuiltInPluginParam(phaseTrack,"track",1,"studioOutputCutOff",1)

@@ -184,6 +184,12 @@ juce::var AudioEngine::runStockContentRegression()
             const auto originalState = getPluginState(track, 0, false);
             const bool inserted = mounted && addTrackBuiltInFX(track, voice.plugin, false, voice.name);
             check(prefix + "initial_voice", inserted && getPluginState(track, 1, false) == encoded);
+            check(prefix + "studio_parameter_owner", inserted
+                && !setBuiltInPluginParam(track, "track", 1, "studioTone0.1", 1450)
+                && !setBuiltInPluginParam(track, "track", 1, "studioModel", 1)
+                && getPluginState(track, 1, false) == encoded
+                && setBuiltInPluginParam(track, "track", 1, "studioColour", voice.controls[1] < .5f ? .75f : .25f)
+                && getPluginState(track, 1, false) != encoded);
             check(prefix + "programmable_default", inserted && originalState.isNotEmpty() && originalState != encoded
                 && setBuiltInPluginState(track, "track", 1, "{\"factoryDefault\":true}")
                 && getPluginState(track, 1, false) == originalState);
