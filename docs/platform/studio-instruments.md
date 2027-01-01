@@ -115,7 +115,7 @@ With the builds, emulators and other stress probes stopped, a final native contr
 
 ### Documentation checks
 
-The app shortcut documentation validator passed. The website guide for Studio instruments passed type checking, lint and 10 local layout checks across five viewport widths and both motion settings. The private preview checklist also passed five width checks. In the separate optional combined shortcut test, eight of nine tests passed. The failure predates this instrument work. Six other website guides reference a coordinated 0.1.10 review at `9d99538b` and the shortcut validator accepts only development guides. The three source files it checks match the 0.1.10 tag. This work did not relabel the six guides or change the provenance rule.
+The app shortcut documentation validator passed. The website guide for Studio instruments passed type checking, lint and 10 local layout checks across five viewport widths and both motion settings. The private preview checklist also passed five width checks. The optional combined shortcut test initially failed on six coordinated 0.1.10 guides. The follow-up validator checks the reviewed source at `9d99538b` separately from the release tag at `3f6910e9`. Both revisions agree on the three input files. The development branch adds two unrelated actions. The combined audit passed without relabeling the guides.
 
 ### Reproduce the local checks
 

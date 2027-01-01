@@ -34,6 +34,39 @@ function keyTokens(value) {
   return new Set((plain(value).match(/(?:Ctrl(?:\/Cmd)?|Cmd|Shift|Alt)(?:\+[A-Za-z0-9*]+)+|\bF1\b|(?<![\w+])R(?![\w+])/g) ?? []).map(canonicalKey));
 }
 
+// The site's RELEASE_SYNC.md pins the coordinated review. The release pin is
+// the peeled v0.1.10 tag. Keep the two distinct even in shallow CI checkouts.
+const reviewedInputs = new Map([
+  ["0.1.10", {
+    coordinated: "9d99538bf0e789d3592ba425c0c1e1a375c70238",
+    release: "3f6910e9adfad45d4949405bd30cabf3f139c34b",
+  }],
+]);
+
+function websiteDocument(tree) {
+  const exported = tree.statements.find(ts.isExportAssignment)?.expression;
+  if (!exported || !ts.isIdentifier(exported)) return exported;
+  return tree.statements.filter(ts.isVariableStatement)
+    .flatMap(statement => statement.declarationList.declarations)
+    .find(declaration => declaration.name.getText() === exported.text)?.initializer;
+}
+
+function validAppReference(doc) {
+  // Never accept an unrelated object in an example, or guess at a spread.
+  if (!doc || !ts.isObjectLiteralExpression(doc) || !doc.properties.every(ts.isPropertyAssignment)) return false;
+  const refs = doc.properties.filter(item => item.name.getText().replace(/["']/g, "") === "appReference");
+  if (refs.length !== 1 || !ts.isObjectLiteralExpression(refs[0].initializer)) return false;
+  const ref = refs[0].initializer;
+  if (!ref.properties.every(ts.isPropertyAssignment)) return false;
+  const channel = literal(property(ref, "channel"));
+  const commit = literal(property(ref, "commit"));
+  if (!commit || !/^[a-f0-9]{40}$/.test(commit) || /^0+$/.test(commit)) return false;
+  if (channel === "development") return ref.properties.length === 2;
+  if (channel !== "coordinated" && channel !== "release") return false;
+  const version = literal(property(ref, "version"));
+  return ref.properties.length === 3 && reviewedInputs.get(version)?.[channel] === commit;
+}
+
 /** Targeted source-checkout contract. AST reads data; no app/store/browser module executes. */
 export function validateInputDocs({ appRoot = defaultRoot, websiteRoot, overrides = new Map() } = {}) {
   const errors = [], checked = [];
@@ -110,8 +143,9 @@ export function validateInputDocs({ appRoot = defaultRoot, websiteRoot, override
   audit(manual, read(manual).split(/\n\s*\n|\n(?=\|)/), [...actionIds.slice(0, 3), "aliases", "help"]);
   if (websiteRoot) for (const guide of websiteGuides) {
     const file = path.join(websiteRoot, `src/features/docs/content/${guide}.ts`), tree = syntax(file, read(file));
-    const reference = objects(tree).find(node => literal(property(node, "channel")) && property(node, "commit"));
-    assert(literal(reference && property(reference, "channel")) === "development", `${file}: scoped source-checkout guide must retain development appReference`);
+    const doc = websiteDocument(tree);
+    assert(validAppReference(doc), `${file}: invalid appReference on exported guide. Use a development commit or a reviewed channel, version and commit from reviewedInputs.`);
+    // Prose may also live in a top-level block referenced by the guide.
     const units = strings(tree);
     const requirements = guide === "keyboard-shortcuts" ? [...actionIds.slice(0, 3), "aliases", "help"]
       : guide === "recording-and-editing" ? ["transport.record", "clip.crossfadeSelected"]
@@ -122,7 +156,7 @@ export function validateInputDocs({ appRoot = defaultRoot, websiteRoot, override
     const header = path.join(websiteRoot, "src/features/daw-preview/TrackHeaderLite.tsx");
     audit(header, strings(syntax(header, read(header))), []);
   }
-  return { pass: errors.length === 0, scope: "OpenStudio defaults: Record/aliases, timeline Join/Crossfade, F1/window labels; six development website guides when explicitly supplied", facts, checked, errors, website: websiteRoot ? "checked" : "not_requested" };
+  return { pass: errors.length === 0, scope: "OpenStudio defaults: Record/aliases, timeline Join/Crossfade, F1/window labels; six website guides and their app references when explicitly supplied", facts, checked, errors, website: websiteRoot ? "checked" : "not_requested" };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

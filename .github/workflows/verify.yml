@@ -281,6 +281,10 @@ jobs:
         if: startsWith(matrix.shard, '1/')
         run: npm run test:e2e:types
 
+      - name: Check shortcut documentation and website reference fixtures
+        if: matrix.os == 'ubuntu-24.04' && matrix.shard == '1/4'
+        run: node --test ../tools/validate-input-docs.test.mjs
+
       # The portable readers share desktop schemas. Exercise both runtimes
       # offline in an existing Linux checkout, including the worker boundary.
       - name: Check portable editor and isolated desktop sync
