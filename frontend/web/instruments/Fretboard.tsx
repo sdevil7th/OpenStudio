@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useClickPreview, type ClickPreview } from './useClickPreview'
+import { createContext, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { pitchName, pitches } from './pattern'
 import type { FretTechnique } from './stringInput'
@@ -13,6 +14,24 @@ interface Sound {
 const guitar = [64, 59, 55, 50, 45, 40]
 const bassGuitar = [43, 38, 33, 28]
 const clamp = (n: number, max: number) => Math.max(0, Math.min(n, max))
+
+// Keep the requested fret, not a page number. The recorder and Play can
+// fit different numbers of frets. Switching techniques must release held
+// strings without also moving the player's hand back to the nut.
+type Page = [number, (fret: number) => void]
+const NeckPages = createContext<{ guitar: Page; bass: Page } | null>(null)
+
+export function FretPages({ children }: { children: ReactNode }) {
+  const guitar = useState(1)
+  const bass = useState(1)
+  return <NeckPages.Provider value={{ guitar, bass }}>{children}</NeckPages.Provider>
+}
+
+function useFretPage(bass: boolean) {
+  const pages = useContext(NeckPages)
+  if (!pages) throw Error('The fretboard needs an instrument editor.')
+  return bass ? pages.bass : pages.guitar
+}
 
 // A held string owns its original callbacks and velocity until it is damped.
 // No pitch or channel lookup depends on which button has keyboard focus.
@@ -58,19 +77,22 @@ type Contact = {
   changed: number
 }
 
-export function Fretboard({ bass, technique, ...sound }: Sound & { bass: boolean; technique?: FretTechnique }) {
+type ContactId = number | 'keyboard' | 'activate'
+
+export function Fretboard({ bass, technique, clickPreview, ...sound }: Sound & { bass: boolean; technique?: FretTechnique; clickPreview?: ClickPreview }) {
+  const accessible = useClickPreview(clickPreview)
   const solo = technique === 'slide' || technique === 'hammer'
   const tuning = bass ? bassGuitar : guitar
   const neck = useRef<HTMLDivElement>(null)
   const readout = useRef<HTMLOutputElement>(null)
   const sequence = useRef(0)
   const [count, setCount] = useState(4)
-  const [start, setStart] = useState(1)
+  const [start, setStart] = useFretPage(bass)
   const [cursor, setCursor] = useState([0, 0])
   const first = Math.min(start, 25 - count)
   const last = first + count - 1
   const frets = [0, ...Array.from({ length: count }, (_, i) => first + i)]
-  const contacts = useRef(new Map<number | 'keyboard', Contact>())
+  const contacts = useRef(new Map<ContactId, Contact>())
   const pitchAt = (row: number, col: number) => tuning[row] + frets[col]
 
   function light(row: HTMLElement, column: number, active: boolean) {
@@ -90,7 +112,7 @@ export function Fretboard({ bass, technique, ...sound }: Sound & { bass: boolean
       (cents > 0 ? '+' : cents < 0 ? '−' : '') + Math.abs(cents) + '¢' : ''
     if (meter.textContent !== text) meter.textContent = text
   }
-  function lift(id: number | 'keyboard') {
+  function lift(id: ContactId) {
     const contact = contacts.current.get(id)
     if (!contact) return
     contacts.current.delete(id)
@@ -100,9 +122,11 @@ export function Fretboard({ bass, technique, ...sound }: Sound & { bass: boolean
     if (contact.cents !== undefined) showBend()
   }
   function clear() {
+    accessible.end()
     for (const id of contacts.current.keys()) lift(id)
   }
-  function startNote(id: number | 'keyboard', cell: HTMLButtonElement, row: number, column: number, top = 0) {
+  function startNote(id: ContactId, cell: HTMLButtonElement, row: number, column: number, top = 0) {
+    if (id !== 'activate') accessible.end()
     const channel = row + 1
     if (contacts.current.has(id) || cell.matches(':disabled')) return
     if (solo && contacts.current.size) return
@@ -201,6 +225,7 @@ export function Fretboard({ bass, technique, ...sound }: Sound & { bass: boolean
             onPointerDown={e => {
               if (e.button !== 0) return
               e.preventDefault()
+              accessible.end()
               if (solo && contacts.current.size) return
               e.currentTarget.focus({ preventScroll: true })
               e.currentTarget.setPointerCapture(e.pointerId)
@@ -236,8 +261,8 @@ export function Fretboard({ bass, technique, ...sound }: Sound & { bass: boolean
             }}
             onClick={e => {
               if (!e.detail && !contacts.current.has('keyboard')) {
-                startNote('keyboard', e.currentTarget, row, column)
-                lift('keyboard')
+                const key = e.currentTarget
+                accessible.activate(() => startNote('activate', key, row, column), () => lift('activate'))
               }
             }}>
             <span>{fret ? pitches[pitch % 12] : label}</span>

@@ -11,7 +11,7 @@ import { starters } from './starters'
 import { acousticPresets } from './acoustic'
 import { validTempo, tempoRange, tempoHelp } from '../metronome/tempo'
 import {trimGesture} from './mpe'
-import type { PadPosition } from '../../src/components/builtin/StudioMotionPad'
+import type { PlayStart } from './playHandoff'
 import { isStudioKit,studioKitBanks } from './studioKit'
 import { patternSizes, lanes, emptyPattern, pitchName, validatePattern, voices, type Note, type Pattern, type Voice } from './pattern'
 import type { ArrangementContext } from './arrange'
@@ -22,7 +22,7 @@ import { Player } from './player'
 import { PatchEditor } from './PatchEditor'
 import { useStudioInput } from './studioLive'
 import { StudioPlay } from './StudioPlay'
-import type { FretTechnique } from './stringInput'
+import { FretPages } from './Fretboard'
 import { StudioControls } from './StudioControls'
 import { KitBankSelect, Performance, Roll } from './Surfaces'
 import './instruments.css'
@@ -116,7 +116,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
   const [patch, showPatch] = useState(false)
   const [midi, showMidi] = useState<boolean|'take'|'frets'>(false)
   const [perform,openPlay]=useState(false)
-  const [fromPlay,setFromPlay]=useState<{octave:number;velocity:number;technique:FretTechnique;hat?:number;pad?:PadPosition}>()
+  const [fromPlay,setFromPlay]=useState<PlayStart>()
   const [snap,setSnap]=useState(true)
   const [browse,openBrowse]=useState(false)
   const [saving, save] = useState(false)
@@ -336,7 +336,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
   }
   function go(step: number) { stop(); seek(step); if (!multi) select(new Set()) }
 
-  return <dialog ref={dialog} aria-label="Instruments" className="os-instrument"
+  return <FretPages><dialog ref={dialog} aria-label="Instruments" className="os-instrument"
     onCancel={e => { e.preventDefault(); if (midi) return; if (prompt) ask(undefined); else close() }}
     onKeyDown={e => {
       if (saving || prompt || tools || midi || perform || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return
@@ -483,7 +483,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
     </fieldset>
     {perform&&studio&&<StudioPlay {...{padBank,chooseBank}} sound={studio} pattern={pattern} player={player}
       change={name=>choose(starters[name].voice,name)} close={()=>openPlay(false)}
-      record={(frets,octave,velocity,technique,hat,pad)=>{openPlay(false);setFromPlay({octave,velocity,technique,hat,pad});showMidi(frets?'frets':'take')}}/>}
+      record={start=>{openPlay(false);setFromPlay(start);showMidi(start.frets?'frets':'take')}}/>}
     {patch && studio && <StudioControls starter={studio.name} pattern={pattern} pitch={selected?.pitch ?? (drums?36:base)}
       player={player} close={()=>showPatch(false)} apply={settings=>{
         if (edit('Apply '+device,{studio:settings},chosen)) showPatch(false)
@@ -514,7 +514,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
         return player.audition(sound.voice,pitch,88,name,undefined,undefined,undefined,
           name===pattern.starter ? pattern.studio : undefined,'browse')
       }}/>}
-    <MidiExchange {...{padBank,chooseBank}} startPad={fromPlay?.pad} startHat={fromPlay?.hat} context={context} complete={onClose} open={!!midi} direct={midi==='take'||midi==='frets'} startFrets={midi==='frets'} snap={snap} pattern={pattern} save={saveFile} replace={importPattern} close={()=>{showMidi(false);setFromPlay(undefined)}}
+    <MidiExchange {...{padBank,chooseBank}} startControls={fromPlay?.controls} startPad={fromPlay?.pad} startHat={fromPlay?.hat} context={context} complete={onClose} open={!!midi} direct={midi==='take'||midi==='frets'} startFrets={midi==='frets'} snap={snap} pattern={pattern} save={saveFile} replace={importPattern} close={()=>{showMidi(false);setFromPlay(undefined)}}
       player={player} monitor={surface} octave={fromPlay?.octave??base} startVelocity={fromPlay?.velocity} startTechnique={fromPlay?.technique} preview={audition} connected={midiActive}
       applyMpe={notes=>{
         if(edit('Edit per-note expression',{notes},chosen)) showMidi(false)
@@ -531,5 +531,5 @@ export default function Instruments({ starter='Concert grand',context, meter=com
       <button autoFocus onClick={() => ask(undefined)}>Cancel</button>
       <button className="primary" onClick={() => { ask(undefined); prompt.accept() }}>{prompt.label}</button>
     </div>}
-  </dialog>
+  </dialog></FretPages>
 }

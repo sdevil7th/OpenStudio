@@ -1,3 +1,4 @@
+import {useClickPreview,type ClickPreview} from './useClickPreview'
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { noteKey, position, type Meter } from './grid'
 import { studioKitBanks,isStudioKit } from './studioKit'
@@ -26,13 +27,15 @@ function KitBanks({index,choose}:{index:number;choose(index:number):void}) {
   </div>
 }
 
-export function Performance({ drums, kit, fullKit=false, padBank=0, chooseBank, base, play, active, release, second, dynamic=false, pressure }: {
+export function Performance({ clickPreview, drums, kit, fullKit=false, padBank=0, chooseBank, base, play, active, release, second, dynamic=false, pressure }: {
   padBank?:number; chooseBank?(index:number):void
+  clickPreview?:ClickPreview
   pressure?(pitch:number,value:number):void
   second?:boolean; dynamic?:boolean; fullKit?:boolean; kit?:Pattern['kit']; drums: boolean; base: number; play(pitch: number, velocity?:number): void; active: number[]; release?(pitch:number):void
 }) {
   // Map each press to its original pitch. A second finger or a physical
   // key sharing a note must not release another player's held take early.
+  const accessible=useClickPreview(clickPreview)
   const presses=useRef(new Map<string|number,number>())
   const [held,update]=useState<number[]>([])
   // Strike position controls velocity. Movement from that position adds
@@ -78,6 +81,7 @@ export function Performance({ drums, kit, fullKit=false, padBank=0, chooseBank, 
   function start(id:string|number,pitch:number,velocity?:number) {
     const down=presses.current
     if(down.has(id)) return
+    if(id!=='activate' && down.get('activate')===pitch)accessible.end()
     const first=![...down.values()].includes(pitch)
     down.set(id,pitch)
     update([...down.values()])
@@ -93,6 +97,7 @@ export function Performance({ drums, kit, fullKit=false, padBank=0, chooseBank, 
     if(![...down.values()].includes(pitch)) release?.(pitch)
   }
   function reset(){
+    accessible.end()
     for(const id of presses.current.keys()) lift(id)
   }
   const clearHeld=useEffectEvent(reset)
@@ -113,8 +118,10 @@ export function Performance({ drums, kit, fullKit=false, padBank=0, chooseBank, 
     onBlur(e:React.FocusEvent<HTMLDivElement>){
       // A second finger can move focus to the other octave or a wheel.
       // Captured pointers still own their notes until up, cancel or capture loss.
-      if(!e.currentTarget.contains(e.relatedTarget))
+      if(!e.currentTarget.contains(e.relatedTarget)){
+        accessible.end()
         for(const id of presses.current.keys()) if(typeof id==='string')lift(id)
+      }
     },
     onKeyDown(e:React.KeyboardEvent<HTMLDivElement>){
       const index=bindings.indexOf(e.code)
@@ -144,7 +151,7 @@ export function Performance({ drums, kit, fullKit=false, padBank=0, chooseBank, 
       onPointerCancel(e:React.PointerEvent){lift(e.pointerId)},
       onLostPointerCapture(e:React.PointerEvent){lift(e.pointerId)},
       onClick(e:React.MouseEvent){
-        if(!e.detail){start('activate',pitch);lift('activate')}
+        if(!e.detail)accessible.activate(()=>start('activate',pitch),()=>lift('activate'))
       },
     }
   }

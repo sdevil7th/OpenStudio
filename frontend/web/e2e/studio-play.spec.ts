@@ -366,6 +366,59 @@ for(const [width,height,bass] of [[320,640,false],[640,320,false],[768,1024,true
   })
 }
 
+const firstFret = (scope: Locator) => scope.locator('.os-fret-index span').nth(1)
+
+test('the fret page follows the player through technique, guitar and recorder changes', async ({page}) => {
+  await start(page, 320, 640)
+  const panel = await openPlay(page, 'Steel acoustic')
+  await button(panel, 'Higher frets').click()
+  await button(panel, 'Higher frets').click()
+  const first = await firstFret(panel).innerText()
+  expect(Number(first)).toBeGreaterThan(1)
+  for (const action of ['Slide', 'Hammer / pull', 'Driven electric']) {
+    await button(panel, action).click()
+    await expect(firstFret(panel)).toHaveText(first)
+  }
+  await button(panel, 'Keys').click()
+  await button(panel, 'Frets').click()
+  await expect(firstFret(panel)).toHaveText(first)
+  await button(panel, 'Record this instrument').click()
+  const take = recorder(page)
+  await expect(firstFret(take)).toHaveText(first)
+  await button(take, 'Slide').click()
+  await expect(firstFret(take)).toHaveText(first)
+  await expect(take.getByText(/^Live monitoring\./)).toBeVisible()
+  const note = take.locator('.os-fret-string').first().getByRole('button').nth(1)
+  const label = await note.getAttribute('aria-label')
+  expect(label).toContain(', string 1, fret ' + first)
+  await note.click()
+  await button(take, 'Stop take').click()
+  expect((await messages(page)).filter(([status]) => status === 144).map(([,pitch]) => pitch)).toEqual([64 + Number(first)])
+  await expect(take.locator('.os-take-review li')).toContainText(label!.split(',')[0])
+})
+
+test('the fret page stays independent for bass and clamps temporarily after rotation', async ({page}) => {
+  await start(page, 320, 640)
+  const guitar = await openPlay(page, 'Steel acoustic')
+  await button(guitar, 'Higher frets').click()
+  const guitarStart = await firstFret(guitar).innerText()
+  expect(Number(guitarStart)).toBeGreaterThan(1)
+  await button(guitar, 'Back to grid').click()
+  const bass = await openPlay(page, 'Fingerstyle bass')
+  await expect(firstFret(bass)).toHaveText('1')
+  const higher = button(bass, 'Higher frets')
+  for (let i = 0; i < 12 && await higher.isEnabled(); ++i) await higher.click()
+  await expect(higher).toBeDisabled()
+  const high = await firstFret(bass).innerText()
+  await page.setViewportSize({width: 1024, height: 768})
+  await expect.poll(async () => Number(await firstFret(bass).innerText())).toBeLessThan(Number(high))
+  await expect(bass.locator('.os-fret-index span').last()).toHaveText('24')
+  await page.setViewportSize({width: 320, height: 640})
+  await expect(firstFret(bass)).toHaveText(high)
+  await button(bass, 'Back to grid').click()
+  await expect(firstFret(await openPlay(page, 'Steel acoustic'))).toHaveText(guitarStart)
+})
+
 test('an on-screen fret take keeps its fixed velocity and survives an unrelated MIDI disconnect',async({page})=>{
   await page.addInitScript(()=>{
     const port=Object.assign(new EventTarget(),{id:'local',name:'Test keys',state:'connected',open:async()=>{},close:async()=>{}})
@@ -830,5 +883,87 @@ test('two-dimensional pad motion goes from Play to an editable take and a saved 
     await take.getByLabel('Controller lane').selectOption(lane)
     await expect(button(take,'Step 1 · '+initial+' · point')).toBeVisible()
     await expect(take.getByRole('button',{name:new RegExp('Step [2-8] · '+reset+' · point')})).toHaveCount(1)
+  }
+})
+
+for(const grand of [true,false])test('carry Play controls into monitoring and the saved first attack · '+(grand?'grand':'sax'),async({page})=>{
+  await start(page,360,740)
+  const panel=await openPlay(page,grand?'Concert grand':'Tenor sax')
+  const expected=[[176,11,43],[176,64,grand?40:127]]
+  await panel.getByLabel('Expression',{exact:true}).fill('43')
+  if(grand)await button(panel,'Sostenuto').click()
+  else {
+    await panel.getByLabel('Breath',{exact:true}).fill('83')
+    expected.push([208,83,0])
+  }
+  await button(panel,grand?'Half pedal':'Sustain').click()
+  await page.evaluate(()=>{window.studioPlayMidi=[]})
+  await button(panel,'Record this instrument').click()
+  const take=recorder(page)
+  await expect(take.getByLabel('Record expression')).toHaveValue('43')
+  await expect(take.getByRole('checkbox',{name:grand?/Half pedal/:/Sustain pedal/})).toBeChecked()
+  if(grand)await expect(take.getByRole('checkbox',{name:/Sostenuto/})).not.toBeChecked()
+  else {
+    await take.getByText('Playing controls',{exact:true}).click()
+    await expect(take.getByLabel('Record breath')).toHaveValue('83')
+  }
+  await button(take,'Play C4').click()
+  await expect.poll(async()=> (await messages(page)).some(([s])=>s===144)).toBe(true)
+  const packets=await messages(page)
+  const before=packets.slice(0,packets.findIndex(([s])=>s===144))
+  expect(before).toEqual(expect.arrayContaining(expected))
+  expect(before.some(([s,key])=>s===176&&key===66)).toBe(false)
+  await button(take,'Stop take').click()
+  await button(take,'Keep take').click()
+  await button(page,'MIDI').click()
+  await button(take,'Edit controllers').click()
+  for(const [lane,value] of [['expression','43'],grand?['damper','40']:['pressure','83']]){
+    await take.getByLabel('Controller lane').selectOption(lane)
+    await expect(button(take,'Step 1 · '+value+' · point')).toBeVisible()
+  }
+})
+
+for(const guitar of [false,true])test('click-only Play activation survives cold startup and releases · '+(guitar?'string':'key'),async({page})=>{
+  await page.addInitScript(()=>{
+    const load=Worklet.prototype.addModule
+    const ready=new Promise(resolve=>window.addEventListener('resume-test-worklet',resolve,{once:true}))
+    Worklet.prototype.addModule=async function(...args){await ready;return load.apply(this,args)}
+  })
+  await start(page,360,740)
+  await sound(page).selectOption(guitar?'Steel acoustic':'Concert grand')
+  await button(page,'Play instrument').click()
+  const panel=deck(page)
+  await expect(panel.locator('header small')).toContainText('Preparing')
+  const note=button(panel,guitar?'E4, string 1, open':'Play C4')
+  const pitch=guitar?64:60
+  await page.evaluate(()=>{
+    const post=window.studioPlayMidi.push.bind(window.studioPlayMidi)
+    window.studioPlayMidi.push=(...packets)=>post(...packets.map(packet=>[...packet,performance.now()]))
+  })
+  // An accessibility activation has no pointerdown/up or keyup event.
+  await note.evaluate(el=>(el as HTMLButtonElement).click())
+  await page.waitForTimeout(320)
+  await page.evaluate(()=>window.dispatchEvent(new Event('resume-test-worklet')))
+  const stream=async()=>(await messages(page)).filter(([s,n])=>n===pitch&&(s>>4===9||s>>4===8))
+  await expect.poll(async()=> (await stream()).length).toBe(2)
+  const [attack,release]=await stream()
+  expect(attack[0]>>4).toBe(9)
+  expect(release[0]).toBe(attack[0]-16)
+  expect(release[3]-attack[3]).toBeGreaterThan(120)
+  await note.evaluate(el=>(el as HTMLButtonElement).click())
+  await page.evaluate(()=>window.dispatchEvent(new Event('blur')))
+  await expect.poll(async()=> (await stream()).length).toBe(4)
+  await page.waitForTimeout(300)
+  expect(await stream()).toHaveLength(4)
+  if(!guitar) {
+    await note.focus()
+    await note.evaluate(el=>{
+      const key=el as HTMLButtonElement
+      key.click()
+      for(const type of ['keydown','keyup'])
+        key.dispatchEvent(new KeyboardEvent(type,{key:'a',code:'KeyA',bubbles:true}))
+    })
+    await expect.poll(async()=> (await stream()).length).toBe(8)
+    expect((await stream()).slice(-4).map(([s])=>s>>4)).toEqual([9,8,9,8])
   }
 })

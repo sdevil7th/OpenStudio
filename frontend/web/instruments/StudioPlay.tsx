@@ -1,4 +1,5 @@
-import {useEffect,useLayoutEffect,useRef,useState} from 'react'
+import {useEffect,useLayoutEffect,useRef,useState,type RefObject} from 'react'
+import {atRest,pressureLabel,type PlayStart,type PlayingControls} from './playHandoff'
 import {ChevronLeft,ChevronRight,Circle,Grid3X3,Guitar,Piano,VolumeX} from 'lucide-react'
 import {restPad,StudioMotionPad,type PadPosition} from '../../src/components/builtin/StudioMotionPad'
 import {PadRange} from './PadRange'
@@ -30,7 +31,7 @@ const dynamics=Object.entries({...auditionVelocities,Touch:0})
 export function StudioPlay({sound,pattern,player,change,record,close,padBank,chooseBank}:{
   padBank?:number;chooseBank?:(n:number)=>void
   sound:StudioVoice;pattern:Pattern;player:Player;change:(name:string)=>void
-  record:(frets:boolean,octave:number,velocity:number,technique:FretTechnique,hat:number,pad?:PadPosition)=>void;close:()=>void
+  record:(start:PlayStart)=>void;close:()=>void
 }) {
   const ref=useRef<HTMLDialogElement>(null)
   const [mode,setMode]=useState<'keys'|'frets'>(sound.family==='Clean Guitar'?'frets':'keys')
@@ -38,6 +39,7 @@ export function StudioPlay({sound,pattern,player,change,record,close,padBank,cho
   const [octave,move]=useState(sound.model===9?36:sound.family==='Clean Guitar'||sound.model===5?48:60)
   const [dynamic,setDynamic]=useState<number>(sound.family==='Clean Guitar'?auditionVelocities.Medium:0)
   const [session,restart]=useState(0)
+  const controls=useRef<PlayingControls>(atRest)
   const [hat,setHat]=useState(0)
   const [xy,openXY]=useState(false)
   const [pad,movePad]=useState(restPad)
@@ -63,7 +65,10 @@ export function StudioPlay({sound,pattern,player,change,record,close,padBank,cho
       <div><strong>{sound.name}</strong>
         <small aria-live="polite">{monitor||status}</small></div>
       <button aria-label="Stop all notes" title="Stop all notes" onClick={()=>{player.stop();setHat(0);movePad(restPad);restart(x=>x+1)}}><VolumeX size={17}/></button>
-      <button className="os-arm" aria-label="Record this instrument" onClick={()=>record(frets,octave,frets?dynamic||auditionVelocities.Medium:dynamic,technique,hat,ambient?pad:undefined)}>
+      <button className="os-arm" aria-label="Record this instrument" onClick={()=>record({
+        frets,octave,velocity:frets?dynamic||auditionVelocities.Medium:dynamic,technique,hat,
+        pad:ambient?pad:undefined,controls:controls.current,
+      })}>
         <Circle fill="currentColor" size={12}/><span>Record</span></button>
     </header>
     <div className="os-play-options">
@@ -94,11 +99,12 @@ export function StudioPlay({sound,pattern,player,change,record,close,padBank,cho
       </div>}
     </div>
     <LiveDeck key={[sound.model,mode,technique,session].join('-')} pattern={playing}
-      {...{player,kit,frets,technique,dynamic,octave,sound,describe,padBank,chooseBank,hat,setHat,xy,pad,movePad}}/>
+      {...{controls,player,kit,frets,technique,dynamic,octave,sound,describe,padBank,chooseBank,hat,setHat,xy,pad,movePad}}/>
   </dialog>
 }
 
-function LiveDeck({pattern,player,kit,frets,technique,dynamic,octave,sound,describe,padBank,chooseBank,hat,setHat,xy,pad,movePad}:{
+function LiveDeck({controls,pattern,player,kit,frets,technique,dynamic,octave,sound,describe,padBank,chooseBank,hat,setHat,xy,pad,movePad}:{
+  controls:RefObject<PlayingControls>
   xy:boolean;pad:PadPosition;movePad:(value:PadPosition)=>void
   padBank?:number;chooseBank?:(n:number)=>void
   hat:number;setHat:(n:number)=>void
@@ -116,6 +122,9 @@ function LiveDeck({pattern,player,kit,frets,technique,dynamic,octave,sound,descr
   const [pressure,setPressure]=useState(0)
   const [volume,setVolume]=useState(127)
   const [pedal,setPedal]=useState(0)
+  useLayoutEffect(()=>{
+    controls.current={expression:volume,pressure,pedal}
+  },[controls,volume,pressure,pedal])
   function damper(value:number) {
     const next=pedal===value ? 0 : value
     setPedal(next)
@@ -150,7 +159,9 @@ function LiveDeck({pattern,player,kit,frets,technique,dynamic,octave,sound,descr
     input.send(Uint8Array.of(176,1,pad.y),now,false)
   },[input,voice,pad])
   const touch=!kit && voice!==12 && input
-  const pressureLabel=voice===4||voice===5?'Breath':voice<=6?'Bow pressure':voice===8||voice===11?'Drive':'Pressure'
+  const rise=pattern.studio?.attack??('attack' in sound?sound.attack:0)
+  const clickPreview={loading,duration:Math.max(240,Math.min(2000,rise+200))}
+  const pressureName=pressureLabel(voice)
   const status=problem|| (loading?'Preparing sound… Hold a key to play when ready.':!input?'Short previews only. Reopen Play to retry live controls.':'')
   return <>
     <div className="os-play-readout" role="status" data-xy={spatial}>
@@ -166,8 +177,8 @@ function LiveDeck({pattern,player,kit,frets,technique,dynamic,octave,sound,descr
         <input aria-label="Pitch bend" type="range" min={-8192} max={8191} value={bend} disabled={!input}
           onChange={e=>wheel(e.target.valueAsNumber)} onPointerUp={()=>wheel(0)}
           onPointerCancel={()=>wheel(0)} onKeyUp={()=>wheel(0)} onBlur={()=>wheel(0)}/></label>}
-      {!spatial&&voice!==12&&<label><span>{pressureLabel}<output>{Math.round(pressure*100/127)}%</output></span>
-        <input aria-label={pressureLabel} type="range" min={0} max={127} disabled={!input}
+      {!spatial&&voice!==12&&<label><span>{pressureName}<output>{Math.round(pressure*100/127)}%</output></span>
+        <input aria-label={pressureName} type="range" min={0} max={127} disabled={!input}
           value={pressure} onChange={e=>{setPressure(e.target.valueAsNumber);send(208,e.target.valueAsNumber)}}/></label>}
       <label><span>Expression<output>{Math.round(volume*100/127)}%</output></span>
         <input aria-label="Expression" type="range" min={0} max={127} disabled={!input}
@@ -178,8 +189,8 @@ function LiveDeck({pattern,player,kit,frets,technique,dynamic,octave,sound,descr
         onClick={()=>damper(40)}>Half pedal</button>}
       <button aria-pressed={pedal===127} disabled={!input} onClick={()=>damper(127)}>Sustain</button>
     </div>}
-    {frets?<PerformanceStrings technique={technique} showNotes={show} bass={sound.model===9} velocity={dynamic||auditionVelocities.Medium} send={send}/>:
-      <Performance drums={kit} padBank={padBank} chooseBank={chooseBank} fullKit dynamic={!dynamic} base={octave} active={active}
+    {frets?<PerformanceStrings clickPreview={clickPreview} technique={technique} showNotes={show} bass={sound.model===9} velocity={dynamic||auditionVelocities.Medium} send={send}/>:
+      <Performance clickPreview={clickPreview} drums={kit} padBank={padBank} chooseBank={chooseBank} fullKit dynamic={!dynamic} base={octave} active={active}
         pressure={touch?(key,value)=>send(160,key,value):undefined}
         play={(key,vel)=>send(144,key,dynamic||vel||96)} release={key=>send(128,key,0)}/>}
   </>

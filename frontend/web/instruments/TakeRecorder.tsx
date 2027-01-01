@@ -1,5 +1,6 @@
 import {restPad,StudioMotionPad,type PadPosition} from '../../src/components/builtin/StudioMotionPad'
 import {PadRange} from './PadRange'
+import {atRest,initialControls,followControl,pedalMatches,pressureLabel,type PlayingControls,type TakeControls} from './playHandoff'
 import {usesMembers} from './mpe'
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { Circle, Square } from 'lucide-react'
@@ -20,40 +21,41 @@ export type Receiver=(data:Uint8Array|null,time:number)=>void
 
 // A surface change before the first note abandons the previous input's
 // pre-note controls and its controller clock together. It never edits a take.
-function arm(pattern:Pattern,connected:boolean,quantize:boolean,zone?:MidiTake['zone'],hat=0,pad=restPad){
+function arm(pattern:Pattern,connected:boolean,quantize:boolean,zone?:MidiTake['zone'],hat=0,pad=restPad,controls:PlayingControls=atRest){
   const take=new MidiTake(pattern)
   take.quantize=quantize
   take.zone=zone
   if(hat && pattern.starter==='Acoustic kit') take.receive(Uint8Array.of(176,4,hat),performance.now())
   if(!zone) {
     const now=performance.now()
+    initialControls(controls,data=>take.receive(data,now))
     if(pad.x!==restPad.x)take.receive(Uint8Array.of(176,74,pad.x),now)
     if(pad.y!==restPad.y)take.receive(Uint8Array.of(176,1,pad.y),now)
   }
   return {take,timing:new FretTiming(take),armedAt:performance.now(),startedConnected:connected}
 }
 
-function PerformanceControls({model,send}:{model:number;send:(...data:number[])=>unknown}){
-  const pressure=model===4||model===5?'Breath':model===1||model===2||model===6?'Bow pressure':
-    model===8||model===11?'Drive':'Pressure'
+function PerformanceControls({model,controls,send}:{model:number;controls:TakeControls;send:(...data:number[])=>unknown}){
+  const pressure=pressureLabel(model)
   return <details className="os-take-expression">
     <summary>Playing controls</summary>
     <p>Hold a key and move a slider. Recording keeps the last value at each step.</p>
     <label>{pressure}<input type="range" aria-label={'Record '+pressure.toLowerCase()} min={0} max={127}
-      defaultValue={0} onChange={e=>send(208,e.target.valueAsNumber)}/></label>
+      value={controls.pressure} onChange={e=>send(208,e.target.valueAsNumber)}/></label>
     {model!==12 && model<16 && <label>Mod wheel<input type="range" aria-label="Record modulation"
-      min={0} max={127} defaultValue={0} onChange={e=>send(176,1,e.target.valueAsNumber)}/></label>}
+      min={0} max={127} value={controls.modulation} onChange={e=>send(176,1,e.target.valueAsNumber)}/></label>}
     {model<16&&<label>Colour<input type="range" aria-label="Record colour" min={0} max={127}
-      defaultValue={64} onChange={e=>send(176,74,e.target.valueAsNumber)}/></label>}
-    <label className="os-seq-confirm"><input type="checkbox" onChange={e=>send(176,67,e.target.checked?127:0)}/>
+      value={controls.colour} onChange={e=>send(176,74,e.target.valueAsNumber)}/></label>}
+    <label className="os-seq-confirm"><input type="checkbox" checked={controls.soft} onChange={e=>send(176,67,e.target.checked?127:0)}/>
       Soft pedal · lighter attacks</label>
   </details>
 }
 
-export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,connected,octave,members,player,startFrets=false,startTechnique,startVelocity,startHat=0,startPad=restPad,padBank,chooseBank}:{
+export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,connected,octave,members,player,startFrets=false,startTechnique,startVelocity,startHat=0,startPad=restPad,startControls=atRest,padBank,chooseBank}:{
   padBank?:number;chooseBank?:(n:number)=>void
   startHat?:number
   startPad?:PadPosition
+  startControls?:PlayingControls
   startVelocity?:number
   startFrets?:boolean
   startTechnique?:FretTechnique
@@ -82,19 +84,20 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
   const solo=frets&&technique!=='bend'
   const playing=solo?fretPattern(pattern,technique):pattern
   const [{take,timing,armedAt,startedConnected},rearm]=useState(()=>
-    arm(pattern,connected,!solo&&snap,frets&&!solo?'lower':undefined,startHat,startPad))
+    arm(pattern,connected,!solo&&snap,frets&&!solo?'lower':undefined,startHat,startPad,startControls))
   const [blocked,warn]=useState(false)
   const [quantize,setQuantize]=useState(snap)
   const [lower,move]=useState(Math.min(72,octave))
   const [mergeError,conflict]=useState('')
-  const [pedal,setPedal]=useState(0)
+  const [controls,showControls]=useState<TakeControls>(()=>({...atRest,...startControls}))
+  const latest=useRef(controls)
+  const {pedal}=controls
   const [pad,showPad]=useState(startPad)
   const lastPad=useRef(startPad)
   const [hat,setHat]=useState(startHat)
   const lastHat=useRef(startHat)
   function recordPedal(value:number) {
-    const next=pedal===value?0:value
-    setPedal(next)
+    const next=pedalMatches(pedal,value>=64)?0:value
     send(176,64,next)
   }
   useLayoutEffect(()=>()=>members(false),[members])
@@ -115,6 +118,10 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
   useLayoutEffect(()=>{
     // A new worklet starts fully open. Preserve the pedal position selected
     // in Play, even when arming before the processor reports readiness.
+    if(input && !zone && !frets && !drums) {
+      const now=performance.now()
+      initialControls(latest.current,data=>input.send(data,now,false))
+    }
     if(acousticKit && lastHat.current) input?.send(Uint8Array.of(176,4,lastHat.current),performance.now(),false)
     if(ambient && !zone) {
       const {x,y}=lastPad.current
@@ -122,7 +129,7 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
       if(x!==restPad.x)input?.send(Uint8Array.of(176,74,x),now,false)
       if(y!==restPad.y)input?.send(Uint8Array.of(176,1,y),now,false)
     }
-  },[input,acousticKit,ambient,zone])
+  },[input,acousticKit,ambient,zone,frets,drums])
   const steps=pattern.bars*16
   function surface(on:boolean,next:FretTechnique,nextZone:MidiTake['zone']=on&&next==='bend'?'lower':undefined){
     if(take.started||preparing||backing.current||(on===frets&&technique===next&&take.zone===nextZone))return
@@ -131,7 +138,8 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
     lastPad.current=restPad
     showPad(restPad)
     rearm(arm(pattern,connected,on&&next!=='bend'?false:quantize,nextZone))
-    setPedal(0)
+    latest.current=atRest
+    showControls(atRest)
     warn(false)
     members(!on&&!!nextZone)
   }
@@ -199,6 +207,13 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
           captureTime=at
         }
         const hit=take.receive(data,captureTime)
+        if(data && !frets && !take.zone && !drums && time>=begin.current && take.position(time)<steps) {
+          const next=followControl(latest.current,data,studio?.model===12)
+          if(next!==latest.current) {
+            latest.current=next
+            showControls(next)
+          }
+        }
         if(acousticKit && data?.length===3 && data[0]>>>4===11 && (data[1]===4 || data[1]===121) &&
             data[2]<=127 && time>=begin.current && take.position(time)<steps) {
           lastHat.current=data[1]===4?data[2]:0
@@ -234,7 +249,7 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
       cancelAnimationFrame(frame)
       receiver.current=local.current=null
     }
-  },[armedAt,take,receiver,preview,steps,input,frets,solo,technique,timing,acousticKit,ambient])
+  },[armedAt,take,receiver,preview,steps,input,frets,solo,technique,timing,acousticKit,ambient,drums,studio?.model])
 
   const local=useRef<((data:Uint8Array,time:number)=>void|false)|null>(null)
   const send=(...data:number[])=>local.current?.(new Uint8Array(data),performance.now())
@@ -304,18 +319,18 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
       </div>}
       {!drums && !frets && !zone && <>
         <label>Expression · CC11<input type="range" aria-label="Record expression" min={0} max={127}
-          defaultValue={127} onChange={e=>send(176,11,e.target.valueAsNumber)}/></label>
+          value={controls.expression} onChange={e=>send(176,11,e.target.valueAsNumber)}/></label>
         <label>Pitch bend<input type="range" aria-label="Record pitch bend" min={-8192} max={8191}
-          defaultValue={0} onChange={e=>{
+          value={controls.bend} onChange={e=>{
             const value=e.target.valueAsNumber+8192
             send(224,value&127,value>>>7)
           }}/></label>
         {pattern.starter==='Concert grand' && <label className="os-seq-confirm"><input type="checkbox"
-          onChange={e=>send(176,66,e.target.checked?127:0)}/>Sostenuto · hold current keys</label>}
+          checked={controls.sostenuto} onChange={e=>send(176,66,e.target.checked?127:0)}/>Sostenuto · hold current keys</label>}
         {pattern.starter==='Concert grand' && <label className="os-seq-confirm"><input type="checkbox"
-          checked={pedal===40} onChange={()=>recordPedal(40)}/>Half pedal · longer decay</label>}
-        <label className="os-seq-confirm"><input type="checkbox" checked={pedal===127} onChange={()=>recordPedal(127)}/>Sustain pedal</label>
-        {studio && <PerformanceControls model={studio.model} send={send}/>}
+          checked={pedalMatches(pedal,false)} onChange={()=>recordPedal(40)}/>Half pedal · longer decay</label>}
+        <label className="os-seq-confirm"><input type="checkbox" checked={pedalMatches(pedal,true)} onChange={()=>recordPedal(127)}/>Sustain pedal</label>
+        {studio && <PerformanceControls model={studio.model} controls={controls} send={send}/>}
       </>}
       {frets?<p>Velocity {startVelocity||96}</p>:startVelocity!==undefined?<p>{startVelocity?'Velocity '+startVelocity:'Touch near the bottom for a stronger attack.'}</p>:
         drums&&startVelocity===undefined&&<p>Top pads play softly. Lower pads accent the same kit.</p>}
