@@ -15,6 +15,14 @@ export interface Transform {
   meter?: Meter
 }
 
+export function changeVelocity(n:Note, target:number) {
+  const offset=target-n.velocity
+  const clamp=(v:number)=>Math.max(1,Math.min(127,v))
+  return {...n,velocity:clamp(target),...(n.roll&&{
+    roll:n.roll.map(s=>({...s,velocity:clamp(s.velocity+offset)}))
+  })}
+}
+
 export function transform(pattern: Pattern, change: Transform) {
   const { first, last, pitch, steps, semitones, velocity, copy } = change
   if (![first,last,steps,semitones,velocity].every(Number.isSafeInteger) ||
@@ -70,14 +78,14 @@ export function transform(pattern: Pattern, change: Transform) {
         break
       }
       case 'length': delete note.releaseTrim; note.length=change.length!; break
-      case 'accent': note.velocity=Math.min(127,n.velocity+(position(n.step,change.meter).onBeat ? 16:0)); break
+      case 'accent': note.velocity=n.velocity+(position(n.step,change.meter).onBeat ? 16:0); break
       case 'ramp': note.velocity=Math.round(ramp!.from+(ramp!.to-ramp!.from)*(n.step-start)/span); break
     }
     note.step+=steps
     note.pitch+=semitones
-    note.velocity=Math.max(1,Math.min(127,note.velocity+velocity))
+    const leveled=changeVelocity({...note,velocity:n.velocity},note.velocity+velocity)
     const intervals=operation==='major' ? [0,4,7] : operation==='minor' ? [0,3,7] : operation==='fifth' ? [0,7] : [0]
-    return intervals.map(p=>({...trimGesture(note),pitch:note.pitch+p}))
+    return intervals.map(p=>({...trimGesture(leveled),pitch:note.pitch+p}))
   })
   const lowest = pattern.voice==='drums' && isStudioKit(pattern.starter) ? 22 : 24
   if (changed.some(n => n.step < 0 || n.step+n.length > pattern.bars*16 || n.pitch < lowest || n.pitch > 95))

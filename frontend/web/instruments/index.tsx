@@ -1,3 +1,4 @@
+import { changeVelocity } from './transform'
 import { tempoAtPosition } from '../metronome/tempoMap'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
@@ -304,7 +305,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
     if (!selected) return
     const changed = notes.map(n=>{
       if(!selection.has(noteKey(n)))return n
-      const note={...n,...update}
+      const note={...(update.velocity===undefined?n:changeVelocity(n,update.velocity)),...update}
       if(update.length!==undefined)delete note.releaseTrim
       return trimGesture(note)
     })

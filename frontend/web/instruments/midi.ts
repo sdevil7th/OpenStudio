@@ -7,7 +7,7 @@ import { compact, sliceControls } from './expression'
 import {studioKitPitches} from './studioKit'
 import {cc,defaults,laneForCC} from './controllerLanes'
 import {performed} from './drumTiming'
-import { noteLimit, type Control, type Gesture, lanes, validatePattern, type Note, type Pattern, type Voice } from './pattern'
+import { maxRollStrokes, noteLimit, type Control, type Gesture, lanes, validatePattern, type Note, type Pattern, type Voice } from './pattern'
 
 // A Standard MIDI File stays local. Read only data used for an editable pattern.
 // In particular, never dispatch SysEx, controller data or embedded device names.
@@ -17,7 +17,7 @@ interface Tempo { tick: number; micros: number }
 export interface FileMeter { numerator:number; denominator:number }
 export interface MeterEvent extends FileMeter { tick:number }
 export interface MidiSong { sourceEvents?: {sysEx:number; otherMeta:number; programs:number; controllers:number; pressure:number}; meters?:MeterEvent[]; endTick?:number; meter?:FileMeter; parts: Part[]; tempos: Tempo[]; ppq: number; bars: number; sustain?:boolean; performance?:Control[][]; useControls?:boolean }
-export interface Excerpt { index: number; first: number; bars: Pattern['bars']; voice: Voice }
+export interface Excerpt { index: number; first: number; bars: Pattern['bars']; voice: Voice; quantize?:boolean }
 
 function check(ok: unknown, message = 'Damaged or incomplete MIDI file.'): asserts ok {
   if (!ok) throw Error(message)
@@ -224,6 +224,8 @@ function parseMidi(bytes:ArrayBuffer,mode:ImportMode):MidiSong {
       if (command !== 8 && command !== 9) continue
       const key = lane * 128 + pitch
       if (command === 9 && velocity > 0) {
+        if (channel===9) check(open.get(key)?.start!==tick,
+          'Duplicate drum hit at the same MIDI tick. Move one strike or split the part.')
         check(!open.has(key), 'Two MIDI notes overlap on the same pitch and channel.')
         check(++notes <= 65536, 'Too many MIDI notes. Export a shorter selection.')
         const note = { start: tick, end: 0, pitch, velocity }
@@ -320,6 +322,60 @@ export function checkPitch(voice:Voice,pitch:number) {
   else check(pitch>=24 && pitch<=95, 'Use MIDI pitches 24–95.')
 }
 
+// Match the recorder. Snap the lead and preserve the following strikes'
+// spacing from that lead, even across the middle of its original sixteenth.
+// Loose import instead measures every onset from the source grid. Convert
+// directly from PPQ, never by adding up individually rounded intervals.
+export function importDrumHits(source:EventNote[],ppq:number,from:number,steps:number,
+                               quantize:boolean,limit:number,limitMessage:string) {
+  const cells=new Map<number,EventNote[]>()
+  const to=from+steps*ppq/4
+  const position=(hit:EventNote)=>(hit.start-from)*4/ppq
+  let count=0,adjusted=0
+  for (const hit of source) {
+    if (hit.start>=to) break
+    // A drum is a one-shot. A long MIDI gate from the previous bar must
+    // never manufacture an attack at the start of a selected excerpt.
+    if (hit.start<from) continue
+    check(++count<=limit,limitMessage)
+    check(!hit.mpe,'Choose a pitched voice for an MPE part.')
+    check(!hit.releaseTrim,'Use the drum gate for drum hits.')
+    checkPitch('drums',hit.pitch)
+    const at=position(hit), grid=Math.floor(at)
+    let step=grid
+    if (quantize) {
+      const prior=cells.get(grid*128+hit.pitch)
+      if (!prior || Math.floor(position(prior[0]))!==grid) step=Math.min(steps-1,Math.round(at))
+    }
+    const id=step*128+hit.pitch
+    const cell=cells.get(id)
+    if (!cell) cells.set(id,[hit])
+    else {
+      check(cell.length<maxRollStrokes,'Use at most '+maxRollStrokes+' strikes on the same pad per sixteenth. Split this drum part.')
+      cell.push(hit)
+    }
+  }
+  const notes:Note[]=[]
+  for (const [id,hits] of cells) {
+    const {pitch,velocity,start}=hits[0]
+    const step=Math.floor(id/128)
+    const ticks=hits.map(hit=>Math.min(119,quantize
+      ? Math.round((hit.start-start)*480/ppq)
+      : Math.round((hit.start-from)*480/ppq)-step*120))
+    for (let i=1;i<ticks.length;i++)
+      check(ticks[i]>ticks[i-1],'Two strikes on one pad share a 480-PPQ tick. Move one strike or split this drum part.')
+    const note:Note={step,pitch,velocity,length:1}
+    if (ticks[0]) note.delay=ticks[0]
+    if (hits.length>1) note.roll=hits.slice(1).map((hit,i)=>({tick:ticks[i+1],velocity:hit.velocity}))
+    notes.push(note)
+    for (const [i,hit] of hits.entries()) {
+      const end=ticks[i+1]??120
+      if ((step*120+ticks[i])*ppq!==(hit.start-from)*480 || (step*120+end)*ppq!==(hit.end-from)*480) ++adjusted
+    }
+  }
+  return {notes:notes.sort((a,b)=>a.step-b.step || a.pitch-b.pitch),adjusted}
+}
+
 // Use absolute tick positions for both edges. The editor converts each grid
 // boundary to its absolute 48 kHz frame via atStep(), just like a drawn note.
 export function midiPattern(song: MidiSong, excerpt: Excerpt) {
@@ -337,19 +393,23 @@ export function midiPattern(song: MidiSong, excerpt: Excerpt) {
   }
   const tempo = Math.round(600000000 / micros)/10
   check(validTempo(tempo), tempoHelp)
-  const notes: Note[] = []
+  let notes: Note[] = []
   let adjusted = 0
-  for (const note of parts[index].notes) {
+  const limit=noteLimit(bars),limitMessage='This part has more than '+limit+' notes. Choose fewer bars.'
+  if (voice==='drums') {
+    const drums=importDrumHits(parts[index].notes,ppq,from,16*bars,excerpt.quantize!==false,limit,limitMessage)
+    notes=drums.notes
+    adjusted=drums.adjusted
+  } else for (const note of parts[index].notes) {
     if (note.start >= to) break
     const stop=noteEnd(song,note,voice)
     if (stop <= from) continue
-    check(notes.length < noteLimit(bars), 'This part has more than '+noteLimit(bars)+' notes. Choose fewer bars.')
+    check(notes.length < limit, limitMessage)
     checkPitch(voice,note.pitch)
     const start = (note.start - from) * 4 / ppq, end = (stop - from) * 4 / ppq
     const step = Math.max(0, Math.min(16 * bars - 1, Math.round(start)))
-    const length = voice === 'drums' ? 1 : Math.max(1, Math.min(16 * bars - step, Math.round(end) - step))
+    const length = Math.max(1, Math.min(16 * bars - step, Math.round(end) - step))
     if (step !== start || step + length !== end) ++adjusted
-    check(!note.mpe || voice!=='drums','Choose a pitched voice for an MPE part.')
     notes.push({ pitch: note.pitch, velocity: note.velocity, step, length,
       ...expressionSlice(note.mpe,Math.max(0,step-Math.round(start)),length) })
   }
@@ -409,6 +469,15 @@ export function writeMidi(input: Pattern,switches:readonly Keyswitch[]=[]) {
     return {note,key:note.pitch,start,end:Math.max(start+1,Math.round((note.step+note.length)*120)),
       time:(at:number)=>start+at*30}
   })
+  // Swing can compress two otherwise distinct strokes onto one SMF tick.
+  // Do not emit overlapping same-pitch note-ons that cannot be read back.
+  if (voice==='drums') {
+    const ends=new Map<number,number>()
+    for (const {key,start,end} of attacks) {
+      check(start>=(ends.get(key)??0),'Drum strikes overlap at MIDI resolution. Reduce swing or spread the roll.')
+      ends.set(key,end)
+    }
+  }
   // On a shared tick, lift the manager pedal before setting a new bend on
   // its newly available member. The note-off still sorts ahead of both.
   for (const point of controls) events.push({step:point.step,order:1,data:controlBytes(point,channel)})

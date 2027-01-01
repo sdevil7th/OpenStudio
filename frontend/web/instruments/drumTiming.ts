@@ -15,7 +15,8 @@ const kitPages=[allRows.slice(0,32),allRows.slice(32)]
 // Share attack timing between rendered PCM, hardware playback and both
 // MIDI writers. Preserve each release and never cross the next cell.
 export function performed(pattern:Pattern):Note[] {
-  const notes=scheduled(pattern)
+  const grid=scheduled(pattern)
+  const notes=grid.some(n=>n.roll) ? grid.flatMap(expandRoll).sort((a,b)=>a.step-b.step||a.pitch-b.pitch) : grid
   if(!notes.some(n=>n.delay||n.releaseTrim))return notes
   return notes.map(n=>{
     if(!n.delay&&!n.releaseTrim)return n
@@ -23,6 +24,29 @@ export function performed(pattern:Pattern):Note[] {
     return {...n,step:n.step+shift,length:n.length-shift-(n.releaseTrim??0)/120}
   }).sort((a,b)=>a.step-b.step||a.pitch-b.pitch)
 }
+// Chance resolves once for the group. Keep all strokes inside the swung
+// cell. A gate can never extend past the next contact on the same pad.
+function expandRoll(note:Note):Note[] {
+  if(!note.roll)return [note]
+  const {roll,delay,...hit}=note
+  const strokes=[{tick:delay??0,velocity:note.velocity},...roll]
+  const start=Math.floor(note.step)
+  const swing=Math.round(120*(note.step-start))
+  // Reserve a full MIDI tick for every later stroke, including tick 119.
+  // Otherwise a tight flam plus swing can produce two simultaneous attacks.
+  let next=swing
+  const ticks=strokes.map(({tick},i)=>{
+    const target=swing+Math.round(tick*(120-swing)/120)
+    const at=Math.min(120-strokes.length+i,Math.max(next,target))
+    next=at+1
+    return at
+  })
+  return strokes.map(({velocity},i)=>{
+    const span=(ticks[i+1]??120)-ticks[i]
+    return {...hit,velocity,step:start+ticks[i]/120,length:span*(note.hit?.gate||100)/12000}
+  })
+}
+
 function scheduled(pattern:Pattern):Note[] {
   if(pattern.voice!=='drums'||(!pattern.rhythm&&!pattern.notes.some(n=>n.hit))) return pattern.notes
   const result:Note[]=[]
@@ -80,6 +104,7 @@ export function tripletHits(pattern:Pattern, selected:ReadonlySet<Note>) {
   for (const note of pattern.notes) {
     result.push(note)
     if (!selected.has(note)) continue
+    if (note.roll) throw Error('Clear the roll before expanding a hit into triplets.')
     if (note.delay || (note.hit?.gate && note.hit.gate!==100) || (note.hit?.chance??100)!==100)
       throw Error('Choose on-grid hits with 100% chance and gates set to 0 or 100%.')
     if (note.step+4>pattern.bars*16) throw Error('Leave a full beat after each triplet start.')

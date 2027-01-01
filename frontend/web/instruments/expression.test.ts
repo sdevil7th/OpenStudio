@@ -144,13 +144,14 @@ it('records held chords from the first attack, pedal release, repeated pitch, be
   expect(()=>take.finish(12000)).toThrow()
 })
 
-it('rejects ambiguous retriggers and clips held notes at the pattern end without mutating the original',()=>{
+it('combines same-cell retriggers and clips held notes at the pattern end without mutating the original',()=>{
   const source=emptyPattern()
   const invalid=new MidiTake(source)
   const press=Uint8Array.of(144,60,99)
   invalid.receive(press,0)
-  invalid.receive(press,1)
-  expect(()=>invalid.finish(500)).toThrow(/overlap/)
+  invalid.receive(Uint8Array.of(144,60,111),1)
+  expect(invalid.joined).toBe(1)
+  expect(invalid.finish(500).notes).toEqual([{pitch:60,step:0,length:4,velocity:111}])
   expect(source.notes).toEqual([])
   const valid=new MidiTake(source)
   valid.receive(press,0)

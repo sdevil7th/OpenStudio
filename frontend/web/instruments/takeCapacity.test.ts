@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest'
-import {emptyPattern} from './pattern'
+import {emptyPattern,PatternWorkLimit,validatePattern,type Pattern} from './pattern'
 import {starters} from './starters'
 import {MidiTake,TakeFull} from './take'
 import type {Zone} from './mpe'
@@ -64,4 +64,93 @@ it('reclaims gestures trimmed by a snapped release without dropping points on th
   expect(saved.notes.map(note=>note.mpe?.length)).toEqual([340,342,342])
   expect(saved.notes[1].mpe?.at(-1)?.pressure).toBe(119)
   expect(saved.notes[2].mpe?.at(-1)?.pressure).toBe(120)
+})
+
+function longPad(count:number) {
+  const starter='Distant tide'
+  const pattern:Pattern={...emptyPattern(),bars:8,tempo:80,starter,voice:starters[starter].voice,
+    notes:[{step:0,pitch:72,length:4,velocity:110}],controls:[{lane:'timbre',step:0,value:64}]}
+  const original=structuredClone(pattern)
+  const take=new MidiTake(pattern)
+  // At 80 BPM each step takes 187.5 ms. One held step plus this preset's
+  // release costs 306,601 samples. 109 notes fit, 110 exceed the cap.
+  for (let step=0;step<count;step++) {
+    const start=step*187.5
+    take.receive(Uint8Array.of(144,60,100),start)
+    take.receive(Uint8Array.of(160,60,37),start+45)
+    take.receive(Uint8Array.of(128,60,0),start+150)
+  }
+  take.receive(Uint8Array.of(176,74,21),120*187.5)
+  const result=take.finish(121*187.5)
+  expect(pattern).toEqual(original)
+  return {take,result}
+}
+
+it('offers the longest renderable prefix with note expression and late controls, leaving the previous pattern intact',()=>{
+  const {take,result}=longPad(116)
+  expect(take.count).toBe(116)
+  expect(take.retainedAfterLimit).toBe(109)
+  expect(result.notes).toHaveLength(109)
+  expect(result.notes.at(-1)).toMatchObject({step:108,length:1,mpe:[{keyPressure:true,pressure:37}]})
+  expect(result.controls).toEqual([{lane:'timbre',step:120,value:21}])
+  expect(validatePattern(result)).toEqual(result)
+  const extra={...result.notes[0],step:109}
+  expect(()=>validatePattern({...result,notes:[...result.notes,extra]})).toThrow(PatternWorkLimit)
+})
+
+it('does not offer a shortened take at the last valid note or conceal other validation failures',()=>{
+  const {take,result}=longPad(109)
+  expect(take.retainedAfterLimit).toBeUndefined()
+  expect(result.notes).toHaveLength(109)
+  const invalid=new MidiTake({...emptyPattern(),tempo:0})
+  invalid.receive(Uint8Array.of(144,60,99),0)
+  expect(()=>invalid.finish(100)).toThrow(/Unsupported instrument pattern/)
+  expect(invalid.retainedAfterLimit).toBeUndefined()
+})
+
+it('counts individual drum strokes and never returns half of a roll',()=>{
+  const take=new MidiTake({...emptyPattern(),tempo:80,bars:8,voice:'drums',starter:'Acoustic kit'})
+  for(let step=0;step<25;step++)
+    for(let hit=0;hit<8;hit++)take.receive(Uint8Array.of(144,49,88+hit),step*187.5+hit*10)
+  const saved=take.finish(5000)
+  expect(take.count).toBe(200)
+  expect(take.retainedAfterLimit).toBe(176)
+  expect(saved.notes).toHaveLength(22)
+  expect(saved.notes.every(n=>n.roll?.length===7)).toBe(true)
+  expect(validatePattern(saved)).toEqual(saved)
+})
+
+it('rejects a partial CC121 before touching pressure, pedals or the last controller lanes',()=>{
+  const starter='Velvet horizon'
+  const take=new MidiTake({...emptyPattern(),starter,voice:starters[starter].voice,bars:8})
+  take.receive(Uint8Array.of(144,60,100),0)
+  take.receive(Uint8Array.of(160,60,91),0)
+  take.receive(Uint8Array.of(144,64,88),0)
+  take.receive(Uint8Array.of(176,64,127),0)
+  for(let i=0;i<127;i++){
+    if(i===1)take.receive(Uint8Array.of(128,64,0),125)
+    take.receive(Uint8Array.of(176,74,i),125*i)
+    take.receive(Uint8Array.of(176,1,127-i),125*i)
+  }
+  // Two remaining slots cannot hold the four lanes of a full reset.
+  expect(()=>take.receive(Uint8Array.of(176,121,0),15875)).toThrow(TakeFull)
+  expect(take.held).toEqual([60,64])
+  const saved=take.finish(16000)
+  expect(saved.notes[0].mpe).toEqual([{at:0,bend:0,pressure:91,slide:64,keyPressure:true}])
+  expect(saved.notes[1].length).toBe(128)
+  expect(saved.controls).toHaveLength(254)
+  expect(saved.controls?.at(-1)?.step).toBe(126)
+})
+
+it('admits a whole reset at capacity when both lanes are already present on that step',()=>{
+  const take=new MidiTake({...emptyPattern(),bars:8})
+  take.receive(Uint8Array.of(144,60,100),0)
+  for(let i=0;i<128;i++){
+    take.receive(Uint8Array.of(224,0,96),125*i)
+    take.receive(Uint8Array.of(176,11,80),125*i)
+  }
+  take.receive(Uint8Array.of(176,121,0),15900)
+  const saved=take.finish(16000)
+  expect(saved.controls).toHaveLength(256)
+  expect(saved.controls?.slice(-2)).toEqual([{lane:'bend',step:127,value:0},{lane:'expression',step:127,value:127}])
 })

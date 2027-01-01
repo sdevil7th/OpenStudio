@@ -116,7 +116,7 @@ export function MidiExchange({ context, complete, direct, startFrets, startTechn
 
   return <dialog ref={dialog} aria-label="MIDI" className="os-midi" onKeyDown={e => e.stopPropagation()}
     onCancel={e => { e.stopPropagation(); e.preventDefault(); if (!busy) close() }}>
-    {arranging && context && <SequencePane context={context} pattern={pattern} song={song}
+    {arranging && context && <SequencePane initialQuantize={excerpt?.quantize} context={context} pattern={pattern} song={song}
       back={() => arrange(false)} close={close} complete={complete} lock={setBusy}/>}
     {panel==='switches' && <SwitchExport {...{pattern,busy,error}} close={()=>{report('');show(undefined)}} save={download} file={save} lock={setBusy}/>}
     {open && panel==='take' && <TakeRecorder {...{startHat,startPad,padBank,chooseBank}} startFrets={startFrets} startTechnique={startTechnique} startVelocity={startVelocity} player={player} context={context} snap={snap} members={allMembers} pattern={pattern} close={()=>direct?close():show(undefined)}
@@ -206,9 +206,16 @@ export function MidiExchange({ context, complete, direct, startFrets, startTechn
             </select>
           </label>
         </div>
-        <p>{song.bars} {song.bars === 1 ? 'bar' : 'bars'} available. Notes snap to 1/16. Other controllers stay in the file.</p>
+        {excerpt.voice==='drums'&&<label className="os-seq-confirm">
+          <input type="checkbox" checked={excerpt.quantize!==false}
+            onChange={e=>setExcerpt({...excerpt,quantize:e.currentTarget.checked})}/>Snap drum hits to 1/16
+        </label>}
+        <p>{song.bars} {song.bars === 1 ? 'bar' : 'bars'} available. {excerpt.voice==='drums'
+          ? 'Flams and rolls keep their spacing. Turn off snap to keep the first hit off the grid.'
+          : 'Notes snap to 1/16.'} Other controllers stay in the file.</p>
         {draft && <div className="os-midi-summary" role="status">
           <strong>{draft.notes.length} {draft.notes.length === 1 ? 'note' : 'notes'} · {draft.tempo} BPM{next.tempoRounded && ' (rounded)'}</strong>
+          {draft.notes.some(n=>n.roll)&&<p>Includes {draft.notes.reduce((sum,n)=>sum+(n.roll?.length??0),0)} extra drum strikes. Choose Edit notes to adjust each hit.</p>}
           {!!next.adjusted && <p>Timing or length adjusted for {next.adjusted} {next.adjusted === 1 ? 'note' : 'notes'}.</p>}
           {undo && <p>This replaces the current pattern. Undo restores it.</p>}
         </div>}

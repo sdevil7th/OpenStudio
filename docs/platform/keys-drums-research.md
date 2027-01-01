@@ -174,3 +174,8 @@ preference and instrument response on hardware remain `not_asserted`.
 ## Listening and limits
 
 Audition at matched levels, both solo and with other voices. Check whether soft attacks speak clearly, held notes stay in tune and rapid accents leave room for the next hit. The models require no samples, paid services or network calls. Deterministic signal checks can identify clipping, discontinuities and incorrectly routed gestures. Perceived realism and musical preference require listening.
+### Grace strikes, drags and rolls
+
+[Drumeo's flam lesson](https://www.drumeo.com/beat/flam/) describes the lighter lead-in and stronger main hit. [Logic Pro's step sequencer](https://support.apple.com/en-gb/102117) demonstrates editing repeat counts inside a step. OpenStudio keeps a separate timing and velocity for every hit. On web and mobile a flam begins within the selected step, so its accented strike is later than the start of that step. Drag adds a second grace stroke. Roll divides the space remaining in the step. The editor can adjust the lead as well as every following contact.
+
+The recorder keeps as many as eight hits per pitch per sixteenth at 480 PPQ. Snap anchors the first hit and carries the spacing of a double across the rounding boundary. Free timing rounds each strike independently. A hit at the same tick keeps the stronger velocity. Chance applies once to the group. Swing shifts and compresses its span with one tick reserved per hit. A nonzero gate ends each strike by the next one. Archive and MIDI regressions include the final ticks of a heavily swung step, same-pitch hits, tempo changes, an empty hat lane and replay after a split. No drum audio from any third party is needed.

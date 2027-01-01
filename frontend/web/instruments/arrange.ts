@@ -6,7 +6,7 @@ import {controlsFor,expressionSlice} from './zoneImport'
 import { sliceControls } from './expression'
 import { noteLimit, type Control, atStep, patternFrames, stereoPattern, lanes, pitchName, validatePattern, voices, type Note, type Pattern, type Voice } from './pattern'
 import {isStudioKit,studioKitPitches} from './studioKit'
-import { drumPatch,checkPitch,noteEnd, type MidiSong, type Part } from './midi'
+import { drumPatch,checkPitch,importDrumHits,noteEnd, type MidiSong, type Part } from './midi'
 import type { TimedSong } from './passage'
 export { sessionMidi, hasSessionMidi } from './sessionMidi'
 
@@ -17,7 +17,7 @@ export interface ArrangementContext {
   commit(snapshot: Snapshot, selected: string): Promise<void>
 }
 
-export interface Choice { index: number; voice: Voice }
+export interface Choice { index: number; voice: Voice; quantize?:boolean }
 interface Segment { start: number; pattern: Pattern; key: string; offset:number; length:number }
 interface Lane { name: string; segments: Segment[]; volume?:number }
 export interface Sequence {
@@ -130,17 +130,22 @@ export function repeatPattern(context: ArrangementContext, source: Pattern, coun
 
 // Quantize once in the file's timebase. Limit note expansion before allocation.
 // A sustained note that cannot fit in one recipe is explicitly rearticulated.
-function quantize(song: MidiSong, plan: Sequence, part: Part, voice: Voice, remaining: number, longHolds:boolean) {
+function quantize(song: MidiSong, plan: Sequence, part: Part, choice: Choice, remaining: number, longHolds:boolean) {
+  const {voice}=choice
+  const steps=plan.clock?.windows.at(-1)?.stop ?? 16*song.bars
+  if (voice==='drums') {
+    const drums=importDrumHits(part.notes,song.ppq,0,steps,choice.quantize!==false,remaining,'Too many notes. Select fewer parts.')
+    plan.adjusted+=drums.adjusted
+    return drums.notes
+  }
   const until = new Map<number,number>()
   const result: Note[] = []
-  const steps=plan.clock?.windows.at(-1)?.stop ?? 16*song.bars
   for (const event of part.notes) {
     const { pitch, velocity } = event
-    check(!event.mpe || voice!=='drums','Choose a pitched voice for an MPE part.')
     checkPitch(voice,pitch)
     const start = event.start * 4 / song.ppq, finish = noteEnd(song,event,voice) * 4 / song.ppq
     let step = Math.min(steps - 1, Math.round(start))
-    const stop = voice === 'drums' ? step + 1 : Math.max(step + 1, Math.round(finish))
+    const stop = Math.max(step + 1, Math.round(finish))
     check(step >= (until.get(pitch) ?? 0), 'Notes overlap after snapping to sixteenths.')
     until.set(pitch, stop)
     if (start !== step || finish !== stop) ++plan.adjusted
@@ -157,10 +162,14 @@ function quantize(song: MidiSong, plan: Sequence, part: Part, voice: Voice, rema
   return result.sort((a,b) => a.step - b.step || a.pitch - b.pitch)
 }
 
+function strikeCount(notes:Note[]) {
+  return notes.reduce((count,n)=>count+1+(n.roll?.length??0),0)
+}
+
 // Dense MPE controller streams can reach the per-pattern gesture budget
 // before the note budget. Count only the window, including its chased point.
 function fits(active:Note[],start:number,stop:number,bars:Pattern['bars']){
-  if(active.length>noteLimit(bars)) return false
+  if(active.length>noteLimit(bars) || strikeCount(active)>noteLimit(bars)) return false
   let points=0
   for(const note of active) if(note.mpe){
     const from=Math.max(start,note.step)
@@ -256,15 +265,16 @@ export function arrangeSong(context: ArrangementContext, song: TimedSong, choice
   plan.clock=clock
   const seen = new Set<number>()
   let remaining = 512*128
-  for (const {index,voice} of choices) {
+  for (const choice of choices) {
+    const {index,voice}=choice
     const part = song.parts[index]
     check(part && !seen.has(index), 'Choose each part at most once.')
     seen.add(index)
     const name=voices[voice]+' '+(plan.lanes.length + 1)+(part.layer?' · Layer '+part.layer:'')
     const lane: Lane = { name, segments:[] }
     try {
-      const events = quantize(song, plan, part, voice, remaining,longHolds || !!clock.windows.length)
-      remaining -= events.length
+      const events = quantize(song, plan, part, choice, remaining,longHolds || !!clock.windows.length)
+      remaining -= strikeCount(events)
       const source=song.useControls ? song.performance?.[controlsFor(part)] : undefined
       const controls=source?.filter(p=>(voice==='drums')===(p.lane==='hat') &&
         (song.sustain!==false || p.lane!=='damper'))

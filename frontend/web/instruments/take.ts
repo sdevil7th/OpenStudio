@@ -3,7 +3,7 @@ import { compact,level } from './expression'
 import {defaults,laneForCC,pointId,pointLimit,type Lane} from './controllerLanes'
 import {starters} from './starters'
 import { noteOn } from './controllerInput'
-import { noteLimit, validatePattern, type Pattern, type Note, type Control, type Gesture } from './pattern'
+import { maxRollStrokes, noteLimit, PatternWorkLimit, validatePattern, type Pattern, type Note, type Control, type Gesture } from './pattern'
 
 // A full take is still playable. The transport offers its captured prefix.
 export class TakeFull extends Error {}
@@ -28,14 +28,39 @@ export class MidiTake {
   private heldEnds=new Set<number>()
   private points=new Map<number,Control>()
   private changed=new Set<Lane>()
+  private checkControllers(extra:number) {
+    if(this.points.size+extra>pointLimit)
+      throw new TakeFull('Recording stopped at the '+pointLimit+' controller point limit.')
+  }
   private point(step:number,lane:Lane,value:number) {
     const id=pointId(step,lane)
-    if(this.points.size>=pointLimit && !this.points.has(id))
-      throw new TakeFull('Recording stopped at the '+pointLimit+' controller point limit.')
+    if (!this.points.has(id)) this.checkControllers(1)
     this.changed.add(lane)
     this.points.set(id,{lane,step,value})
   }
   private notes:Note[]=[]
+  private lastHit=new Map<number,{note:Note;onset:number}>()
+  private extras=0
+  joined=0
+  private repeatDrum(note:Note,onset:number,precise:number,velocity:number) {
+    const last=note.roll?.at(-1)
+    const lead=note.delay??0
+    const tick=Math.min(119,this.quantize
+      ? lead+Math.round((precise-onset)*120)
+      : Math.round((precise-note.step)*120))
+    if(tick<=(last?.tick??lead)){
+      const hit=last??note
+      hit.velocity=Math.max(hit.velocity,velocity)
+      this.joined++
+      return
+    }
+    if(this.count>=noteLimit(this.pattern.bars))throw new TakeFull('Hit limit reached. Recording stopped.')
+    if((note.roll?.length??0)>=maxRollStrokes-1)
+      throw new TakeFull('Recording stopped at eight hits on one pad in a step.')
+    const roll=note.roll??=[]
+    roll.push({tick,velocity})
+    this.extras++
+  }
   private members=new Map<number,Note>()
   private values=new Map<number,typeof neutral>()
   quantize=true
@@ -47,7 +72,7 @@ export class MidiTake {
     this.first=time
   }
   get started() { return this.first!==undefined }
-  get count() { return this.notes.length }
+  get count() { return this.notes.length+this.extras }
   get held() { return [...this.voices.keys()] }
   position(time:number) {
     return this.first===undefined ? 0 : Math.max(0,(time-this.first)*this.pattern.tempo/15000)
@@ -71,7 +96,17 @@ export class MidiTake {
     }
     stamp(note,point)
   }
-  private checkReset(channel:number,manager:number) {
+  private checkReset(channel:number,manager:number,step:number) {
+    // A member reset has no shared lane writes. A channel or manager
+    // reset writes every changed lane plus bend and expression together.
+    if ((manager<0 || channel===manager) && this.points.size+this.changed.size+2>pointLimit) {
+      const lanes=new Set(this.changed)
+      lanes.add('bend')
+      lanes.add('expression')
+      let needed=0
+      for (const lane of lanes) if (!this.points.has(pointId(step,lane))) ++needed
+      this.checkControllers(needed)
+    }
     // CC121 may reset an entire zone in one packet. Preflight all fingers
     // before lifting pedals or overwriting any of their current points.
     if (this.gestureCount+this.voices.size<=gestureLimit) return
@@ -220,6 +255,26 @@ export class MidiTake {
     if (precise>=this.steps) return
     const edge=this.quantize?Math.round(precise):precise,step=Math.min(this.steps-1,this.quantize?edge:Math.floor(precise))
     if (attack) {
+      const saved=this.lastHit.get(pitch)
+      // Quantize only the lead of a flam. The quieter and louder hits can
+      // lie on opposite sides of the rounding boundary inside a single cell.
+      if (this.pattern.voice==='drums' && saved && (saved.note.step===step ||
+          saved.note.step===Math.floor(precise) && Math.floor(saved.onset)===Math.floor(precise))) {
+        this.repeatDrum(saved.note,saved.onset,precise,attack.velocity)
+        return attack
+      }
+      if(saved?.note.step===step){
+        if(member)throw new TakeFull('Recording stopped at two independent bends on the same pitch and step.')
+        // Pitched grid cells have one editable gesture. Keep the original
+        // attack position, stronger velocity and final key lift.
+        const note=saved.note
+        note.velocity=Math.max(note.velocity,attack.velocity)
+        delete note.releaseTrim
+        this.voices.set(pitch,{note,channel,released:false})
+        this.joined++
+        return attack
+      }
+      if (this.count>=noteLimit(this.pattern.bars)) throw new TakeFull('Note limit reached. Recording stopped.')
       // Every new MPE note owns an initial point. Admit it before the
       // replacement strike can release an existing note on this member.
       if (member) this.checkSpace(1)
@@ -228,7 +283,6 @@ export class MidiTake {
       const previous=this.voices.get(pitch)
       if(member && previous && !previous.released && previous.channel!==channel) throw Error('Use distinct pitches for simultaneous MPE notes.')
       if (previous) this.release(pitch,step)
-      if (this.notes.length>=noteLimit(this.pattern.bars)) throw new TakeFull('Note limit reached. Recording stopped.')
       const delay=this.quantize?0:Math.min(119,Math.round((precise-step)*120))
       const note={...attack,step,length:1,...(delay&&{delay})}
       if(member){
@@ -237,6 +291,7 @@ export class MidiTake {
         this.gesture(note,{at:0,...this.values.get(channel)??neutral})
       }
       this.notes.push(note)
+      this.lastHit.set(pitch,{note,onset:precise})
       if (this.pattern.voice!=='drums') this.voices.set(pitch,{note,channel,released:false})
       return attack
     }
@@ -249,7 +304,7 @@ export class MidiTake {
       }
       return
     }
-    if (kind===11 && pitch===121) this.checkReset(channel,manager)
+    if (kind===11 && pitch===121) this.checkReset(channel,manager,step)
     if (kind===8 || kind===9 && !value) this.lift(channel,pitch,edge)
     if (member && kind===11 && pitch===67 && this.pattern.starter && starters[this.pattern.starter]?.studio)
       this.zoneSoft[channel]=value
@@ -285,6 +340,8 @@ export class MidiTake {
       }
     }
   }
+  private reducedCount?:number
+  get retainedAfterLimit() { return this.reducedCount }
   finish(time:number) {
     if (!this.armed || !this.notes.length) throw Error('Play a note before finishing the take.')
     this.armed=false
@@ -310,7 +367,28 @@ export class MidiTake {
     const next={...this.pattern,notes:this.notes.map(trimGesture)}
     delete next.controls
     if (controls.length) next.controls=controls
-    return validatePattern(next)
+    try { return validatePattern(next) }
+    catch (error) {
+      if (!(error instanceof PatternWorkLimit)) throw error
+      // Search in strike order. Retain whole rolls, original releases and
+      // all controls, including pedal lifts after the last retained attack.
+      // With fixed timing and pedal lanes each extra note only adds cost.
+      let low=1,high=next.notes.length-1
+      let best:Pattern|undefined
+      while (low<=high) {
+        const count=Math.floor((low+high)/2)
+        try {
+          best=validatePattern({...next,notes:next.notes.slice(0,count)})
+          low=count+1
+        } catch (reason) {
+          if (!(reason instanceof PatternWorkLimit)) throw reason
+          high=count-1
+        }
+      }
+      if (!best) throw error
+      this.reducedCount=best.notes.reduce((n,note)=>n+1+(note.roll?.length??0),0)
+      return best
+    }
   }
 }
 

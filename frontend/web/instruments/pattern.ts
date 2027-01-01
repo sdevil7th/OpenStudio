@@ -13,7 +13,11 @@ export const voices = { keys: 'Keys', pluck: 'Pluck', bass: 'Bass', drums: 'Drum
 export type Voice = keyof typeof voices
 // at is measured from note-on in 64th notes. Pitch is signed 14-bit MPE.
 export interface Gesture {at:number;bend:number;pressure:number;slide:number;keyPressure?:true}
-export interface Note { releaseTrim?:number; delay?:number; hit?:{chance:number;gate:number}; pitch: number; step: number; length: number; velocity: number; mpe?:Gesture[] }
+// Drum strokes share the lead's chance, with individual velocities and
+// absolute ticks from the beginning of the sixteenth at 480 PPQ.
+export interface RollStroke { tick:number; velocity:number }
+export const maxRollStrokes=8
+export interface Note { roll?:RollStroke[]; releaseTrim?:number; delay?:number; hit?:{chance:number;gate:number}; pitch: number; step: number; length: number; velocity: number; mpe?:Gesture[] }
 export type {Lane} from './controllerLanes'
 export interface Control { lane: Lane; step: number; value: number }
 export function stereoModel(model:number){
@@ -73,6 +77,10 @@ const kitLifetime:Record<number,number>={
 }
 export const kitDecayMs=(pitch:number)=>kitLifetime[pitch]??980
 
+// A recording may offer a shorter take when only the render budget fails.
+// Shape, timing and controller errors must still reject the whole input.
+export class PatternWorkLimit extends Error {}
+
 export function validatePattern(input: unknown): Pattern {
   const has=(key:string)=>!!input && typeof input==='object' && Object.prototype.hasOwnProperty.call(input,key)
   const [phased,preset,automated,patched,configured,acousticVoice]=
@@ -119,19 +127,32 @@ export function validatePattern(input: unknown): Pattern {
   }
   const expanded = voice==='drums' && typeof starter==='string' && isStudioKit(starter)
   const drumPitches = expanded ? studioKitPitches : lanes
-  let points=0
+  let points=0,attacks=notes.length
   const events = Array.from(notes, input => {
     const expressed=!!input && Object.prototype.hasOwnProperty.call(input,'mpe')
     const hit=!!input&&Object.prototype.hasOwnProperty.call(input,'hit')
     const shifted=!!input&&Object.prototype.hasOwnProperty.call(input,'delay')
+    const rolled=!!input&&Object.prototype.hasOwnProperty.call(input,'roll')
     const short=!!input&&Object.prototype.hasOwnProperty.call(input,'releaseTrim')
-    const note = object(input,4+Number(expressed)+Number(hit)+Number(shifted)+Number(short))
+    const note = object(input,4+Number(expressed)+Number(hit)+Number(shifted)+Number(short)+Number(rolled))
     const step = integer(note.step, 0, bars * 16 - 1)
     const pitch = integer(note.pitch, expanded ? 22 : 24, 95)
     if (voice === 'drums' && !drumPitches.includes(pitch)) throw Error('Unknown drum pad.')
     const length = integer(note.length, 1, voice === 'drums' ? 1 : bars * 16 - step)
     const event:Note={ pitch, step, length, velocity: integer(note.velocity, 1, 127) }
     if(shifted) event.delay=integer(note.delay,1,119)
+    if(rolled){
+      if(voice!=='drums'||!Array.isArray(note.roll)||!note.roll.length||note.roll.length>=maxRollStrokes)
+        throw Error('Each drum step can hold one hit and up to seven extra strokes.')
+      attacks+=note.roll.length
+      if(attacks>noteLimit(bars)) throw Error('This pattern holds up to '+noteLimit(bars)+' hits including rolls.')
+      let tick=event.delay??0
+      event.roll=Array.from(note.roll,stroke=>{
+        const extra=object(stroke,2)
+        tick=integer(extra.tick,tick+1,119)
+        return {tick,velocity:integer(extra.velocity,1,127)}
+      })
+    }
     if(short){
       if(voice==='drums')throw Error('Use the drum gate for drum hits.')
       event.releaseTrim=integer(note.releaseTrim,1,119)
@@ -164,7 +185,7 @@ export function validatePattern(input: unknown): Pattern {
     end.set(note.pitch, note.step + note.length)
   }
   // Keep offline work close to the former worst case (128 notes of one bar at 50 BPM).
-  const workload = events.reduce((sum,n)=>sum+n.length,0)
+  const workload = events.reduce((sum,n)=>sum+n.length+(n.roll?.length??0),0)
   const pitched=patch ?? profile
   const settings=studio??defaults
   let cost=atStep(tempo,workload)+(pitched?releaseFrames(pitched)*events.length:0)
@@ -175,7 +196,7 @@ export function validatePattern(input: unknown): Pattern {
     if(voice==='drums'){
       cost=events.reduce((sum,n)=>{
         const ms=kitDecayMs(n.pitch)
-        return sum+Math.min(duration-atStep(tempo,n.step)+1,Math.ceil(ms*sampleRate/1000)+1)
+        return sum+(1+(n.roll?.length??0))*Math.min(duration-atStep(tempo,n.step)+1,Math.ceil(ms*sampleRate/1000)+1)
       },0)
     }else if(automation.some(c=>c.lane==='damper' && c.value>0)){
       // Pedalling can keep any strike active through the end of the clip.
@@ -184,7 +205,7 @@ export function validatePattern(input: unknown): Pattern {
     // No Studio voice renders past the clip or outside the 32-slot pool.
     cost=Math.min(cost,32*duration)
   }
-  if (cost>32*1024*1024) throw Error('Split these sustained notes into fewer voices or shorter patterns.')
+  if (cost>32*1024*1024) throw new PatternWorkLimit('Split these sustained notes into fewer voices or shorter patterns.')
   return { version, voice:voice as Voice, tempo, bars, notes: events,...(rhythm&&{rhythm}),
     ...(studio && {studio}),
     ...(patch && {synth:patch}),

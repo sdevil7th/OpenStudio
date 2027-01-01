@@ -231,6 +231,7 @@ export function Roll({ pattern, padBank=0, snap, toggleSnap, base, count, first,
             aria-pressed={!!note}
             aria-description={note ? (multi && selection.has(noteKey(note))?'Selected · ':'')+
               'Velocity '+note.velocity+' · '+Number((note.length-((note.releaseTrim??0)+(note.delay??0))/120).toFixed(3))+' steps'+
+              (note.roll?' · '+(note.roll.length+1)+' hits · Ticks '+[note.delay??0,...note.roll.map(h=>h.tick)].join(', '):'')+
               (note.delay?' · Starts '+Number((note.delay/(pattern.tempo*8)*1000).toFixed(1))+' ms after the grid':'') : 'Empty'}
             data-playing={step === playing} data-beat={onBeat} data-bar={downbeat}
             data-selected={!!note && selection.has(noteKey(note))}
@@ -242,6 +243,7 @@ export function Roll({ pattern, padBank=0, snap, toggleSnap, base, count, first,
             {note && <span data-start={note.step === step} data-end={note.step + note.length === step + 1}
               style={{ right:note.step+note.length===step+1&&note.releaseTrim?'min(calc(100% - 6px), '+note.releaseTrim/1.2+'%)':undefined,
                 left:note.step===step&&note.delay?'min(calc(100% - 6px), '+note.delay/1.2+'%)':undefined, '--note-level': 0.45 + 0.55 * note.velocity / 127 } as CSSProperties}/> }
+            {note?.roll && note.step===step && <b aria-hidden="true" className="os-stroke-count">×{note.roll.length+1}</b>}
           </button>
         })}
       </div>

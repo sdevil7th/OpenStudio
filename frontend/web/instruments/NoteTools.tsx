@@ -5,6 +5,7 @@ import { noteKeys, type Meter } from './grid'
 import { starters } from './starters'
 import { performed, tripletHits } from './drumTiming'
 import { validatePattern, pitchName, type Note, type Pattern } from './pattern'
+import { applyDrumStrokes, DrumRollEditor, strokes } from './DrumRollEditor'
 import { transform, type Transform } from './transform'
 
 export function NoteTools({ pattern, chosen, meter, close, apply }: {
@@ -12,8 +13,10 @@ export function NoteTools({ pattern, chosen, meter, close, apply }: {
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [error, warn] = useState('')
-  const [operation, action] = useState<NonNullable<Transform['operation']>|'rhythm'|'triplets'>('move')
   const selected=chosen[0]
+  const [hits,changeHits]=useState(()=>selected?strokes(selected):[])
+  const [operation, action] = useState<NonNullable<Transform['operation']>|'rhythm'|'triplets'|'roll'>(
+    chosen.length===1 && selected.roll ? 'roll' : 'move')
   const [whole, all] = useState(!selected)
   useEffect(() => {
     const el = dialog.current!
@@ -21,6 +24,9 @@ export function NoteTools({ pattern, chosen, meter, close, apply }: {
     return () => el.close()
   }, [])
   const drums = pattern.voice === 'drums'
+  const oneDrum=drums&&!whole&&chosen.length===1
+  const unchanged=operation==='roll' && oneDrum && hits.length===(selected.roll?.length??0)+1 &&
+    strokes(selected).every((h,i)=>hits[i].tick===h.tick && hits[i].velocity===h.velocity)
   const steps = 16 * pattern.bars
   const number = (title:string, name:string, min:number, max:number, value = 0) =>
     <label key={name}>{title}<input type="number" name={name} required min={min} max={max} step={1} defaultValue={value}/></label>
@@ -31,6 +37,11 @@ export function NoteTools({ pattern, chosen, meter, close, apply }: {
       e.preventDefault()
       const form = new FormData(e.currentTarget)
       try {
+        if(operation==='roll'){
+          if(!oneDrum)throw Error('Select one drum hit to edit its timing.')
+          if(!unchanged)apply(applyDrumStrokes(pattern,selected,hits))
+          return
+        }
         if(operation==='triplets'){
           const first=Number(form.get('first'))-1,last=Number(form.get('last'))-1
           const targets=new Set(whole?pattern.notes.filter(n=>n.step>=first&&n.step<=last):chosen)
@@ -67,8 +78,8 @@ export function NoteTools({ pattern, chosen, meter, close, apply }: {
       } catch (reason) { warn(reason instanceof Error ? reason.message : 'Invalid edit.') }
     }}>
       {selected && <div className="flex gap-2">
-        <button type="button" aria-pressed={!whole} onClick={() => all(false)}>{chosen.length>1 ? chosen.length+' selected' : pitchName(selected.pitch, drums)+' · step '+(selected.step+1)}</button>
-        <button type="button" aria-pressed={whole} onClick={() => all(true)}>Step range</button>
+        <button type="button" aria-pressed={!whole} onClick={() => { all(false);warn('') }}>{chosen.length>1 ? chosen.length+' selected' : pitchName(selected.pitch, drums)+' · step '+(selected.step+1)}</button>
+        <button type="button" aria-pressed={whole} onClick={() => { if(operation==='roll')action('move');all(true);warn('') }}>Step range</button>
       </div>}
       {whole && <>
         <p>Changes all notes starting in this range, including hidden octaves.</p>
@@ -83,6 +94,7 @@ export function NoteTools({ pattern, chosen, meter, close, apply }: {
         <option value="reverse">Reverse range</option>
         <option value="accent">Accent beats</option>
         <option value="ramp">Velocity ramp</option>
+        {drums && <option value="roll" disabled={!oneDrum}>Flam, drag or roll{!oneDrum?' · select one hit':''}</option>}
         {drums && <option value="triplets">Eighth-note triplets</option>}
         {drums && <option value="rhythm">Swing, chance and gate</option>}
         {!drums && <>
@@ -93,7 +105,9 @@ export function NoteTools({ pattern, chosen, meter, close, apply }: {
           <option value="fifth">Add fifth</option>
         </>}
       </select></label>
-      {operation==='strum'?<>
+      {operation==='roll' && oneDrum ?
+        <DrumRollEditor {...{pattern,selected,hits}} change={next=>{warn('');changeHits(next)}}/>
+      :operation==='strum'?<>
         <p>Choose notes starting together. The first pitch stays on the beat. The others enter later and release at their original times.</p>
         <label>Direction<select name="direction" defaultValue={defaultStrum.direction}>
           <option value="down">Down · low to high</option>
@@ -123,7 +137,7 @@ export function NoteTools({ pattern, chosen, meter, close, apply }: {
       <label>Keep originals<input type="checkbox" name="copy"/></label>
       </>}
       {error && <p role="alert" className="text-amber-200">{error}</p>}
-      <button className="primary w-full">Apply note changes</button>
+      <button className="primary w-full" disabled={unchanged}>Apply note changes</button>
     </form>
   </dialog>
 }

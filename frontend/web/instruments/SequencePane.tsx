@@ -8,6 +8,7 @@ import type { MidiSong } from './midi'
 
 interface Props {
   song?: MidiSong
+  initialQuantize?:boolean
   pattern: Pattern
   context: ArrangementContext
   close(): void
@@ -18,10 +19,11 @@ interface Props {
 
 function message(e: unknown) { return e instanceof Error ? e.message : 'Cannot add the sequence.' }
 
-export function SequencePane({ song, pattern, context, lock, close, back, complete }:Props) {
+export function SequencePane({ song, initialQuantize=true, pattern, context, lock, close, back, complete }:Props) {
   const slots = TRACK_LIMIT - context.state.doc.tracks.length
   const [parts, pick] = useState(() => song?.parts.map((p,i) => ({index:i, voice:p.voice, chosen:i<slots})) ?? [])
   const [splitDrums,split] = useState(false)
+  const [snapDrums,setSnapDrums] = useState(initialQuantize)
   const [count, repeat] = useState(4)
   const [confirmed, approve] = useState(false)
   const [error, report] = useState('')
@@ -31,10 +33,11 @@ export function SequencePane({ song, pattern, context, lock, close, back, comple
   useEffect(() => () => { job.current?.abort() }, [])
   const { plan, issue } = useMemo(() => {
     try {
-      const plan = song ? arrangeSong(context, song, parts.filter(p=>p.chosen),true) : repeatPattern(context,pattern,count,splitDrums)
+      const plan = song ? arrangeSong(context, song, parts.filter(p=>p.chosen)
+        .map(part=>part.voice==='drums'?{...part,quantize:snapDrums}:part),true) : repeatPattern(context,pattern,count,splitDrums)
       return { plan }
     } catch (e) { return { issue:message(e) } }
-  },[context,pattern,song,parts,count,splitDrums])
+  },[context,pattern,song,parts,count,splitDrums,snapDrums])
   const discard = song && pattern.notes.length > 0
   const selected = parts.filter(p=>p.chosen).length
   async function add(sequence: Sequence) {
@@ -95,6 +98,14 @@ export function SequencePane({ song, pattern, context, lock, close, back, comple
             </div>
           })}
         </div>
+        {parts.some(p=>p.chosen && p.voice==='drums') && <>
+          <label className="os-seq-confirm">
+            <input type="checkbox" checked={snapDrums} onChange={e=>{setSnapDrums(e.currentTarget.checked); report('')}}/>
+            Snap drum hits to 1/16
+          </label>
+          <p>{snapDrums ? 'Snap the first hit of each roll. Keep the spacing between strikes.'
+            : 'Keep drum timing to the nearest MIDI tick at 480 PPQ.'}</p>
+        </>}
       </> : <label>Repetitions
         <input aria-label="Repetitions" type="number" min={1} max={512} inputMode="numeric" value={count || ''}
           onChange={e => { repeat(e.target.valueAsNumber); report('') }}/>
@@ -104,7 +115,8 @@ export function SequencePane({ song, pattern, context, lock, close, back, comple
           <input type="checkbox" checked={splitDrums} onChange={e=>{split(e.target.checked);report('')}}/>
           Separate drum tracks
         </label>
-        {splitDrums && <p>Open and closed hats stay together. Set levels and effects for each track in Mixer.
+        {splitDrums && <p>Open and closed hats stay together. Muted pieces share a track with their open hits.
+          Set levels and effects for each track in Mixer.
           Check the mix level after splitting, as each track has its own peak limit.</p>}
       </>}
       {plan && <div className="os-midi-summary" role="status">
@@ -120,7 +132,7 @@ export function SequencePane({ song, pattern, context, lock, close, back, comple
         </>}
         {!plan.clock && context.state.doc.tempo !== undefined && plan.tempo !== context.state.doc.tempo &&
           <p>The project will stay at {context.state.doc.tempo} BPM. These clips keep their own tempo.</p>}
-        {!!plan.adjusted && <p>{plan.adjusted} notes snapped to the sixteenth-note grid or drum gate.</p>}
+        {!!plan.adjusted && <p>Timing or length adjusted for {plan.adjusted} {plan.adjusted===1?'note':'notes'}.</p>}
         {!!plan.divided && <p>{plan.divided} extra attacks where holds cross clip boundaries.</p>}
       </div>}
       <p>{song ? 'Each time signature starts a bar. Tempo changes split editable clips. Silent passages may become gaps. Set sustain and controllers before choosing a song. ' : ''}

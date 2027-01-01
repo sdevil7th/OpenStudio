@@ -330,15 +330,19 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
     {error && <p role="alert">{error} The previous pattern is unchanged.</p>}
     {result && <>
       {limit && <p role="alert">{limit} You can keep the take up to that point.</p>}
+      {take.retainedAfterLimit!==undefined && <p role="alert">Render limit reached.
+        Only the first {take.retainedAfterLimit} of {take.count} {drums?'hits':'notes'} will be kept.
+        {result.controls?.length ? ' All recorded controller changes remain.' : ''} Cancel to keep the previous pattern.</p>}
       {!frets && startedConnected && !connected && <p>MIDI input disconnected. Review the partial take before keeping it.</p>}
       <p role="status">{result.notes.length} {result.notes.length===1?'note':'notes'} · {result.controls?.length ?? 0} controller {result.controls?.length===1?'point':'points'}</p>
+      {!!take.joined&&<p role="alert">{take.joined} rapid {take.joined===1?'repeat was':'repeats were'} combined with the stronger strike at the same {drums?'tick':'step'}.</p>}
       {!zone&&result.notes.some(n=>n.mpe?.some(p=>p.keyPressure))&&<p>Recorded pressure on individual keys.</p>}
       {zone&&<p>{result.notes.reduce((n,item)=>n+(item.mpe?.length??0),0)} per-note expression points · {zone} zone</p>}
       {solo&&<p>Mono · {technique==='hammer'?'Hammer / pull':'Slide'} · {result.studio?.glide} ms Glide</p>}
       {solo&&timing.skipped>0&&<p role="alert">Skipped {timing.skipped} rapid {timing.skipped===1?'repeat':'repeats'}. Repeat a pitch on a new step or use Bend for one continuous curve.</p>}
       {solo&&timing.full&&<p role="alert">The pattern is full. Kept the first {result.notes.length} notes for review.</p>}
       <ol className="os-take-review">{result.notes.map(n=><li key={n.step+'/'+n.pitch}>
-        {pitchName(n.pitch,drums)} · Step {n.step+1} · Length {n.length} · Velocity {n.velocity}</li>)}</ol>
+        {pitchName(n.pitch,drums)} · Step {n.step+1} · {n.roll?1+n.roll.length+' hits':'Length '+n.length} · Velocity {n.velocity}</li>)}</ol>
       {!!pattern.notes.length && (mixedTechniques?
         <p>Overdub needs the same Glide and no per-note bends. Cancel to keep the original or replace it with this take. Undo restores the original.</p>:<>
         <button className="choice" onClick={()=>{

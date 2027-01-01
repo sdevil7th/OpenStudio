@@ -11,6 +11,7 @@ export function pack(pattern: Pattern) {
   const { notes, controls, ...header } = pattern
   const timing=notes.flatMap((n,i)=>n.hit?[i,n.hit.chance,n.hit.gate]:[])
   const delays=notes.flatMap((n,i)=>n.delay?[i,n.delay]:[])
+  const rolls=notes.flatMap((n,i)=>n.roll?.flatMap(s=>[i,s.tick,s.velocity])??[])
   const trims=notes.flatMap((n,i)=>n.releaseTrim?[i,n.releaseTrim]:[])
   const gestures:number[]=[]
   notes.forEach((n,i)=>n.mpe?.forEach(p=>{
@@ -19,7 +20,7 @@ export function pack(pattern: Pattern) {
     // explicitly so reopening it never converts a Glide take to MPE.
     gestures.push(i,p.at>>8,p.at&255,bend>>8,bend&255,p.pressure|(p.keyPressure?128:0),p.slide)
   }))
-  if (!trims.length && !delays.length && !timing.length && !header.rhythm && !gestures.length && !controls && pattern.bars!==8 && notes.every(n=>n.length<=16))
+  if (!rolls.length && !trims.length && !delays.length && !timing.length && !header.rhythm && !gestures.length && !controls && pattern.bars!==8 && notes.every(n=>n.length<=16))
     return { ...header, notes: notes.map(n =>
       (n.pitch << 17) | (n.step << 11) | ((n.length - 1) << 7) | n.velocity) }
   const events = notes.flatMap(n=>[n.pitch,n.step,n.length-1,n.velocity])
@@ -28,7 +29,8 @@ export function pack(pattern: Pattern) {
     const value=point.value+(bend ? 8192 : 0)
     events.push(point.step | (bend ? 128 : 0), point.lane==='bend'?value>>>7:tags[point.lane], value & 127)
   }
-  return { ...header, ...(trims.length&&{trims:btoa(String.fromCharCode(...trims))}), ...(delays.length&&{delays:btoa(String.fromCharCode(...delays))}), ...(timing.length&&{timing:btoa(String.fromCharCode(...timing))}), ...(gestures.length&&{gestures:btoa(String.fromCharCode(...gestures))}), count:notes.length, events:btoa(String.fromCharCode(...events)) }
+  return { ...header, ...(rolls.length&&{rolls:btoa(String.fromCharCode(...rolls))}),
+    ...(trims.length&&{trims:btoa(String.fromCharCode(...trims))}), ...(delays.length&&{delays:btoa(String.fromCharCode(...delays))}), ...(timing.length&&{timing:btoa(String.fromCharCode(...timing))}), ...(gestures.length&&{gestures:btoa(String.fromCharCode(...gestures))}), count:notes.length, events:btoa(String.fromCharCode(...events)) }
 }
 
 function check(ok:unknown):asserts ok {
@@ -39,7 +41,7 @@ export function unpack(input: unknown) {
   check(input && typeof input==='object' && !Array.isArray(input))
   const value=input as Record<string, unknown>
   if (Object.prototype.hasOwnProperty.call(value,'events')) {
-    const {events,count,gestures,timing,delays,trims,...header}=value
+    const {events,count,gestures,timing,delays,trims,rolls,...header}=value
     check(!Object.prototype.hasOwnProperty.call(header,'notes') && !Object.prototype.hasOwnProperty.call(header,'controls') &&
       typeof events==='string' && events.length<=2392 &&
       typeof count==='number' && Number.isInteger(count) && count>=0 && count<=256)
@@ -60,6 +62,19 @@ export function unpack(input: unknown) {
         const index=data.charCodeAt(i)
         check(index>previous && index<notes.length)
         notes[index][field]=data.charCodeAt(i+1)
+        previous=index
+      }
+    }
+    if(Object.prototype.hasOwnProperty.call(value,'rolls')){
+      check(typeof rolls==='string' && rolls.length>0 && rolls.length<=1024 && header.voice==='drums')
+      const data=atob(rolls)
+      check(btoa(data)===rolls && data.length%3===0)
+      let previous=-1
+      for(let i=0;i<data.length;i+=3){
+        const index=data.charCodeAt(i)
+        check(index>=previous && index<notes.length)
+        const list=notes[index].roll??=[]
+        list.push({tick:data.charCodeAt(i+1),velocity:data.charCodeAt(i+2)})
         previous=index
       }
     }
