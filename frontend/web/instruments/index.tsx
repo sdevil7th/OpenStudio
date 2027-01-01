@@ -512,7 +512,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
         stop()
         const pitch=sound.voice==='drums'||sound.voice==='bass'?36:sound.studio?.role==='guitar'?52:60
         return player.audition(sound.voice,pitch,88,name,undefined,undefined,undefined,
-          name===pattern.starter ? pattern.studio : undefined)
+          name===pattern.starter ? pattern.studio : undefined,'browse')
       }}/>}
     <MidiExchange {...{padBank,chooseBank}} startPad={fromPlay?.pad} startHat={fromPlay?.hat} context={context} complete={onClose} open={!!midi} direct={midi==='take'||midi==='frets'} startFrets={midi==='frets'} snap={snap} pattern={pattern} save={saveFile} replace={importPattern} close={()=>{showMidi(false);setFromPlay(undefined)}}
       player={player} monitor={surface} octave={fromPlay?.octave??base} startVelocity={fromPlay?.velocity} startTechnique={fromPlay?.technique} preview={audition} connected={midiActive}

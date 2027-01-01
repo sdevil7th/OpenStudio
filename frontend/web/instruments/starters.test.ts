@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
 import { validatePattern, emptyPattern } from './pattern'
+import {factoryKit,kitPresets} from './kit'
 import { starters } from './starters'
 import {factorySynth,synthPresets} from './synth'
 import {factoryAcoustic,acousticPresets} from './acoustic'
@@ -63,4 +64,29 @@ it.each([...synthPresets,...acousticPresets])('keeps %s identical when applying 
   expect(Buffer.from(original.buffer)).toEqual(Buffer.from(bank.renderPattern(explicit).buffer))
   const limit=5*6000
   expect(original.subarray(limit).some(x=>x!==0)).toBe(true)
+})
+it('matches the native factory output trims without changing custom settings',()=>{
+  for(const [starter,patch,id] of [
+    ...synthPresets.map(name=>[name,factorySynth(name),'Synth'] as const),
+    ...kitPresets.map(name=>[name,factoryKit(name),'Kit'] as const),
+    ...acousticPresets.map(name=>[name,factoryAcoustic(name),starters[name].family==='Piano'?'Piano':'Guitar'] as const)
+  ]){
+    expect(native,starter).toContain('float classic'+id+'Db = '+patch.outputGain+'.f;')
+    expect(native,starter).toContain('p->outputGain = classic'+id+'Db;')
+  }
+})
+
+it('lets the classic pad crest and ring in Browse, with a smooth, bounded response on live fallback',()=>{
+  const name='Soft pad'
+  const synth=factorySynth(name)
+  const long=bank.audition('pad',60,100,name)
+  expect(long.length).toBe((450+synth.attackMs+synth.releaseMs)*48)
+  expect(long.subarray(21600,43200).some(x=>Math.abs(x)>.01)).toBe(true)
+  expect(long.subarray(48000).some(x=>Math.abs(x)>.002)).toBe(true)
+  const short=bank.audition('pad',60,100,name,synth,undefined,undefined,undefined,true)
+  expect(short.length).toBe(24000)
+  for(const data of [short,long]){
+    expect(Math.abs(data.at(-1)!)).toBe(0)
+    expect(data.every(Number.isFinite)).toBe(true)
+  }
 })

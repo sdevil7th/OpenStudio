@@ -1,6 +1,6 @@
 import { currentOutput, resumeOutput } from '../live/output'
-import { patternFrames, sampleRate, stereoModel, stereoPattern, type Pattern, type Voice } from './pattern'
-import { loadVoices, previewTiming } from './render'
+import { pitchedPatch, patternFrames, sampleRate, stereoModel, stereoPattern, type Pattern, type Voice } from './pattern'
+import { classicTiming, loadVoices, previewTiming } from './render'
 import { starters } from './starters'
 
 type Planes=Float32Array[]
@@ -16,9 +16,27 @@ function validOutput(value:unknown,channels?:number,frames?:number):value is Pla
 
 type Sound=Pick<Pattern,'voice'|'starter'|'synth'|'kit'|'acoustic'|'studio'>
 
+// Give Tone, Browse and the pattern the same level. Single attacks below
+// 0.8 pass unchanged. Only the sum of loud, overlapping previews softens.
+// Pre-scale eight voices to fit WaveShaper's [-1,1] domain. Interpolating
+// across an odd table preserves exact silence, with independent L/R sides.
+export function previewBus(ctx: BaseAudioContext) {
+  const input=ctx.createGain()
+  const ceiling=ctx.createWaveShaper()
+  input.gain.value=1/8
+  ceiling.curve=Float32Array.from({length:8193},(_,i)=>{
+    const x=(i-4096)/512
+    return Math.abs(x)<=.8?x:Math.sign(x)*(.8+.16*Math.tanh((Math.abs(x)-.8)/.16))
+  })
+  input.connect(ceiling)
+  ceiling.connect(ctx.destination)
+  return input
+}
+
 // Created on first interaction, owned only by the instrument dialog.
 export class Player {
   private context?: AudioContext
+  private bus?:GainNode
   private bank?: ReturnType<typeof loadVoices>
   private pending?: { worker: Worker; reject: (error: Error) => void }
   private ambient?:Worker
@@ -44,7 +62,7 @@ export class Player {
     const source = context.createBufferSource()
     source.buffer = buffer
     source.loop = loop
-    source.connect(context.destination)
+    source.connect(this.previewInput(context))
     // Never steal the preview loop when auditioning over it.
     if (this.sources.size >= limit) {
       const oldest = Array.from(this.sources).find(item => !item.loop)
@@ -61,6 +79,15 @@ export class Player {
   // node separately so publishing a step edit can stop loops without
   // silencing the key that just entered the step.
   monitorOutput() { return this.ready() }
+
+  // Share the ceiling with live MIDI so notes played over the pattern are
+  // protected together. Ignore a late startup from a replaced context.
+  previewInput(context:AudioContext) {
+    if (context!==this.context || context.state!=='running' || !currentOutput(context))
+      throw Error('Check your playback output before auditioning again.')
+    if (!this.bus || this.bus.context!==context) this.bus=previewBus(context)
+    return this.bus
+  }
 
   // Only the active live surface needs a short response on hosts without
   // worklets. Explicit auditions in Browse and Tone hear the complete rise.
@@ -79,11 +106,16 @@ export class Player {
     this.previews=[]
   }
 
-  private async strike(sound:Sound,pitch:number,velocity:number) {
+  private async strike(sound:Sound,pitch:number,velocity:number,step=false) {
     const {voice,starter,synth,kit,acoustic,studio}=sound
-    if (starter && starters[starter]?.studio && !this.fallback && typeof Worker!=='undefined') {
+    const model=starter?starters[starter]?.studio?.model:undefined
+    const classic=!model && pitchedPatch(starter,synth,acoustic)
+    // Grid entry and the recorder must keep up with chords. Only Browse
+    // and the patch editor request the long classic envelope.
+    if (starter && (model || (classic && !step)) && !this.fallback && typeof Worker!=='undefined') {
       // A single FIFO worker keeps simultaneous Tone previews bounded.
-      if (this.previews.length>=4) throw Error('Four previews are playing. Use Play to hold a larger chord.')
+      if (this.previews.length>=4) throw Error(model?'Four previews are playing. Use Play to hold a larger chord.':
+        'Four previews are loading. Stop to try another sound.')
       if (!this.ambient) {
         const worker=this.ambient=new Worker(new URL('./studioLivePreview.worker.ts',import.meta.url),{type:'module'})
         worker.onmessage=({data})=>{
@@ -98,9 +130,9 @@ export class Player {
       }
       const worker=this.ambient
       return new Promise<Planes|undefined>((resolve,reject)=>{
-        worker.postMessage({starter,pitch,velocity,studio})
-        this.previews.push({resolve,reject,channels:stereoModel(starters[starter].studio!.model)?2:1,
-          frames:previewTiming(starter,pitch,studio).frames})
+        const timing=classic?classicTiming(classic):previewTiming(starter,pitch,studio)
+        worker.postMessage({starter,pitch,velocity,studio,voice,synth,acoustic})
+        this.previews.push({resolve,reject,channels:model && stereoModel(model)?2:1,frames:timing.frames})
       })
     }
     const generation=this.generation
@@ -108,18 +140,17 @@ export class Player {
     if (generation!==this.generation) return
     if(starter && starters[starter]?.studio)
       return bank.studioPreview(starter,pitch,velocity,studio,true)
-    return [bank.audition(voice,pitch,velocity,starter,synth,kit,acoustic,studio)]
+    return [bank.audition(voice,pitch,velocity,starter,synth,kit,acoustic,studio,true)]
   }
 
-  async audition(voice: Voice, pitch: number, velocity: number, starter?:string, synth?:Pattern['synth'], kit?:Pattern['kit'], acoustic?:Pattern['acoustic'], studio?:Pattern['studio']) {
+  async audition(voice: Voice, pitch: number, velocity: number, starter?:string, synth?:Pattern['synth'], kit?:Pattern['kit'], acoustic?:Pattern['acoustic'], studio?:Pattern['studio'], mode:'step'|'browse'='step') {
     const generation = this.generation
     const ctx = await this.ready()
     if (generation!==this.generation) return
-    const hit=await this.strike({voice,starter,synth,kit,acoustic,studio},pitch,velocity)
+    const hit=await this.strike({voice,starter,synth,kit,acoustic,studio},pitch,velocity,mode==='step')
     if (hit && generation===this.generation) this.play(ctx,hit,false)
   }
 
-  // Reserve the same headroom on every strike to retain velocity differences.
   // The patch panel stops a running pattern before starting any audition.
   async trySound(pattern:Pattern,pitch:number,velocity:number) {
     const generation=this.generation
@@ -127,12 +158,7 @@ export class Player {
     if (generation!==this.generation) return
     const hit=await this.strike(pattern,pitch,velocity)
     if (!hit || generation!==this.generation) return
-    const voices=4
-    // Studio voices include gain and protection in the shared DSP. Match
-    // grid strikes exactly when listening to original vs edited settings.
-    if (!pattern.starter || !starters[pattern.starter]?.studio)
-      for(const p of hit)for (let i=0;i<p.length;i++) p[i]=Math.max(-.94,Math.min(.94,p[i]))/voices
-    this.play(ctx,hit,false,voices)
+    this.play(ctx,hit,false,4)
   }
 
   async render(pattern:Pattern) {
@@ -212,6 +238,8 @@ export class Player {
     this.stop()
     this.retirePreviews()
     if(this.context && this.context.state!=='closed') void Promise.resolve(this.context.close()).catch(()=>{})
+    this.bus?.disconnect()
+    this.bus=undefined
     this.context = undefined
   }
 }

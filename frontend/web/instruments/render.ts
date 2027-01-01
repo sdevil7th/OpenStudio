@@ -49,6 +49,16 @@ export function previewTiming(starter:string,pitch:number,settings=factoryStudio
   return {gate,frames}
 }
 
+// The original Soft pad needs 450 ms to reach its peak. Let
+// explicit auditions reach the programmed peak before releasing the key.
+// A matrix can extend the envelope to 80 s, so cap just the preview.
+export function classicTiming(patch:Synth|Acoustic,short=false) {
+  const rise='attackMs' in patch?patch.attackMs:0
+  const gate=short?16800:Math.round(sampleRate*(.45+rise/1000))
+  const tail=Math.min(releaseFrames(patch),sampleRate*(short ? .15 : 5))
+  return {gate,frames:gate+tail}
+}
+
 export class VoiceBank {
   private memory: WebAssembly.Memory
   private studioData:(count:number)=>number
@@ -178,9 +188,12 @@ export class VoiceBank {
       return limit(this.hit(chosen??defaultKit,pitch,velocity,sampleRate)).slice()
     const patch=pitchedPatch(starter,synth&&readSynth(synth),acoustic&&readAcoustic(starter,acoustic))
     if (patch) {
-      const gate=Math.round(sampleRate*.35)
-      const frames=gate+Math.min(releaseFrames(patch),sampleRate*.15)
-      return limit(this.pitched(patch,pitch,velocity,gate,frames)).slice()
+      const {gate,frames}=classicTiming(patch,short)
+      const hit=limit(this.pitched(patch,pitch,velocity,gate,frames)).slice()
+      // A capped release, resonator or chorus may still carry energy.
+      const fade=Math.min(frames-gate,240)
+      for(let i=0;i<fade;i++)hit[frames-1-i]*=i/fade
+      return hit
     }
     const sample=this.voice(voice, pitch, velocity, voice === 'drums' ? sampleRate : sampleRate / 2)
     return sample.slice()

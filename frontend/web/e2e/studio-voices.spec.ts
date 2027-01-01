@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { studioVoices } from '../../src/data/studioVoices'
 import { unpack } from '../archive'
+import {starters} from '../instruments/starters'
 
 // Inspect the actual rendered buffers at the browser output boundary. Keep
 // this test silent and avoid logging waveform data or relying on a microphone.
@@ -16,6 +17,8 @@ async function probe(page:Page) {
         for (const x of samples) peak=Math.max(peak,Math.abs(x))
         const data=document.documentElement.dataset
         data.voicePeak=String(peak)
+        data.voiceFrames=String(samples.length)
+        data.voiceLast=String(samples[samples.length-1])
         data.voiceStarts=String(Number(data.voiceStarts??0)+1)
       }
       this.disconnect()
@@ -148,4 +151,26 @@ test('Acoustic kit exposes only percussion controls and retains a pad hit',async
   await expect(button('Kick step 1')).toHaveAttribute('aria-pressed','true')
   await button('Acoustic kit controls').click()
   await expect(tone.getByLabel('Gain',{exact:true})).toHaveValue('-7')
+})
+
+test('audition all twelve original instruments through their actual browser output path',async({page})=>{
+  test.setTimeout(60000)
+  await probe(page)
+  await page.setViewportSize({width:360,height:740})
+  await page.goto('/')
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await button('Instruments & drums').click()
+  await button('Browse instruments').click()
+  const classics=Object.keys(starters).filter(name=>!starters[name].studio)
+  expect(classics).toHaveLength(12)
+  for(const [i,name] of classics.entries()){
+    await page.getByLabel('Search sounds').fill(name)
+    await button('Preview '+name).click()
+    await expect(page.locator('html')).toHaveAttribute('data-voice-starts',String(i+1))
+    const {voiceFrames,voicePeak,voiceLast}=await page.evaluate(()=>({...document.documentElement.dataset}))
+    expect(Number(voicePeak)).toBeGreaterThan(.001)
+    expect(Number(voicePeak)).toBeLessThanOrEqual(.940001)
+    if(name==='Soft pad') expect(Number(voiceFrames)).toBe(96000)
+    if(starters[name].voice!=='drums')expect(Number(voiceLast)).toBe(0)
+  }
 })

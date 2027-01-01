@@ -244,7 +244,7 @@ export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,man
         held.clear()
         wait(false)
       }
-      live.connect(ctx.destination)
+      live.connect(player.previewInput(ctx))
     }
     setInput(listener)
     void start().catch(stop)
