@@ -4,6 +4,15 @@ export type { ControllerPort }
 import {isStudioKit,studioKitPitches} from './studioKit'
 import { lanes, type Voice } from './pattern'
 
+// As in StudioMidiRouting, Omni/Mono/Poly switches imply All Notes Off.
+// Normalize only the instrument input. Thru, clock and MIDI learn share
+// this port API and must still receive the original, unmodified bytes.
+export function performanceMessage(data: Uint8Array | null) {
+  if (data?.length === 3 && data[0] >> 4 === 11 && data[1] >= 124 && data[1] <= 127 && data[2] <= 127)
+    return Uint8Array.of(data[0], 123, 0)
+  return data
+}
+
 // Audition and step entry consume note attacks only. The armed recorder
 // separately validates releases and its supported controllers.
 export function noteOn(bytes: Uint8Array | null, voice: Voice, channel: number, starter?:string) {

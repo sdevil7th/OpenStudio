@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { connectInput, messageTime, noteOn, NoteLimit, requestInputs } from './controllerInput'
-import { pads } from './pattern'
+import { connectInput, messageTime, noteOn, NoteLimit, performanceMessage, requestInputs } from './controllerInput'
+import { emptyPattern, pads } from './pattern'
+import { MidiTake } from './take'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -8,8 +9,8 @@ class Input extends EventTarget {
   state = 'connected'
   open = vi.fn(async () => {})
   close = vi.fn(async () => {})
-  send() {
-    this.dispatchEvent(Object.assign(new Event('midimessage'), { data: Uint8Array.of(0x90, 60, 88) }))
+  send(data = Uint8Array.of(0x90, 60, 88)) {
+    this.dispatchEvent(Object.assign(new Event('midimessage'), { data }))
   }
   asPort() { return this as unknown as MIDIInput }
 }
@@ -47,6 +48,39 @@ describe('Local MIDI input', () => {
     expect(limit.accept(1000)).toBe(true)
     expect(limit.accept(1001)).toBe(false)
     expect(limit.accept(1002)).toBe(true)
+  })
+
+  it('maps only complete channel mode switches to All Notes Off without mutating the port event', () => {
+    for (let status=0xb0; status<=0xbf; status++) for (const cc of [124,125,126,127]) {
+      const bytes=Uint8Array.of(status,cc,cc===126?8:0)
+      const copy=bytes.slice()
+      expect(performanceMessage(bytes)).toEqual(Uint8Array.of(status,123,0))
+      expect(bytes).toEqual(copy)
+    }
+    expect(performanceMessage(null)).toBeNull()
+    for (const bytes of [[0xb0,124],[0xb0,126,0,0],[0xb0,128,0],[0xb0,127,128],
+      [0xb0,123,0],[0xb0,121,0],[0xe1,127,127],[0x91,124,80],[0xff]]) {
+      const data=Uint8Array.from(bytes)
+      expect(performanceMessage(data)).toBe(data)
+    }
+  })
+
+  it.each(['lower','upper'] as const)('finishes the sending member or the whole %s MPE zone through the connected input', async zone => {
+    const input=new Input(),session=new AbortController(),take=new MidiTake(emptyPattern())
+    take.zone=zone
+    let step=0
+    await connectInput(input.asPort(),session.signal,data=>take.receive(performanceMessage(data),step*125))
+    try {
+      input.send(Uint8Array.of(0x91,48,100))
+      input.send(Uint8Array.of(0x92,55,100))
+      step=2
+      input.send(Uint8Array.of(0xb1,126,8))
+      expect(take.held).toEqual([55])
+      step=4
+      input.send(Uint8Array.of(zone==='lower'?0xb0:0xbf,127,0))
+      expect(take.held).toEqual([])
+      expect(take.finish(6*125).notes.map(n=>n.length)).toEqual([2,4])
+    } finally { session.abort() }
   })
 
   it('uses a delayed MIDI timestamp in the local performance clock and bounds unsupported clocks',()=>{

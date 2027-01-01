@@ -7,7 +7,7 @@ import { type Voice } from './pattern'
 import type { StudioInput } from './studioLive'
 import { connectController } from '../hardware/clockPort'
 import type { PortList } from './androidMidi'
-import { watchInputs, inputFailure, noteOn, NoteLimit, requestInputs, inputSupported, type ControllerPort } from './controllerInput'
+import { watchInputs, inputFailure, noteOn, NoteLimit, performanceMessage, requestInputs, inputSupported, type ControllerPort } from './controllerInput'
 import './Controller.css'
 
 interface Props {
@@ -105,6 +105,7 @@ export function Controller(props: Props) {
           return
         }
         if (current.disabled || document.hidden) return
+        data=performanceMessage(data)
         if (current.voice==='drums') data=triggerMessage(data,current.kit)
         const event = noteOn(data, current.voice, current.allMembers?0:channel,current.starter)
         const now=performance.now()
