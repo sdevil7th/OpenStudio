@@ -542,6 +542,10 @@ test("ambient audition latches keys, follows the motion pad and retires on blur"
   await editor.getByRole("button", { name: "Reset colour and motion" }).click();
   await expect(x).toHaveValue("64");
   await expect(y).toHaveValue("0");
+  await x.press("PageUp");
+  await expect(x).toHaveValue("77");
+  await y.press("Shift+ArrowUp");
+  await expect(y).toHaveValue("1");
   await c.press("Enter");
   await expect(c).toHaveAttribute("aria-pressed", "false");
   await expect(e).toHaveAttribute("aria-pressed", "true");
@@ -555,7 +559,7 @@ test("ambient audition latches keys, follows the motion pad and retires on blur"
   await expect(c).toHaveAttribute("aria-pressed", "false");
   await expect.poll(() => events.evaluate(log => log.map(entry => entry.data))).toEqual([
     [0, 127], [60, 1, 0, 127], [64, 1, 0, 127], [127, 127], [64, 0],
-    [60, 0], [64, 0], [60, 1, 64, 0], [-1, 0],
+    [77, 0], [77, 1], [60, 0], [64, 0], [60, 1, 77, 1], [-1, 0],
   ]);
   expect(new Set(await events.evaluate(log => log.map(entry => entry.token))).size).toBe(1);
   await events.dispose();

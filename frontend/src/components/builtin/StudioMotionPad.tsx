@@ -25,6 +25,14 @@ type Props = PadPosition & {
 
 const value = (ratio: number) => Math.max(0, Math.min(127, Math.round(127 * ratio)));
 
+// Desktop precision arrows and page steps can be fractional. The native
+// preview accepts MIDI data bytes, so one fine step still moves one unit.
+function controller(next: number, current: number) {
+  const delta = next - current;
+  const rounded = Math.abs(delta) < 1 ? current + Math.sign(delta) : Math.round(next);
+  return Number.isFinite(rounded) ? Math.max(0, Math.min(127, rounded)) : current;
+}
+
 // Live controller values only. The caller owns routing and recording. Map to
 // the centre of the thumb, leaving room to reach every corner on a phone.
 export function StudioMotionPad({ x, y, change, RangeInput, disabled = false }: Props) {
@@ -74,11 +82,11 @@ export function StudioMotionPad({ x, y, change, RangeInput, disabled = false }: 
     <div className="studio-motion-values">
       <label>Colour <b>{x}</b>
         <RangeInput aria-label="Pad colour" dir="ltr" min={0} max={127} value={x}
-          disabled={disabled} onValueChange={next => change(next, y)} />
+          disabled={disabled} onValueChange={next => change(controller(next, x), y)} />
       </label>
       <label>Motion <b>{y}</b>
         <RangeInput aria-label="Pad motion" dir="ltr" min={0} max={127} value={y}
-          disabled={disabled} onValueChange={next => change(x, next)} />
+          disabled={disabled} onValueChange={next => change(x, controller(next, y))} />
       </label>
       <button type="button" aria-label="Reset colour and motion" disabled={disabled}
         onClick={() => change(restPad.x, restPad.y)}>
