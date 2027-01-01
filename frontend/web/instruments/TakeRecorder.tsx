@@ -361,6 +361,8 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
         {pitchName(n.pitch,drums)} · Step {n.step+1} · {n.roll?1+n.roll.length+' hits':'Length '+n.length} · Velocity {n.velocity}</li>)}</ol>
       {!!pattern.notes.length && (mixedTechniques?
         <p>Overdub needs the same Glide and no per-note bends. Cancel to keep the original or replace it with this take. Undo restores the original.</p>:<>
+        {!zone && glide>0 && pattern.notes.some(usesMembers) &&
+          <p role="status">Overdub keeps independent bends and turns Glide off. Replace with take uses your saved Glide.</p>}
         <button className="choice" onClick={()=>{
           try{apply(overdub(pattern,result))}
           catch(e){conflict(e instanceof Error?e.message:'Cannot combine these takes.')}
