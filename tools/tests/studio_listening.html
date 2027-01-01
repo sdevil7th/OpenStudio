@@ -17,7 +17,7 @@ label,select,button{min-width:0}
 label{flex:1 1 180px;font-size:13px;color:#b6c8dd}
 button,select,input::file-selector-button{min-height:46px;border-radius:7px;border:1px solid #47576a;color:inherit;background:#273445;padding:8px 12px;font:inherit;cursor:pointer}
 select{display:block;width:100%;margin-top:6px;color:#fff;font-size:16px}
-button{font-weight:600;flex:1}
+button{font-weight:600;flex:1 1 auto}
 button:hover,button:focus-visible{background:#354a62}
 button:disabled{opacity:.5;cursor:default}
 button.primary{background:#146aad;border-color:#469ce0;color:white}
@@ -52,7 +52,7 @@ small{color:#9aafc5;display:block}
 <div class="row">
 <button id="play" class="primary">▶ Play</button>
 <button id="stop">■ Stop</button>
-<button id="fold" aria-pressed="false" hidden>Mono</button>
+<button id="fold" aria-pressed="false" title="Mono for Play only" aria-label="Mono for Play only" hidden>Mono</button>
 </div>
 </section>
 <p id="status" role="status">Start with a comfortable listening level.</p>
@@ -60,8 +60,6 @@ small{color:#9aafc5;display:block}
 <summary>Blind comparison</summary>
 <button id="other" hidden>Compare versions</button>
 <p id="about"></p>
-<p>Or choose your own recording of the same note and gesture. The browser decodes it locally. The order stays hidden until you reveal it.</p>
-<label>Local WAV up to 20 seconds and 12 MB<input id="reference" type="file" accept=".wav,audio/wav"></label>
 <div id="round" hidden>
 <div class="row">
 <button id="a" class="primary">▶ A</button><button id="b" class="primary">▶ B</button>
@@ -71,6 +69,8 @@ small{color:#9aafc5;display:block}
 <button id="clear">End comparison</button>
 <small>The louder example is turned down using active-window RMS. This only approximates equal loudness. Compare the attack, held tone and release. Stop returns to silence.</small>
 </div>
+<p>Choose a recording of the same note and gesture for a separate comparison. The browser decodes it locally.</p>
+<label>Local WAV up to 20 seconds and 12 MB<input id="reference" type="file" accept=".wav,audio/wav"></label>
 </details>
 <small>Soft and firm examples preserve the instrument’s dynamics. No files are uploaded or saved. Changing the instrument or gesture clears your comparison.</small>
 <script type="application/json" id="bank">__STUDIO_FILES__</script>
@@ -79,6 +79,10 @@ small{color:#9aafc5;display:block}
 const byId = id => document.getElementById(id)
 const bank = JSON.parse(byId('bank').textContent)
 byId('bank').remove()
+if(bank[0].paired){
+  document.querySelector('h1').textContent='Strings and piano'
+  byId('compare').open=true
+}
 byId('counts').textContent=bank.length+' instruments · '+bank.reduce((n,v)=>n+v.clips.length,0)+' isolated examples · No added effects'
 const voices = byId('instrument'), gestures = byId('gesture'), statusLine = byId('status')
 let context, source, ticket=0, generation=0, current, order, samples
@@ -90,7 +94,7 @@ function stop(){
 }
 function blind(active){
   byId('play').disabled=active
-  byId('fold').disabled=active
+  byId('fold').disabled=Boolean(order)
   byId('shape').hidden=active
   byId('info').hidden=active
 }
@@ -132,6 +136,7 @@ function select(){
   byId('other').textContent=current.control?'Compare without controls':'Compare earlier build'
   byId('about').textContent=!current.other?'Choose a recording to compare this example.':current.control
     ?'Compare the same strike with and without the added controller movements.'
+    :voice.paired?'Compare the same notes and controls in two OpenStudio builds. Play A and B, then reveal which version you heard.'
     :'Compare this voice with the same input through the earlier mono engine (219c4894).'
   const canvas=byId('shape'), pen=canvas.getContext('2d')
   pen.clearRect(0,0,1200,180)

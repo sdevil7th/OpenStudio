@@ -1,5 +1,5 @@
 // Isolated instrument diagnostics. No audio device, MIDI port or network.
-// Node 26: studio_auditions.mjs new-folder [path-to-219c4894-voices.wasm]
+// Node 26: studio_auditions.mjs new-folder [path-to-219c4894-voices.wasm] [path-to-prior-stereo-bank.wasm]
 import {mkdirSync,readFileSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {registerHooks} from 'node:module'
@@ -21,6 +21,11 @@ const current=load(new URL('../../frontend/web/instruments/voices.wasm',import.m
 // Optional local comparison against the mono bank at 219c4894. Render the
 // same events. New CCs absent in that version get a separate dry control.
 const baseline=process.argv[3] && load(process.argv[3])
+// The previous listening room used the stereo kernel. Keep it distinct
+// from the historical mono control, particularly for chords and pedals.
+const previous=process.argv[4] && load(process.argv[4])
+if(baseline && baseline.studioRender.length!==9) throw Error('The historical control requires the mono kernel at 219c4894.')
+if(previous && previous.studioRender.length!==10) throw Error('The paired room requires a stereo kernel, such as 7b835092.')
 const results=[]
 function capture(k,profile,events,seconds,glide){
   const {model,colour,vibrato,release,gain}=profile
@@ -29,7 +34,7 @@ function capture(k,profile,events,seconds,glide){
   const data=new Float32Array(k.memory.buffer,address,6*events.length)
   for(const [i,[ms,kind,key,value]] of events.entries()) data.set([48*ms,kind,key,value,0,0],6*i)
   const n=seconds*rate
-  const stereo=k===current && [2,12,13,14,16,17,18].includes(model)
+  const stereo=k!==baseline && [2,12,13,14,16,17,18].includes(model)
   const channels=stereo?2:1
   const ptr=k.studioRender(model,colour,vibrato,glide,release,gain,n,events.length,profile.attack??0,Number(stereo))
   if(!ptr) throw Error('Invalid events for '+profile.name)
@@ -184,12 +189,14 @@ room(join(output,'Listening-room.html'),bank)
 
 // Keep these separate from the historical comparison bank. Every reference
 // slot starts empty. Only the listener can supply a matching local recording.
-function referenceChecks(profile){
-  const violin=profile.model===1
+function referenceChecks(profile,compareWith){
+  const violin=profile.model===1, section=profile.model===2
   const clips=[]
   function add(label,pitch,events,glide=profile.glide){
     const {wav}=capture(current,profile,events,3,glide)
-    clips.push({label,pitch,wav:wav.toString('base64')})
+    const other=compareWith && capture(compareWith,profile,events,3,glide).wav
+    if(other?.equals(wav))throw Error('Identical comparison for '+profile.name+' '+label)
+    clips.push({label,pitch,wav:wav.toString('base64'),other:other?.toString('base64')})
   }
   for(const [pitch,note] of [[55,'G3'],[62,'D4'],[69,'A4'],[76,'E5']]){
     for(const [touch,velocity] of [['soft',auditionVelocities.Soft],['firm',auditionVelocities.Firm]])
@@ -202,15 +209,33 @@ function referenceChecks(profile){
       ['new stroke',950,8],['short glide · 8 ms',1080,8],['slide · 140 ms',1080,140],
     ]) add('A4 → B4 · '+gesture,69,[[0,4,69,80],[release,0,69,0],[1000,4,71,80],[2180,0,71,0]]
       .sort((a,b)=>a[0]-b[0]),travel)
+  }else if(section){
+    add('C3 · low bow',48,[[0,4,48,85],[1930,0,48,0]])
+    const swell=[[0,3,11,32],[0,4,62,90]]
+    for(let i=1;i<=80;i++) swell.push([i*25,3,11,32+Math.round(93*Math.sin(Math.PI*i/80))])
+    add('D4 · expression swell',62,[...swell,[2080,0,62,0]])
   }else{
     for(const [pedal,depth] of [['dry',0],['part pedal',40],['full pedal',127]])
       add('D4 · short lift · '+pedal,62,[[0,4,62,80],[120,3,64,depth],[285,0,62,0],[1950,3,64,0]])
   }
-  return {name:profile.name,clips,tip:violin
+  if(compareWith && !violin){
+    const keys=[48,55,64,72]
+    add('C major · held chord',keys.join(' / '),[
+      ...keys.map((key,i)=>[8*i,4,key,87-3*i]),
+      ...keys.map(key=>[1860,0,key,0]),
+    ])
+  }
+  return {name:profile.name,clips,tip:section
+    ?'Listen for the players entering, then try the swell and held chord. Use Mono with Play to check how the parts blend.'
+    :violin
     ?'Start with a held note. Compare a new bow with two glide lengths. Short glide is an approximation of a finger change.'
     :'Compare the hammer attack at two strengths. Compare how long each note rings after key release at 285 ms. The full pedal lifts at 1.95 s.'}
 }
-room(join(output,'Violin-and-piano.html'),studioVoices.filter(p=>p.model===1||p.model===12).map(referenceChecks))
+room(join(output,'Violin-and-piano.html'),studioVoices.filter(p=>p.model===1||p.model===12).map(p=>referenceChecks(p)))
+if(previous){
+  const review=studioVoices.filter(p=>[1,2,12].includes(p.model)).map(p=>referenceChecks(p,previous))
+  room(join(output,'Strings-and-piano.html'),review.map(voice=>({...voice,paired:true})))
+}
 const pages=join(output,'Individual instruments')
 mkdirSync(pages)
 for(const [i,voice] of bank.entries()){

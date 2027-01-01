@@ -85,6 +85,16 @@ empty until a local WAV is selected. The following checks are diagnostic.
   [Maverick manual](https://docs.native-instruments.com/pdf-guides/THE_MAVERICK_Manual_English.pdf#page=10)
   for the distinction between pedal resonance and overtones.
 
+### Compare the new strings and piano with the earlier listening room
+
+Use **Strings-and-piano.html** for a blind comparison against the previous OpenStudio voices. It includes 34 pairs. Choose a gesture, open **Compare earlier build**, alternate A and B, then select **Reveal**. **Shuffle** starts another blind round. **End comparison** restores the single-voice controls. **Mono** applies to single-voice playback. The comparison uses active-window RMS to approximate equal levels. The two builds receive the same events, with no added effects. Neither side contains the supplied recording.
+
+- **Solo violin** keeps the bow moving during a slide. Compare the short finger change with a slower slide and listen for the vibrato to return after arrival.
+- **String section** starts with the principal, then adds a nearby player before the remaining players join. Compare the low register, an expression swell and a four-note chord.
+- **Concert grand** varies the hammer impulse and the decay of individual strings. Compare quiet and firm strikes, held notes and pedal lifts.
+
+To reproduce this room, export `frontend/web/instruments/voices.wasm` from `219c4894` and `7b835092` using `git show <commit>:frontend/web/instruments/voices.wasm` with output redirected to separate files. Run `node tools/tests/studio_auditions.mjs <new-folder> <mono-bank> <previous-stereo-bank>`. The older mono bank belongs to the historical room. The earlier stereo bank supplies the before clips for this room.
+
 ## Boundaries
 
 - These are synthesized instruments. String attacks, finger transitions and cabinet drive approximate specific playing actions. Drive processes each note separately. Concert grand models sympathetic ringing, variable damper lift from CC64 values 1–63, sustain and catching a fading note at 64 or above, sostenuto on CC66 and soft pedal on CC67. It models a limited set of string interactions.
@@ -94,6 +104,12 @@ empty until a local WAV is selected. The following checks are diagnostic.
 - **not_asserted** covers premium instrument superiority, player preference, physical touch and latency, and iOS or iPadOS device behavior. Browser WebKit tests cover the browser engine only. All device work for this checkpoint used automation.
 
 ## Qualification record
+
+### Reference follow-up
+
+The updated engine at `f7a05efd` produced portable SHA-256 `15c18ef0841547690d94768c3683197843a54757f67b17d9bbd8b0ea19dc50de`. The offline debug APK built with this bank has SHA-256 `d4ee7dd733c7fa971099251bbe7c16891af7df1be03b14d95b9ff2a47a53781a`. The [work log](work-log.md) records the native, portable and comparison checks separately from the earlier results. The original listening verdict applies to the earlier build. A verdict on the new sounds is **not_asserted**.
+
+### Earlier development build
 
 These development results cover UI commit `7b835092`, the last portable synthesis commit `9c7fb65d` and the Apple precision change `2c70edbd`. The website development guide at `c78b5f7` references the UI commit. Node 26.15.1 ran locally. No release or live account was needed.
 
