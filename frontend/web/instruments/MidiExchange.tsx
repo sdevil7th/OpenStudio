@@ -12,6 +12,7 @@ import type { Player } from './player'
 import { TakeRecorder, type Receiver } from './TakeRecorder'
 import type { FretTechnique } from './stringInput'
 import {ExpressionEditor} from './ExpressionEditor'
+import type { PadPosition } from '../../src/components/builtin/StudioMotionPad'
 import { ControlEditor } from './ControlEditor'
 import { assignEntry, mapFile, readMap, rememberTrigger, triggerDetails, type Library, type Assignments, type MapReview } from './keyswitchMap'
 import { guitarSwitches, initialSwitch, prepareSwitches, type Keyswitch } from './keyswitch'
@@ -26,6 +27,7 @@ interface Props {
   startTechnique?:FretTechnique
   startVelocity?:number
   startHat?:number
+  startPad?:PadPosition
   padBank?:number
   chooseBank?(bank:number):void
   snap:boolean
@@ -56,7 +58,7 @@ function previewFile(song: MidiSong, excerpt: Excerpt) {
   catch (reason) { return { pattern: undefined, error: message(reason) } }
 }
 
-export function MidiExchange({ context, complete, direct, startFrets, startTechnique, startVelocity, startHat, padBank, chooseBank, snap, pattern, save, replace, close, open, disabled, preview, connected, octave, applyControls, applyMpe, player, monitor, ...controller }: Props) {
+export function MidiExchange({ context, complete, direct, startFrets, startTechnique, startVelocity, startHat, startPad, padBank, chooseBank, snap, pattern, save, replace, close, open, disabled, preview, connected, octave, applyControls, applyMpe, player, monitor, ...controller }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const [file,setFile]=useState<File>()
@@ -117,7 +119,7 @@ export function MidiExchange({ context, complete, direct, startFrets, startTechn
     {arranging && context && <SequencePane context={context} pattern={pattern} song={song}
       back={() => arrange(false)} close={close} complete={complete} lock={setBusy}/>}
     {panel==='switches' && <SwitchExport {...{pattern,busy,error}} close={()=>{report('');show(undefined)}} save={download} file={save} lock={setBusy}/>}
-    {open && panel==='take' && <TakeRecorder {...{startHat,padBank,chooseBank}} startFrets={startFrets} startTechnique={startTechnique} startVelocity={startVelocity} player={player} context={context} snap={snap} members={allMembers} pattern={pattern} close={()=>direct?close():show(undefined)}
+    {open && panel==='take' && <TakeRecorder {...{startHat,startPad,padBank,chooseBank}} startFrets={startFrets} startTechnique={startTechnique} startVelocity={startVelocity} player={player} context={context} snap={snap} members={allMembers} pattern={pattern} close={()=>direct?close():show(undefined)}
       apply={replace} {...{receiver,preview,connected,octave}}/>}
     {panel==='mpe' && <ExpressionEditor initial={pattern.notes} close={()=>show(undefined)} apply={applyMpe}/>}
     {panel==='controls' && <ControlEditor pattern={pattern} close={()=>show(undefined)} apply={applyControls}/>}

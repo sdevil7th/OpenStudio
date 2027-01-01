@@ -1,5 +1,6 @@
-import {useEffect,useRef,useState} from 'react'
+import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {ChevronLeft,ChevronRight,Circle,Grid3X3,Guitar,Piano,VolumeX} from 'lucide-react'
+import {restPad,StudioMotionPad,type PadPosition} from '../../src/components/builtin/StudioMotionPad'
 import {auditionVelocities,studioVoices,type StudioVoice} from '../../src/data/studioVoices'
 import {Performance} from './Surfaces'
 import {HatPedal} from './HatPedal'
@@ -28,7 +29,7 @@ const dynamics=Object.entries({...auditionVelocities,Touch:0})
 export function StudioPlay({sound,pattern,player,change,record,close,padBank,chooseBank}:{
   padBank?:number;chooseBank?:(n:number)=>void
   sound:StudioVoice;pattern:Pattern;player:Player;change:(name:string)=>void
-  record:(frets:boolean,octave:number,velocity:number,technique:FretTechnique,hat:number)=>void;close:()=>void
+  record:(frets:boolean,octave:number,velocity:number,technique:FretTechnique,hat:number,pad?:PadPosition)=>void;close:()=>void
 }) {
   const ref=useRef<HTMLDialogElement>(null)
   const [mode,setMode]=useState<'keys'|'frets'>(sound.family==='Clean Guitar'?'frets':'keys')
@@ -37,6 +38,9 @@ export function StudioPlay({sound,pattern,player,change,record,close,padBank,cho
   const [dynamic,setDynamic]=useState<number>(sound.family==='Clean Guitar'?auditionVelocities.Medium:0)
   const [session,restart]=useState(0)
   const [hat,setHat]=useState(0)
+  const [xy,openXY]=useState(false)
+  const [pad,movePad]=useState(restPad)
+  const ambient=sound.category==='Ambient'
   const [monitor,describe]=useState('Preparing…')
   const group=layouts.find(g=>g.models.includes(sound.model))
   const kit=sound.model===14
@@ -57,8 +61,8 @@ export function StudioPlay({sound,pattern,player,change,record,close,padBank,cho
       <button type="button" aria-label="Back to grid" onClick={close}><Grid3X3 size={16}/><span>Grid</span></button>
       <div><strong>{sound.name}</strong>
         <small aria-live="polite">{monitor||status}</small></div>
-      <button aria-label="Stop all notes" title="Stop all notes" onClick={()=>{player.stop();setHat(0);restart(x=>x+1)}}><VolumeX size={17}/></button>
-      <button className="os-arm" aria-label="Record this instrument" onClick={()=>record(frets,octave,frets?dynamic||auditionVelocities.Medium:dynamic,technique,hat)}>
+      <button aria-label="Stop all notes" title="Stop all notes" onClick={()=>{player.stop();setHat(0);movePad(restPad);restart(x=>x+1)}}><VolumeX size={17}/></button>
+      <button className="os-arm" aria-label="Record this instrument" onClick={()=>record(frets,octave,frets?dynamic||auditionVelocities.Medium:dynamic,technique,hat,ambient?pad:undefined)}>
         <Circle fill="currentColor" size={12}/><span>Record</span></button>
     </header>
     <div className="os-play-options">
@@ -69,6 +73,8 @@ export function StudioPlay({sound,pattern,player,change,record,close,padBank,cho
             onClick={()=>{if(model!==sound.model){player.stop();change(voice.name)}}}>{group.names[i]}</button>
         })}
       </div>}
+      {ambient&&<button type="button" className="os-play-xy" aria-pressed={xy} aria-label="Show motion pad"
+        title="Drag to change colour and motion together" onClick={()=>openXY(!xy)}>XY</button>}
       {fretted&&<div className="os-play-segment" role="group" aria-label="Playing surface">
         <button aria-pressed={frets} onClick={()=>setMode('frets')}><Guitar size={16}/>Frets</button>
         <button aria-pressed={!frets} onClick={()=>setMode('keys')}><Piano size={16}/>Keys</button>
@@ -87,11 +93,12 @@ export function StudioPlay({sound,pattern,player,change,record,close,padBank,cho
       </div>}
     </div>
     <LiveDeck key={[sound.model,mode,technique,session].join('-')} pattern={playing}
-      {...{player,kit,frets,technique,dynamic,octave,sound,describe,padBank,chooseBank,hat,setHat}}/>
+      {...{player,kit,frets,technique,dynamic,octave,sound,describe,padBank,chooseBank,hat,setHat,xy,pad,movePad}}/>
   </dialog>
 }
 
-function LiveDeck({pattern,player,kit,frets,technique,dynamic,octave,sound,describe,padBank,chooseBank,hat,setHat}:{
+function LiveDeck({pattern,player,kit,frets,technique,dynamic,octave,sound,describe,padBank,chooseBank,hat,setHat,xy,pad,movePad}:{
+  xy:boolean;pad:PadPosition;movePad:(value:PadPosition)=>void
   padBank?:number;chooseBank?:(n:number)=>void
   hat:number;setHat:(n:number)=>void
   describe(message:string):void
@@ -128,23 +135,37 @@ function LiveDeck({pattern,player,kit,frets,technique,dynamic,octave,sound,descr
     send(224,(value+8192)&127,(value+8192)>>7)
   }
   const voice=sound.model
+  const spatial=voice>=16 && xy
+  // A second finger can replace the captured slider before pointerup or blur.
+  useLayoutEffect(()=>{
+    if(!spatial||!bend)return
+    setBend(0)
+    input?.send(Uint8Array.of(224,0,64),performance.now(),false)
+  },[spatial,bend,input])
+  useLayoutEffect(()=>{
+    if(!input||voice<16)return
+    const now=performance.now()
+    input.send(Uint8Array.of(176,74,pad.x),now,false)
+    input.send(Uint8Array.of(176,1,pad.y),now,false)
+  },[input,voice,pad])
   const touch=!kit && voice!==12 && input
   const pressureLabel=voice===4||voice===5?'Breath':voice<=6?'Bow pressure':voice===8||voice===11?'Drive':'Pressure'
   const status=problem|| (loading?'Preparing sound… Hold a key to play when ready.':!input?'Short previews only. Reopen Play to retry live controls.':'')
   return <>
-    <div className="os-play-readout" role="status">
+    <div className="os-play-readout" role="status" data-xy={spatial}>
       <strong>{active.length?active.map(key=>pitchName(key,kit)).join(' · '):'Ready'}</strong>
-      <span>{status||(frets?fretHints[technique]:
+      <span>{status||(spatial?'Drag right for brightness and up for movement. Sustain keeps notes ringing.':frets?fretHints[technique]:
         touch ? (dynamic?'Drag up or down on a held key for pressure.':'Tap low for a firmer attack. Drag vertically for pressure.') :
         !dynamic?'Touch near the bottom for a firmer hit, near the top for a softer one.':kit?kitHints[padBank??0]:sound.tip)}</span>
     </div>
     {kit&&<HatPedal value={hat} disabled={!input} change={value=>{setHat(value);send(176,4,value)}}/>}
-    {!frets&&!kit&&<div className="os-play-wheels">
-      <label><span>Bend <output>{(bend/4096).toFixed(2)} st</output></span>
+    {spatial&&<StudioMotionPad {...pad} disabled={!input} change={(x,y)=>movePad({x,y})}/>}
+    {!frets&&!kit&&<div className="os-play-wheels" data-xy={spatial}>
+      {!spatial&&<label><span>Bend <output>{(bend/4096).toFixed(2)} st</output></span>
         <input aria-label="Pitch bend" type="range" min={-8192} max={8191} value={bend} disabled={!input}
           onChange={e=>wheel(e.target.valueAsNumber)} onPointerUp={()=>wheel(0)}
-          onPointerCancel={()=>wheel(0)} onKeyUp={()=>wheel(0)} onBlur={()=>wheel(0)}/></label>
-      {voice!==12&&<label><span>{pressureLabel}<output>{Math.round(pressure*100/127)}%</output></span>
+          onPointerCancel={()=>wheel(0)} onKeyUp={()=>wheel(0)} onBlur={()=>wheel(0)}/></label>}
+      {!spatial&&voice!==12&&<label><span>{pressureLabel}<output>{Math.round(pressure*100/127)}%</output></span>
         <input aria-label={pressureLabel} type="range" min={0} max={127} disabled={!input}
           value={pressure} onChange={e=>{setPressure(e.target.valueAsNumber);send(208,e.target.valueAsNumber)}}/></label>}
       <label><span>Expression<output>{Math.round(volume*100/127)}%</output></span>

@@ -370,7 +370,11 @@
 .os-midi .os-pads button { min-width: 0; padding-inline: 1px; }
 .os-take-review { max-height: 28dvh; overflow-y: auto; }
 .os-take-review li { padding-block: 5px; border-bottom: 1px solid #42464e; }
-.os-rec-status { display: flex; align-items: center; gap: 8px; }
+.os-take-head { margin-right:auto; }
+.os-take-head h2 { line-height:18px; }
+.os-rec-status { display:flex; align-items:center; gap:5px; font-size:11px; color:#d6deeb;
+  font-variant-numeric:tabular-nums; white-space:nowrap; }
+.os-midi .os-title progress { position:absolute; left:0; bottom:0; height:3px; min-height:0; }
 .os-rec-status svg { color: #ff7378; }
 .os-lane { display: grid; grid-template-columns: repeat(8,minmax(0,1fr)); gap: 2px; }
 .os-lane button { padding: 4px 1px; height: 78px; flex-direction: column; justify-content: flex-end;
@@ -399,7 +403,8 @@
 .os-midi .os-take-keys .os-pads[aria-label="Soft drum pads"] { filter:saturate(.45); }
 .os-rec-choice { justify-content:space-between; flex-wrap:wrap; }
 .os-rec-choice button { padding-inline:6px; }
-.os-midi .os-stop-take { position:sticky; bottom:4px; z-index:2; }
+.os-midi .os-title .os-stop-take { flex:none; padding-inline:7px; min-height:44px; }
+.os-midi .os-take-surfaces { display:contents; }
 .os-find { max-height:calc(100dvh - 48px); overflow:auto; }
 .os-voices select[data-studio="true"] { background:#143d5e; border-color:#2a75ac; color:#cceaff; }
 .os-find[open] {

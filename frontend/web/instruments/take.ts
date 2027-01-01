@@ -1,9 +1,16 @@
-import {neutral,stamp,trimGesture,type Zone} from './mpe'
+import {gestureSteps,neutral,stamp,trimGesture,type Zone} from './mpe'
 import { compact,level } from './expression'
 import {defaults,laneForCC,pointId,pointLimit,type Lane} from './controllerLanes'
 import {starters} from './starters'
 import { noteOn } from './controllerInput'
-import { noteLimit, validatePattern, type Pattern, type Note, type Control } from './pattern'
+import { noteLimit, validatePattern, type Pattern, type Note, type Control, type Gesture } from './pattern'
+
+// A full take is still playable. The transport offers its captured prefix.
+export class TakeFull extends Error {}
+
+// Shared by every note in the pattern, including ordinary poly pressure.
+// Must fit validatePattern and the fixed Studio rendering event buffer.
+const gestureLimit=1024
 
 // A single armed take. Keep the last value per lane per step, even when
 // a wheel sends many messages in rapid succession. First strike sets zero.
@@ -24,7 +31,7 @@ export class MidiTake {
   private point(step:number,lane:Lane,value:number) {
     const id=pointId(step,lane)
     if(this.points.size>=pointLimit && !this.points.has(id))
-      throw Error('The take has 256 controller points. Record fewer controls or a shorter phrase.')
+      throw new TakeFull('Recording stopped at the '+pointLimit+' controller point limit.')
     this.changed.add(lane)
     this.points.set(id,{lane,step,value})
   }
@@ -51,6 +58,32 @@ export class MidiTake {
     const elapsed = this.position(this.last) - note.step - (note.delay ?? 0)/120
     return Math.max(0, Math.round(elapsed*4))
   }
+  private gestureCount=0
+  private checkSpace(extra:number) {
+    if (this.gestureCount+extra>gestureLimit)
+      throw new TakeFull('Recording stopped at the 1,024 per-note expression point limit.')
+  }
+  private gesture(note:Note,point:Gesture) {
+    // Replacing a point in the same 64th is free even at capacity.
+    if (note.mpe?.at(-1)?.at!==point.at) {
+      this.checkSpace(1)
+      ++this.gestureCount
+    }
+    stamp(note,point)
+  }
+  private checkReset(channel:number,manager:number) {
+    // CC121 may reset an entire zone in one packet. Preflight all fingers
+    // before lifting pedals or overwriting any of their current points.
+    if (this.gestureCount+this.voices.size<=gestureLimit) return
+    let extra=0
+    for (const held of this.voices.values()) {
+      if (held.released || (channel!==manager && held.channel!==channel)) continue
+      const point=held.note.mpe?.at(-1)
+      if (!point?.keyPressure && this.members.get(held.channel)!==held.note) continue
+      if (point?.at!==this.gestureTime(held.note)) ++extra
+    }
+    this.checkSpace(extra)
+  }
   private release(pitch:number,step:number,panic=false) {
     const old=this.voices.get(pitch)
     if (!old) return
@@ -67,6 +100,15 @@ export class MidiTake {
     }
     if (this.zone && (old.released || panic || !this.armed))
       this.heldEnds.add(note.step+note.length-(note.releaseTrim??0)/120)
+    // A snapped release can remove points at the end of a gesture. Return
+    // those slots now so a later note can still use the complete budget.
+    if (note.mpe) {
+      const endPoint=gestureSteps(note)
+      while (note.mpe.length && note.mpe[note.mpe.length-1].at>=endPoint) {
+        note.mpe.pop()
+        --this.gestureCount
+      }
+    }
     this.voices.delete(pitch)
     if(this.members.get(old.channel)===old.note){
       this.members.delete(old.channel)
@@ -89,10 +131,10 @@ export class MidiTake {
   private resetGesture(ch:number) {
     this.values.delete(ch)
     const voice=this.members.get(ch)
-    if (voice) stamp(voice,{...neutral,at:this.gestureTime(voice)})
+    if (voice) this.gesture(voice,{...neutral,at:this.gestureTime(voice)})
     for(const held of this.voices.values()) {
       if (held.channel!==ch || held.released || !held.note.mpe?.at(-1)?.keyPressure) continue
-      stamp(held.note,{...neutral,at:this.gestureTime(held.note),keyPressure:true})
+      this.gesture(held.note,{...neutral,at:this.gestureTime(held.note),keyPressure:true})
     }
   }
   private control(ch:number,cc:number,value:number,edge:number) {
@@ -154,10 +196,10 @@ export class MidiTake {
       const at=this.gestureTime(held.note)
       if(member){
         const p={...this.values.get(channel)??neutral,pressure:value}
+        this.gesture(held.note,{...p,at})
         this.values.set(channel,p)
-        stamp(held.note,{...p,at})
       } else if(!this.zone){
-        stamp(held.note,{...neutral,pressure:value,at,keyPressure:true})
+        this.gesture(held.note,{...neutral,pressure:value,at,keyPressure:true})
       }
       return
     }
@@ -166,9 +208,9 @@ export class MidiTake {
       if(kind===14) p.bend=(value<<7)+pitch-8192
       if(kind===13) p.pressure=pitch
       if(kind===11) p.slide=value
-      this.values.set(channel,p)
       const voice=this.members.get(channel)
-      if(voice) stamp(voice,{...p,at:this.gestureTime(voice)})
+      if(voice) this.gesture(voice,{...p,at:this.gestureTime(voice)})
+      this.values.set(channel,p)
       return
     }
     if(this.zone&&!member&&(kind===8||kind===9)) return
@@ -178,18 +220,21 @@ export class MidiTake {
     if (precise>=this.steps) return
     const edge=this.quantize?Math.round(precise):precise,step=Math.min(this.steps-1,this.quantize?edge:Math.floor(precise))
     if (attack) {
+      // Every new MPE note owns an initial point. Admit it before the
+      // replacement strike can release an existing note on this member.
+      if (member) this.checkSpace(1)
       const finger=member && this.members.get(channel)
       if(finger) this.lift(channel,finger.pitch,finger.pitch===pitch?step:edge)
       const previous=this.voices.get(pitch)
       if(member && previous && !previous.released && previous.channel!==channel) throw Error('Use distinct pitches for simultaneous MPE notes.')
       if (previous) this.release(pitch,step)
-      if (this.notes.length>=noteLimit(this.pattern.bars)) throw Error('Note limit reached. Try a shorter phrase.')
+      if (this.notes.length>=noteLimit(this.pattern.bars)) throw new TakeFull('Note limit reached. Recording stopped.')
       const delay=this.quantize?0:Math.min(119,Math.round((precise-step)*120))
       const note={...attack,step,length:1,...(delay&&{delay})}
       if(member){
         if (this.zoneSoft[channel]>=64) this.softStrikes.add(note)
         this.members.set(channel,note)
-        stamp(note,{at:0,...this.values.get(channel)??neutral})
+        this.gesture(note,{at:0,...this.values.get(channel)??neutral})
       }
       this.notes.push(note)
       if (this.pattern.voice!=='drums') this.voices.set(pitch,{note,channel,released:false})
@@ -204,6 +249,7 @@ export class MidiTake {
       }
       return
     }
+    if (kind===11 && pitch===121) this.checkReset(channel,manager)
     if (kind===8 || kind===9 && !value) this.lift(channel,pitch,edge)
     if (member && kind===11 && pitch===67 && this.pattern.starter && starters[this.pattern.starter]?.studio)
       this.zoneSoft[channel]=value

@@ -4,7 +4,8 @@ import {emptyPattern} from './pattern'
 import {performed} from './drumTiming'
 import {trimGesture} from './mpe'
 import {readMidi,writeMidi} from './midi'
-import {MidiTake} from './take'
+import {MidiTake,TakeFull} from './take'
+import {starters} from './starters'
 
 function record(zone:Zone,grand=false) {
   const take=new MidiTake({...emptyPattern(),...(grand&&{starter:'Concert grand'})})
@@ -239,4 +240,21 @@ for (const end of ['finger','pedal','stop']) it('keeps a late bend and a loose '
   expect(pattern.notes[0]).toMatchObject({step:1,length:2,delay:90,releaseTrim:72})
   expect(pattern.notes[0].mpe?.map(p=>p.at)).toEqual([0,1])
   expect(performed(pattern)[0].length).toBeCloseTo(.65)
+})
+
+it('preserves the complete eight-bar motion and held key when a third lane exceeds capacity',()=>{
+  const starter='Velvet horizon'
+  const take=new MidiTake({...emptyPattern(),starter,voice:starters[starter].voice,bars:8})
+  take.receive(Uint8Array.of(144,60,100),0)
+  for(let i=0;i<128;i++){
+    take.receive(Uint8Array.of(176,74,i),125*i)
+    take.receive(Uint8Array.of(176,1,127-i),125*i)
+  }
+  take.receive(Uint8Array.of(176,1,9),15900)
+  expect(()=>take.receive(Uint8Array.of(176,11,4),15950)).toThrow(TakeFull)
+  const saved=take.finish(16000)
+  expect(saved.notes[0]).toMatchObject({pitch:60,length:128})
+  expect(saved.controls).toHaveLength(256)
+  expect(saved.controls).toContainEqual({lane:'modulation',step:127,value:9})
+  expect(saved.controls).toContainEqual({lane:'timbre',step:127,value:127})
 })
