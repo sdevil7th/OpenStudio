@@ -340,7 +340,7 @@ public:
     MediaPreviewPlayer mediaPreview;
     juce::var prepareIRAudition(const juce::var&, BuiltInIRPreview::Ticket, const std::function<bool()>&);
     bool sendBuiltInPreview(const juce::String&, const juce::String&, int, const juce::String&, int, bool,
-                            int velocity = BuiltInInstrumentPreview::defaultVelocity);
+                            int velocity = BuiltInInstrumentPreview::defaultVelocity, int hatPedal = 0);
     bool sendMidiNote(const juce::String& trackId, int note, int velocity, bool isNoteOn);
     juce::var getTrackMIDINoteActivity(const juce::String& trackId, int maxAgeMs = 1200) const;
     bool panicMIDI();

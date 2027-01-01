@@ -117,6 +117,8 @@ export function InstrumentSlider({ props, id, label, disabled = false }: { props
 /** An audition clone owns its model for the lifetime of the native session. */
 export function useInstrumentPreview(address: BuiltInPluginAddress, model?: number) {
   const [velocity, setVelocity] = useState<number>(auditionVelocities.Firm);
+  const [hatPedal, selectHat] = useState(0);
+  const kit = model === 14;
   const [pressed, setPressed] = useState<ReadonlySet<number>>(new Set());
   const [error, setError] = useState("");
   type Owner = number | "key" | "click";
@@ -148,7 +150,8 @@ export function useInstrumentPreview(address: BuiltInPluginAddress, model?: numb
       if (on && (session.current !== token || generation.current !== epoch)) return;
       // Capture the strength at key-down, even if the bridge is still
       // delivering the previous strike. Never retrigger held notes.
-      const accepted = await nativeBridge.sendBuiltInPreview(address, token, note, on, on && model !== undefined ? velocity : undefined);
+      const accepted = await nativeBridge.sendBuiltInPreview(address, token, note, on,
+        on && model !== undefined ? velocity : undefined, on && kit ? hatPedal : undefined);
       if (!accepted && session.current === token) setError("Audition unavailable for this instance.");
     }).catch(() => { if (session.current === token) setError("Audition unavailable for this instance."); });
   };
@@ -162,6 +165,7 @@ export function useInstrumentPreview(address: BuiltInPluginAddress, model?: numb
     // sessions. Retire the old clone before queuing the next audition.
     const notes = active.current, token = crypto.randomUUID();
     session.current = token;
+    selectHat(0);
     setPressed(previous => previous.size ? new Set<number>() : previous);
     setError("");
     const stop = () => {
@@ -176,6 +180,18 @@ export function useInstrumentPreview(address: BuiltInPluginAddress, model?: numb
   }, [address.trackId, address.chain, address.fxIndex, address.instanceId, model]);
   return {
     pressed, error, stopAll, velocity, setVelocity,
+    hatPedal, setHatPedal: (value: number) => {
+      if (!kit || !address.trackId) return;
+      selectHat(value);
+      // The open hat keeps ringing after pointer-up. Deliver changes to
+      // that lease in strike order without creating a new audition voice.
+      const token = session.current, epoch = generation.current;
+      queue.current = queue.current.then(async () => {
+        if (session.current !== token || generation.current !== epoch) return;
+        const ok = await nativeBridge.setBuiltInPreviewHat(token, value);
+        if (!ok && session.current === token) setError("Hi-hat pedal preview unavailable.");
+      }).catch(() => { if (session.current === token) setError("Hi-hat pedal preview unavailable."); });
+    },
     // Assistive activation can dispatch just a click, with no corresponding
     // pointer or keyboard release. Give that contact a short bounded hold.
     click: (note: number, detail: number) => {

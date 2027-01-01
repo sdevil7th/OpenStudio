@@ -192,6 +192,44 @@ test("kit pad releases its own note and does not offer melodic controls", async 
     .toEqual(notes.flatMap(note => [{ note, on: true }, { note, on: false }]));
 });
 
+test("Acoustic kit CC4 changes stay in one audition session through release", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const editor = await mountFreeSuiteEditor(page, "drums");
+  const pedal = editor.getByRole("combobox", { name: "Audition hi-hat pedal" });
+  const pad = editor.getByRole("button", { name: "Audition Open hat, MIDI input 46" });
+  await expect(editor.getByText(/CC4 moves from open/)).toBeVisible();
+  await expect(pedal).toHaveValue("0");
+  const log = await page.evaluateHandle(async () => {
+    const url = "/src/services/NativeBridge.ts";
+    const { nativeBridge } = await import(/* @vite-ignore */ url) as typeof import("../src/services/NativeBridge");
+    const events: [string, string, number | undefined][] = [];
+    nativeBridge.sendBuiltInPreview = async (_address, session, note, on, _velocity, hatPedal) => {
+      if (note >= 0) events.push([session, on ? "strike" : "release", hatPedal]);
+      return true;
+    };
+    nativeBridge.setBuiltInPreviewHat = async (session, value) => {
+      events.push([session, "pedal", value]);
+      return true;
+    };
+    return events;
+  });
+  await pedal.selectOption("64");
+  await pad.press("Enter");
+  await pedal.selectOption("96");
+  await pedal.selectOption("127");
+  await pad.press("Enter");
+  await expect.poll(() => log.evaluate(events => events.length)).toBe(7);
+  const records = await log.evaluate(events => events);
+  expect(records[0][0]).toBeTruthy();
+  expect(new Set(records.map(([session]) => session)).size).toBe(1);
+  expect(records.map(([, action, pedal]) => [action, pedal])).toEqual([
+    ["pedal", 64], ["strike", 64], ["release", undefined], ["pedal", 96],
+    ["pedal", 127], ["strike", 127], ["release", undefined],
+  ]);
+  await log.dispose();
+  expect(await page.evaluate(() => window.freeSuiteQA.writes)).toEqual([]);
+});
+
 for (const instrument of ["piano", "drums"] as const)
   test(`${instrument} previews latch velocity on strike without editing the preset`, async ({ page }, info) => {
     await page.setViewportSize({ width: 640, height: 480 });
@@ -241,6 +279,7 @@ for (const instrument of ["piano", "drums"] as const)
     await log.dispose();
     expect(await page.evaluate(() => window.freeSuiteQA.writes)).toEqual([]);
     if (instrument === "piano") {
+      await expect(editor.getByRole("combobox", { name: "Audition hi-hat pedal" })).toHaveCount(0);
       await page.evaluate(() => {
         window.freeSuiteQA.schema.visualization = { instrumentPerformance: {
           scope: "received-keys-and-pedals", sustain: [0, 63 / 127], soft: [64 / 127], sostenuto: [0, 1],
@@ -263,9 +302,13 @@ for (const instrument of ["piano", "drums"] as const)
       await page.setViewportSize({ width, height });
       await expect(velocity).toBeInViewport({ ratio: 1 });
       await expect(key).toBeInViewport({ ratio: 1 });
+      if (instrument === "drums") {
+        await expect(editor.getByRole("combobox", { name: "Audition hi-hat pedal" })).toBeInViewport({ ratio: 1 });
+        await expect(editor.getByText(/Use the pads to audition/)).toBeInViewport({ ratio: 1 });
+      }
       await expect(editor.getByRole("spinbutton", { name: "Output · dB value" })).toBeInViewport({ ratio: 1 });
       const overflow = await editor.evaluate(root => [...root.querySelectorAll<HTMLElement>(
-        ".instrument-keyboard-section, .instrument-keyboard-bar, .studio-playing-input, .studio-pedals > span",
+        ".instrument-keyboard-section, .instrument-keyboard-bar, .studio-kit-preview, .instrument-audition-velocity, .studio-playing-input, .studio-pedals > span",
       )].some(node => node.scrollWidth > node.clientWidth + 1));
       expect(overflow).toBe(false);
       await page.screenshot({ path: info.outputPath(`${instrument}-${width}.png`) });

@@ -106,6 +106,17 @@ function StudioKitPreview({ props }: { props: ApprovedEffectEditorProps }) {
       </div>
       <div className="instrument-output-control shrink-0">
         <AuditionVelocity preview={preview} />
+        <label className="instrument-audition-velocity">
+          Audition hat · CC4
+          <select aria-label="Audition hi-hat pedal" value={preview.hatPedal} disabled={!props.address.trackId}
+            title="Try Open hat, then close the pedal while it rings. This only affects the preview."
+            onChange={event => preview.setHatPedal(Number(event.currentTarget.value))}>
+            <option value={0}>Open · 0</option>
+            <option value={64}>Half · 64</option>
+            <option value={96}>Tight · 96</option>
+            <option value={127}>Closed · 127</option>
+          </select>
+        </label>
         <InstrumentSlider props={props} id="outputGain" label="Output · dB" />
       </div>
     </div>
@@ -137,7 +148,7 @@ export function StudioVoiceEditor(props: ApprovedEffectEditorProps) {
     footer={drums ? <StudioKitPreview props={props} /> :
       <InstrumentKeyboard address={props.address} piano={schema.pluginId === "piano"} baseNote={baseNote} model={model}
         output={<InstrumentSlider props={props} id="outputGain" label="Output · dB" />} />}>
-    {!guide && <InstrumentSection title={name} detail={mode} className="studio-voice">
+    {!guide && <InstrumentSection title={name} detail={mode} className={drums ? "studio-voice studio-kit-sound" : "studio-voice"}>
       {voice && <StudioVoicePicker voice={voice} props={props} />}
       {voice && <p className="studio-voice-summary">{voice.description}</p>}
       <InstrumentControls>
@@ -166,6 +177,7 @@ export function StudioVoiceEditor(props: ApprovedEffectEditorProps) {
         {drums ? <>
           <dt>Kit</dt><dd>General MIDI notes 35–81</dd>
           <dt>Hi-hats</dt><dd>Closed 42 · Pedal 44 · Open 46</dd>
+          <dt>Foot control</dt><dd>CC4 moves from open (0) to closed (127). Close it while 46 or 26 rings to choke the hat. Use 44 for a foot strike.</dd>
           <dt>Velocity</dt><dd>Strike harder for a stronger attack.</dd>
         </> : <>
           <dt>Pitch bend</dt><dd>Up or down two semitones</dd>

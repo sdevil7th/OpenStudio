@@ -18,13 +18,28 @@ class BuiltInInstrumentPreview
     }
 public:
     static constexpr int defaultVelocity = 100;
+    // Change only an already ringing Studio kit. With no live lease the
+    // editor holds the value and includes it on the next strike.
+    bool setHatPedal(const juce::String& session, int value)
+    {
+        if (session.isEmpty() || session.length() > 128 || value < 0 || value > 127) return false;
+        const juce::ScopedLock lock(controlLock);
+        for (auto& slot : slots)
+            if (slot.session == session && slot.state.load() > 0 && !slot.stop.load())
+            {
+                if (!slot.kit) return false;
+                slot.hatPedal.store(value);
+                break;
+            }
+        return true;
+    }
     bool send(const juce::String& session, const std::shared_ptr<juce::AudioProcessor>& source,
               int note, bool on, double rate,
               const std::function<std::unique_ptr<juce::AudioProcessor>()>& create,
               const std::function<std::function<void()>(juce::AudioProcessor&)>& bind = {},
-              int velocity = defaultVelocity)
+              int velocity = defaultVelocity, int hatPedal = 0)
     {
-        if (on && (note < 0 || note >= 128 || velocity < 1 || velocity > 127)) return false;
+        if (on && (note < 0 || note >= 128 || velocity < 1 || velocity > 127 || hatPedal < 0 || hatPedal > 127)) return false;
         const juce::ScopedLock lock(controlLock);
         for (auto& slot : slots)
             if (slot.session == session && slot.state.load() > 0)
@@ -60,6 +75,7 @@ public:
                     // held key must not change the velocity of that strike.
                     auto& key = slot.notes[static_cast<size_t>(note)];
                     const unsigned current = key.load();
+                    if (on && slot.kit) slot.hatPedal.store(hatPedal);
                     key.store(on ? (current & downBit ? current : strikeWord(current, velocity)) : current & ~downBit);
                     if (on)
                     {
@@ -86,8 +102,12 @@ public:
             slot.processor->setStateInformation(state.getData(), static_cast<int>(state.getSize()));
             // Isolated audition always reaches the preview stereo output, even
             // when the project routes a drum piece exclusively to an auxiliary bus.
-            if(auto* drums=dynamic_cast<OpenStudioDrumInstrument*>(slot.processor.get()))
+            auto* drums = dynamic_cast<OpenStudioDrumInstrument*>(slot.processor.get());
+            if (drums)
                 for(auto& output:drums->pieceOutput)output.store(0);
+            slot.kit = drums && drums->studio.model.load() == 14;
+            slot.hatPedal.store(hatPedal);
+            slot.renderedHat = 0;
             // Keep the same attack and release as playback. The clone owns
             // this bank until the lease is retired on the control thread.
             slot.studio = nullptr;
@@ -98,7 +118,7 @@ public:
             attach(dynamic_cast<const OpenStudioBasicSynthInstrument*>(slot.processor.get()));
             attach(dynamic_cast<const OpenStudioPianoInstrument*>(slot.processor.get()));
             attach(dynamic_cast<const OpenStudioCleanGuitarInstrument*>(slot.processor.get()));
-            attach(dynamic_cast<const OpenStudioDrumInstrument*>(slot.processor.get()));
+            attach(drums);
             slot.processor->setRateAndBufferSizeDetails(rate, 256);
             slot.processor->prepareToPlay(rate, 256);
             slot.synchronize = bind ? bind(*slot.processor) : std::function<void()>();
@@ -159,6 +179,14 @@ public:
                     slot.channel = previewChannel;
                     if (restarted && slot.studio) slot.gain = 1.f;
                 }
+                const auto syncHat = [&] {
+                    if (stop || !slot.kit) return;
+                    const int pedal = slot.hatPedal.load();
+                    if (pedal == slot.renderedHat) return;
+                    slot.midi.addEvent(juce::MidiMessage::controllerEvent(slot.channel,4,pedal),0);
+                    slot.renderedHat = pedal;
+                };
+                syncHat();
                 for (size_t note = 0; note < 128; ++note)
                 {
                     const unsigned key = slot.notes[note].load();
@@ -174,6 +202,7 @@ public:
                         // A restart published mid-scan must precede its first
                         // strike. Leave that strike for the next segment.
                         if (slot.restart.load()) break;
+                        syncHat(); // A new strike can arrive during the key scan.
                         const auto velocity = static_cast<juce::uint8>((key >> velocityShift) & velocityMask);
                         slot.midi.addEvent(juce::MidiMessage::noteOn(slot.channel, static_cast<int>(note), velocity),0);
                     }
@@ -212,6 +241,9 @@ private:
         std::atomic<int> state { 0 }; // 0 free, -1 preparing, 1 ready, 2 rendering, 3 rendering with new input
         std::atomic<bool> stop { false };
         std::atomic<bool> restart { false };
+        std::atomic<int> hatPedal { 0 };
+        int renderedHat = 0;
+        bool kit = false;
         std::array<std::atomic<unsigned>, 128> notes {};
         std::array<unsigned, 128> playing {};
         std::atomic<juce::uint32> heartbeat { 0 };

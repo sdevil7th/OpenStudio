@@ -2901,7 +2901,45 @@ juce::var checkPreviewOwnership()
             for (int j=0; j<256; ++j)
                 noStaleStrike &= std::abs(buffer.getSample(ch,j)-original.getSample(ch,j)) < 1.e-6f;
     }
-    passed = passed && studioBindings && padTail && kitMatch && mono && noStaleStrike && invalidStrike;
+    // The hat pedal is local to one audition. Compare a partially closed
+    // strike and changes during its tail with ordinary CC4 on a fresh kit.
+    BuiltInInstrumentPreview hats;
+    auto referenceKit = drums();
+    referenceKit->studio.model = 14;
+    referenceKit->prepareToPlay(48000,256);
+    bool hatMatch = !hats.setHatPedal("hat",-1) && !hats.setHatPedal("hat",128)
+        && hats.setHatPedal("hat",127) && !hats.mayRender()
+        && !hats.send("hat",kit,46,true,48000,drums,{},accent,128) && !hats.mayRender();
+    for (int i=0; i<32; ++i)
+    {
+        midi.clear(); buffer.clear(); original.clear();
+        if (i==0)
+        {
+            hatMatch &= hats.send("hat",kit,46,true,48000,drums,{},accent,64);
+            midi.addEvent(juce::MidiMessage::controllerEvent(1,4,64),0);
+            midi.addEvent(juce::MidiMessage::noteOn(1,46,juce::uint8(accent)),0);
+        }
+        if (i==1)
+        {
+            hatMatch &= hats.send("hat",kit,46,false,48000,drums);
+            midi.addEvent(juce::MidiMessage::noteOff(1,46),0);
+        }
+        if (i==4) hatMatch &= hats.setHatPedal("another editor",127);
+        if (i==10 || i==18 || i==24)
+        {
+            const int value = i==10 ? 96 : i==18 ? 0 : 127;
+            hatMatch &= hats.setHatPedal("hat",value);
+            midi.addEvent(juce::MidiMessage::controllerEvent(1,4,value),0);
+        }
+        referenceKit->processBlock(original,midi);
+        hats.render(buffer.getArrayOfWritePointers(),2,256,48000);
+        if (i==23) hatMatch &= buffer.getMagnitude(0,256) > 1.e-6f;
+        for (int ch=0; ch<2; ++ch)
+            for (int j=0; j<256; ++j)
+                hatMatch &= std::abs(buffer.getSample(ch,j)-original.getSample(ch,j)) < 1.e-6f;
+    }
+    hatMatch &= !hats.mayRender();
+    passed = passed && studioBindings && padTail && kitMatch && mono && noStaleStrike && invalidStrike && hatMatch;
     passed = passed && previewEnergy > 0 && sourceEnergy == 0 && secondSurvives && stopped;
     passed = passed && bindingsMatch && previewRoutesIsolated && activityLifecycle;
     auto* result = new juce::DynamicObject(); result->setProperty("plugin", "Isolated preview leases"); result->setProperty("pass", passed);
@@ -2911,6 +2949,7 @@ juce::var checkPreviewOwnership()
     result->setProperty("previewMonoFold",mono);
     result->setProperty("previewRestartsWithoutStaleStrike",noStaleStrike);
     result->setProperty("previewVelocityLatchedPerStrike",invalidStrike && kitMatch);
+    result->setProperty("previewKitHatFollowsIsolatedCC4",hatMatch);
     result->setProperty("sourceRemainsSilent", sourceEnergy == 0); result->setProperty("otherEditorSurvivesStop", secondSurvives); result->setProperty("panicClears", stopped); result->setProperty("liveParameterBindings", bindingsMatch);result->setProperty("previewRoutesStayStereo",previewRoutesIsolated);
     result->setProperty("activityLifecycle", activityLifecycle);
     return result;

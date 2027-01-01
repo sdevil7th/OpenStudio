@@ -136,8 +136,19 @@
   font-size: clamp(12px, 1cqi, 16px);
   padding: 4px;
 }
+/* Leave the playing instructions visible above the pinned kit controls. */
+@container instrument (min-width: 440px) and (max-width: 879px) {
+  .studio-kit-sound { display: grid; grid-template-columns: minmax(0, 1fr) 100px; column-gap: 14px; }
+  .studio-kit-sound > header { grid-column: 1 / -1; }
+  .studio-kit-sound > .instrument-controls { grid-column: 2; grid-row: 2 / span 3; align-self: center; }
+  .studio-kit-sound > .studio-playing-input { grid-column: 1 / -1; grid-row: 5; }
+  .studio-kit-sound > .studio-voice-mode { margin-top: 0; }
+  .studio-kit-preview .instrument-output-control { gap: 5px; }
+}
 @container instrument (min-width: 880px) {
   .studio-kit-pads { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .studio-kit-preview .instrument-output-control { grid-template-columns: 1fr 1fr; width: 244px; }
+  .studio-kit-preview .instrument-slider { grid-column: 1 / -1; }
 }
 @container instrument (max-width: 700px) {
   .studio-pedals { grid-column: 1 / -1; grid-row: 2; justify-content: space-between; }
@@ -161,5 +172,6 @@
 }
 @container instrument (max-width: 540px) {
   .studio-kit-preview { flex-direction: column; align-items: stretch; gap: 4px; }
-  .studio-kit-preview .instrument-output-control { width: 100%; grid-template-columns: auto 1fr; }
+  .studio-kit-preview .instrument-output-control { width: 100%; grid-template-columns: 1fr 1fr; }
+  .studio-kit-preview .instrument-slider { grid-column: 1 / -1; }
 }

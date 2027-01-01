@@ -11499,10 +11499,15 @@ MainComponent::MainComponent(AudioEngine& audioEngineIn,
                         }
                     })
                     .withNativeFunction ("sendBuiltInPreview", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
-                        const int velocity = args.size() == 7 ? static_cast<int>(args[6]) : BuiltInInstrumentPreview::defaultVelocity;
-                        completion((args.size() == 6 || args.size() == 7)
+                        const int velocity = args.size() >= 7 ? static_cast<int>(args[6]) : BuiltInInstrumentPreview::defaultVelocity;
+                        const int hatPedal = args.size() == 8 ? static_cast<int>(args[7]) : 0;
+                        completion(args.size() >= 6 && args.size() <= 8
                             && audioEngine.sendBuiltInPreview(args[0].toString(), args[1].toString(), static_cast<int>(args[2]),
-                                args[3].toString(), static_cast<int>(args[4]), static_cast<bool>(args[5]), velocity));
+                                args[3].toString(), static_cast<int>(args[4]), static_cast<bool>(args[5]), velocity, hatPedal));
+                    })
+                    .withNativeFunction ("setBuiltInPreviewHat", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
+                        completion(args.size() == 2 && args[0].isString()
+                            && audioEngine.instrumentPreview.setHatPedal(args[0].toString(), static_cast<int>(args[1])));
                     })
                     .withNativeFunction ("sendMidiNote", [this] (const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion completion) {
                         if (args.size() == 4 && args[0].isString()) {
