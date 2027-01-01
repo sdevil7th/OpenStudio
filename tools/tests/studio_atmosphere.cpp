@@ -41,6 +41,31 @@ double energy(const Buffer& samples)
     return total / samples.size();
 }
 
+// A moving pad can beat, but adjacent bass keys at one strike strength
+// must not alternate between a near-null and a full swell. Check the
+// mono fold too, since wide headphones can conceal a missing centre.
+void lowRegister(Settings pad)
+{
+    if (pad.model == 17) return; // Glass uses paired partials, no detuned saws.
+    constexpr int rate = 48000;
+    const int gate = 128*static_cast<int>(std::ceil((pad.attack*.001+.45)*rate/128.));
+    double previous = 0;
+    for (int key = 24; key <= 55; ++key)
+    {
+        Bank bank;
+        bank.configure(rate,pad);
+        bank.noteOn(0,key,100);
+        const double held = energy(render(bank,gate));
+        bank.noteOff(0,key);
+        const double tail = energy(render(bank,10560));
+        const double power = held*gate + tail*10560.;
+        check(power > 0 && std::isfinite(power), "missing low pad note");
+        if (previous > 0)
+            check(std::max(previous,power) <= 2.52*std::min(previous,power), "adjacent pad keys differ by over 4 dB");
+        previous = power;
+    }
+}
+
 void xy(Settings pad)
 {
     auto trial = [](Settings voice, int x, int y) {
@@ -131,6 +156,7 @@ int main()
     {
         for (int rate : {8000, 44100, 48000, 96000}) interruptRise(pad, rate);
         xy(pad);
+        lowRegister(pad);
         auto slow = pad;
         slow.attack = 8000;
         slow.release = 10000;

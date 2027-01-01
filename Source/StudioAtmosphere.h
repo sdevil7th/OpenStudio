@@ -120,8 +120,17 @@ private:
     }
     float saw(unsigned index, float step) noexcept
     {
-        // Pads use the opposite polarity from the lead synth.
-        return -StudioSaw::saw(advance(index,step),step);
+        // A fully detuned saw bank can nearly cancel the central low note
+        // during Rise. Thin the saws' fundamental only, keeping the motion
+        // of the upper partials and leaving the central oscillator alone.
+        const float p = advance(index,step);
+        const float original = -StudioSaw::saw(p,step);
+        // The ramp's first sine has amplitude 2/pi. Return to the unmodified
+        // band-limited series before its high-register transition.
+        if (step >= .12f) return original;
+        const float low = unit((190.f - step/dt)/125.f);
+        const float trim = (.15f+.32f*low)*unit((.12f-step)*25.f);
+        return original + trim*StudioSaw::cosine(p < .75f ? p+.25f : p-.75f);
     }
     float noise() noexcept
     {
