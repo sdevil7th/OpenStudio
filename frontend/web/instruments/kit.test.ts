@@ -50,7 +50,7 @@ it('keeps the chosen kit on extra articulations without overriding edits or anon
 it.each(kitPresets)('keeps factory settings with editable pads and exact JSON recall for %s',async starter=>{
   const kit=factoryKit(starter)
   const [,tuning,ambience,hihatTightness,punch,,velocityCurve]=starters[starter].controls
-  expect(kit).toMatchObject({tuning,ambience,hihatTightness,punch,velocityCurve,outputGain:-16})
+  expect(kit).toMatchObject({tuning,ambience,hihatTightness,punch,velocityCurve,outputGain:-11})
   kit.pieces[3].pieceTuning=2
   const values={starter,kit}
   expect(await loadKit(kitFile(values))).toEqual(values)

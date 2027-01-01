@@ -5,7 +5,7 @@ juce::var AudioEngine::runStockContentRegression()
     ScopedBuiltInPresetTestDirectories isolatedPresetStorage;
     juce::ignoreUnused(isolatedPresetStorage);
     auto* report = new juce::DynamicObject();
-    juce::Array<juce::var> checks, strikeLevels;
+    juce::Array<juce::var> checks, strikeLevels, factoryChords;
     bool passed = true;
     const auto check = [&] (const juce::String& id, bool ok)
     {
@@ -96,6 +96,38 @@ juce::var AudioEngine::runStockContentRegression()
                 strikeLevels.add(juce::var(row));
             }
         check(prefix + "isolated_strikes", sweepOk);
+        if (! voice.studio)
+        {
+            // Isolated six-key chord (or simultaneous kit strikes) at the
+            // new starting trims. Don't hide excessive output with a mixer.
+            processor->prepareToPlay(48000, 128);
+            double peak = 0;
+            bool valid = true;
+            for (int block = 0; block < 375; ++block)
+            {
+                buffer.clear();
+                juce::MidiBuffer midi;
+                if (block == 0)
+                    for (const int key : drum ? std::array<int,6>{36, 38, 41, 44, 49, 51}
+                                              : std::array<int,6>{40, 47, 52, 56, 59, 64})
+                        midi.addEvent(juce::MidiMessage::noteOn(1, key, static_cast<juce::uint8>(127)), 0);
+                processor->processBlock(buffer, midi);
+                for (int channel = 0; channel < 2; ++channel)
+                    for (int frame = 0; frame < buffer.getNumSamples(); ++frame)
+                    {
+                        const float sample = buffer.getSample(channel, frame);
+                        valid = valid && std::isfinite(sample);
+                        peak = std::max(peak, std::abs(static_cast<double>(sample)));
+                    }
+            }
+            processor->releaseResources();
+            // This is the measured post-instrument bus. Keep margin below its 0.96 limiter.
+            check(prefix + "six_attacks", valid && peak > 0. && peak < .90);
+            auto* row = new juce::DynamicObject();
+            row->setProperty("name", voice.name);
+            row->setProperty("peak", valid ? peak : -1.);
+            factoryChords.add(juce::var(row));
+        }
         if (voice.studio)
         {
             // Exercise the actual JUCE adapter at block boundaries. The onset,
@@ -181,6 +213,7 @@ juce::var AudioEngine::runStockContentRegression()
         && audioDeviceStartCount.load() == 0 && audioCallbackCounter.load() == 0);
     report->setProperty("id", "stock-content"); report->setProperty("pass", passed);
     report->setProperty("strikeLevels", strikeLevels);
+    report->setProperty("factoryChords", factoryChords);
     report->setProperty("checks", checks); report->setProperty("audioQuality", "not_asserted");
     return juce::var(report);
 }

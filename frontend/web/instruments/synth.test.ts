@@ -41,7 +41,7 @@ it('binds desktop parameter ranges, enum choices, defaults and all factory value
   for (const key of synthPresets) {
     const patch=readSynth(factorySynth(key))
     expect(ids.slice(0,8).map(id=>patch[id])).toEqual(starters[key].controls)
-    expect(patch).toMatchObject({oscillatorAShape:0,oscillatorBShape:1,detuneCents:7,noiseLevel:0,outputGain:-20})
+    expect(patch).toMatchObject({oscillatorAShape:0,oscillatorBShape:1,detuneCents:7,noiseLevel:0,outputGain:-15})
     expect(patch).toMatchObject(defaults)
   }
 })

@@ -254,10 +254,39 @@ juce::var checkPianoExpressivePerformance()
         auto* row=new juce::DynamicObject();row->setProperty("sampleRate",rate);row->setProperty("dryReleaseEnergy",dryEnergy);row->setProperty("halfPedalEnergy",halfEnergy);row->setProperty("fullPedalEnergy",fullEnergy);row->setProperty("normalizedStrikeDifference",difference);rows.add(row);
         if(rate==48000){writeProbeWave(juce::File::getCurrentWorkingDirectory().getChildFile("output/piano-expressive-listening/half-pedal.wav"),half,rate);writeProbeWave(juce::File::getCurrentWorkingDirectory().getChildFile("output/piano-expressive-listening/full-pedal.wav"),full,rate);}
     }
+    // At 8 kHz, C8 is above Nyquist. Keep the brief mechanical tap but
+    // do not let a folded pitched tone persist on the corrected voice.
+    // Neither legacy performance nor archived signal paths are migrated.
+    const auto highKey = [](bool expressive, bool corrected)
+    {
+        auto piano = std::make_unique<OpenStudioPianoInstrument>();
+        piano->performanceMode.store(expressive ? 1.f : 0.f);
+        piano->signalPath.store(corrected ? 1.f : 0.f);
+        piano->prepareToPlay(8000, 128);
+        juce::AudioBuffer<float> block(2, 128);
+        juce::MidiBuffer midi;
+        float onset = 0.f, held = 0.f;
+        for (int i = 0; i < 40; ++i)
+        {
+            block.clear();
+            midi.clear();
+            if (i == 0)
+                midi.addEvent(juce::MidiMessage::noteOn(1, 108, static_cast<juce::uint8>(100)), 0);
+            piano->processBlock(block, midi);
+            const float peak = block.getMagnitude(0, block.getNumSamples());
+            if (!std::isfinite(peak)) return false;
+            if (i < 3) onset = std::max(onset, peak);
+            if (i >= 26) held = std::max(held, peak);
+        }
+        piano->releaseResources();
+        return onset > 1.e-6f && (expressive && corrected ? held == 0.f : held > 1.e-4f);
+    };
+    const bool highKeySafe = highKey(true, true) && highKey(true, false) && highKey(false, true);
+    result->setProperty("highKeyNyquistAndCompatibility", highKeySafe);
     auto original=std::make_unique<OpenStudioPianoInstrument>();bool setters=true;for(const auto& control:OpenStudioPianoInstrument::performanceControls)setters=setters&&setFreePluginParamForRegression(*original,control.id,control.maximum);juce::MemoryBlock state;original->getStateInformation(state);auto restored=std::make_unique<OpenStudioPianoInstrument>();restored->setStateInformation(state.getData(),static_cast<int>(state.getSize()));bool recall=true;for(const auto& control:OpenStudioPianoInstrument::performanceControls)recall=recall&&(original.get()->*control.member).load()==(restored.get()->*control.member).load();
     auto tree=juce::ValueTree::readFromData(state.getData(),state.getSize());for(const auto& control:OpenStudioPianoInstrument::performanceControls)tree.removeProperty(control.id,nullptr);juce::MemoryBlock old;juce::MemoryOutputStream stream(old,false);tree.writeToStream(stream);restored->setStateInformation(old.getData(),static_cast<int>(old.getSize()));bool migration=true;for(const auto& control:OpenStudioPianoInstrument::performanceControls)migration=migration&&(restored.get()->*control.member).load()==control.initial;
     const auto schema=describeFreePluginForRegression(*original);const auto* parameters=schema["parameters"].getArray();const bool appended=parameters&&parameters->size() >= 14&&(*parameters)[8]["id"].toString()=="performanceMode";
-    result->setProperty("pass",partitionError<1e-8&&finite&&pedalOrder&&sostenuto&&softEffect&&strikeEffect&&setters&&recall&&migration&&appended);result->setProperty("partitionError",partitionError);result->setProperty("finite",finite);result->setProperty("continuousPedalOrdering",pedalOrder);result->setProperty("sostenutoCaptureAndChannel",sostenuto);result->setProperty("softPedalEffect",softEffect);result->setProperty("velocityStrikeEffect",strikeEffect);result->setProperty("setters",setters);result->setProperty("stateRecall",recall);result->setProperty("migration",migration);result->setProperty("appendedParameters",appended);result->setProperty("rates",rows);result->setProperty("schema",schema);result->setProperty("audioQuality","not_asserted");return result;
+    result->setProperty("pass",partitionError<1e-8&&finite&&pedalOrder&&sostenuto&&softEffect&&strikeEffect&&setters&&recall&&migration&&appended&&highKeySafe);result->setProperty("partitionError",partitionError);result->setProperty("finite",finite);result->setProperty("continuousPedalOrdering",pedalOrder);result->setProperty("sostenutoCaptureAndChannel",sostenuto);result->setProperty("softPedalEffect",softEffect);result->setProperty("velocityStrikeEffect",strikeEffect);result->setProperty("setters",setters);result->setProperty("stateRecall",recall);result->setProperty("migration",migration);result->setProperty("appendedParameters",appended);result->setProperty("rates",rows);result->setProperty("schema",schema);result->setProperty("audioQuality","not_asserted");return result;
 }
 
 juce::var checkPitchSourceConfidence()
@@ -4443,6 +4472,7 @@ juce::var runFreePluginRegression(const juce::File& fixtureDirectory, bool captu
             {"pitch-detector-parity", checkPitchDetectorSchedulingParity},
             {"pitch-realtime-contracts", checkPitchRealtimeContracts},
             {"synth-cached-work", checkSynthCachedWorkTransitions},
+            {"piano-expressive", checkPianoExpressivePerformance},
             {"signal-repairs", checkFreeSignalRepairs},
             {"audit-other-baseline", [&] { return auditOtherSuiteBaseline(fixtureDirectory); }},
             {"audit-other-heap", auditOtherSuiteCallbackHeap},

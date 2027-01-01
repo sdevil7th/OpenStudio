@@ -31,11 +31,20 @@ class StudioPerformanceTest(unittest.TestCase):
     def test_grand_damper_contact(self):
         self.run_probe("studio_damper.cpp")
 
+    def test_classic_piano_touch(self):
+        self.run_probe("classic_piano.cpp")
+
     def test_grand_excitation_and_decay(self):
         self.run_probe("studio_grand.cpp")
 
     def test_fretted_articulations(self):
         self.run_probe("studio_frets.cpp")
+
+    def test_string_excitation(self):
+        self.run_probe("studio_excitation.cpp")
+
+    def test_string_loop_loss(self):
+        self.run_probe("studio_string_loss.cpp")
 
     def test_drum_articulations(self):
         self.run_probe("studio_drums.cpp")

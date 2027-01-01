@@ -4,6 +4,7 @@
 #include "BuiltInEffects2.h"
 #include "StudioInstrument.inc"
 #include "BuiltInInstrumentTail.h"
+#include "BuiltInPianoTouch.h"
 #include "CrashDiagnostics.h"
 #include "NAMModelSafety.h"
 #include "OpenStudioPluginEditors.h"
@@ -31397,6 +31398,8 @@ void OpenStudioPianoInstrument::processBlock(juce::AudioBuffer<float>& buffer, j
     const float resonanceValue = juce::jlimit(0.0f, 1.0f, resonance.load(std::memory_order_relaxed));
     const float widthValue = juce::jlimit(0.0f, 1.0f, stereoWidth.load(std::memory_order_relaxed));
     const int modelIndex = juce::jlimit(0, 2, static_cast<int>(std::round(model.load(std::memory_order_relaxed))));
+    const bool corrected = signalPath.load(std::memory_order_relaxed) >= .5f;
+    const BuiltInPianoTouch touch(modelIndex, toneValue, hammerValue);
     const float sr = static_cast<float>(juce::jmax(1.0, cachedSampleRate));
     const float attackStep = 1.0f / juce::jmax(1.0f, sr * 0.0038f);
     const float releaseStep = 1.0f / juce::jmax(1.0f, sr * releaseMs.load(std::memory_order_relaxed) * 0.001f);
@@ -31484,18 +31487,29 @@ void OpenStudioPianoInstrument::processBlock(juce::AudioBuffer<float>& buffer, j
                     naturalDecay[channel][slot] += 1.0 / (sr * (0.85f + bodyValue * 2.6f + (1.0f - noteBright) * .4f) * (1 + resonanceValue * pedalValues[channel] * .8f));
                 }
                 const float p = phase[channel][slot];
-                const auto partialRadians = [&](int index, float ratio) { return signalPath.load(std::memory_order_relaxed) >= .5f ? twoPi * builtInFractionalPhase(fractionalPhase[channel][slot][static_cast<size_t>(index)], freq * ratio / sr) : twoPi * p * ratio; };
-                float strike = builtinNoise(ageSamples[channel][slot], static_cast<int>(note))
-                    * std::exp(-ageSec / 0.012f) * (0.012f + hammerValue * 0.045f) * modelTone;
-                const float fundamental = std::sin(twoPi * p) * (0.82f + bodyValue * 0.28f);
-                float partial2 = std::sin(partialRadians(0, 2.003f)) * (0.24f + toneValue * 0.20f * modelTone)
+                const auto partialRadians = [&](int index, float ratio)
+                {
+                    return corrected ? twoPi * builtInFractionalPhase(
+                        fractionalPhase[channel][slot][static_cast<size_t>(index)], freq * ratio / sr)
+                        : twoPi * p * ratio;
+                };
+                float fundamental = std::sin(twoPi * p) * (0.82f + bodyValue * 0.28f);
+                // Match the portable upper taper even when a high key's
+                // fundamental is itself above Nyquist at a low output rate.
+                if (expressive && corrected) fundamental *= nyquistFade(freq, sr);
+                const float second = std::sin(partialRadians(0, 2.003f));
+                const float third = std::sin(partialRadians(1, 3.011f));
+                const float fifth = std::sin(partialRadians(2, 5.031f));
+                const float fifthDecay = std::exp(-ageSec / 0.42f);
+                float partial2 = second * (0.24f + toneValue * 0.20f * modelTone)
                                      * std::exp(-ageSec / 1.1f) * nyquistFade(freq * 2.003f, sr);
-                float partial3 = std::sin(partialRadians(1, 3.011f)) * (0.13f + toneValue * 0.15f * modelTone)
+                float partial3 = third * (0.13f + toneValue * 0.15f * modelTone)
                                      * std::exp(-ageSec / 0.74f) * nyquistFade(freq * 3.011f, sr);
-                float partial5 = std::sin(partialRadians(2, 5.031f)) * (0.04f + toneValue * 0.08f * modelTone)
-                                     * std::exp(-ageSec / 0.42f) * nyquistFade(freq * 5.031f, sr);
+                float partial5 = fifth * (0.04f + toneValue * 0.08f * modelTone)
+                                     * fifthDecay * nyquistFade(freq * 5.031f, sr);
                 const float soundboard = std::sin(partialRadians(3, 1.497f) + 0.7f) * resonanceValue * 0.09f
                                        * std::exp(-ageSec / 3.8f) * nyquistFade(freq * 1.497f, sr);
+                float strike = 0;
                 if (expressive)
                 {
                     const float colour = strikeGain[channel][slot] - 1;
@@ -31503,9 +31517,16 @@ void OpenStudioPianoInstrument::processBlock(juce::AudioBuffer<float>& buffer, j
                     partial2 *= (1 + colour * .45f) * (1 - softened * .35f);
                     partial3 *= (1 + colour * .75f) * (1 - softened * .55f);
                     partial5 *= (1 + colour) * (1 - softened * .75f);
-                    strike = builtinNoise(ageSamples[channel][slot], static_cast<int>(note)) * std::exp(-ageSec / strikeTime[channel][slot])
-                        * (0.012f + hammerValue * .045f) * modelTone * strikeGain[channel][slot] * (1 - softened * .5f);
+                    if (!corrected || ageSec < BuiltInPianoTouch::contactEnd)
+                        strike = builtinNoise(ageSamples[channel][slot], static_cast<int>(note)) * std::exp(-ageSec / strikeTime[channel][slot])
+                            * (0.012f + hammerValue * .045f) * modelTone * strikeGain[channel][slot] * (1 - softened * .5f);
+                    if (corrected)
+                        strike = touch.strike(ageSec, freq / sr, strike, soundboard, second, third, fifth,
+                                              fifthDecay, strikeGain[channel][slot] * (1.f - .74f * softened));
                 }
+                else
+                    strike = builtinNoise(ageSamples[channel][slot], static_cast<int>(note))
+                        * std::exp(-ageSec / 0.012f) * (0.012f + hammerValue * 0.045f) * modelTone;
                 const float feltDamping = modelIndex == 2 ? 0.72f : 1.0f;
                 float voice = (fundamental + partial2 + partial3 + partial5 + soundboard + strike)
                                   * decay * envelope[channel][slot] * velocity[channel][slot] * outGain * feltDamping;
@@ -32002,8 +32023,9 @@ void OpenStudioCleanGuitarInstrument::processBlock(juce::AudioBuffer<float>& buf
                 float raw = 0;
                 if (loopVoice[channel][slot])
                 {
-                    const float pluck = builtinNoise(ageSamples[channel][slot], static_cast<int>(note) + 37)
-                        * std::exp(-ageSec / .018f) * (.02f + pickValue * .075f) * pickupBright;
+                    const float pluck = ageSec < BuiltInStringLoss::pickSeconds
+                        ? builtinNoise(ageSamples[channel][slot], static_cast<int>(note) + 37)
+                            * std::exp(-ageSec / .018f) * (.02f + pickValue * .075f) * pickupBright : 0.f;
                     auto voicedSettings=loopSettings;voicedSettings.mute=juce::jmax(voicedSettings.mute,articulationMute[channel][slot]);
                     raw = pluckedLoop.process(channel*16+slot, freq, voicedSettings) * (style==8?2.5f:1.8f) + pluck * pickValue;
                     if(style==7)raw*=std::exp(-ageSec/.025f);
@@ -32023,6 +32045,8 @@ void OpenStudioCleanGuitarInstrument::processBlock(juce::AudioBuffer<float>& buf
                 }
                 const float filterCoeff = juce::jlimit(0.04f, 0.72f, 0.12f + toneValue * 0.46f + noteBright * 0.08f);
                 pluckFilter[channel][slot] += (signalPath.load(std::memory_order_relaxed) >= .5f ? ratePole.map(filterCoeff) : filterCoeff) * (raw - pluckFilter[channel][slot]);
+                if (loopVoice[channel][slot])
+                    pluckFilter[channel][slot] = BuiltInStringLoss::retire(pluckFilter[channel][slot]);
                 raw = pluckFilter[channel][slot];
 
                 const float cleanAmp = modelIndex >= 2 ? std::tanh(raw * (1.08f + bodyValue * 0.24f)) : raw;

@@ -36,10 +36,10 @@ export function factoryAcoustic(starter:string):Acoustic {
   const {family,controls}=starters[starter]
   if (family==='Piano') {
     const [tone,body,hammer,releaseMs,resonance,,model]=controls
-    return {model,tone,body,releaseMs,outputGain:-20,hammer,resonance,velocityCurve:0,strikeColour:.7}
+    return {model,tone,body,releaseMs,outputGain:-15,hammer,resonance,velocityCurve:0,strikeColour:.7}
   }
   const [model,tone,body,releaseMs,,stringDecay,palmMute,chorusMix]=controls
-  return {model,tone,body,releaseMs,outputGain:-20,pickNoise:.32,stringDecay,stringDamping:.35,
+  return {model,tone,body,releaseMs,outputGain:-9,pickNoise:.32,stringDecay,stringDamping:.35,
     pickPosition:.2,pickHardness:.5,pickupPosition:.15,palmMute,chorusMix,chorusRate:.8,chorusDepth:2.5}
 }
 

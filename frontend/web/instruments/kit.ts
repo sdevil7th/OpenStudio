@@ -45,7 +45,7 @@ export function factoryKit(starter:string):Kit {
   if (!kitPresets.includes(starter)) throw Error('Choose a drum preset.')
   const [,tuning,ambience,hihatTightness,punch,,velocityCurve]=starters[starter].controls
   const pieces=pads.map(()=>({style:0,pieceGain:0,pieceTuning:0,pieceDecay:1}))
-  return {tuning,ambience,hihatTightness,punch,velocityCurve,outputGain:-16,pieces}
+  return {tuning,ambience,hihatTightness,punch,velocityCurve,outputGain:-11,pieces}
 }
 
 // Resolve once per preview or pattern. Stay implicit in the saved recipe

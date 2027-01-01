@@ -7,6 +7,12 @@
 // Names/values are stable recall identities; new voices must get new names.
 namespace OpenStudioInstrumentFactoryPresets
 {
+// Shared startup trims for the classic factory sounds. Explicit saved
+// processor states retain their own output controls.
+inline constexpr float classicSynthDb = -15.f;
+inline constexpr float classicPianoDb = -15.f;
+inline constexpr float classicGuitarDb = -9.f;
+inline constexpr float classicKitDb = -11.f;
 struct Voice
 {
     const char* plugin;
@@ -93,7 +99,7 @@ inline bool buildState(const juce::String& plugin, const juce::String& name, juc
         auto p = std::make_unique<OpenStudioBasicSynthInstrument>();
         p->attackMs = c[0]; p->decayMs = c[1]; p->sustain = c[2]; p->releaseMs = c[3];
         p->filterCutoff = c[4]; p->brightness = c[5]; p->subLevel = c[6]; p->oscillatorBlend = c[7];
-        p->noiseLevel = 0; p->outputGain = -20;
+        p->noiseLevel = 0; p->outputGain = classicSynthDb;
         p->getStateInformation(state);
     }
     else if (plugin == "OpenStudio Piano")
@@ -101,21 +107,21 @@ inline bool buildState(const juce::String& plugin, const juce::String& name, juc
         auto p = std::make_unique<OpenStudioPianoInstrument>();
         p->tone = c[0]; p->body = c[1]; p->hammer = c[2]; p->releaseMs = c[3];
         p->resonance = c[4]; p->stereoWidth = c[5]; p->model = c[6]; p->performanceMode = c[7];
-        p->outputGain = -20; p->getStateInformation(state);
+        p->outputGain = classicPianoDb; p->getStateInformation(state);
     }
     else if (plugin == "OpenStudio Clean Guitar")
     {
         auto p = std::make_unique<OpenStudioCleanGuitarInstrument>();
         p->model = c[0]; p->tone = c[1]; p->body = c[2]; p->releaseMs = c[3];
         p->stringEngine = c[4]; p->stringDecay = c[5]; p->palmMute = c[6]; p->chorusMix = c[7];
-        p->stringMode = 0; p->outputGain = -20; p->getStateInformation(state);
+        p->stringMode = 0; p->outputGain = classicGuitarDb; p->getStateInformation(state);
     }
     else if (plugin == "OpenStudio Drums")
     {
         auto p = std::make_unique<OpenStudioDrumInstrument>();
         p->kit = c[0]; p->tuning = c[1]; p->ambience = c[2]; p->hihatTightness = c[3];
         p->punch = c[4]; p->stereoWidth = c[5]; p->velocityCurve = c[6]; p->articulationEngine = c[7];
-        p->outputGain = -16; p->getStateInformation(state);
+        p->outputGain = classicKitDb; p->getStateInformation(state);
     }
     return state.getSize() > 0;
 }
