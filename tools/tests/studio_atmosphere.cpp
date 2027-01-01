@@ -41,6 +41,30 @@ double energy(const Buffer& samples)
     return total / samples.size();
 }
 
+void xy(Settings pad)
+{
+    auto trial = [](Settings voice, int x, int y) {
+        Bank bank;
+        bank.configure(48000,voice);
+        bank.control(0,74,x);
+        bank.control(0,1,y);
+        bank.noteOn(0,60,103);
+        return render(bank,16000,91);
+    };
+    for (int x : {0,127})
+    {
+        auto absolute = pad;
+        absolute.colour = x == 0 ? 0.f : 1.f;
+        absolute.vibrato = 1;
+        check(trial(pad,x,127)==trial(absolute,64,0), "pad corner missed its endpoint");
+    }
+    // A bright preset must still have travel at the top right.
+    const auto corner = trial(pad,127,127);
+    check(corner!=trial(pad,126,127), "dead horizontal edge");
+    check(corner!=trial(pad,127,126), "dead vertical edge");
+    check(trial(pad,0,0)!=trial(pad,1,0), "dead left edge");
+}
+
 void interruptRise(Settings pad, int rate)
 {
     Bank held;
@@ -106,6 +130,7 @@ int main()
     for (auto pad : pads)
     {
         for (int rate : {8000, 44100, 48000, 96000}) interruptRise(pad, rate);
+        xy(pad);
         auto slow = pad;
         slow.attack = 8000;
         slow.release = 10000;

@@ -96,20 +96,27 @@ export function patternGroup(context:ArrangementContext,patterns:Pattern[]) {
   return plan
 }
 
+// Keep each mute with its open voice. A separate track would render the
+// strokes in independent banks, bypassing StudioPerformance's choke.
+const sharedPieces:Partial<Record<number,number>>={22:42,26:42,44:42,46:42,63:62,79:78,81:80}
+const pieceNames:Partial<Record<number,string>>={42:'Hats',62:'High conga',78:'Cuica',80:'Triangle'}
+
 export function repeatPattern(context: ArrangementContext, source: Pattern, count: number, splitDrums=false): Sequence {
   const pattern = validatePattern(source)
   check(pattern.notes.length, 'Add a note before repeating.')
   check(Number.isInteger(count) && count > 0 && count <= 512, 'Choose 1–512 repetitions.')
   check(!splitDrums || pattern.voice==='drums','Only drum patterns can split by piece.')
-  // Closed and open hats share a track, so the closed strike can still choke
-  // the open one. Every lane starts at the same rounded repetition boundary.
+  // Every lane starts at the same rounded repetition boundary.
   const pitches=isStudioKit(pattern.starter)?studioKitPitches:lanes
-  const grouped=(p:number)=>[22,26,44,46].includes(p)?42:p
+  const grouped=(p:number)=>sharedPieces[p]??p
   const parts = splitDrums ? pitches.filter(p=>p===grouped(p)).map(p=>({
-    name:p===42 ? 'Hats' : pitchName(p,true),
+    name:pieceNames[p]??pitchName(p,true),
     controls:p===42 ? pattern.controls : undefined,
     notes:pattern.notes.filter(n=>grouped(n.pitch)===p),
   })).filter(part=>part.notes.length) : [{name:pattern.starter ?? voices[pattern.voice],notes:pattern.notes,controls:pattern.controls}]
+  // A kit can retain CC4 after the last hat was removed. Keep those points
+  // on the first occupied piece without creating a silent track.
+  if (splitDrums && pattern.controls && !parts.some(part=>part.controls)) parts[0].controls=pattern.controls
   const result = empty(context, pattern.bars * count, pattern.tempo, false, parts.length)
   for (const {name,notes,controls} of parts) {
     const lane: Lane = {name, segments:[]}

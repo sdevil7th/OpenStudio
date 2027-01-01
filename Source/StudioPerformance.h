@@ -222,6 +222,22 @@ class VoiceBank
             s.release = duration;
         }
     }
+    // Pad CCs span the *remaining* range of the chosen patch. Simply
+    // adding a full wheel would leave up to half the motion pad inert.
+    float movement(const Channel& c) const noexcept
+    {
+        if (preset.model < 16) return std::min(1.f,preset.vibrato+c.wheel);
+        return preset.vibrato + (1.f-preset.vibrato)*c.wheel;
+    }
+    float brightness(const Channel& c, float finger) const noexcept
+    {
+        if (preset.model < 16) return std::clamp(preset.colour+c.slide+finger,0.f,1.f);
+        // The centre detent is 64, with 64 positions below and 63 above.
+        const float offset = c.slide + finger;
+        if (offset <= 0) return preset.colour*std::max(0.f, 1.f+2.f*offset);
+        if (offset >= 63.f/128.f) return 1.f;
+        return preset.colour + (1.f-preset.colour)*(offset*(128.f/63.f));
+    }
     bool kit() const noexcept { return preset.model == drumKit; }
     bool mono() const noexcept { return !kit() && preset.glide > 0; }
     bool sustained() const noexcept
@@ -233,6 +249,20 @@ class VoiceBank
         }
     }
     float amplitude(const Channel& c) const noexcept { return gain*c.volume*c.expression; }
+
+    // A mute touches the piece still vibrating. Keep the new short attack
+    // and damp only its matching open stroke on this MIDI channel.
+    static bool chokes(int hit, int ringing) noexcept
+    {
+        switch (hit)
+        {
+            case 22: case 42: case 44: return ringing == 26 || ringing == 46;
+            case 62: return ringing == 63; // High conga
+            case 78: return ringing == 79; // Cuica
+            case 80: return ringing == 81; // Triangle
+            default: return false;
+        }
+    }
 
     // Let cymbals ring while returning short, already silent hits to the pool.
     static int drumDuration(int key) noexcept
@@ -329,8 +359,8 @@ class VoiceBank
         s.apply(held);
         s.bend = bendAtStart;
         s.level = amplitude(c);
-        s.colour = std::clamp(preset.colour+c.slide+held.slide,0.f,1.f);
-        s.vibrato = std::min(1.f,preset.vibrato+c.wheel);
+        s.colour = brightness(c,held.slide);
+        s.vibrato = movement(c);
         s.pressure = std::min(1.f,c.pressure+held.pressure);
         // A strike advances the variation of this key alone. Adding a drum
         // or changing chord ordering does not change another key's phase.
@@ -405,7 +435,7 @@ public:
         for (auto& s : slots)
         {
             if (s.note < 0 || s.channel != channel) continue;
-            if (kit() && (s.note == 46 || s.note == 26) && (key == 42 || key == 44 || key == 22))
+            if (kit() && chokes(key,s.note))
                 s.releaseIn(ms(15));
             if (s.note == key && cymbal)
             {
@@ -596,8 +626,8 @@ public:
             const auto& c = channels[s.channel];
             const float pitch = std::exp2((s.noteBend+c.bend)/12.f);
             const float press = std::min(1.f,c.pressure+s.notePressure);
-            const float tone = std::clamp(preset.colour+c.slide+s.noteSlide,0.f,1.f);
-            const float depth = std::min(1.f,preset.vibrato+c.wheel);
+            const float tone = brightness(c,s.noteSlide);
+            const float depth = movement(c);
             const float volume = amplitude(c);
             const bool dampHat = kit() && c.hatPedal && (s.note == 26 || s.note == 46);
             // A member's initial gesture can arrive in the same sample as

@@ -493,6 +493,30 @@ void hats()
         require(!bank.active(), "Open hat exceeded one-shot lifetime");
     }
 }
+
+void percussionMutes()
+{
+    Bank bank;
+    for (int open : {63,79,81})
+    {
+        bank.reset();
+        bank.configure(rate,{drumKit});
+        bank.noteOn(0,open,112);
+        bank.noteOff(0,open);
+        bank.noteOn(1,open,112);
+        bank.noteOn(0,64,96); // Low conga is a different drum.
+        bank.noteOn(0,open-1,0);
+        render(bank,4800);
+        require(bank.active()==3,"Spurious percussion choke from note-off or zero velocity");
+        bank.noteOn(0,open-1,110);
+        render(bank,719,137);
+        require(bank.active()==4,"Percussion mute cut off a ringing voice abruptly");
+        render(bank,1);
+        require(bank.active()==3,"Mute must damp only the matching open articulation");
+        bank.control(0,120,0);
+        require(bank.active()==1 && rms(render(bank,256))>.00001,"Mute silenced another channel");
+    }
+}
 }
 
 int main()
@@ -510,4 +534,5 @@ int main()
     partPedal();
     hats();
     hatPedal();
+    percussionMutes();
 }

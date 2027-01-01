@@ -90,6 +90,56 @@ void checkVariation(int key)
     }
     require(ab*ab<.9999*aa*bb,"Repeat only changed amplitude",key);
 }
+
+void checkTriangle()
+{
+    // At 8 kHz, nonlinear saturation of a 2760 Hz bar resonance would
+    // fold the third harmonic to 280 Hz. Inspect only the pitched tail.
+    constexpr int rate=8000, start=rate/20, length=rate/5;
+    StudioKeys::Voice kit;
+    const float hz=frequency(81);
+    kit.start(2,rate,hz,1.f,701u);
+    double real=0,imag=0,energy=0;
+    for (int i=-start;i<length;++i)
+    {
+        const double x=kit.next(hz,0,.88f,0);
+        if (i<0) continue;
+        const double phase=6.283185307179586*i;
+        const double sample=x*(.5-.5*std::cos(phase/length));
+        real+=sample*std::cos(phase*280/rate);
+        imag+=sample*std::sin(phase*280/rate);
+        energy+=x*x;
+    }
+    require(energy>1,"Missing triangle sustain",81);
+    require(4*std::hypot(real,imag)/length<.00001,"Folded upper mode in triangle tail",81);
+}
+
+void checkPercussion()
+{
+    for (int key : {54,56,58,67,68,69,70,73,74,75,76,77,80,81})
+    {
+        checkVariation(key);
+        const auto hit=measure(key,110), high=measure(key,110,.5f,192000);
+        require(hit.head>measure(key,31).head,"Soft strike exceeds accent",key);
+        require(measure(key,110,.9f).edge()>measure(key,110,.1f).edge(),
+                "Colour did not change percussion balance",key);
+        const double relativePower=high.head/(4.*hit.head);
+        require(relativePower>.70 && relativePower<1.35,"Sample rate changed strike energy",key);
+    }
+    const auto chain=measure(69,110), seeds=measure(70,110);
+    require(chain.edge()>1.5*seeds.edge() && seeds.decay()>2*chain.decay(),
+            "Cabasa and maracas lost distinct material or motion",69);
+    const auto shortStroke=measure(73,110), longStroke=measure(74,110);
+    require(longStroke.decay()>3*shortStroke.decay() && shortStroke.edge()<.8*seeds.edge(),
+            "Missing scraper cavity or stroke length",73);
+    const auto clave=measure(75,110), high=measure(76,110), low=measure(77,110);
+    require(clave.decay()<.5*high.decay() && high.decay()<.5*low.decay()
+            && clave.edge()>high.edge() && high.edge()>low.edge(),
+            "Wooden bars and blocks lost individual damping or pitch",75);
+    require(measure(80,110).decay()<.01*measure(81,110).decay(),
+            "Triangle mute did not shorten ringing",80);
+    checkTriangle();
+}
 }
 
 int main()
@@ -114,6 +164,7 @@ int main()
         const double relativePower=(high.head/accent.head)/4.;
         require(relativePower>.8 && relativePower<1.25,"Excitation changes with sample rate",key);
     }
+    checkPercussion();
     const auto closed=measure(42,105), open=measure(46,105);
     require(open.decay()>closed.decay(),"No difference in hat damping",46);
     require(measure(44,105).contact<closed.contact,"Pedal close has a stick transient",44);

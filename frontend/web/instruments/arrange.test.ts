@@ -220,6 +220,32 @@ it('keeps edge hits on the pedal track and splits percussion without dropping or
   }
 })
 
+it('retains one editable copy of pedal movement even when the split kit has no hat strikes',async()=>{
+  const c=context()
+  const kit:Pattern={...emptyPattern(),voice:'drums',starter:'Acoustic kit',
+    notes:[81,36].map((pitch,step)=>({pitch,step,length:1,velocity:99})),
+    controls:[{lane:'hat',step:0,value:41},{lane:'hat',step:7,value:126}]}
+  const plan=repeatPattern(c,kit,2,true)
+  expect(plan.lanes.map(lane=>lane.name)).toEqual(['Kick','Triangle'])
+  const {snapshot:{doc,media}}=await create(c,plan)
+  const restored=await unpack(await archiveAsync(doc,media))
+  for (const [i,lane] of restored.doc.tracks.entries())
+    expect(lane.clips.map(clip=>clip.pattern?.controls)).toEqual(i ? [undefined,undefined] : [kit.controls,kit.controls])
+})
+
+it('splits by the physical drum so a mute can still damp an open stroke on each repeat',()=>{
+  const kit:Pattern={...emptyPattern(),voice:'drums',starter:'Acoustic kit',
+    notes:[63,64,62,79,78,81,80].map((pitch,step)=>({pitch,step,length:1,velocity:103}))}
+  const plan=repeatPattern(context(),kit,2,true)
+  const pairs=[[63,62],[64],[79,78],[81,80]]
+  expect(plan.lanes.map(lane=>lane.name)).toEqual(['High conga','Low conga','Cuica','Triangle'])
+  for(const [index,lane] of plan.lanes.entries()){
+    const expected=kit.notes.filter(note=>pairs[index].includes(note.pitch))
+    expect(lane.segments.map(segment=>segment.pattern.notes)).toEqual([expected,expected])
+  }
+  expect(repeatPattern(context(),kit,1).lanes[0].segments[0].pattern).toEqual(kit)
+})
+
 it('keeps the same Acoustic kit across tempo splits even if the first segment only uses Core',()=>{
   const song:MidiSong={ppq:96,bars:4,tempos:[{tick:0,micros:500000},{tick:384,micros:600000}],
     parts:[{channel:10,track:1,name:'',voice:'drums',notes:[note(2,36),note(18,75),note(25,22)]}]}

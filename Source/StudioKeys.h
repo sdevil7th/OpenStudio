@@ -35,6 +35,15 @@ class Voice
         else value *= coefficient;
         return value;
     }
+    // A linear passband avoids introducing harmonics of bright upper modes.
+    float brightLimit(float value) const noexcept
+    {
+        float linear = value*(1.f-.06f*gain*gain);
+        const float excess = std::abs(linear)-.58f;
+        if (excess > 0.f)
+            linear = std::copysign(.58f + excess/(1.f+8.f*excess),linear);
+        return linear;
+    }
     float pole(float seconds) const noexcept { return std::exp(-invRate / seconds); }
 
     // Xorshift32. A fresh strike has a reproducible seed, independent of the
@@ -91,7 +100,7 @@ class Voice
     float pitchPhase = 0, driftPhase = 0;
     float impact = 0, wash = 0, washLevel = 0, washPole = 0;
     float roll = 0, rollPhase = 0, rollDepth = 0;
-    enum class Contact : unsigned char { stick, wires, plate };
+    enum class Contact : unsigned char { stick, wires, plate, beads, ridges, struckBar };
     Contact contact = Contact::stick;
     float oscillatorA = 0, oscillatorB = 0, oscillatorSub = 0;
     float detune = 0, brightness = 1, filterHz = 0, targetVelocity = 0;
@@ -424,25 +433,157 @@ class Voice
         drumBand(air,airHz*size*(.74f+.30f*hard),.88f);
     }
 
+    // One bounded train of impacts excites two resonances. Loose seeds
+    // leave longer gaps than a steel bead chain. A scraper, by contrast,
+    // crosses roughly evenly spaced ridges and slows as the stroke ends.
+    static constexpr int ticksPerSample = 32;
+    void shaker(int n, float v) noexcept
+    {
+        const bool scrape = n == 73 || n == 74;
+        contact = scrape || n == 58 ? Contact::ridges : Contact::beads;
+        const float force = .69f+.38f*v;
+        if (n == 54) // A frame hit starts pairs of small jingles.
+        {
+            roll = 230.f*force;
+            washLevel = .92f;
+            washPole = pole(.102f);
+            burstPole = pole(.0032f);
+            drumBand(body,1560.f,.67f);
+            drumBand(air,6240.f*force,.65f);
+            add(333.f,.109f,.032f,-.3f,.74f);
+            constexpr float jingles[] = {2680.f,3710.f,4740.f,6310.f};
+            for (float hz : jingles)
+            {
+                add(hz,.060f,.111f,.39f,.5f+.45f*noise());
+                const float adjacent = hz+34.f+12.f*noise();
+                add(adjacent,.050f,.09f,.48f,.5f+.45f*noise());
+            }
+        }
+        else if (n == 58) // Ball, spring and rattling chamber.
+        {
+            // Round only once before quantizing to contacts per second.
+            // A fused float multiply-add can otherwise cross a half-Hz boundary.
+            roll = float(57.0+3.0*double(noise()));
+            washLevel = 1.16f;
+            washPole = pole(.17f);
+            burstPole = pole(.0038f);
+            drumBand(body,1160.f,.32f);
+            drumBand(air,3890.f,.66f);
+            add(648.f,.143f,.029f,-.31f,.72f);
+            add(1286.f,.086f,.017f,.31f,.62f);
+        }
+        else if (scrape)
+        {
+            const bool shortStroke = n == 73;
+            roll = (shortStroke ? 158.f : 88.f)*force;
+            washLevel = 1.84f;
+            washPole = pole(shortStroke ? .069f : .222f);
+            burstPole = pole(shortStroke ? .0016f : .0023f);
+            drumBand(body,1360.f,.37f);
+            drumBand(air,3610.f*force,.42f);
+        }
+        else
+        {
+            const bool seeds = n == 70;
+            roll = (seeds ? 457.f : 1310.f)*force;
+            washLevel = seeds ? 1.32f : 1.04f;
+            washPole = pole(seeds ? .075f : .047f);
+            burstPole = pole(seeds ? .00143f : .00063f);
+            attackPole = pole(seeds ? .011f : .002f);
+            impact = .035f;
+            drumBand(body,seeds ? 2130.f : 4190.f,.49f);
+            drumBand(air,(seeds ? 4960.f : 9040.f)*force,seeds ? .74f : 1.12f);
+        }
+        // Keep time in 1/32-sample ticks. A rounded floating-point crossing
+        // could otherwise consume the next random value on a different
+        // frame in native and WASM builds, changing the rest of the hit.
+        roll = float(int(1.f/invRate+.5f)*ticksPerSample / int(roll+.5f));
+    }
+
+    float collision() noexcept
+    {
+        rollPhase -= float(ticksPerSample);
+        if (rollPhase <= 0.f)
+        {
+            const bool scrape = contact == Contact::ridges;
+            const int period = int(roll);
+            rollDepth = .82f+.18f*noise();
+            // Centered low bits supply independent spacing jitter, about
+            // ±8% for ridges or ±71% for loose beads. Limit period growth
+            // so integer multiplications stay bounded through a long tail.
+            const int jitter = int(randomState & 255u)-128;
+            rollPhase += float(period + period*jitter/(scrape ? 1680 : 180));
+            // At 8 kHz a fast cabasa can start below 256 ticks. Keep
+            // decelerating by at least one tick on every contact.
+            const int increase = std::max(1,period/(scrape ? 38 : 256));
+            roll = float(std::min(1<<20,period+increase));
+        }
+        return .028f+decay(rollDepth,burstPole);
+    }
+
+    void struck(int n, float v) noexcept
+    {
+        contact = Contact::struckBar;
+        const float position = noise();
+        const float edge = (.54f+.55f*v)*(1.f+.15f*position);
+        if (n == 75) // Claves. A free bar with brief upper bending modes.
+        {
+            impact = .54f*edge;
+            burstPole = pole(.00177f);
+            add(2320.f,.322f,.023f,-.14f,.74f);
+            add(2870.f,.14f,.0065f,.14f,.65f);
+            add(6390.f,.19f*edge,.009f,.61f,.55f);
+            add(12450.f,.083f*edge,.0041f,.71f,.81f);
+        }
+        else if (n == 76 || n == 77) // The hollow block has a short cavity knock.
+        {
+            const float root = n == 76 ? 892.f : 646.f;
+            impact = .47f*edge;
+            burstPole = pole(.0032f);
+            drumBand(body,root*.81f,.28f);
+            add(root*.73f,.123f,.012f,-.26f,.59f);
+            add(root,.293f,n == 76 ? .032f : .042f,-.12f,.76f);
+            add(root*1.42f,.141f,.015f,.19f,.89f);
+            add(root*2.31f,.125f*edge,.013f,.47f,.64f);
+            add(root*3.96f,.094f*edge,.0058f,.54f,.23f);
+        }
+        else if (n == 80 || n == 81)
+        {
+            // A muted triangle keeps the stick attack and loses the long
+            // beating pairs. The open triangle has no harmonic ladder.
+            const float life = n == 81 ? .466f : .028f;
+            burstPole = pole(.0022f);
+            impact = .42f*edge;
+            add(1630.f,.072f,life*.51f,-.35f,.68f);
+            add(2760.f,.126f,life,.03f,.72f);
+            add(2767.f,.079f,life*.80f,.15f,.53f+.18f*position);
+            add(4180.f,.104f,life*.89f,.25f,.78f);
+            add(5740.f,.084f*edge,life*.84f,.40f,.21f);
+            add(5753.f,.071f*edge,life*.66f,.42f,.63f);
+            add(7080.f,.103f*edge,life*.58f,.5f,.88f);
+            add(8290.f,.092f*edge,life*.41f,.58f,.65f);
+            add(10120.f,.065f*edge,life*.24f,.61f,.45f);
+        }
+        else
+        {
+            const bool cow = n == 56;
+            const float root = cow ? 562.f : n == 67 ? 947.f : 728.f;
+            const float life = cow ? .119f : .178f;
+            impact = .48f*edge;
+            burstPole = pole(.0036f);
+            add(root,.211f,life,-.24f,.78f);
+            add(root*(cow ? 1.5f : 1.746f),.155f,life*.84f,.15f,.73f);
+            add(root*(cow ? 2.34f : 2.61f),.117f*edge,life*.58f,.32f,.43f);
+            add(root*(cow ? 3.73f : 3.19f),.119f*edge,life*.46f,.49f,.63f);
+            add(root*(cow ? 5.38f : 4.14f),.108f*edge,.039f,.61f,.16f);
+            add(root*(cow ? 6.21f : 5.72f),.074f*edge,.023f,.66f,.52f);
+        }
+    }
+
     void percussion(int n, float v) noexcept
     {
-        // Hand percussion, bells, blocks and whistles in the upper GM range.
         if (n == 54 || n == 58 || n == 69 || n == 70 || n == 73 || n == 74)
-        {
-            const bool scraped = n == 73 || n == 74;
-            const float time = n == 74 ? .22f : (n == 73 ? .065f : (n == 54 || n == 58 ? .13f : .055f));
-            roll = n == 58 ? 52.f : (scraped ? 115.f : 0.f);
-            rollDepth = .94f;
-            washLevel = .62f;
-            washPole = pole(time);
-            attackPole = pole(n == 70 ? .012f : .002f);
-            drumBand(body,n == 58 ? 1410.f : 3150.f,.6f);
-            drumBand(air,scraped ? 5200.f : 7900.f,1.2f);
-            if (n == 54)
-                for (int i = 0; i < 6; ++i)
-                    add(2950.f + float(i)*636.f, .044f, time, .5f, .5f+.45f*noise());
-            return;
-        }
+            return shaker(n,v);
         drumBand(body,1170.f+960.f*v,.84f);
         drumBand(air,3150.f+1700.f*v,1.13f);
         if (n >= 60 && n <= 66)
@@ -465,16 +606,13 @@ class Voice
             add(root*1.987f, .11f,time*.68f,.55f,.69f);
             return;
         }
-        const bool triangle = n == 80 || n == 81;
-        const bool cowbell = n == 56;
-        const bool agogo = n == 67 || n == 68;
-        const float root = triangle ? 2760.f : cowbell ? 562.f : agogo ? (n == 67 ? 947.f : 728.f)
-                            : n == 75 ? 2320.f : n == 76 ? 892.f : n == 77 ? 646.f : 1650.f;
-        const float tail = n == 81 ? .46f : (cowbell || agogo ? .16f : .035f);
-        add(root,.245f,tail,0.f,.78f);
-        add(root*(cowbell ? 1.5f : 1.746f),.14f,tail*.92f,.3f,.73f);
-        add(root*2.37f,.081f,tail*.66f,.52f,.57f);
-        add(root*3.465f,.046f,tail*.25f,.6f,.16f);
+        if (n == 56 || n == 67 || n == 68 || (n >= 75 && n <= 77) || n == 80 || n == 81)
+            return struck(n,v);
+        // Preserve the established fallback for unmapped MIDI inputs.
+        add(1650.f,.245f,.035f,0.f,.78f);
+        add(1650.f*1.746f,.14f,.035f*.92f,.3f,.73f);
+        add(1650.f*2.37f,.081f,.035f*.66f,.52f,.57f);
+        add(1650.f*3.465f,.046f,.035f*.25f,.6f,.16f);
     }
 
     void strikeDrum(int n, float v) noexcept
@@ -538,8 +676,10 @@ class Voice
         // Both excitation envelopes stay at zero until the next strike resets
         // all state. A ringing tom needs no more noise or filter updates.
         if (strike == 0.f && rattle == 0.f) return level*modes;
-        const float thud = body.band(noise());
-        const float fizz = air.band(noise());
+        const bool particles = contact == Contact::beads || contact == Contact::ridges;
+        const float excitation = particles ? collision() : 1.f;
+        const float thud = body.band(noise()*excitation);
+        const float fizz = air.band(noise()*excitation);
         float pulse = 1.f;
         const float brightnessGain = .46f + colour*.84f + .21f*pressure;
         float texture = .87f*thud + brightnessGain*fizz;
@@ -554,7 +694,7 @@ class Voice
             // changing displacement shapes the buzz until the head settles.
             pulse = (1.f-.86f*strike)*(1.f+clip(modes*1.45f,-.56f,.56f));
         }
-        else if (roll > 0.f)
+        else if (!particles && roll > 0.f)
         {
             const float train = .5f + .5f*cosine(advance(rollPhase, roll*invRate));
             pulse -= rollDepth*(1.f - train*train);
@@ -750,7 +890,11 @@ public:
         switch (model)
         {
             case grand: value = piano(frequency); break;
-            case drums: value = drum(frequency); break;
+            case drums:
+                value = drum(frequency);
+                if (contact == Contact::struckBar || contact == Contact::beads || contact == Contact::ridges)
+                    return brightLimit(value);
+                break;
             case poly: case lead: value = synth(frequency); break;
             default: break;
         }
@@ -761,10 +905,7 @@ public:
             // At these pitches even soft saturation after the filter would
             // fold a new third harmonic. Match the usual level by touch
             // instead, keeping a knee only for exceptional transient peaks.
-            float linear = value*(1.f-.06f*gain*gain);
-            const float excess = std::abs(linear)-.58f;
-            if (excess > 0.f)
-                linear = std::copysign(.58f + excess/(1.f+8.f*excess),linear);
+            const float linear = brightLimit(value);
             const float mix = StudioSaw::crossfade(unit((frequency*invRate-.12f)*25.f));
             return limited + mix*(linear-limited);
         }

@@ -55,16 +55,17 @@ std::uint64_t run(int model, int seconds, bool paced)
         {
             const int n = i/9;
             const int ch = 1+n%7;
-            const int key = drums ? 49 : 45 + ch;
+            const int key = drums ? 35 + n%47 : 45 + ch;
             bank.control(ch,64,(n*23)%128);
             bank.control(ch,1,(n*19)%128);
+            if (model >= 16) bank.control(ch,74,(n*31)%128);
             bank.noteOn(ch,key,21+(n*13)%107);
             bank.gesture(ch,key,(n%5-2)*.5f,(n%11)*.1f,(n%9-4)*.07f);
         }
         if (i%9 == 7)
         {
             const int ch = 1+(i/9)%7;
-            bank.noteOff(ch,drums ? 49 : 45+ch);
+            bank.noteOff(ch,drums ? 35 + (i/9)%47 : 45+ch);
         }
         if (i%32 == 0)
         {
@@ -73,6 +74,7 @@ std::uint64_t run(int model, int seconds, bool paced)
             bank.pressure(ch,index%8*.12f);
             bank.bend(ch,float(index%13-6));
             bank.control(ch,74,index*31%128);
+            if (drums) bank.control(ch,4,index*13%128);
             if (index%37 == 0) bank.control(ch,121,0);
             if (index%43 == 0) bank.control(ch,123,0);
             bank.noteOn(ch,drums ? 42 : 60,105);
@@ -85,6 +87,7 @@ std::uint64_t run(int model, int seconds, bool paced)
         if (i%32 == 24)
         {
             const int ch = 8 + (i/32)%8;
+            if (drums && (i/32)%3 == 0) bank.control(ch,4,127);
             bank.noteOff(ch,interval);
             bank.noteOff(ch,drums ? 42 : 60);
         }
