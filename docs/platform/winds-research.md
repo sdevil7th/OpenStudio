@@ -2,9 +2,25 @@
 
 [StudioWinds.h](../../Source/StudioWinds.h) generates six voices with no sample downloads. Each note has its own phase, noise source and resonators. The design choices below are approximations informed by acoustics and by player reports. The reports describe individual preferences. Listening remains the test of whether a setting suits a particular part.
 
+## Follow-up after the solo listening test
+
+The user rejected the earlier Solo violin sound. After listening to the
+supplied reference and isolated OpenStudio notes, we tried a quieter upper
+register. The first attempt lost too much bow texture. The current version
+lets the second harmonic carry more of the lowest string, varies the edge
+with bow pressure and contact position, and adds six fixed body resonances.
+The width of a sustained vibrato changes with bow weight. The wheel adds a
+separately bounded movement. Listen to low G3, middle D4 and upper E5 before
+trying the same change with an overlapping note.
+
+The section shares that excitation. Four supporting players each have their
+own entry time, pressure curve, vibrato clock and seat. The section remains
+an interpretation because there was no isolated section in the reference.
+The notes below include historical measurements of earlier versions.
+
 ## What to listen for
 
-- **Solo violin.** Hold a note and slide the pitch slowly. The harmonics move across fixed body resonances, changing their relative levels during the slide. Bow contact introduces a brief noisy edge. Sustained vibrato builds around 5.65 Hz. The model uses three low body resonances and a broader 2.55 kHz bridge response. [UNSW violin acoustics](https://phys.unsw.edu.au/jw/violinarticulation.html), [McLennan's bridge measurements](https://www.phys.unsw.edu.au/music/people/mclennan_recipe.html), [Geringer and Allen on vibrato rates](https://journals.sagepub.com/doi/10.2307/3345438).
+- **Solo violin.** Hold a note and slide the pitch slowly. The harmonics move across fixed body resonances, changing their relative levels during the slide. Bow contact introduces a brief noisy edge. Sustained vibrato builds around 5.65 Hz. The model uses three low body resonances, narrower plate modes and a broader 2.55 kHz bridge response. [UNSW violin acoustics](https://phys.unsw.edu.au/jw/violinarticulation.html), [McLennan's bridge measurements](https://www.phys.unsw.edu.au/music/people/mclennan_recipe.html), [Geringer and Allen on vibrato rates](https://journals.sagepub.com/doi/10.2307/3345438).
 - **String section.** Hold the same pitch with the section. Five oscillator paths enter at slightly different times with independent phase, tuning and vibrato. The wider body resonances and slower attack are design choices for a blended sound. For a precise rhythmic entrance, use a short bow instead.
 - **Pizzicato and spiccato.** Compare a long key hold at the same velocity. Pizzicato begins with a brief finger pluck, with partials shaped by contact position. Its upper harmonics die away first. Spiccato keeps the bow moving across the string for a short interval before the sound decays. Players describe a light brushing contact during the bounce. [UNSW articulation measurements](https://phys.unsw.edu.au/jw/violinarticulation.html), [violinists discussing spiccato](https://www.reddit.com/r/violinist/comments/1t7pnhj/struggling_with_spiccato_any_suggestions/).
 - **Flute.** Compare a quiet and a strong entrance. Air precedes the settled tone. Pressure brings out higher harmonics. The vibrato pulse changes tone and amplitude more than pitch, keeping the upper register controllable. [UNSW flute acoustics](https://phys.unsw.edu.au/jw/fluteacoustics.html), [Fletcher's flute measurements](https://www.phys.unsw.edu.au/music/people/publications/Fletcher1974b.pdf), [flutists discussing high-register pitch](https://www.reddit.com/r/Flute/comments/1iidrdc/vibrato_in_third_octave_making_pitch_go_sharp/).

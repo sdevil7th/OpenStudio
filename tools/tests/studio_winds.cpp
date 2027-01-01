@@ -163,6 +163,41 @@ void registerResponse()
     }
 }
 
+void bowedRegisterAndSeating(int sr)
+{
+    // Compare relative partial levels in short windows to tolerate the
+    // player's vibrato. This guards pitch-dependent excitation only.
+    const auto ratio = [sr](float hz) {
+        Voice v;
+        v.start(Voice::violin,float(sr),hz,.78f,178);
+        render(v,hz,sr/4);
+        double root=0, second=0;
+        for (int i=0;i<12;++i)
+        {
+            const auto x = render(v,hz,sr/32);
+            root += at(x,hz,sr);
+            second += at(x,2*hz,sr);
+        }
+        return second/root;
+    };
+    check(ratio(196.f) > 2*ratio(440.f), "bowed register lost its low-string response");
+
+    Voice section;
+    section.start(Voice::section,float(sr),440,.78f,178);
+    // The principal starts in the centre. The other desks enter later.
+    render(section,440,sr/500);
+    check(section.side()==0, "all desks started together");
+    double side=0;
+    for (int i=0;i<sr/2;++i)
+    {
+        section.next(440,0,.5f,0);
+        side += std::abs(section.side());
+    }
+    check(side/sr > .0005, "supporting desks did not join");
+    section.start(Voice::section,float(sr),440,.78f,178);
+    check(section.side()==0, "reused section retained another desk");
+}
+
 void upperRegister(int kind)
 {
     // A bent note can be far above the acoustic playing range. Inspect
@@ -252,6 +287,7 @@ int main()
     registerResponse();
     for (int sr : {44100,48000,96000})
     {
+        bowedRegisterAndSeating(sr);
         fluteBreath(sr);
         heldColour(Voice::violin, sr);
         heldColour(Voice::tenor, sr);

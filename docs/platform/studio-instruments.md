@@ -62,8 +62,12 @@ violin realism is **fail**. The previous SWAM chapter notes informed the
 controls only. No external instrument recording was used for comparison.
 
 The new target for both voices is [Artur Sekura’s Stradivari Violin and Maverick Piano demo](https://www.youtube.com/watch?v=h9GmnnUiOmE).
-The instrument names and manuals inform the checks below. The video audio
-was neither imported nor auditioned. Matching its tone is **not_asserted**.
+The instrument names and manuals informed the initial checks. The user
+subsequently supplied a local MP3. The first piano entrance, the violin
+entrance and later sustained high notes informed a separate listening pass.
+The reference stays outside Git, the test generator and the engines. The two
+instruments overlap, so measurements of those passages are approximate.
+The recording does not isolate a section. Matching its tone is **not_asserted**.
 
 The generator also writes **Violin-and-piano.html**. Each instrument has
 soft and firm G3, D4, A4 and E5 strikes. Start by matching the held note
