@@ -2924,6 +2924,24 @@
       "coverage": []
     },
     {
+      "id": "frontend/src/components/builtin/StudioGlide.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/builtin/StudioGlide.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/builtin/StudioMotionPad.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/builtin/StudioMotionPad.tsx",
+      "coverage": []
+    },
+    {
+      "id": "frontend/src/components/builtin/StudioVoiceEditor.tsx",
+      "kind": "component",
+      "source": "frontend/src/components/builtin/StudioVoiceEditor.tsx",
+      "coverage": []
+    },
+    {
       "id": "frontend/src/components/builtin/SuiteEditor.tsx",
       "kind": "component",
       "source": "frontend/src/components/builtin/SuiteEditor.tsx",
@@ -4422,10 +4440,10 @@
       "coverage": []
     },
     {
-      "id": "feature:3d0600c1792872c3",
+      "id": "feature:4192375af81e4cb2",
       "kind": "feature",
       "section": "MIDI / Instruments",
-      "description": "Starter Library with twelve complete-state factory instrument sounds, three original editable MIDI sessions, sound sketches, saved learning steps and recovery/document Undo (development)",
+      "description": "Starter Library with 30 factory sounds including [18 modeled Studio voices](platform/studio-instruments.md), three original editable MIDI sessions, sound sketches, saved learning steps and recovery/document Undo (development)",
       "source": "docs/implemented_features.md",
       "coverage": []
     },
