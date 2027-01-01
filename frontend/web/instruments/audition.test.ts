@@ -8,7 +8,7 @@ afterEach(()=>vi.unstubAllGlobals())
 
 it('reserves headroom for a chord, retires the oldest key and drops late audition calls after dismissal',async()=>{
   const pattern:Pattern={...emptyPattern(),starter:'Clear lead',voice:'lead',
-    synth:{...factorySynth('Clear lead'),outputGain:0,filterQ:10}}
+    synth:{...factorySynth('Clear lead'),outputGain:0,filterMode:1,filterQ:10}}
   const starts:Float32Array[]=[]
   const active=new Set<Source>()
   class Source {

@@ -20,23 +20,45 @@ const bytes=(audio:Float32Array)=>Buffer.from(audio.buffer,audio.byteOffset,audi
 it('binds desktop parameter ranges, enum choices, defaults and all factory values',()=>{
   const header=readFileSync(new URL('../../../Source/BuiltInEffects2.h',import.meta.url),'utf8')
   const engine=readFileSync(new URL('../../../Source/AudioEngine.cpp',import.meta.url),'utf8')
-  const descriptor=header.slice(header.indexOf('class OpenStudioBasicSynthInstrument'))
+  const descriptor=header.slice(header.indexOf('class OpenStudioBasicSynthInstrument')).split('\n')
   const lines=engine.split('\n')
   expect(ids.length).toBe(27)
   for (const id of ids) {
     const line=lines.find(s=>s.includes('"'+id+'"') && s.includes('synth->'+id+'.load()'))
-      ?? descriptor.split('\n').find(s=>s.includes('&OpenStudioBasicSynthInstrument::'+id+' }'))
+      ?? descriptor.find(s=>s.includes('&OpenStudioBasicSynthInstrument::'+id+' }'))
     const values=line?.split(',').map(text=>parseFloat(text.trim()))
     const {min,max,label}=parameters[id]
     expect(line).toContain('"'+label+'"')
     expect(values?.slice(line?.includes('addContinuousParam')?4:3,line?.includes('addContinuousParam')?6:5)).toEqual([min,max])
   }
   expect(synthPresets).toEqual(['Round bass','Soft pad','Glass pluck','Clear lead'])
+  // Inherited modulation defaults live in field 6 of each desktop descriptor.
+  const defaults=Object.fromEntries(ids.slice(ids.indexOf('filterMode')).map(id=>{
+    const control=descriptor.find(line=>line.includes('&OpenStudioBasicSynthInstrument::'+id+' }'))
+    expect(control,id).toBeDefined()
+    return [id,parseFloat(control?.split(',')[5] ?? '')]
+  }))
   for (const key of synthPresets) {
     const patch=readSynth(factorySynth(key))
     expect(ids.slice(0,8).map(id=>patch[id])).toEqual(starters[key].controls)
-    expect(patch).toMatchObject({noiseLevel:0,outputGain:-20,filterMode:1})
+    expect(patch).toMatchObject({oscillatorAShape:0,oscillatorBShape:1,detuneCents:7,noiseLevel:0,outputGain:-20})
+    expect(patch).toMatchObject(defaults)
   }
+})
+
+it.each(synthPresets)('uses desktop Legacy brightness for %s and preserves explicit low-pass patches',async starter=>{
+  const synth=factorySynth(starter)
+  const p={...fixture,voice:starters[starter].voice,starter,synth}
+  const run=(settings:Synth)=>bytes(bank.renderPattern({...p,synth:settings}))
+  const legacy=run(synth)
+  expect(synth.filterMode).toBe(0)
+  expect(run({...synth,filterCutoff:100}).equals(legacy)).toBe(true)
+  expect(run({...synth,brightness:0}).equals(legacy)).toBe(false)
+  const lowPass={...synth,filterMode:1}
+  const saved=await loadPreset(presetFile({starter,synth:lowPass}))
+  expect(saved.synth).toEqual(lowPass)
+  expect(run(saved.synth).equals(legacy)).toBe(false)
+  expect(unpack(pack({...p,synth:lowPass})).synth).toEqual(lowPass)
 })
 
 it('validates every control and the associated starter before loading any external values',async()=>{
@@ -61,7 +83,7 @@ it('validates every control and the associated starter before loading any extern
 })
 
 it('observes distinct rendered samples from each of the 27 controls when routed, with no leakage into the next voice',()=>{
-  const active:Synth={...base,filterEnvelope:2,filterEnvelopeSource:1,filterVelocity:.5,
+  const active:Synth={...base,filterMode:1,filterEnvelope:2,filterEnvelopeSource:1,filterVelocity:.5,
     filterReleaseMs:70,filterDecayMs:130,lfoDestination:1,lfoDepth:.2}
   const run=(synth:Synth)=>bytes(bank.renderPattern({...fixture,synth}))
   const original=run(active)
@@ -109,7 +131,7 @@ it('chases CC11 and bends on individual steps during a held note and its release
 })
 
 it('bounds release work, keeps peak below the preview ceiling and supports 128 controller runs',()=>{
-  const long:Pattern={...fixture,bars:8,tempo:300,synth:{...base,filterQ:12,outputGain:0,releaseMs:5000},
+  const long:Pattern={...fixture,bars:8,tempo:300,synth:{...base,filterMode:1,filterQ:12,outputGain:0,releaseMs:5000},
     notes:[{...note,length:128,velocity:127}],controls:[{lane:'bend',step:0,value:8191}]}
   const result=bank.renderPattern(long)
   expect(result.at(-1)).toEqual(0)

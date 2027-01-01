@@ -48,6 +48,13 @@ export function factoryKit(starter:string):Kit {
   return {tuning,ambience,hihatTightness,punch,velocityCurve,outputGain:-16,pieces}
 }
 
+// Resolve once per preview or pattern. Stay implicit in the saved recipe
+// until the user edits Kit, and leave anonymous drum voices unpatched.
+export function effectiveKit(starter:string|undefined,kit?:Kit):Kit|undefined {
+  if (kit || !starter || !kitPresets.includes(starter)) return kit
+  return factoryKit(starter)
+}
+
 // Copy the four shared articulations only on explicit opt-in. Legacy kits
 // continue following parent edits. Preserve every existing trigger, even when
 // one of the new pitches was already assigned to a different piece.

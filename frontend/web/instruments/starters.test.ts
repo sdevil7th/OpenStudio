@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
 import { validatePattern, emptyPattern } from './pattern'
 import { starters } from './starters'
+import {factorySynth,synthPresets} from './synth'
+import {factoryAcoustic,acousticPresets} from './acoustic'
 import { VoiceBank } from './render'
 import { repeatPattern } from './arrange'
 import { addTake, blank } from '../session'
@@ -49,4 +51,16 @@ it('guards factory state and performs bounded selection transforms without mutat
   expect(apply('reverse').map(n=>n.step)).toEqual([2,5])
   expect(apply('length').map(n=>n.length)).toEqual([3,3])
   expect(pattern.notes[0].length).toBe(2)
+})
+it.each([...synthPresets,...acousticPresets])('keeps %s identical when applying untouched factory settings',starter=>{
+  const voice=starters[starter].voice
+  const preset={...emptyPattern(),voice,starter,notes:[{pitch:55,step:0,length:5,velocity:110}]}
+  const synth=synthPresets.includes(starter)?factorySynth(starter):undefined
+  const acoustic=synth?undefined:factoryAcoustic(starter)
+  const explicit={...preset,...(synth?{synth}:{acoustic})}
+  expect(bank.audition(voice,55,110,starter)).toEqual(bank.audition(voice,55,110,starter,synth,undefined,acoustic))
+  const original=bank.renderPattern(preset)
+  expect(Buffer.from(original.buffer)).toEqual(Buffer.from(bank.renderPattern(explicit).buffer))
+  const limit=5*6000
+  expect(original.subarray(limit).some(x=>x!==0)).toBe(true)
 })

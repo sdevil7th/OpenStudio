@@ -1,12 +1,12 @@
 import {usesMembers} from './mpe'
 import {cc} from './controllerLanes'
 import {performed} from './drumTiming'
-import { stereoModel, kitDecayMs, localStep, patternFrames, sampleRate, validatePattern, type Pattern, type Voice } from './pattern'
+import { stereoModel, kitDecayMs, localStep, patternFrames, pitchedPatch, sampleRate, validatePattern, type Pattern, type Voice } from './pattern'
 import { performanceRuns, sourceLength, mixPerformance } from './expression'
-import { factoryStudio,shapeStarter,starters } from './starters'
+import { factoryStudio,starters } from './starters'
 import { ids, readSynth, type Synth } from './synth'
 import { matrixFloats, releaseFrames, writeMatrix } from './matrix'
-import { articulation, factoryKit, lanes, pads, readKit, type Kit } from './kit'
+import { articulation, effectiveKit, factoryKit, lanes, pads, readKit, type Kit } from './kit'
 import { readAcoustic, type Acoustic } from './acoustic'
 import engine from './voices.wasm?url'
 
@@ -173,16 +173,17 @@ export class VoiceBank {
   audition(voice: Voice, pitch: number, velocity: number, starter?:string, synth?:Synth, kit?:Kit, acoustic?:Acoustic, studio?:Pattern['studio'], short=false) {
     if (starter && starters[starter]?.studio)
       return this.studioPreview(starter,pitch,velocity,studio,short,false)[0]
-    if (kit || (voice==='drums' && articulation(pitch)))
-      return limit(this.hit(kit?readKit(kit):defaultKit,pitch,velocity,sampleRate)).slice()
-    if (synth || acoustic) {
-      const patch=synth ? readSynth(synth) : readAcoustic(starter,acoustic)
+    const chosen=effectiveKit(starter,kit?readKit(kit):undefined)
+    if (chosen || (voice==='drums' && articulation(pitch)))
+      return limit(this.hit(chosen??defaultKit,pitch,velocity,sampleRate)).slice()
+    const patch=pitchedPatch(starter,synth&&readSynth(synth),acoustic&&readAcoustic(starter,acoustic))
+    if (patch) {
       const gate=Math.round(sampleRate*.35)
       const frames=gate+Math.min(releaseFrames(patch),sampleRate*.15)
       return limit(this.pitched(patch,pitch,velocity,gate,frames)).slice()
     }
     const sample=this.voice(voice, pitch, velocity, voice === 'drums' ? sampleRate : sampleRate / 2)
-    return (starter ? shapeStarter(sample,starter,pitch,velocity) : sample).slice()
+    return sample.slice()
   }
 
   renderPattern(input: Pattern) {
@@ -206,7 +207,8 @@ export class VoiceBank {
     const notes=performed(pattern)
     const lanes = pattern.controls && performanceRuns(pattern)
     const nextStrike = new Map<number,number>()
-    const patch=pattern.synth ?? pattern.acoustic
+    const patch=pitchedPatch(pattern.starter,pattern.synth,pattern.acoustic)
+    const kit=effectiveKit(pattern.starter,pattern.kit)
     const boundaries = patch && new Array<number>(notes.length)
     if (boundaries) for (let i=notes.length-1;i>=0;i--) {
       boundaries[i]=nextStrike.get(notes[i].pitch) ?? samples.length
@@ -219,7 +221,7 @@ export class VoiceBank {
       if (voice === 'drums') {
         // One-shot percussion can ring beyond its step. Choke the open hat
         // with the next closed hit, and release at the loop boundary.
-        end = Math.min(start + sampleRate * (pattern.kit ? 2 : 1), samples.length,notes[i].hit?.gate?end:Infinity)
+        end = Math.min(start + sampleRate * (kit ? 2 : 1), samples.length,notes[i].hit?.gate?end:Infinity)
         for (let j = i + 1; j < notes.length; j++) {
           const next = notes[j]
           if (next.pitch === pitch || (pitch === 46 && (next.pitch === 42 || next.pitch === 44) && next.step > step)) {
@@ -228,8 +230,8 @@ export class VoiceBank {
           }
         }
       }
-      if (pattern.kit || (voice==='drums' && articulation(pitch))) {
-        const source=this.hit(pattern.kit??defaultKit,pitch,velocity,end-start)
+      if (kit || (voice==='drums' && articulation(pitch))) {
+        const source=this.hit(kit??defaultKit,pitch,velocity,end-start)
         for (let j=0;j<source.length;j++) samples[start+j]+=source[j]
         continue
       }
@@ -283,7 +285,6 @@ export class VoiceBank {
           continue
         }
         const source = this.voice(voice, pitch, velocity, runs ? sourceLength(runs) : end-start)
-        if (pattern.starter) shapeStarter(source,pattern.starter,pitch,velocity)
         if (runs) mixPerformance(samples,start,source,runs)
         else for (let j = 0; j < source.length; j++) samples[start + j] += source[j]
       }finally{if(gestures) this.perNote(0)}

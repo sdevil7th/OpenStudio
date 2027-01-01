@@ -3,10 +3,10 @@ import { releaseFrames } from './matrix'
 import { validTempo } from '../metronome/tempo'
 import { factoryStudio,starters } from './starters'
 import {control,readValues} from './parameters'
-import { readAcoustic, type Acoustic } from './acoustic'
+import { acousticPresets, factoryAcoustic, readAcoustic, type Acoustic } from './acoustic'
 import { kitPresets, lanes, pads, readKit, type Kit } from './kit'
 import { isStudioKit, studioKitNames, studioKitPitches } from './studioKit'
-import { readSynth, synthPresets, type Synth } from './synth'
+import { factorySynth, readSynth, synthPresets, type Synth } from './synth'
 // Portable note data only. No URLs, scripts, external sound banks or opaque state.
 export const voices = { keys: 'Keys', pluck: 'Pluck', bass: 'Bass', drums: 'Drums',
   organ: 'Organ', pad: 'Pad', lead: 'Lead', bell: 'Bells' }
@@ -50,6 +50,14 @@ export const atStep = (tempo: number, step: number) => Math.round(sampleRate * 1
 export const localStep = ({tempo, origin = 0}: Pattern, step: number) =>
   atStep(tempo, origin + step) - atStep(tempo, origin)
 export const patternFrames = (pattern: Pattern) => localStep(pattern, pattern.bars * 16)
+
+// Resolve without writing factory controls into the portable recipe.
+// Budgeting, previews and printing must use exactly the same release.
+export function pitchedPatch(starter?:string,synth?:Synth,acoustic?:Acoustic) {
+  if(synth || acoustic)return synth??acoustic
+  if(starter && synthPresets.includes(starter))return factorySynth(starter)
+  if(starter && acousticPresets.includes(starter))return factoryAcoustic(starter)
+}
 
 export function emptyPattern(): Pattern {
   return { version: 1, voice: 'keys', bars: 1, tempo: 120, notes: [] }
@@ -186,7 +194,7 @@ export function validatePattern(input: unknown): Pattern {
   }
   // Keep offline work close to the former worst case (128 notes of one bar at 50 BPM).
   const workload = events.reduce((sum,n)=>sum+n.length+(n.roll?.length??0),0)
-  const pitched=patch ?? profile
+  const pitched=pitchedPatch(typeof starter==='string'?starter:undefined,patch,profile)
   const settings=studio??defaults
   let cost=atStep(tempo,workload)+(pitched?releaseFrames(pitched)*events.length:0)
   if(settings){

@@ -4,7 +4,7 @@ import { archiveAsync, unpack as open } from '../archive'
 import { blank, PROJECT_LIMIT } from '../session'
 import { materializeSequence, repeatPattern } from './arrange'
 import { performed, tripletHits } from './drumTiming'
-import { assignTrigger, triggerMessage, factoryKit, kitFile, kitPresets, loadKit, pads, pieceParameters, readKit } from './kit'
+import { assignTrigger, triggerMessage, effectiveKit, factoryKit, kitFile, kitPresets, lanes, loadKit, pads, pieceParameters, readKit } from './kit'
 import { readMidi } from './midi'
 import { emptyPattern, localStep, validatePattern, type Pattern } from './pattern'
 import { pack, unpack } from './recipe'
@@ -19,6 +19,33 @@ const kit=factoryKit(starter)
 const hit=(pitch:number,step:number)=>({pitch,step,length:1,velocity:92})
 const fixture:Pattern={...emptyPattern(),voice:'drums',starter,kit,notes:pads.map((pitch,step)=>hit(pitch,step))}
 const bytes=(a:Float32Array)=>Buffer.from(a.buffer,a.byteOffset,a.byteLength)
+
+it.each(kitPresets)('keeps the %s sound on every pad when applying unchanged Kit controls',starter=>{
+  const stock=factoryKit(starter)
+  for(const pitch of lanes){
+    const selected:Pattern={...emptyPattern(),voice:'drums',starter,notes:[hit(pitch,0)]}
+    const audition=bank.audition('drums',pitch,92,starter)
+    const expected=bank.audition('drums',pitch,92,starter,undefined,stock)
+    expect(bytes(audition).equals(bytes(expected)),`preview pad ${pitch}`).toBe(true)
+    const pcm=bank.renderPattern(selected)
+    const applied=bank.renderPattern({...selected,kit:stock})
+    expect(bytes(pcm).equals(bytes(applied)),`full decay pad ${pitch}`).toBe(true)
+    expect(pcm.some(Boolean)).toBe(true)
+    expect(unpack(pack(selected))).toEqual(selected)
+  }
+})
+
+it('keeps the chosen kit on extra articulations without overriding edits or anonymous triggers',()=>{
+  expect(effectiveKit(undefined)).toBeUndefined()
+  expect(effectiveKit('Acoustic kit')).toBeUndefined()
+  expect(effectiveKit('Electronic kit',kit)).toBe(kit)
+  for(const pitch of [37,44,50,53]){
+    const preview=(name?:string,patch?:typeof kit)=>bytes(bank.audition('drums',pitch,92,name,undefined,patch))
+    expect(preview('Electronic kit').equals(preview('Studio kit'))).toBe(false)
+    expect(preview().equals(preview('Studio kit'))).toBe(true)
+    expect(preview('Electronic kit',kit).equals(preview('Studio kit'))).toBe(true)
+  }
+})
 
 it.each(kitPresets)('keeps factory settings with editable pads and exact JSON recall for %s',async starter=>{
   const kit=factoryKit(starter)
@@ -210,7 +237,7 @@ it('renders extra GM lanes with the parent kit and keeps their note numbers acro
 })
 
 it('unlinks four extra articulations without changing PCM and preserves custom MIDI trigger ownership',async()=>{
-  const {independentKit,lanes}=await import('./kit')
+  const {independentKit}=await import('./kit')
   const prior=assignTrigger(kit,0,44)
   const extended=independentKit(prior)
   expect(extended.pieces).toHaveLength(12)

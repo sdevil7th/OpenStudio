@@ -42,12 +42,12 @@ export const synthPresets=Object.keys(starters).filter(key=>!starters[key].studi
 export function factorySynth(name:string):Synth {
   if (!synthPresets.includes(name)) throw Error('Choose a Basic Synth preset.')
   const [attackMs,decayMs,sustain,releaseMs,filterCutoff,brightness,subLevel,oscillatorBlend]=starters[name].controls
-  // Enable the low-pass mode explicitly so the desktop starter's cutoff
-  // value is active. Legacy selects the original brightness pole instead.
+  // The desktop factory stores the cutoff but leaves the filter in Legacy.
+  // Brightness controls its one-pole response until a pass filter is chosen.
   return {
     attackMs,decayMs,sustain,releaseMs,filterCutoff,brightness,subLevel,oscillatorBlend,
     oscillatorAShape:0,oscillatorBShape:1,detuneCents:7,noiseLevel:0,outputGain:-20,
-    filterMode:1,filterQ:.707,filterKeyTrack:0,filterEnvelope:0,
+    filterMode:0,filterQ:.707,filterKeyTrack:0,filterEnvelope:0,
     lfoDestination:0,lfoRate:1,lfoDepth:0,lfoShape:0,
     filterEnvelopeSource:0,filterAttackMs:10,filterDecayMs:300,filterSustain:.25,filterReleaseMs:250,filterVelocity:0,
   }

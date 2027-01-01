@@ -14,7 +14,7 @@ const mod=new WebAssembly.Module(readFileSync(new URL('./voices.wasm',import.met
 const bank=new VoiceBank(mod)
 const starter='Clear lead'
 const note={pitch:69,velocity:84,length:4,step:0}
-const base:Synth={...factorySynth(starter),releaseMs:100,filterEnvelope:2,filterEnvelopeSource:1,filterCutoff:900,
+const base:Synth={...factorySynth(starter),releaseMs:100,filterMode:1,filterEnvelope:2,filterEnvelopeSource:1,filterCutoff:900,
   filterVelocity:.25,lfoDepth:.14,lfoDestination:1,oscillatorAShape:1,oscillatorBShape:1,filterReleaseMs:20}
 const pattern:Pattern={...emptyPattern(),starter,voice:'lead',notes:[note],synth:base,
   controls:[{step:1,lane:'bend',value:-6124},{step:3,lane:'expression',value:87}]}
