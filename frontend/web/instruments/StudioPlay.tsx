@@ -1,4 +1,5 @@
 import {useEffect,useLayoutEffect,useRef,useState,type RefObject} from 'react'
+import {patternPlayback} from './starters'
 import {atRest,pressureLabel,type PlayStart,type PlayingControls} from './playHandoff'
 import {ChevronLeft,ChevronRight,Circle,Grid3X3,Guitar,Piano,VolumeX} from 'lucide-react'
 import {restPad,StudioMotionPad,type PadPosition} from '../../src/components/builtin/StudioMotionPad'
@@ -49,7 +50,7 @@ export function StudioPlay({sound,pattern,player,change,record,close,padBank,cho
   const kit=sound.model===14
   const fretted=sound.family==='Clean Guitar'
   const frets=fretted && mode==='frets'
-  const playing=frets?fretPattern(pattern,technique):pattern
+  const playing=frets?fretPattern(pattern,technique):patternPlayback(pattern)
   const chosen=playing.studio??sound
   const status=kit?'49 sounds':frets&&technique==='bend'?'↔ Pitch · ↕ Bend':
     !chosen.glide?'Polyphonic':fretted&&chosen.glide<=25?'Mono · Hammer / pull':'Mono · '+chosen.glide+' ms glide'

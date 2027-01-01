@@ -1,6 +1,7 @@
 // CC0 controls from Source/BuiltInInstrumentFactoryPresets.h. The parity test
 // checks every value. Studio models share the desktop bank and stereo image.
-import type { Voice, StudioSettings } from './pattern'
+import { usesMembers } from './mpe'
+import type { Pattern, Voice, StudioSettings } from './pattern'
 import {studioVoices,type StudioVoice} from '../../src/data/studioVoices'
 
 export type Starter = { family:string; voice:Voice; controls:number[]; studio?:StudioVoice }
@@ -28,4 +29,14 @@ export function factoryStudio(name:string):StudioSettings {
   if (!entry) throw Error('Choose a Studio voice first.')
   const {colour,vibrato,glide,release,gain}=entry
   return {colour,vibrato,glide,release,gain,...('attack' in entry&&{attack:entry.attack})}
+}
+
+// Use the same polyphonic setting for the grid, Play keys and printing.
+// Per-note member bends must not turn a second finger into a glide target.
+// A separate fret technique or a new take makes its own choice.
+export function patternPlayback(pattern:Pattern):Pattern {
+  const name=pattern.starter
+  if (!name || !starters[name]?.studio || !pattern.notes.some(usesMembers)) return pattern
+  const settings=pattern.studio??factoryStudio(name)
+  return settings.glide>0 ? {...pattern,studio:{...settings,glide:0}} : pattern
 }

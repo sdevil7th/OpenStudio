@@ -1,4 +1,5 @@
 import { auditionVelocities as velocities } from '../../src/data/studioVoices'
+import { StudioGlide } from '../../src/components/builtin/StudioGlide'
 import {usesMembers} from './mpe'
 import { useEffect, useRef, useState } from 'react'
 import { Play, RotateCcw, Square, X } from 'lucide-react'
@@ -29,6 +30,7 @@ export function StudioControls({ starter, pattern, pitch, player, apply, close }
   const drums=pattern.voice==='drums'
   const sound=starters[starter].studio!
   const base=Math.floor(pitch/12)*12
+  const independent=pattern.notes.some(usesMembers)
 
   function stop() {
     request.current++
@@ -95,15 +97,18 @@ export function StudioControls({ starter, pattern, pitch, player, apply, close }
             {sound.family==='Clean Guitar' && ' Lower Colour to pluck near the neck. Raise it to pluck near the bridge.'}</p>
           <div className="os-synth-settings">
             {draft.attack!==undefined&&<Setting range={atmosphereFields.attack} value={draft.attack} change={attack=>update({...draft,attack})}/>}
-            {ids.filter(id=>!drums||id==='colour'||id==='gain').map(id=>
+            {ids.filter(id=>drums?id==='colour'||id==='gain':id!=='glide'||!independent).map(id=>
               <Setting key={id} range={draft.attack!==undefined?atmosphereFields[id]:studioFields[id]} value={draft[id]} change={v=>update({...draft,[id]:v})}/>)}
           </div>
-          {!drums&&<p>{draft.glide>0 && pattern.notes.some(usesMembers) ?
+          {sound.family==='Clean Guitar'&&!independent&&
+            <StudioGlide value={draft.glide} change={glide=>update({...draft,glide})}/>}
+          {!drums&&<p role="status">{independent ?
             'Per-note expression · Each key follows its own bend. Glide is off for this entire pattern.' :
             sound.family==='Clean Guitar' && draft.glide>0 && draft.glide<=25 ?
-            'Overlap keys to hammer on going up or pull off going down. Raise Glide above 25 ms to slide.' :
+            'Loop overlapping notes to hear hammer-ons going up and pull-offs going down. Or apply and play the Keys.' :
             sound.family==='Clean Guitar' ?
-            'Glide at zero plays chords. Use 1–25 ms for hammer-ons and pull-offs or 26 ms and up to slide.' :
+            draft.glide>0 ? 'Loop overlapping notes to slide. Or apply and play the Keys. Frets has its own technique.' :
+            'Overlapping keys play chords. For connected notes, choose Hammer / pull or Slide.' :
             draft.glide>0 ?
             'Mono pattern · Overlap notes to slide. Leave a gap for a fresh attack.' :
             'Polyphonic pattern · Raise Glide to slide between overlapping notes in mono.'}</p>}

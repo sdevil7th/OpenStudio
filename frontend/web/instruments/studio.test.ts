@@ -2,7 +2,7 @@ import {readFileSync} from 'node:fs'
 import {expect,it} from 'vitest'
 import {studioVoices} from '../../src/data/studioVoices'
 import {emptyPattern,stereoModel,validatePattern} from './pattern'
-import {factoryStudio,starters} from './starters'
+import {factoryStudio,starters,patternPlayback} from './starters'
 import {VoiceBank} from './render'
 import {readBank} from './patchLibrary'
 import {factoryKit,lanes} from './kit'
@@ -186,4 +186,17 @@ it('ordinary key pressure shapes a slurred violin without switching the whole ph
   expect(pcm.slice(0,3000)).toEqual(dry.slice(0,3000))
   expect(pcm.subarray(3200,11000).some((v,i)=>Math.abs(v-dry[3200+i])>.0001)).toBe(true)
   expect(pcm.subarray(15000,23000).some((v,i)=>Math.abs(v-independent[15000+i])>.0001)).toBe(true)
+})
+
+it('uses independent playback in the grid, Keys and print without rewriting the saved transition',()=>{
+  const starter='Fingerstyle bass'
+  const pattern={...emptyPattern(),starter,voice:starters[starter].voice,
+    notes:[{...note,mpe:[{at:0,bend:0,pressure:0,slide:64}]}]}
+  expect(patternPlayback(pattern).studio?.glide).toBe(0)
+  const given={...pattern,studio:{...factoryStudio(starter),glide:12}}
+  expect(patternPlayback(given).studio?.glide).toBe(0)
+  expect(given.studio.glide).toBe(12)
+  const pressure={...given,notes:[{...note,mpe:[{...given.notes[0].mpe[0],keyPressure:true as const}]}]}
+  expect(patternPlayback(pressure)).toBe(pressure)
+  expect(patternPlayback({...given,notes:[]}).studio?.glide).toBe(12)
 })

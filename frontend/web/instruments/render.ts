@@ -1,9 +1,8 @@
-import {usesMembers} from './mpe'
 import {cc} from './controllerLanes'
 import {performed} from './drumTiming'
 import { stereoModel, kitDecayMs, localStep, patternFrames, pitchedPatch, sampleRate, validatePattern, type Pattern, type Voice } from './pattern'
 import { performanceRuns, sourceLength, mixPerformance } from './expression'
-import { factoryStudio,starters } from './starters'
+import { factoryStudio,starters,patternPlayback } from './starters'
 import { ids, readSynth, type Synth } from './synth'
 import { matrixFloats, releaseFrames, writeMatrix } from './matrix'
 import { articulation, effectiveKit, factoryKit, lanes, pads, readKit, type Kit } from './kit'
@@ -207,12 +206,7 @@ export class VoiceBank {
     const pattern = validatePattern(input)
     if (!pattern.notes.length) throw Error('Place at least one note to play this pattern.')
     if(pattern.starter && starters[pattern.starter].studio) {
-      // SMF export assigns independent member channels to expressive
-      // patterns. Use one voice per key in the single-channel print bank,
-      // so a second finger never becomes a glide target for the first.
-      const settings=pattern.studio??factoryStudio(pattern.starter)
-      const independent=settings.glide>0 && pattern.notes.some(usesMembers)
-      return this.studio(pattern.starter,independent?{...settings,glide:0}:settings,
+      return this.studio(pattern.starter,patternPlayback(pattern).studio,
         studioEvents(pattern),patternFrames(pattern),wide)
     }
     const samples = new Float32Array(patternFrames(pattern))

@@ -1,3 +1,4 @@
+import {glideForMode,fretMode} from '../../src/data/studioGlide'
 import {usesMembers} from './mpe'
 import {noteLimit,type Pattern} from './pattern'
 import type {MidiTake} from './take'
@@ -7,7 +8,8 @@ export type FretTechnique='bend'|'hammer'|'slide'
 
 export function savedTechnique(pattern:Pattern):FretTechnique {
   const glide=pattern.studio?.glide
-  return !glide||pattern.notes.some(usesMembers)?'bend':glide<=25?'hammer':'slide'
+  const mode=fretMode(glide??0)
+  return mode==='chords'||pattern.notes.some(usesMembers)?'bend':mode
 }
 
 // Use the instrument's own speed when it falls in the chosen articulation.
@@ -15,9 +17,7 @@ export function savedTechnique(pattern:Pattern):FretTechnique {
 export function fretPattern(pattern:Pattern,technique:FretTechnique):Pattern {
   if (technique==='bend' || !pattern.starter) return pattern
   const settings=pattern.studio??factoryStudio(pattern.starter)
-  const glide=technique==='hammer'
-    ? (settings.glide>0 && settings.glide<=25 ? settings.glide : 12)
-    : (settings.glide>25 ? settings.glide : 80)
+  const glide=glideForMode(settings.glide,technique)
   return {...pattern,studio:{...settings,glide}}
 }
 

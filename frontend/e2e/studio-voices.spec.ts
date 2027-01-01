@@ -565,3 +565,30 @@ test("ambient audition latches keys, follows the motion pad and retires on blur"
   await events.dispose();
   expect(await page.evaluate(() => window.freeSuiteQA.writes)).toEqual([]);
 });
+
+test("string transitions choose a playable speed and preserve custom values through Undo", async ({ page }, info) => {
+  await page.setViewportSize({ width: 640, height: 480 });
+  const editor = await mountFreeSuiteEditor(page, "guitar");
+  const modes = editor.getByRole("group", { name: "String transitions" });
+  const mode = (name: string) => modes.getByRole("button", { name, exact: true });
+  const glide = editor.getByRole("slider", { name: "Glide", exact: true });
+  await expect(mode("Chords")).toHaveAttribute("aria-pressed", "true");
+  await mode("Hammer / pull").click();
+  await expect(glide).toHaveAttribute("aria-valuenow", "12");
+  await glide.press("ArrowRight");
+  const custom = await glide.getAttribute("aria-valuenow");
+  expect(Number(custom)).toBeGreaterThan(12);
+  expect(Number(custom)).toBeLessThanOrEqual(25);
+  await mode("Hammer / pull").click();
+  await expect(glide).toHaveAttribute("aria-valuenow", custom!);
+  await mode("Slide").click();
+  await expect(glide).toHaveAttribute("aria-valuenow", "80");
+  await expect.poll(() => page.evaluate(() => window.freeSuiteQA.gestures
+    .filter(event => event.id === "studioGlide").map(event => event.begin))).toEqual([true, false, true, false, true, false]);
+  await editor.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(glide).toHaveAttribute("aria-valuenow", custom!);
+  await expect(mode("Hammer / pull")).toHaveAttribute("aria-pressed", "true");
+  await modes.scrollIntoViewIfNeeded();
+  await expect(mode("Chords")).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ path: info.outputPath("string-transitions.png") });
+});

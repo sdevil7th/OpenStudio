@@ -3,7 +3,7 @@ import {expect, test, type Locator, type Page, type TestInfo} from '@playwright/
 // Observe MIDI at the real worklet boundary. No physical input, audio output
 // or network service is required. The tests never retain audio samples.
 declare global {
-  interface Window { studioPlayMidi: number[][] }
+  interface Window { studioPlayMidi: number[][]; monitorGlide?:number }
 }
 
 test.beforeEach(async ({page}) => {
@@ -20,6 +20,7 @@ test.beforeEach(async ({page}) => {
       constructor(ctx: BaseAudioContext, name: string, options?: AudioWorkletNodeOptions) {
         super(ctx, name, options)
         if (name !== 'studio-live') return
+        window.monitorGlide=options?.processorOptions?.glide
         const sink = ctx.createGain()
         sink.gain.value = 0
         sink.connect(ctx.destination)
@@ -489,7 +490,13 @@ test('a connected fret take keeps pitch changes as notes and applies Glide with 
 
 test('a fret slide and vertical bend are one editable MPE note, including after Undo and Redo', async ({page}, info) => {
   await start(page, 768, 1024)
-  const panel = await openPlay(page, 'Driven electric')
+  await sound(page).selectOption('Driven electric')
+  await button(page,'Driven electric controls').click()
+  await button(page,'Slide').click()
+  await button(page,'Apply tone').click()
+  await button(page,'Play instrument').click()
+  const panel=deck(page)
+  await button(panel,'Bend').click()
   await button(panel, 'Soft').click()
   await button(panel, 'Record this instrument').click()
   const take = recorder(page)
@@ -527,6 +534,17 @@ test('a fret slide and vertical bend are one editable MPE note, including after 
   await button(take, 'Keep take').click()
   await button(page, 'Undo pattern change').click()
   await button(page, 'Redo pattern change').click()
+  await expect.poll(()=>page.evaluate(()=>window.monitorGlide)).toBe(0)
+  await button(page,'Driven electric controls').click()
+  await expect(group(page.getByRole('dialog',{name:'Driven electric tone'}),'String transitions')).toHaveCount(0)
+  await expect(page.getByLabel('Glide',{exact:true})).toHaveCount(0)
+  await expect(page.getByText(/Glide is off for this entire pattern/)).toBeVisible()
+  await button(page,'Close tone controls').click()
+  await button(page,'Play instrument').click()
+  await button(panel,'Keys').click()
+  await expect(panel.locator('header small')).toHaveText('Polyphonic')
+  await expect.poll(()=>page.evaluate(()=>window.monitorGlide)).toBe(0)
+  await button(panel,'Back to grid').click()
   await button(page, 'MIDI').click()
   await button(take, 'Per-note expression · MPE').click()
   const position = take.getByLabel('MPE position', {exact:true})

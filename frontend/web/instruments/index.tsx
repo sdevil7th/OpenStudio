@@ -8,7 +8,7 @@ import {
 } from 'lucide-react'
 import { CommandManager } from '../../src/store/commands/CommandManager'
 import { commonTime, noteKey, noteKeys, toggleKey, type Meter } from './grid'
-import { starters } from './starters'
+import { patternPlayback, starters } from './starters'
 import { acousticPresets } from './acoustic'
 import { validTempo, tempoRange, tempoHelp } from '../metronome/tempo'
 import {trimGesture} from './mpe'
@@ -118,7 +118,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
   const drums = voice === 'drums'
   const acoustic=pattern.starter && acousticPresets.includes(pattern.starter)
   const studio=pattern.starter ? starters[pattern.starter].studio : undefined
-  const {input:surface,loading:preparingKeys}=useStudioInput(player,pattern,!perform&&!midi&&!saving&&!browse&&!patch&&!tools&&!prompt,-1,midiActive)
+  const {input:surface,loading:preparingKeys}=useStudioInput(player,patternPlayback(pattern),!perform&&!midi&&!saving&&!browse&&!patch&&!tools&&!prompt,-1,midiActive)
   const device=studio ? studio.name+' controls' : drums?'Drum kit':acoustic?starters[pattern.starter!].family+' controls':'Basic Synth'
   const chosen = notes.filter(n=>selection.has(noteKey(n)))
   const noteCount=multi && chosen.length ? chosen.length+' selected' : notes.length+(notes.length===1?' note':' notes')

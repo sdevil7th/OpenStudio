@@ -1,0 +1,25 @@
+.studio-glide {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) minmax(0,1.6fr) minmax(0,1fr);
+  gap: 4px;
+  margin: 8px auto;
+  max-width: 480px;
+}
+.studio-glide button[type="button"] {
+  border: 1px solid var(--daw-border, #444951);
+  border-radius: 6px;
+  color: var(--daw-text, #e4e8ee);
+  background: var(--daw-panel, #262a31);
+  font-size: 13px;
+  line-height: 1.2;
+  min-width: 0;
+  min-height: 44px;
+  padding: 3px;
+}
+.studio-glide button[aria-pressed="true"] {
+  color: #cceaff;
+  background: #143d5e;
+  border-color: #4794cf;
+  font-weight: 600;
+}
+.studio-glide button:focus-visible { outline: 2px solid #9cd5ff; outline-offset: 1px; }

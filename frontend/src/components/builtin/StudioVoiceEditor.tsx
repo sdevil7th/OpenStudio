@@ -8,6 +8,7 @@ import {
   InstrumentShell, InstrumentSlider, instrumentNoteName, instrumentValue, useInstrumentPage,
   useInstrumentPerformance, useInstrumentPreview,
 } from "./InstrumentEditorParts";
+import { StudioGlide } from "./StudioGlide";
 import "./StudioVoiceEditor.css";
 
 // Keep descriptive desktop names where a compact pad label could be ambiguous.
@@ -157,6 +158,7 @@ export function StudioVoiceEditor(props: ApprovedEffectEditorProps) {
   const baseNote = voice?.role === "bass" ? 24 : voice?.family === "Clean Guitar" ? 36 : 48;
   const travel = instrumentValue(schema, "studioGlide");
   const glide = travel > 0;
+  const glideControl = schema.parameters.find(parameter => parameter.id === "studioGlide");
   const fretted = voice?.family === "Clean Guitar";
   const mode = drums ? "General MIDI" : glide ? "Mono per channel" : "Polyphonic";
   const guide = tab === "Playing guide";
@@ -179,6 +181,10 @@ export function StudioVoiceEditor(props: ApprovedEffectEditorProps) {
           {control("studioRelease", true, "Release")}
         </>}
       </InstrumentControls>
+      {fretted && glideControl && <StudioGlide value={travel} change={ms => {
+        props.onGestureStart(glideControl.id);
+        try { props.onChange(glideControl, ms); } finally { props.onGestureEnd(); }
+      }} />}
       <PlayingInput drums={drums} grand={model === 12} />
       <p className="studio-voice-mode" role="status">
         {drums ? "Use the pads to audition all five banks. Choose Default in Preset for drum controls and routing."

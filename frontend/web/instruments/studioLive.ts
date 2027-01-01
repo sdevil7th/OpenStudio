@@ -70,7 +70,10 @@ export class PendingZonePedals {
 export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,manager=-1,connected=false,captureSession?:MidiTake) {
   const preset=pattern.starter ? starters[pattern.starter]?.studio : undefined
   const model=preset?.model
-  const {colour,vibrato,glide,release,gain}=pattern.studio??preset??{}
+  const {colour,vibrato,glide:configured,release,gain}=pattern.studio??preset??{}
+  // The recorder may be replacing an ordinary pattern with an MPE take.
+  // Every member owns a pitch, including during a quick retrigger.
+  const glide=manager>=0?0:configured
   const attack=pattern.studio?.attack??(preset&&'attack' in preset?preset.attack:0)
   const [input,setInput]=useState<StudioInput>()
   const [loading,wait]=useState(false)
