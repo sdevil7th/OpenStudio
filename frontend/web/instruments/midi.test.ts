@@ -86,7 +86,7 @@ it('rejects over-budget, out-of-range, unsupported drum and overlapping quantize
   const cases = [
     Array.from({length:129}, () => [0,144,60,40,1,60,0]).flat(),
     [0,144,20,100,24,20,0],
-    [0,153,40,100,24,40,0],
+    [0,153,82,100,24,82,0],
     [0,144,56,80,1,56,0,2,56,70,1,56,0],
     [0,255,81,3,1,1,1,...tap],
   ]
@@ -191,4 +191,34 @@ it('rejects an incomplete file read even when that prefix itself parses as valid
   const input=new File([valid,'unread'],'partial.mid')
   vi.spyOn(input,'arrayBuffer').mockResolvedValue(valid)
   await expect(readMidi(input)).rejects.toThrow(/incomplete/)
+})
+
+it('round trips all 49 Acoustic kit notes and pedal points without inventing keys or changing channels',async()=>{
+  const {studioKitPitches}=await import('./studioKit')
+  const {noteOn}=await import('./controllerInput')
+  const src=validatePattern({...emptyPattern(),voice:'drums',starter:'Acoustic kit',bars:4,
+    notes:studioKitPitches.map((pitch,step)=>({step,length:1,pitch,velocity:30+step})),
+    controls:[{lane:'hat',step:0,value:105},{lane:'hat',step:34,value:48}]})
+  const file=writeMidi(src)
+  const bytes=new Uint8Array(await file.arrayBuffer())
+  expect(Array.from(bytes.subarray(-7))).toEqual([185,4,0,0,255,47,0])
+  const song=await readMidi(file)
+  expect(midiPattern(song,excerptFor(song,0)).pattern).toEqual(src)
+  for(const pitch of studioKitPitches) {
+    const packet=Uint8Array.of(153,pitch,118)
+    expect(noteOn(packet,'drums',10,src.starter)).toEqual({pitch,velocity:118})
+    expect(noteOn(packet,'drums',2,src.starter)).toBeUndefined()
+  }
+  for(const pitch of [22,26,35,81])expect(noteOn(Uint8Array.of(153,pitch,118),'drums',10)).toBeUndefined()
+  expect(noteOn(Uint8Array.of(153,23,118),'drums',10,src.starter)).toBeUndefined()
+  expect(noteOn(Uint8Array.of(153,22,118),'keys',10)).toBeUndefined()
+})
+
+it('keeps CC4 on drums and pitched controllers on keys in a mixed MIDI file',async()=>{
+  const blob=file([[0,185,4,91,0,185,11,110,0,153,46,99,24,137,46,0,...end],
+    [0,176,4,35,0,176,11,42,...tap,...end]])
+  const song=await readMidi(blob)
+  const imported=song.parts.map((_,i)=>midiPattern(song,excerptFor(song,i)).pattern)
+  expect(imported.find(p=>p.voice==='drums')).toMatchObject({starter:'Acoustic kit',controls:[{step:0,lane:'hat',value:91}]})
+  expect(imported.find(p=>p.voice==='keys')?.controls).toEqual([{step:0,lane:'expression',value:42}])
 })

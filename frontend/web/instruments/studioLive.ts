@@ -173,11 +173,14 @@ export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,man
       if (ended || !data || !Number.isFinite(time) || time<armed) return false
       check()
       if (ended) return false
-      const status=data[0],kind=status>>4,ch=status&15,a=data[1],b=data[2]??0
+      // The recorder owns one drum kit. Coalesce split-channel notes and
+      // pedals before startup so a panic also clears queued hardware hits.
+      const status=model===14 && manager<0 ? data[0]&240 : data[0]
+      const kind=status>>4,ch=status&15,a=data[1],b=data[2]??0
       if (data.length!==(kind===13?2:3) || a>127 || b>127) return false
       const member=manager>=0 && ch!==manager
       if (kind===8 || kind===9) {
-        if (ch===manager || a<24 || a>95) return false
+        if (ch===manager || (a<24 && !(model===14 && a===22)) || a>95) return false
         if (kind===9 && b) {
           if (!attack) return false
           if (member && memberKeys[ch]>=0) {
@@ -203,7 +206,7 @@ export function useStudioInput(player:Player,pattern:Pattern,enabled:boolean,man
         }
       } else if (kind===11) {
         // Channel controls and MPE finger gestures are captured separately.
-        if (a!==64 && a!==66 && a!==120 && a!==121 && a!==123 && a!==1 && a!==67 &&
+        if (!(a===4 && model===14) && a!==64 && a!==66 && a!==120 && a!==121 && a!==123 && a!==1 && a!==67 &&
             !(a===11 && !member) && a!==74) return false
         if (a===120 || a===123) {
           if (ch===manager) memberKeys.fill(-1)

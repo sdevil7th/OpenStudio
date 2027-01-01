@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react'
 import {ChevronLeft,ChevronRight,Circle,Grid3X3,Guitar,Piano,VolumeX} from 'lucide-react'
 import {auditionVelocities,studioVoices,type StudioVoice} from '../../src/data/studioVoices'
 import {Performance} from './Surfaces'
+import {HatPedal} from './HatPedal'
 import {FretTechniques,PerformanceStrings} from './PerformanceStrings'
 import {fretHints,fretPattern,savedTechnique,type FretTechnique} from './stringInput'
 import {useStudioInput} from './studioLive'
@@ -16,10 +17,18 @@ const layouts=[
   {models:[13,15],names:['Poly','Lead']},
   {models:[16,17,18],names:['Velvet','Glass','Tide']},
 ]
+const kitHints=[
+  'Close the open hat with a pedal or closed hit.',
+  'Try the felt kick and tight snare. Change strength for quieter hits.',
+  'Use the pedal to shorten Open edge. Press through 112 to close it.',
+  'Compare the open and muted congas at the same strength.',
+  'Compare short and long scrapes, then try both triangles.',
+]
 const dynamics=Object.entries({...auditionVelocities,Touch:0})
-export function StudioPlay({sound,pattern,player,change,record,close}:{
+export function StudioPlay({sound,pattern,player,change,record,close,padBank,chooseBank}:{
+  padBank?:number;chooseBank?:(n:number)=>void
   sound:StudioVoice;pattern:Pattern;player:Player;change:(name:string)=>void
-  record:(frets:boolean,octave:number,velocity:number,technique:FretTechnique)=>void;close:()=>void
+  record:(frets:boolean,octave:number,velocity:number,technique:FretTechnique,hat:number)=>void;close:()=>void
 }) {
   const ref=useRef<HTMLDialogElement>(null)
   const [mode,setMode]=useState<'keys'|'frets'>(sound.family==='Clean Guitar'?'frets':'keys')
@@ -27,6 +36,7 @@ export function StudioPlay({sound,pattern,player,change,record,close}:{
   const [octave,move]=useState(sound.model===9?36:sound.family==='Clean Guitar'||sound.model===5?48:60)
   const [dynamic,setDynamic]=useState<number>(sound.family==='Clean Guitar'?auditionVelocities.Medium:0)
   const [session,restart]=useState(0)
+  const [hat,setHat]=useState(0)
   const [monitor,describe]=useState('Preparing…')
   const group=layouts.find(g=>g.models.includes(sound.model))
   const kit=sound.model===14
@@ -34,7 +44,7 @@ export function StudioPlay({sound,pattern,player,change,record,close}:{
   const frets=fretted && mode==='frets'
   const playing=frets?fretPattern(pattern,technique):pattern
   const chosen=playing.studio??sound
-  const status=kit?'12 pads':frets&&technique==='bend'?'↔ Pitch · ↕ Bend':
+  const status=kit?'49 sounds':frets&&technique==='bend'?'↔ Pitch · ↕ Bend':
     !chosen.glide?'Polyphonic':fretted&&chosen.glide<=25?'Mono · Hammer / pull':'Mono · '+chosen.glide+' ms glide'
   useEffect(()=>{
     const el=ref.current!
@@ -47,8 +57,8 @@ export function StudioPlay({sound,pattern,player,change,record,close}:{
       <button type="button" aria-label="Back to grid" onClick={close}><Grid3X3 size={16}/><span>Grid</span></button>
       <div><strong>{sound.name}</strong>
         <small aria-live="polite">{monitor||status}</small></div>
-      <button aria-label="Stop all notes" title="Stop all notes" onClick={()=>{player.stop();restart(x=>x+1)}}><VolumeX size={17}/></button>
-      <button className="os-arm" aria-label="Record this instrument" onClick={()=>record(frets,octave,frets?dynamic||auditionVelocities.Medium:dynamic,technique)}>
+      <button aria-label="Stop all notes" title="Stop all notes" onClick={()=>{player.stop();setHat(0);restart(x=>x+1)}}><VolumeX size={17}/></button>
+      <button className="os-arm" aria-label="Record this instrument" onClick={()=>record(frets,octave,frets?dynamic||auditionVelocities.Medium:dynamic,technique,hat)}>
         <Circle fill="currentColor" size={12}/><span>Record</span></button>
     </header>
     <div className="os-play-options">
@@ -77,11 +87,13 @@ export function StudioPlay({sound,pattern,player,change,record,close}:{
       </div>}
     </div>
     <LiveDeck key={[sound.model,mode,technique,session].join('-')} pattern={playing}
-      {...{player,kit,frets,technique,dynamic,octave,sound,describe}}/>
+      {...{player,kit,frets,technique,dynamic,octave,sound,describe,padBank,chooseBank,hat,setHat}}/>
   </dialog>
 }
 
-function LiveDeck({pattern,player,kit,frets,technique,dynamic,octave,sound,describe}:{
+function LiveDeck({pattern,player,kit,frets,technique,dynamic,octave,sound,describe,padBank,chooseBank,hat,setHat}:{
+  padBank?:number;chooseBank?:(n:number)=>void
+  hat:number;setHat:(n:number)=>void
   describe(message:string):void
   technique:FretTechnique
   pattern:Pattern;player:Player;kit:boolean;frets:boolean;dynamic:number;octave:number;sound:StudioVoice
@@ -124,8 +136,9 @@ function LiveDeck({pattern,player,kit,frets,technique,dynamic,octave,sound,descr
       <strong>{active.length?active.map(key=>pitchName(key,kit)).join(' · '):'Ready'}</strong>
       <span>{status||(frets?fretHints[technique]:
         touch ? (dynamic?'Drag up or down on a held key for pressure.':'Tap low for a firmer attack. Drag vertically for pressure.') :
-        !dynamic?'Touch near the bottom for a firmer hit, near the top for a softer one.':sound.tip)}</span>
+        !dynamic?'Touch near the bottom for a firmer hit, near the top for a softer one.':kit?kitHints[padBank??0]:sound.tip)}</span>
     </div>
+    {kit&&<HatPedal value={hat} disabled={!input} change={value=>{setHat(value);send(176,4,value)}}/>}
     {!frets&&!kit&&<div className="os-play-wheels">
       <label><span>Bend <output>{(bend/4096).toFixed(2)} st</output></span>
         <input aria-label="Pitch bend" type="range" min={-8192} max={8191} value={bend} disabled={!input}
@@ -144,7 +157,7 @@ function LiveDeck({pattern,player,kit,frets,technique,dynamic,octave,sound,descr
       <button aria-pressed={pedal===127} disabled={!input} onClick={()=>damper(127)}>Sustain</button>
     </div>}
     {frets?<PerformanceStrings technique={technique} showNotes={show} bass={sound.model===9} velocity={dynamic||auditionVelocities.Medium} send={send}/>:
-      <Performance drums={kit} fullKit dynamic={!dynamic} base={octave} active={active}
+      <Performance drums={kit} padBank={padBank} chooseBank={chooseBank} fullKit dynamic={!dynamic} base={octave} active={active}
         pressure={touch?(key,value)=>send(160,key,value):undefined}
         play={(key,vel)=>send(144,key,dynamic||vel||96)} release={key=>send(128,key,0)}/>}
   </>

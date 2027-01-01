@@ -7,9 +7,10 @@ import { type Pattern, type Lane, type Control } from './pattern'
 import {pointLimit} from './controllerLanes'
 import {starters} from './starters'
 
-const labels={damper:'Damper · CC64',modulation:'Mod wheel · CC1',pressure:'Channel pressure',
+const labels={hat:'Hi-hat pedal · CC4',damper:'Damper · CC64',modulation:'Mod wheel · CC1',pressure:'Channel pressure',
   soft:'Soft pedal · CC67',timbre:'Colour · CC74',expression:'Expression · CC11',bend:'Pitch bend'}
 const help={
+  hat:'CC4 sets the hi-hat pedal. 0 is open, 127 is closed. Move to 112 or higher to choke ringing open hats.',
   bend:'Bend up or down two semitones. Zero returns to pitch.',
   expression:'127 gives full volume. Zero silences the instrument.',
   damper:'On Concert grand, 1–63 slows the decay. 64–127 holds notes. Return to 0 to damp.',
@@ -22,7 +23,8 @@ export function ControlEditor({pattern,close,apply}:{
   pattern:Pattern; close():void; apply(points:Control[]):void
 }) {
   const studio=pattern.starter && starters[pattern.starter]?.studio
-  const [lane,select]=useState<Lane>('expression')
+  const drums=pattern.voice==='drums'
+  const [lane,select]=useState<Lane>(drums?'hat':'expression')
   const [points,change]=useState(pattern.controls ?? [])
   const [step,seek]=useState(pattern.controls?.[0]?.step ?? 0)
   const [draft,input]=useState<string>()
@@ -43,14 +45,17 @@ export function ControlEditor({pattern,close,apply}:{
     <div className="os-title"><h2>MIDI controllers</h2><button onClick={close}>Cancel</button></div>
     <label>Controller lane
       <select value={lane} onChange={e=>{select(e.target.value as Lane); input(undefined)}}>
+        {drums?<option value="hat">{labels.hat}</option>:<>
         <option value="expression">Expression · CC11</option>
         <option value="bend">Pitch bend</option>
         {(['modulation','pressure','timbre','damper','soft'] as const).map(name=>
           (studio || points.some(p=>p.lane===name)) && <option key={name} value={name}>{labels[name]}</option>)}
+        </>}
       </select>
     </label>
     <p>{help[lane]} Each change holds until the next point.</p>
-    {!studio && lane!=='bend' && lane!=='expression' && <p>Choose a Studio voice to hear this controller. It stays in MIDI export.</p>}
+    {drums && !studio && <p>Choose Acoustic kit to hear the pedal. Other kits keep the lane for MIDI export.</p>}
+    {!drums && !studio && lane!=='bend' && lane!=='expression' && <p>Choose a Studio voice to hear this controller. It stays in MIDI export.</p>}
     <div className="os-seq-actions">
       <button disabled={!first} aria-label="Previous controller steps" onClick={()=>go(step-8)}><ChevronLeft size={16}/></button>
       <label>Step <select aria-label="Controller step" value={step} onChange={e=>go(Number(e.target.value))}>
@@ -80,7 +85,7 @@ export function ControlEditor({pattern,close,apply}:{
       onChange={e=>set(e.target.valueAsNumber)}/>
     {invalid && <p role="alert">Choose an integer between {lo} and {hi}.</p>}
     <div className="os-seq-actions">
-      <button onClick={()=>set(initial[lane])}>{bend||lane==='timbre'?'Center':lane==='expression'?'Full':'Off'}</button>
+      <button onClick={()=>set(initial[lane])}>{bend||lane==='timbre'?'Center':lane==='expression'?'Full':lane==='hat'?'Open':'Off'}</button>
       <button disabled={!marked(step)} onClick={()=>{input(undefined);change(points.filter(p=>p.lane!==lane||p.step!==step))}}>Remove point</button>
     </div>
     {!invalid&&<ControllerRange key={lane+'-'+step} points={points} lane={lane} steps={maxStep+1} start={step} stage={next=>{

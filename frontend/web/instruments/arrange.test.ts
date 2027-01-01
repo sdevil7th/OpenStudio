@@ -195,3 +195,36 @@ it('uses sustain for imported sequences across recipe boundaries, retaining the 
   expect(dry.lanes[0].segments.map(s=>s.pattern.notes[0]?.length)).toEqual([1])
   expect(part.notes[0].end).toBe(24*64)
 })
+
+it('keeps edge hits on the pedal track and splits percussion without dropping or duplicating controls', async()=>{
+  const c=context()
+  const kit:Pattern={...emptyPattern(),voice:'drums',starter:'Acoustic kit',
+    notes:[46,22,26,44,81,39].map((pitch,step)=>({pitch,step,length:1,velocity:103})),
+    controls:[{lane:'hat',step:0,value:88}]}
+  const plan=repeatPattern(c,kit,2,true)
+  expect(plan.lanes).toHaveLength(3)
+  const {snapshot:{doc,media}}=await create(c,plan)
+  const restored=await unpack(await archiveAsync(doc,media))
+  for(const lane of restored.doc.tracks) {
+    expect(lane.clips).toHaveLength(2)
+    for(const clip of lane.clips) {
+      const pattern=clip.pattern!
+      if(pattern.notes[0].pitch===46){
+        expect(pattern.notes.map(n=>n.pitch)).toEqual([46,22,26,44])
+        expect(pattern.controls).toEqual(kit.controls)
+      }else{
+        expect([39,81]).toContain(pattern.notes[0].pitch)
+        expect(pattern.controls).toBeUndefined()
+      }
+    }
+  }
+})
+
+it('keeps the same Acoustic kit across tempo splits even if the first segment only uses Core',()=>{
+  const song:MidiSong={ppq:96,bars:4,tempos:[{tick:0,micros:500000},{tick:384,micros:600000}],
+    parts:[{channel:10,track:1,name:'',voice:'drums',notes:[note(2,36),note(18,75),note(25,22)]}]}
+  const plan=arrangeSong(context(),song,[{index:0,voice:'drums'}])
+  const segments=plan.lanes[0].segments
+  expect(segments.length).toBeGreaterThan(1)
+  expect(segments.filter(s=>s.pattern.notes.length).map(s=>s.pattern.starter)).toEqual(['Acoustic kit','Acoustic kit'])
+})

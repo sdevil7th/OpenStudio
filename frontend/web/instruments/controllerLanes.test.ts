@@ -68,8 +68,9 @@ it('chases every held lane except neutral values and rejects unknown or duplicat
     expect(level([],lane,0)).toBe(defaults[lane])
     expect(level(points,lane,1)).toBe(32)
   }
-  expect(()=>validatePattern({...original,controls:[...points,points.at(-1)]})).toThrow(/duplicate/)
-  const encoded=pack({...original,notes:[note],controls:points})
+  const pitched=points.filter(p=>p.lane!=='hat')
+  expect(()=>validatePattern({...original,controls:[...pitched,pitched.at(-1)]})).toThrow(/duplicate/)
+  const encoded=pack({...original,notes:[note],controls:pitched})
   if(!('events' in encoded))throw Error('missing packed events')
   const data=atob(encoded.events!)
   // The second point is the damper. A channel mode byte cannot become a controller.

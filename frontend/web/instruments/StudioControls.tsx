@@ -23,6 +23,7 @@ export function StudioControls({ starter, pattern, pitch, player, apply, close }
   const original=pattern.studio??factory
   const [draft,setDraft]=useState(original)
   const [playing,play]=useState<'original'|'draft'>()
+  const [padBank,chooseBank]=useState(0)
   const [velocity,setVelocity]=useState<number>(velocities.Medium)
   const [error,warn]=useState('')
   const drums=pattern.voice==='drums'
@@ -111,7 +112,7 @@ export function StudioControls({ starter, pattern, pitch, player, apply, close }
               <button type="button" key={label} title={'Velocity '+v} aria-pressed={velocity===v}
                 onClick={()=>setVelocity(v)}>{label}</button>)}
           </div>
-          <Performance drums={drums} fullKit base={base} active={[]} play={key=>void listen('draft',key)}/>
+          <Performance drums={drums} fullKit {...{padBank,chooseBank}} base={base} active={[]} play={key=>void listen('draft',key)}/>
         </div>
         <div className="os-synth-footer">
           {error&&<p role="alert">{error}</p>}

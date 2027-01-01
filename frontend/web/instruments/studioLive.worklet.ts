@@ -25,6 +25,7 @@ class StudioLive extends AudioWorkletProcessor {
   private manager:number
   private capture:boolean
   private piano:boolean
+  private kit:boolean
   private keys=new Int16Array(16).fill(-1)
   private bends=new Int16Array(16)
   private pressures=new Uint8Array(16)
@@ -41,6 +42,7 @@ class StudioLive extends AudioWorkletProcessor {
     const {wasm,model,colour,vibrato,glide,release,gain,manager,attack=0}=processorOptions
     this.manager=manager
     this.piano=model===12
+    this.kit=model===14
     this.capture=processorOptions.capture
     const kernel=this.kernel=new WebAssembly.Instance(wasm).exports as Kernel
     kernel._initialize()
@@ -130,6 +132,13 @@ class StudioLive extends AudioWorkletProcessor {
   private midi(status:number,a:number,b:number) {
     const ch=status&15,kind=status>>4
     if (this.manager<0) {
+      // Hats share one choke group in the printed kit, even across
+      // hardware and screen inputs. Only CC4 has a saved drum lane.
+      if (this.kit) {
+        if (!this.capture || kind===8 || kind===9 ||
+            (kind===11 && (a===4 || a===120 || a===121 || a===123))) this.route(0,kind,a,b)
+        return
+      }
       // A recorded pattern shares its controller lanes. Broadcast screen
       // controls to split keyboards only during ordinary (non-MPE) takes.
       // Other instruments encode sustain locally in note lengths.

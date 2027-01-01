@@ -172,7 +172,7 @@ export class MidiTake {
       return
     }
     if(this.zone&&!member&&(kind===8||kind===9)) return
-    const attack=noteOn(data,this.pattern.voice,0)
+    const attack=noteOn(data,this.pattern.voice,0,this.pattern.starter)
     if (attack && this.first===undefined) this.first=this.last
     const precise=this.position(this.last)
     if (precise>=this.steps) return
@@ -195,7 +195,15 @@ export class MidiTake {
       if (this.pattern.voice!=='drums') this.voices.set(pitch,{note,channel,released:false})
       return attack
     }
-    if (this.pattern.voice==='drums') return
+    if (this.pattern.voice==='drums') {
+      // Kit pedals can arrive on a different channel from the pads. One
+      // closure lane owns the whole instrument, including a pre-hit set.
+      if (this.pattern.starter==='Acoustic kit' && kind===11) {
+        if (pitch===4) this.point(step,'hat',value)
+        else if (pitch===121 && this.changed.has('hat')) this.point(step,'hat',0)
+      }
+      return
+    }
     if (kind===8 || kind===9 && !value) this.lift(channel,pitch,edge)
     if (member && kind===11 && pitch===67 && this.pattern.starter && starters[this.pattern.starter]?.studio)
       this.zoneSoft[channel]=value

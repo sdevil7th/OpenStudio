@@ -456,3 +456,36 @@
   grid-template-rows: repeat(3,minmax(44px,1fr));
 }
 .os-instrument .os-pads.expanded button { padding-inline: 2px; gap: 3px; }
+
+/* Studio kit pages share the same twelve key bindings and drum grid. */
+.os-instrument .os-kit-banks {
+  display: flex; align-items: center; gap: 6px; flex: none; grid-column: 1;
+}
+.os-instrument .os-kit-banks button {
+  min-width: 44px; min-height: 44px; padding: 0; font-size: 22px;
+}
+.os-instrument .os-kit-banks select {
+  flex: 1; min-width: 0; height: 44px; text-align: center;
+}
+.os-instrument .os-entry .os-kit-bank {
+  min-width: 0; max-width: 165px; flex: 1; height: 38px;
+}
+.os-instrument .os-pads[data-bank]:not([data-bank="0"]) button {
+  display: flex; flex-direction: column; gap: 1px;
+  min-width: 0; text-align: center; line-height: 1.1;
+}
+.os-roll[data-expanded="true"] .os-pitch { font-size: 11px; line-height: 1.1; overflow-wrap:anywhere; }
+.os-midi .os-kit-banks { margin-block: 4px; }
+@media(max-width:440px) {
+  .os-instrument .os-entry .os-kit-bank { font-size: 12px; padding-inline: 3px; }
+  .os-instrument .os-pads[data-bank]:not([data-bank="0"]) button { font-size:12px; }
+}
+@media(max-height:500px) and (orientation:landscape) {
+  .os-play-deck:has(.os-kit-banks) .os-play-readout { display:flex; min-height:44px; }
+}
+.os-instrument .os-pads.expanded[data-bank="1"] {
+  grid-template-columns: repeat(3,minmax(0,1fr)); grid-template-rows: repeat(2,minmax(44px,1fr));
+}
+.os-instrument .os-pads.expanded[data-bank="2"] {
+  grid-template-columns: repeat(3,minmax(0,1fr));
+}

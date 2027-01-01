@@ -5,7 +5,7 @@ import { validatePattern, type Pattern, type Control } from './pattern'
 // top step bit for bend. With that bit clear, high byte zero still means
 // expression. The other whitelisted tags identify one-byte controls.
 // Only canonical base64 of bounded values goes into the portable ZIP.
-const tags={expression:0,modulation:1,damper:64,soft:67,timbre:74,pressure:96} as const
+const tags={expression:0,modulation:1,hat:4,damper:64,soft:67,timbre:74,pressure:96} as const
 const tagged=Object.entries(tags) as [keyof typeof tags,number][]
 export function pack(pattern: Pattern) {
   const { notes, controls, ...header } = pattern

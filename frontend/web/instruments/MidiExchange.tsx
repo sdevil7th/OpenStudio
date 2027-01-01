@@ -25,6 +25,9 @@ interface Props {
   startFrets?:boolean
   startTechnique?:FretTechnique
   startVelocity?:number
+  startHat?:number
+  padBank?:number
+  chooseBank?(bank:number):void
   snap:boolean
   disabled: boolean
   enter: boolean
@@ -53,7 +56,7 @@ function previewFile(song: MidiSong, excerpt: Excerpt) {
   catch (reason) { return { pattern: undefined, error: message(reason) } }
 }
 
-export function MidiExchange({ context, complete, direct, startFrets, startTechnique, startVelocity, snap, pattern, save, replace, close, open, disabled, preview, connected, octave, applyControls, applyMpe, player, monitor, ...controller }: Props) {
+export function MidiExchange({ context, complete, direct, startFrets, startTechnique, startVelocity, startHat, padBank, chooseBank, snap, pattern, save, replace, close, open, disabled, preview, connected, octave, applyControls, applyMpe, player, monitor, ...controller }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const [file,setFile]=useState<File>()
@@ -114,7 +117,7 @@ export function MidiExchange({ context, complete, direct, startFrets, startTechn
     {arranging && context && <SequencePane context={context} pattern={pattern} song={song}
       back={() => arrange(false)} close={close} complete={complete} lock={setBusy}/>}
     {panel==='switches' && <SwitchExport {...{pattern,busy,error}} close={()=>{report('');show(undefined)}} save={download} file={save} lock={setBusy}/>}
-    {open && panel==='take' && <TakeRecorder startFrets={startFrets} startTechnique={startTechnique} startVelocity={startVelocity} player={player} context={context} snap={snap} members={allMembers} pattern={pattern} close={()=>direct?close():show(undefined)}
+    {open && panel==='take' && <TakeRecorder {...{startHat,padBank,chooseBank}} startFrets={startFrets} startTechnique={startTechnique} startVelocity={startVelocity} player={player} context={context} snap={snap} members={allMembers} pattern={pattern} close={()=>direct?close():show(undefined)}
       apply={replace} {...{receiver,preview,connected,octave}}/>}
     {panel==='mpe' && <ExpressionEditor initial={pattern.notes} close={()=>show(undefined)} apply={applyMpe}/>}
     {panel==='controls' && <ControlEditor pattern={pattern} close={()=>show(undefined)} apply={applyControls}/>}
@@ -131,7 +134,7 @@ export function MidiExchange({ context, complete, direct, startFrets, startTechn
         }}/>
       {!song && <>
         <button className="choice" onClick={()=>show('take')}>Record MIDI take</button>
-        {pattern.voice!=='drums' && <button className="choice" onClick={()=>show('controls')}>Edit controllers</button>}
+        {(pattern.voice!=='drums'||pattern.starter==='Acoustic kit'||pattern.controls?.length) && <button className="choice" onClick={()=>show('controls')}>Edit controllers</button>}
         {pattern.voice!=='drums'&&pattern.notes.length>0&&<button className="choice" onClick={()=>show('mpe')}>Per-note expression · MPE</button>}
       </>}
       <button className="choice" onClick={() => input.current?.click()}>
@@ -173,7 +176,7 @@ export function MidiExchange({ context, complete, direct, startFrets, startTechn
         {song.performance && <>
           <label className="os-seq-confirm"><input type="checkbox" checked={!!song.useControls}
             onChange={e=>setSong({...song,useControls:e.currentTarget.checked})}/>Import bend and expression</label>
-          <p>Channel bend, pressure, modulation, expression, colour and pedals keep the last value per step. Select a Studio voice for all controls. Polyphonic pressure follows each key. Bend and Slide use MPE.</p>
+          <p>Channel bend, pressure, modulation, expression, colour and pedals keep the last value per step. Acoustic kit keeps hi-hat CC4. Pitched voices ignore it. Polyphonic pressure follows each key. Bend and Slide use MPE.</p>
         </>}
         {context && <button className="choice" onClick={() => arrange(true)}>Import song · {song.bars} {song.bars === 1 ? 'bar' : 'bars'}</button>}
         {song.meter ? <p>{song.meter.numerator}/{song.meter.denominator} · {song.meters?.length ? song.meters.length+' meter changes · ' : ''}{context ? 'Choose Import song to preserve this meter in an empty project.' : 'Use New instrument → MIDI → Import song to add this file.'} Single excerpts use 4/4.</p> : <>
@@ -217,7 +220,7 @@ export function MidiExchange({ context, complete, direct, startFrets, startTechn
       </button>}
     </fieldset>
     <div hidden={!!song || arranging || !!panel}>
-      <Controller {...controller} monitor={monitor} kit={pattern.kit} allMembers={panel==='take'&&members} voice={pattern.voice} disabled={disabled || (open && panel!=='take')}
+      <Controller {...controller} starter={pattern.starter} monitor={monitor} kit={pattern.kit} allMembers={panel==='take'&&members} voice={pattern.voice} disabled={disabled || (open && panel!=='take')}
         capture={panel==='take' ? (data,time)=>receiver.current?.(data,time) : undefined}/>
     </div>
   </dialog>

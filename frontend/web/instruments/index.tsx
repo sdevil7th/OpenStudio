@@ -10,7 +10,8 @@ import { starters } from './starters'
 import { acousticPresets } from './acoustic'
 import { validTempo, tempoRange, tempoHelp } from '../metronome/tempo'
 import {trimGesture} from './mpe'
-import { patternSizes, emptyPattern, pitchName, validatePattern, voices, type Note, type Pattern, type Voice } from './pattern'
+import { isStudioKit,studioKitBanks } from './studioKit'
+import { patternSizes, lanes, emptyPattern, pitchName, validatePattern, voices, type Note, type Pattern, type Voice } from './pattern'
 import type { ArrangementContext } from './arrange'
 import { NoteTools } from './NoteTools'
 import { BrowseSounds } from './BrowseSounds'
@@ -21,7 +22,7 @@ import { useStudioInput } from './studioLive'
 import { StudioPlay } from './StudioPlay'
 import type { FretTechnique } from './stringInput'
 import { StudioControls } from './StudioControls'
-import { Performance, Roll } from './Surfaces'
+import { KitBankSelect, Performance, Roll } from './Surfaces'
 import './instruments.css'
 
 export { validatePattern, patternFrames, type Pattern } from './pattern'
@@ -81,6 +82,10 @@ function Velocity({ value, mixed, change }: { value: number; mixed:boolean; chan
   </label>
 }
 
+function bankFor(pitch?:number) {
+  return pitch===undefined ? 0 : Math.max(0,studioKitBanks.findIndex(bank=>bank.pitches.includes(pitch)))
+}
+
 export default function Instruments({ starter='Concert grand',context, meter=commonTime, initial, asNew, add, onClose, save: saveFile }: Props) {
   const [startTempo]=useState(()=>context?tempoAtPosition(context.state.doc,context.frame):120)
   const [pattern, setPattern] = useState(() => initial ? validatePattern(initial) :
@@ -92,6 +97,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
   useSyncExternalStore(fn => manager.subscribe(fn), () => manager.getRevision())
   const [player] = useState(() => new Player())
   const [count, setCount] = useState(() => matchMedia(wide).matches ? 16 : 8)
+  const [padBank, showBank] = useState(()=>bankFor(pattern.notes[0]?.pitch))
   const [base, setBase] = useState(() => Math.floor((pattern.notes[0]?.pitch ?? (pattern.voice==='bass'?36:60)) / 12) * 12)
   const [cursor, seek] = useState(pattern.notes[0]?.step ?? 0)
   const [selection, select] = useState(()=>new Set<string>())
@@ -108,7 +114,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
   const [patch, showPatch] = useState(false)
   const [midi, showMidi] = useState<boolean|'take'|'frets'>(false)
   const [perform,openPlay]=useState(false)
-  const [fromPlay,setFromPlay]=useState<{octave:number;velocity:number;technique:FretTechnique}>()
+  const [fromPlay,setFromPlay]=useState<{octave:number;velocity:number;technique:FretTechnique;hat?:number}>()
   const [snap,setSnap]=useState(true)
   const [browse,openBrowse]=useState(false)
   const [saving, save] = useState(false)
@@ -181,10 +187,18 @@ export default function Instruments({ starter='Concert grand',context, meter=com
       const next = validatePattern(candidate)
       return manager.execute({
         type: 'instrument.' + description, description, timestamp: Date.now(),
-        execute: () => publish(next,noteKeys(targets),targets.length>1 || (multi && targets.length>0)),
-        undo: () => publish(pattern,selection,multi),
+        execute: () => {
+          publish(next,noteKeys(targets),targets.length>1 || (multi && targets.length>0))
+          if (next.starter!==pattern.starter) showBank(bankFor(next.notes[0]?.pitch))
+          else if (drums) showBank(targets.length ? bankFor(targets[0].pitch) : padBank)
+        },
+        undo: () => { publish(pattern,selection,multi); showBank(padBank) },
       })
     } catch (reason) { fail(reason); return false }
+  }
+  function chooseBank(index:number) {
+    if (!multi) select(new Set())
+    showBank(index)
   }
   function importPattern(next: Pattern) {
     const note = next.notes[0]
@@ -192,8 +206,8 @@ export default function Instruments({ starter='Concert grand',context, meter=com
     setFromPlay(undefined)
     manager.execute({
       type: 'instrument.midi', description: 'Import MIDI', timestamp: Date.now(),
-      execute: () => { publish(next); seek(note.step); setBase(Math.floor(note.pitch / 12) * 12) },
-      undo: () => { publish(pattern,selection,multi); seek(cursor); setBase(base) },
+      execute: () => { publish(next); seek(note.step); showBank(bankFor(note.pitch)); setBase(Math.max(24,Math.floor(note.pitch / 12) * 12)) },
+      undo: () => { publish(pattern,selection,multi); seek(cursor); showBank(padBank); setBase(base) },
     })
   }
   function close() {
@@ -205,6 +219,11 @@ export default function Instruments({ starter='Concert grand',context, meter=com
   function choose(next: Voice, starter?:string) {
     if (next === voice && pattern.starter === starter) return
     const swap = drums !== (next === 'drums')
+    if(!swap && drums && !isStudioKit(starter) && isStudioKit(pattern.starter) &&
+        notes.some(n=>!lanes.includes(n.pitch))) {
+      report('This kit only has the Core pads. Remove the extra hits before switching.')
+      return
+    }
     const apply = () => {
       // Leave room for the first swell and decay. Never resize an existing
       // clip, a custom grid or an explicitly chosen bar count.
@@ -276,6 +295,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
     const inserted = place(pitch, cursor, undefined, false, gain,0,monitored)
     if (inserted) {
       if (!drums) setBase(Math.floor(pitch / 12) * 12)
+      else showBank(bankFor(pitch))
       seek((cursor + inserted.length) % steps)
     }
   }
@@ -392,7 +412,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
           </div>
         </div>
       </div>
-      <Roll snap={snap} toggleSnap={()=>setSnap(!snap)} {...{ pattern, base, count, first, playing, cursor, selection, multi, meter, audition, place, seek: go }}/>
+      <Roll padBank={padBank} snap={snap} toggleSnap={()=>setSnap(!snap)} {...{ pattern, base, count, first, playing, cursor, selection, multi, meter, audition, place, seek: go }}/>
       <div className="os-note">
         <span aria-live="polite">{chosen.length>1 ? '×'+chosen.length : selected ? pitchName(selected.pitch, drums) : multi?'×0':'New'}</span>
         <Velocity key={[...selection].join(',')} mixed={chosen.some(n=>n.velocity!==selected.velocity)}
@@ -416,6 +436,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
           onClick={remove}><Trash2 size={16}/></button>
       </div>
       <div className="os-entry">
+        {drums&&studio&&<KitBankSelect index={padBank} choose={chooseBank} notes={notes}/>}
         {!drums && <div className="os-octave">
           <button aria-label="Octave down" disabled={base <= 24} onClick={() => { if (!multi) select(new Set()); setBase(base - 12) }}>−</button>
           <span>{pitchName(base, false)}</span>
@@ -424,7 +445,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
         {multi ? <button aria-label={selection.size===notes.length?'Clear selection':'Select all notes'}
           onClick={()=>selection.size===notes.length ? select(new Set()) : selectAll()}>
           {selection.size===notes.length?'Clear':'All'}
-        </button> : <>
+        </button> : !(drums&&studio) && <>
           <span className="os-hint">{enter ? 'Enter notes at step ' + (cursor + 1) : 'Tap the grid to place notes'}</span>
           <span className="os-short-hint">{enter ? 'Step ' + (cursor + 1) : 'Tap grid'}</span>
         </>}
@@ -441,7 +462,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
       </div>
       {studio && (preparingKeys || !surface) && !perform && !midi && !saving && !browse && !patch && !tools && !prompt &&
         <small className="os-monitor-status" data-warming={preparingKeys} role="status">{preparingKeys?'Preparing sound… Hold a key.':'Short previews only. Open Play to retry.'}</small>}
-      <Performance drums={drums} kit={pattern.kit} fullKit={!!studio} base={base} active={active}
+      <Performance drums={drums} kit={pattern.kit} fullKit={!!studio} padBank={padBank} base={base} active={active}
         play={pitch=>input(pitch,velocity,surface?.send(Uint8Array.of(144,pitch,velocity),performance.now(),true))}
         release={pitch=>surface?.send(Uint8Array.of(128,pitch,0),performance.now(),false)}/>
       <div className="os-commit">
@@ -458,9 +479,9 @@ export default function Instruments({ starter='Concert grand',context, meter=com
         </button>
       </div>
     </fieldset>
-    {perform&&studio&&<StudioPlay sound={studio} pattern={pattern} player={player}
+    {perform&&studio&&<StudioPlay {...{padBank,chooseBank}} sound={studio} pattern={pattern} player={player}
       change={name=>choose(starters[name].voice,name)} close={()=>openPlay(false)}
-      record={(frets,octave,velocity,technique)=>{openPlay(false);setFromPlay({octave,velocity,technique});showMidi(frets?'frets':'take')}}/>}
+      record={(frets,octave,velocity,technique,hat)=>{openPlay(false);setFromPlay({octave,velocity,technique,hat});showMidi(frets?'frets':'take')}}/>}
     {patch && studio && <StudioControls starter={studio.name} pattern={pattern} pitch={selected?.pitch ?? (drums?36:base)}
       player={player} close={()=>showPatch(false)} apply={settings=>{
         if (edit('Apply '+device,{studio:settings},chosen)) showPatch(false)
@@ -479,6 +500,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
         if (edit('Transform notes', {notes:next.notes,rhythm:next.rhythm},changed)) {
           seek(focus.step)
           if (!drums) setBase(Math.floor(focus.pitch / 12) * 12)
+          else showBank(bankFor(focus.pitch))
           openTools(false)
         }
       }}/>}
@@ -490,7 +512,7 @@ export default function Instruments({ starter='Concert grand',context, meter=com
         return player.audition(sound.voice,pitch,88,name,undefined,undefined,undefined,
           name===pattern.starter ? pattern.studio : undefined)
       }}/>}
-    <MidiExchange context={context} complete={onClose} open={!!midi} direct={midi==='take'||midi==='frets'} startFrets={midi==='frets'} snap={snap} pattern={pattern} save={saveFile} replace={importPattern} close={()=>{showMidi(false);setFromPlay(undefined)}}
+    <MidiExchange {...{padBank,chooseBank}} startHat={fromPlay?.hat} context={context} complete={onClose} open={!!midi} direct={midi==='take'||midi==='frets'} startFrets={midi==='frets'} snap={snap} pattern={pattern} save={saveFile} replace={importPattern} close={()=>{showMidi(false);setFromPlay(undefined)}}
       player={player} monitor={surface} octave={fromPlay?.octave??base} startVelocity={fromPlay?.velocity} startTechnique={fromPlay?.technique} preview={audition} connected={midiActive}
       applyMpe={notes=>{
         if(edit('Edit per-note expression',{notes},chosen)) showMidi(false)

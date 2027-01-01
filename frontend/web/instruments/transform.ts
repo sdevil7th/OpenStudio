@@ -2,6 +2,7 @@ import {planStrum,defaultStrum,type StrumOptions} from '../../src/utils/strum'
 import { noteKey, position, type Meter } from './grid'
 import {trimGesture} from './mpe'
 import { validatePattern, type Pattern, type Note } from './pattern'
+import { isStudioKit } from './studioKit'
 
 export interface Transform {
   first: number; last: number; pitch?: number; steps: number; semitones: number
@@ -78,7 +79,8 @@ export function transform(pattern: Pattern, change: Transform) {
     const intervals=operation==='major' ? [0,4,7] : operation==='minor' ? [0,3,7] : operation==='fifth' ? [0,7] : [0]
     return intervals.map(p=>({...trimGesture(note),pitch:note.pitch+p}))
   })
-  if (changed.some(n => n.step < 0 || n.step+n.length > pattern.bars*16 || n.pitch < 24 || n.pitch > 95))
+  const lowest = pattern.voice==='drums' && isStudioKit(pattern.starter) ? 22 : 24
+  if (changed.some(n => n.step < 0 || n.step+n.length > pattern.bars*16 || n.pitch < lowest || n.pitch > 95))
     throw Error('Notes would fall outside this pattern. Add bars or reduce the change.')
   const others = copy ? pattern.notes : pattern.notes.filter(n => !matches(n))
   const next = validatePattern({ ...pattern, notes: [...others, ...changed] })

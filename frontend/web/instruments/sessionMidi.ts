@@ -94,6 +94,7 @@ export function sessionMidi(doc: Session) {
         if (offset>0 && offset<clip.length) emit(point.lane,point.value,offset)
       }
       emit('damper',0,clip.length)
+      emit('hat',0,clip.length)
       states.set(key,state)
       parts.set(key,{voice:p.voice,events,attacks})
     }
@@ -180,6 +181,7 @@ function encode(changes:TempoEvent[], stop:number, lanes:Lane[], meter:FileMeter
   variable(conductor,stop-lastChange)
   conductor.push(255,47,0)
   let next = 0
+  const separateKits=lanes.filter(l=>l.voice==='drums').length>1
   let port=0
   const parts = lanes.map(({ voice,events,attacks },index) => {
     // MPE requires a whole zone. Export a separate logical port per
@@ -217,7 +219,11 @@ function encode(changes:TempoEvent[], stop:number, lanes:Lane[], meter:FileMeter
     if (next === 9) ++next
     const channel = voice === 'drums' ? 9 : next++
     const label = Array.from(new TextEncoder().encode(voices[voice] + ' ' + (index+1)))
-    const bytes = [0,255,3,label.length,...label,0,192 | channel,programs[voice]]
+    // Multiple drum tracks normally share channel ten. Give a track with
+    // foot automation a logical port so its pedal cannot close another kit.
+    const isolated=separateKits && voice==='drums' && events.some(e=>e.control?.lane==='hat')
+    if (isolated) reserve(1)
+    const bytes = [0,255,3,label.length,...label,...(isolated?[0,255,33,1,++port]:[]),0,192 | channel,programs[voice]]
     const order=(e:Event)=>e.control ? 1 : e.velocity ? 2 : e.keyPressure!==undefined ? 3 : 0
     events.sort((a,b) => a.tick - b.tick || order(a)-order(b))
     let cursor = 0

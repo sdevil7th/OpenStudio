@@ -19,7 +19,7 @@ final class MidiSender {
     private volatile boolean closed;
     private boolean transport;
     private int channels;
-    private static final int MODULATION=1, DAMPER=2, SOFT=4, COLOUR=8, PRESSURE=16;
+    private static final int MODULATION=1, DAMPER=2, SOFT=4, COLOUR=8, PRESSURE=16, HI_HAT=32;
     private final int[] controllers = new int[16];
     private final boolean[] held = new boolean[16 * 128];
 
@@ -52,6 +52,7 @@ final class MidiSender {
         if ((status >> 4) != 11) return 0;
         switch (a) {
             case 1: return MODULATION;
+            case 4: return HI_HAT;
             case 64: return DAMPER;
             case 67: return SOFT;
             case 74: return COLOUR;
@@ -144,6 +145,7 @@ final class MidiSender {
                 write(176 | ch, 11, 127, 3);
             } else if ((touched & DAMPER) != 0) write(176 | ch, 64, 0, 3);
             if ((touched & MODULATION) != 0) write(176 | ch, 1, 0, 3);
+            if ((touched & HI_HAT) != 0) write(176 | ch, 4, 0, 3);
             if ((touched & SOFT) != 0) write(176 | ch, 67, 0, 3);
             if ((touched & COLOUR) != 0) write(176 | ch, 74, 64, 3);
             if ((touched & PRESSURE) != 0) write(208 | ch, 0, 0, 2);

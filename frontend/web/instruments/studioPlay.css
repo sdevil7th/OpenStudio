@@ -173,3 +173,27 @@
   .os-play-deck .os-fret-neck {min-width:0;flex:1}
   .os-play-deck .os-keys button.black {width:9%}
 }
+
+.os-instrument .os-hat-pedal {
+  display: flex;
+  align-items: center;
+  grid-column: 1;
+  gap: 7px;
+  color: #c7d3e0;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.os-hat-pedal output {
+  display: inline-block;
+  min-width: 3ch;
+  font-variant-numeric: tabular-nums;
+  color: #97d5ff;
+}
+.os-instrument .os-hat-pedal input[type=range] {
+  flex: 1;
+  width: 0;
+  min-width: 62px;
+  height: 44px;
+  accent-color: #69bbff;
+  touch-action: none;
+}

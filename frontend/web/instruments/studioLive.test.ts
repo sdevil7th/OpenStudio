@@ -28,9 +28,9 @@ beforeEach(async()=>{
 })
 afterEach(()=>{vi.unstubAllGlobals()})
 
-function monitor(capture:boolean,grand=false,manager=-1) {
+function monitor(capture:boolean,grand=false,manager=-1,kit=false) {
   const processor=new Worklet({processorOptions:{
-    ...factoryStudio(grand?'Concert grand':'Concert flute'),wasm,capture,manager,model:grand?12:4,
+    ...factoryStudio(kit?'Acoustic kit':grand?'Concert grand':'Concert flute'),wasm,capture,manager,model:kit?14:grand?12:4,
   }})
   return {
     processor,
@@ -213,4 +213,40 @@ it('keeps stereo worklet output consistent with a mono device after pedal and pr
   }
   expect(side).toBeGreaterThan(.001)
   expect(diff).toBeLessThan(1e-6)
+})
+
+it('chokes a hardware open hat from a screen edge hit and ignores controls absent from the saved take',()=>{
+  const split=monitor(true,false,-1,true),single=monitor(true,false,-1,true)
+  split.send(185,11,0)
+  split.send(185,67,127)
+  split.send(185,74,0)
+  split.send(153,46,105)
+  single.send(144,46,105)
+  expect(split.block(12)).toEqual(single.block(12))
+  split.send(144,22,96)
+  single.send(144,22,96)
+  expect(split.block(12)).toEqual(single.block(12))
+})
+
+for(const recording of [true,false]) it('routes the Acoustic kit pedal across split MIDI channels with recording '+recording,()=>{
+  const live=monitor(recording,false,-1,true),reference=monitor(recording,false,-1,true)
+  for(const kit of [live,reference]){
+    kit.send(153,46,106)
+    expect(kit.block(18).some(x=>x!==0)).toBe(true)
+    kit.send(176,4,127)
+    expect(kit.block(9).every(x=>x===0)).toBe(true)
+  }
+  // Panic ends current hits but the foot remains down until controller reset.
+  // The next tight strike has its own decay, not the 15 ms choke fade.
+  for(const cc of [120,123,121]){
+    live.send(cc===121?176:185,cc,0)
+    if(cc!==121) reference.send(185,cc,0)
+    reference.send(185,4,cc===121?0:127)
+    for(const kit of [live,reference]) kit.send(153,26,104)
+    const audio=live.block(150)
+    expect(audio).toEqual(reference.block(150))
+    const peak=Math.max(...audio.map(Math.abs))
+    if(cc===121) expect(peak).toBeGreaterThan(.001)
+    else expect(peak).toBeLessThan(.0001)
+  }
 })

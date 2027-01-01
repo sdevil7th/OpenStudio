@@ -13,6 +13,7 @@ import './Controller.css'
 interface Props {
   voice: Voice
   kit?:Kit
+  starter?:string
   disabled: boolean
   enter: boolean
   allMembers?:boolean
@@ -105,7 +106,7 @@ export function Controller(props: Props) {
         }
         if (current.disabled || document.hidden) return
         if (current.voice==='drums') data=triggerMessage(data,current.kit)
-        const event = noteOn(data, current.voice, current.allMembers?0:channel)
+        const event = noteOn(data, current.voice, current.allMembers?0:channel,current.starter)
         const now=performance.now()
         const sampleAttack = current.sampler && data?.length===3 && (data[0]&240)===0x90 && data[2]>0 &&
           (!channel || (data[0]&15)+1===channel)
@@ -160,7 +161,7 @@ export function Controller(props: Props) {
         <p role="status">{port?.name || 'MIDI input'} · {channel ? 'Channel ' + channel : 'All channels'}</p>
         {props.sampler ? <p>Play any mapped note and velocity. Pedal holds released notes. Hiding Studio disconnects the input.</p> :
         <p>Close MIDI to {props.enter ? 'enter one step per note' : 'audition notes'}. Use Step input to switch modes.
-          {' '}{props.voice === 'drums' ? 'Set the input notes in Drum kit → Pieces.' : 'Play C1–B6.'} Hiding Studio disconnects the input.</p>}
+          {' '}{props.starter==='Acoustic kit' ? 'Play notes 35–81, or use 22 and 26 for hi-hat edges.' : props.voice === 'drums' ? 'Set the input notes in Drum kit → Pieces.' : 'Play C1–B6.'} Hiding Studio disconnects the input.</p>}
       </>}
       {busy && <p role="status">{ports ? 'Connecting…' : 'Waiting for access…'}</p>}
       {(ports || busy) && <div className="os-controller-actions flex-wrap">

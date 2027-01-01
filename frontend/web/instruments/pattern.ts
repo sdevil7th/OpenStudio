@@ -4,7 +4,8 @@ import { validTempo } from '../metronome/tempo'
 import { factoryStudio,starters } from './starters'
 import {control,readValues} from './parameters'
 import { readAcoustic, type Acoustic } from './acoustic'
-import { articulation, kitPresets, lanes, pads, readKit, type Kit } from './kit'
+import { kitPresets, lanes, pads, readKit, type Kit } from './kit'
+import { isStudioKit, studioKitNames, studioKitPitches } from './studioKit'
 import { readSynth, synthPresets, type Synth } from './synth'
 // Portable note data only. No URLs, scripts, external sound banks or opaque state.
 export const voices = { keys: 'Keys', pluck: 'Pluck', bass: 'Bass', drums: 'Drums',
@@ -32,10 +33,9 @@ export type StudioSettings=Record<keyof typeof studioFields,number>&{attack?:num
 export interface Pattern { version: 1; studio?:StudioSettings; rhythm?:{swing:number;seed:number}; starter?:string; synth?:Synth; kit?:Kit; acoustic?:Acoustic; origin?: number; voice: Voice; tempo: number; bars: typeof patternSizes[number]; notes: Note[]; controls?: Control[] }
 
 export { lanes, pads }
-const pieces = ['Kick', 'Snare', 'Closed', 'Open', 'Low tom', 'Tom', 'Crash', 'Ride']
 export const pitches = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B']
 export function pitchName(pitch: number, drums: boolean) {
-  return drums ? articulation(pitch)?.name ?? pieces[pads.indexOf(pitch)] : pitches[pitch % 12] + (Math.floor(pitch / 12) - 1)
+  return drums ? studioKitNames[pitch] : pitches[pitch % 12] + (Math.floor(pitch / 12) - 1)
 }
 export const sampleRate = 48000
 // Quantize each absolute step once, never accumulate a fractional step length.
@@ -62,10 +62,16 @@ function integer(x: unknown, min: number, max: number) {
   return x
 }
 
-// Upper bounds in ms for the portable subset of StudioPerformance::drumDuration.
-const kitLifetime:Record<number,number>={36:1050,37:350,38:850,41:1450,42:350,44:350,45:1450,46:1650,50:1450}
-
-export const kitDecayMs=(pitch:number)=>kitLifetime[pitch]??3800
+// Match StudioPerformance::drumDuration for preview length and render budgets.
+const kitLifetime:Record<number,number>={
+  22:350,42:350,44:350,37:350,62:350,75:350,76:350,77:350,80:350,
+  69:490,70:490,71:490,73:490,78:490,
+  38:850,39:850,40:850,35:1050,36:1050,
+  41:1450,43:1450,45:1450,47:1450,48:1450,50:1450,72:1450,74:1450,79:1450,
+  26:1650,46:1650,55:2200,
+  49:3800,51:3800,52:3800,53:3800,57:3800,59:3800,81:3800,
+}
+export const kitDecayMs=(pitch:number)=>kitLifetime[pitch]??980
 
 export function validatePattern(input: unknown): Pattern {
   const has=(key:string)=>!!input && typeof input==='object' && Object.prototype.hasOwnProperty.call(input,key)
@@ -92,11 +98,12 @@ export function validatePattern(input: unknown): Pattern {
     throw Error('Use Colour and Gain with the acoustic kit.')
   const automation: Control[] = []
   if (automated) {
-    if (voice==='drums' || !Array.isArray(controls) || !controls.length || controls.length>pointLimit)
+    if (!Array.isArray(controls) || !controls.length || controls.length>pointLimit)
       throw Error('Invalid instrument controllers.')
     for (const item of controls) {
       const {lane, value, step} = object(item,3)
       if (!isLane(lane)) throw Error('Unknown MIDI controller.')
+      if ((voice==='drums') !== (lane==='hat')) throw Error('Use the hi-hat pedal only with drums and other controllers with pitched instruments.')
       const prior=automation[automation.length-1]
       const current = integer(step,0,bars*16-1)
       if (prior && (prior.step>current || prior.step===current && prior.lane>=lane))
@@ -110,6 +117,8 @@ export function validatePattern(input: unknown): Pattern {
     const settings=object((input as Pattern).rhythm,2)
     rhythm={swing:integer(settings.swing,0,100),seed:integer(settings.seed,1,2147483647)}
   }
+  const expanded = voice==='drums' && typeof starter==='string' && isStudioKit(starter)
+  const drumPitches = expanded ? studioKitPitches : lanes
   let points=0
   const events = Array.from(notes, input => {
     const expressed=!!input && Object.prototype.hasOwnProperty.call(input,'mpe')
@@ -118,8 +127,8 @@ export function validatePattern(input: unknown): Pattern {
     const short=!!input&&Object.prototype.hasOwnProperty.call(input,'releaseTrim')
     const note = object(input,4+Number(expressed)+Number(hit)+Number(shifted)+Number(short))
     const step = integer(note.step, 0, bars * 16 - 1)
-    const pitch = integer(note.pitch, 24, 95)
-    if (voice === 'drums' && !lanes.includes(pitch)) throw Error('Unknown drum pad.')
+    const pitch = integer(note.pitch, expanded ? 22 : 24, 95)
+    if (voice === 'drums' && !drumPitches.includes(pitch)) throw Error('Unknown drum pad.')
     const length = integer(note.length, 1, voice === 'drums' ? 1 : bars * 16 - step)
     const event:Note={ pitch, step, length, velocity: integer(note.velocity, 1, 127) }
     if(shifted) event.delay=integer(note.delay,1,119)

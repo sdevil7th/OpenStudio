@@ -1,16 +1,19 @@
 import { MidiDiscoveryTimeout,requestWebMidi } from '../hardware/webMidi'
 import { midiBridge, requestUsb, type ControllerPort, type PortList } from './androidMidi'
 export type { ControllerPort }
+import {isStudioKit,studioKitPitches} from './studioKit'
 import { lanes, type Voice } from './pattern'
 
 // Audition and step entry consume note attacks only. The armed recorder
 // separately validates releases and its supported controllers.
-export function noteOn(bytes: Uint8Array | null, voice: Voice, channel: number) {
+export function noteOn(bytes: Uint8Array | null, voice: Voice, channel: number, starter?:string) {
   if (bytes?.length !== 3 || (bytes[0] & 0xf0) !== 0x90 ||
       (channel !== 0 && (bytes[0] & 15) + 1 !== channel)) return
   const pitch = bytes[1], velocity = bytes[2]
-  if (!velocity || velocity > 127 || pitch < 24 || pitch > 95 ||
-      (voice === 'drums' && !lanes.includes(pitch))) return
+  if (!velocity || velocity > 127) return
+  if (voice === 'drums') {
+    if (!(isStudioKit(starter)?studioKitPitches:lanes).includes(pitch)) return
+  } else if (pitch < 24 || pitch > 95) return
   return { pitch, velocity }
 }
 

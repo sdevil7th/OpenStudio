@@ -4,7 +4,7 @@ const pressure=128
 function key(bytes:number[]) {
   const kind=bytes[0]>>4
   const cc=kind===13?pressure:kind===11?bytes[1]:-1
-  return cc===1||cc===67||cc===74||cc===pressure?((bytes[0]&15)<<8)|cc:-1
+  return cc===1||cc===4||cc===67||cc===74||cc===pressure?((bytes[0]&15)<<8)|cc:-1
 }
 function update(active:Set<number>,id:number,data:number[],uncertain=false){
   const cc=id&255
@@ -42,6 +42,7 @@ export class ControllerState {
   release(channel:number,expressive:boolean,send:(data:number[])=>void){
     const prefix=channel<<8,cc=176|channel
     if(this.active.has(prefix|1))send([cc,1,0])
+    if(this.active.has(prefix|4))send([cc,4,0])
     if(this.active.has(prefix|67))send([cc,67,0])
     if(!expressive){
       if(this.active.has(prefix|74))send([cc,74,64])

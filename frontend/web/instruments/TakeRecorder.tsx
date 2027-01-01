@@ -8,6 +8,7 @@ import { MidiTake,overdub } from './take'
 import { FretTechniques,PerformanceStrings } from './PerformanceStrings'
 import { FretTiming,fretHints,fretPattern,savedTechnique,type FretTechnique } from './stringInput'
 import { Performance } from './Surfaces'
+import { HatPedal } from './HatPedal'
 import { pitchName, type Pattern } from './pattern'
 import { useStudioInput } from './studioLive'
 import { starters } from './starters'
@@ -17,10 +18,11 @@ export type Receiver=(data:Uint8Array|null,time:number)=>void
 
 // A surface change before the first note abandons the previous input's
 // pre-note controls and its controller clock together. It never edits a take.
-function arm(pattern:Pattern,connected:boolean,quantize:boolean,zone?:MidiTake['zone']){
+function arm(pattern:Pattern,connected:boolean,quantize:boolean,zone?:MidiTake['zone'],hat=0){
   const take=new MidiTake(pattern)
   take.quantize=quantize
   take.zone=zone
+  if(hat && pattern.starter==='Acoustic kit') take.receive(Uint8Array.of(176,4,hat),performance.now())
   return {take,timing:new FretTiming(take),armedAt:performance.now(),startedConnected:connected}
 }
 
@@ -41,7 +43,9 @@ function PerformanceControls({model,send}:{model:number;send:(...data:number[])=
   </details>
 }
 
-export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,connected,octave,members,player,startFrets=false,startTechnique,startVelocity}:{
+export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,connected,octave,members,player,startFrets=false,startTechnique,startVelocity,startHat=0,padBank,chooseBank}:{
+  padBank?:number;chooseBank?:(n:number)=>void
+  startHat?:number
   startVelocity?:number
   startFrets?:boolean
   startTechnique?:FretTechnique
@@ -69,12 +73,14 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
   const solo=frets&&technique!=='bend'
   const playing=solo?fretPattern(pattern,technique):pattern
   const [{take,timing,armedAt,startedConnected},rearm]=useState(()=>
-    arm(pattern,connected,!solo&&snap,frets&&!solo?'lower':undefined))
+    arm(pattern,connected,!solo&&snap,frets&&!solo?'lower':undefined,startHat))
   const [blocked,warn]=useState(false)
   const [quantize,setQuantize]=useState(snap)
   const [lower,move]=useState(Math.min(72,octave))
   const [mergeError,conflict]=useState('')
   const [pedal,setPedal]=useState(0)
+  const [hat,setHat]=useState(startHat)
+  const lastHat=useRef(startHat)
   function recordPedal(value:number) {
     const next=pedal===value?0:value
     setPedal(next)
@@ -93,6 +99,12 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
     ? (pitch:number,value:number)=>send(160,pitch,value) : undefined
   const mixedTechniques=solo&&(playing.studio?.glide!==glide||pattern.notes.some(usesMembers))
   const drums=pattern.voice==='drums'
+  const acousticKit=studio?.model===14
+  useLayoutEffect(()=>{
+    // A new worklet starts fully open. Preserve the pedal position selected
+    // in Play, even when arming before the processor reports readiness.
+    if(acousticKit && lastHat.current) input?.send(Uint8Array.of(176,4,lastHat.current),performance.now(),false)
+  },[input,acousticKit])
   const steps=pattern.bars*16
   function surface(on:boolean,next:FretTechnique,nextZone:MidiTake['zone']=on&&next==='bend'?'lower':undefined){
     if(take.started||preparing||backing.current||(on===frets&&technique===next&&take.zone===nextZone))return
@@ -167,6 +179,11 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
           captureTime=at
         }
         const hit=take.receive(data,captureTime)
+        if(acousticKit && data?.length===3 && data[0]>>>4===11 && (data[1]===4 || data[1]===121) &&
+            data[2]<=127 && time>=begin.current && take.position(time)<steps) {
+          lastHat.current=data[1]===4?data[2]:0
+          setHat(lastHat.current)
+        }
         const monitored=time>=begin.current && take.position(time)<steps && input?.send(data,time,!!hit)
         if (hit && !monitored) preview(hit.pitch,hit.velocity)
         if (data && ([8,9].includes(data[0]>>>4) || data[0]>>>4===11 && [64,66,120,121,123].includes(data[1])))
@@ -183,7 +200,7 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
       cancelAnimationFrame(frame)
       receiver.current=local.current=null
     }
-  },[armedAt,take,receiver,preview,steps,input,frets,solo,technique,timing])
+  },[armedAt,take,receiver,preview,steps,input,frets,solo,technique,timing,acousticKit])
 
   const local=useRef<((data:Uint8Array,time:number)=>void|false)|null>(null)
   const send=(...data:number[])=>local.current?.(new Uint8Array(data),performance.now())
@@ -228,11 +245,12 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
           lead?'Count-in · '+lead+' s':step ? 'Step '+step+' of '+steps : 'Waiting for first note'}
       </div>
       <progress aria-label="Recording progress" max={steps} value={step}/>
+      {acousticKit&&<HatPedal value={hat} disabled={preparing||lead>0} change={value=>send(176,4,value)}/>}
       {frets&&<PerformanceStrings key={technique} technique={technique} recording bass={pattern.voice==='bass'} velocity={startVelocity||96} send={send}/>}
-      {!frets&&!zone&&(!drums||startVelocity===undefined)&&<Performance drums={drums} kit={pattern.kit} fullKit={pattern.starter==='Acoustic kit'} base={lower+12} active={active}
+      {!frets&&!zone&&(!drums||startVelocity===undefined)&&<Performance drums={drums} padBank={padBank} chooseBank={chooseBank} kit={pattern.kit} fullKit={acousticKit} base={lower+12} active={active}
         dynamic={startVelocity===0} pressure={pressure}
         play={(pitch,v)=>send(144,pitch,startVelocity||v||(drums?60:96))} release={pitch=>send(128,pitch,0)} second/>}
-      {!frets&&!zone&&<Performance drums={drums} kit={pattern.kit} fullKit={pattern.starter==='Acoustic kit'} base={lower} active={active}
+      {!frets&&!zone&&<Performance drums={drums} padBank={padBank} chooseBank={!drums||startVelocity===undefined?undefined:chooseBank} kit={pattern.kit} fullKit={acousticKit} base={lower} active={active}
         dynamic={startVelocity===0} pressure={pressure}
         play={(pitch,v)=>send(144,pitch,startVelocity||v||96)} release={pitch=>send(128,pitch,0)}/>}
       {!drums && !frets && !zone && <>
@@ -251,8 +269,9 @@ export function TakeRecorder({context,snap,pattern,close,apply,preview,receiver,
         {studio && <PerformanceControls model={studio.model} send={send}/>}
       </>}
       {frets?<p>Velocity {startVelocity||96}</p>:startVelocity!==undefined?<p>{startVelocity?'Velocity '+startVelocity:'Touch near the bottom for a stronger attack.'}</p>:
-        drums&&<p>Top pads play softly. Lower pads accent the same kit.</p>}
-      <p>{input && !loading ? drums ? 'Live drum monitoring. Play a closed hat to cut off an open hat.'
+        drums&&startVelocity===undefined&&<p>Top pads play softly. Lower pads accent the same kit.</p>}
+      <p>{input && !loading ? acousticKit ? 'Live drum monitoring. Close the hi-hat pedal to choke an open hat. Recording keeps the last pedal value at each step.'
+        : drums ? 'Live drum monitoring. Play a closed hat to cut off an open hat.'
         : solo ? 'Live monitoring. Play one string at a time.'
         : frets ? 'Live monitoring. Lift a finger to release its string.'
         : pressure&&!zone ? 'Live monitoring. Drag up or down on a held key to record its pressure.'

@@ -5,7 +5,8 @@ import { canAdoptClock, songClock, songSlice, type SongClock, type Window } from
 import {controlsFor,expressionSlice} from './zoneImport'
 import { sliceControls } from './expression'
 import { noteLimit, type Control, atStep, patternFrames, stereoPattern, lanes, pitchName, validatePattern, voices, type Note, type Pattern, type Voice } from './pattern'
-import { noteEnd, type MidiSong, type Part } from './midi'
+import {isStudioKit,studioKitPitches} from './studioKit'
+import { drumPatch,checkPitch,noteEnd, type MidiSong, type Part } from './midi'
 import type { TimedSong } from './passage'
 export { sessionMidi, hasSessionMidi } from './sessionMidi'
 
@@ -102,15 +103,18 @@ export function repeatPattern(context: ArrangementContext, source: Pattern, coun
   check(!splitDrums || pattern.voice==='drums','Only drum patterns can split by piece.')
   // Closed and open hats share a track, so the closed strike can still choke
   // the open one. Every lane starts at the same rounded repetition boundary.
-  const parts = splitDrums ? lanes.filter(p=>p!==46 && p!==44).map(p=>({
+  const pitches=isStudioKit(pattern.starter)?studioKitPitches:lanes
+  const grouped=(p:number)=>[22,26,44,46].includes(p)?42:p
+  const parts = splitDrums ? pitches.filter(p=>p===grouped(p)).map(p=>({
     name:p===42 ? 'Hats' : pitchName(p,true),
-    notes:pattern.notes.filter(n=>n.pitch===p || p===42 && (n.pitch===46 || n.pitch===44)),
-  })).filter(part=>part.notes.length) : [{name:pattern.starter ?? voices[pattern.voice],notes:pattern.notes}]
+    controls:p===42 ? pattern.controls : undefined,
+    notes:pattern.notes.filter(n=>grouped(n.pitch)===p),
+  })).filter(part=>part.notes.length) : [{name:pattern.starter ?? voices[pattern.voice],notes:pattern.notes,controls:pattern.controls}]
   const result = empty(context, pattern.bars * count, pattern.tempo, false, parts.length)
-  for (const {name,notes} of parts) {
+  for (const {name,notes,controls} of parts) {
     const lane: Lane = {name, segments:[]}
     for (let i=0; i<count; ++i)
-      append(result, lane, i * pattern.bars * 16, pattern.voice, pattern.bars, notes, pattern, pattern.controls)
+      append(result, lane, i * pattern.bars * 16, pattern.voice, pattern.bars, notes, pattern, controls)
     result.lanes.push(lane)
   }
   capacity(result, context)
@@ -126,8 +130,7 @@ function quantize(song: MidiSong, plan: Sequence, part: Part, voice: Voice, rema
   for (const event of part.notes) {
     const { pitch, velocity } = event
     check(!event.mpe || voice!=='drums','Choose a pitched voice for an MPE part.')
-    check(pitch >= 24 && pitch <= 95, 'Use MIDI pitches 24–95.')
-    check(voice !== 'drums' || lanes.includes(pitch), 'No pad for MIDI pitch ' + pitch + '. Choose a pitched voice for this part.')
+    checkPitch(voice,pitch)
     const start = event.start * 4 / song.ppq, finish = noteEnd(song,event,voice) * 4 / song.ppq
     let step = Math.min(steps - 1, Math.round(start))
     const stop = voice === 'drums' ? step + 1 : Math.max(step + 1, Math.round(finish))
@@ -165,6 +168,7 @@ function fits(active:Note[],start:number,stop:number,bars:Pattern['bars']){
 // stretches become timeline gaps, never thousands of empty allocations.
 function split(plan: Sequence, lane: Lane, voice: Voice, notes: Note[],longHolds:boolean,controls?:Control[]) {
   let cursor = 0
+  const patch=drumPatch(voice,notes,controls)
   function emit(start: number, bars: Pattern['bars'], active: Note[]) {
     if (!active.length) return
     if (!fits(active,start,start+16*bars,bars)) {
@@ -185,7 +189,7 @@ function split(plan: Sequence, lane: Lane, voice: Voice, notes: Note[],longHolds
       const last=from+length===note.step+note.length
       return {...rest,...(last&&releaseTrim&&{releaseTrim}),step:from-start,length,...expressionSlice(note.mpe,from-note.step,length)}
     })
-    append(plan, lane, start, voice, bars, events, undefined, sliceControls(controls,start,16*bars))
+    append(plan, lane, start, voice, bars, events, patch, sliceControls(controls,start,16*bars))
   }
   let carried: Note[] = []
   for (let bar=0; bar < plan.bars; ) {
@@ -203,6 +207,7 @@ function split(plan: Sequence, lane: Lane, voice: Voice, notes: Note[],longHolds
 // A tempo boundary can bisect a sixteenth. Both sides then use a trimmed
 // view of that step. Never stretch the PCM or restart the grid at the cut.
 function splitWindows(plan:Sequence, lane:Lane, voice:Voice, notes:Note[], windows:Window[], controls?:Control[]) {
+  const patch=drumPatch(voice,notes,controls)
   function emit(window:Window, start:number, stop:number, active:Note[]) {
     if (!active.length) return
     const width=stop-start
@@ -225,7 +230,7 @@ function splitWindows(plan:Sequence, lane:Lane, voice:Voice, notes:Note[], windo
       const last=from+length===note.step+note.length
       return {...rest,...(last&&releaseTrim&&{releaseTrim}),step:from-start,length,...expressionSlice(note.mpe,from-note.step,length)}
     })
-    append(plan,lane,start,voice,bars,events,undefined,sliceControls(controls,start,width),slice)
+    append(plan,lane,start,voice,bars,events,patch,sliceControls(controls,start,width),slice)
   }
   let carried:Note[]=[], cursor=0
   for (const window of windows) {
@@ -253,8 +258,9 @@ export function arrangeSong(context: ArrangementContext, song: TimedSong, choice
     try {
       const events = quantize(song, plan, part, voice, remaining,longHolds || !!clock.windows.length)
       remaining -= events.length
-      const source=song.useControls && voice!=='drums' ? song.performance?.[controlsFor(part)] : undefined
-      const controls=song.sustain===false ? source?.filter(p=>p.lane!=='damper') : source
+      const source=song.useControls ? song.performance?.[controlsFor(part)] : undefined
+      const controls=source?.filter(p=>(voice==='drums')===(p.lane==='hat') &&
+        (song.sustain!==false || p.lane!=='damper'))
       if (clock.windows.length) splitWindows(plan,lane,voice,events,clock.windows,controls)
       else split(plan, lane, voice, events, longHolds,controls)
       check(lane.segments.length, 'No notes in this part.')

@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { noteKey, position, type Meter } from './grid'
+import { studioKitBanks,isStudioKit } from './studioKit'
 import { lanes, pads, pitchName, pitches, type Note, type Pattern } from './pattern'
 
 const keys=['KeyA','KeyW','KeyS','KeyE','KeyD','KeyF','KeyT','KeyG','KeyY','KeyH','KeyU','KeyJ']
@@ -7,7 +8,26 @@ const digits=pads.map((_,i)=>'Digit'+(i+1))
 const expanded=[...digits,'Digit9','Digit0','Minus','Equal']
 const padShortcuts='1234567890-='
 
-export function Performance({ drums, kit, fullKit=false, base, play, active, release, second, dynamic=false, pressure }: {
+export function KitBankSelect({index,choose,notes}:{index:number;choose(index:number):void;notes?:Note[]}) {
+  return <select className="os-kit-bank" value={index} aria-label="Kit bank"
+    onChange={e=>choose(Number(e.target.value))}>
+    {studioKitBanks.map(({name,pitches},i)=>{
+      const hits=notes?.filter(n=>pitches.includes(n.pitch)).length
+      return <option value={i} key={name}>{name}{hits ? ' · '+hits : ''}</option>
+    })}
+  </select>
+}
+
+function KitBanks({index,choose}:{index:number;choose(index:number):void}) {
+  return <div className="os-kit-banks">
+    <button type="button" aria-label="Previous kit bank" disabled={!index} onClick={()=>choose(index-1)}>‹</button>
+    <KitBankSelect {...{index,choose}}/>
+    <button type="button" aria-label="Next kit bank" disabled={index===studioKitBanks.length-1} onClick={()=>choose(index+1)}>›</button>
+  </div>
+}
+
+export function Performance({ drums, kit, fullKit=false, padBank=0, chooseBank, base, play, active, release, second, dynamic=false, pressure }: {
+  padBank?:number; chooseBank?(index:number):void
   pressure?(pitch:number,value:number):void
   second?:boolean; dynamic?:boolean; fullKit?:boolean; kit?:Pattern['kit']; drums: boolean; base: number; play(pitch: number, velocity?:number): void; active: number[]; release?(pitch:number):void
 }) {
@@ -53,7 +73,7 @@ export function Performance({ drums, kit, fullKit=false, base, play, active, rel
       pressure?.(pitch,next)
   }
   const full=drums&&(fullKit||kit?.pieces.length===lanes.length)
-  const pieces=full?lanes:pads
+  const pieces=fullKit?studioKitBanks[padBank].pitches:full?lanes:pads
   const bindings=drums?(full?expanded:digits):keys
   function start(id:string|number,pitch:number,velocity?:number) {
     const down=presses.current
@@ -85,9 +105,11 @@ export function Performance({ drums, kit, fullKit=false, base, play, active, rel
       document.removeEventListener('visibilitychange',hidden)
     }
   },[])
+  // A bank switch can remove a button before its captured pointer lifts.
+  useLayoutEffect(()=>() => clearHeld(),[pieces])
   const surface={
     tabIndex:0,
-    title:full?'Focus here and use 1–9, 0, − and =':drums?'Focus here and use 1–8':'Focus here and use A W S E D F T G Y H U J',
+    title:drums&&full?'Focus here and use '+padShortcuts.slice(0,pieces.length).split('').join(' '):drums?'Focus here and use 1–8':'Focus here and use A W S E D F T G Y H U J',
     onBlur(e:React.FocusEvent<HTMLDivElement>){
       // A second finger can move focus to the other octave or a wheel.
       // Captured pointers still own their notes until up, cancel or capture loss.
@@ -96,7 +118,7 @@ export function Performance({ drums, kit, fullKit=false, base, play, active, rel
     },
     onKeyDown(e:React.KeyboardEvent<HTMLDivElement>){
       const index=bindings.indexOf(e.code)
-      if(index<0||e.altKey||e.ctrlKey||e.metaKey||e.nativeEvent.isComposing||e.currentTarget.closest('fieldset:disabled'))return
+      if(index<0||(drums&&index>=pieces.length)||e.altKey||e.ctrlKey||e.metaKey||e.nativeEvent.isComposing||e.currentTarget.closest('fieldset:disabled'))return
       e.preventDefault()
       e.stopPropagation()
       if(!e.repeat)start(e.code,drums?pieces[index]:base+index)
@@ -126,12 +148,15 @@ export function Performance({ drums, kit, fullKit=false, base, play, active, rel
       },
     }
   }
-  if (drums) return <div className={full?'os-pads expanded':'os-pads'} {...surface} role="group" aria-label={second?"Soft drum pads":"Drum pads"}>
+  if (drums) return <>
+    {fullKit && chooseBank && <KitBanks index={padBank} choose={chooseBank}/>}
+    <div data-bank={fullKit?padBank:undefined} className={full?'os-pads expanded':'os-pads'} {...surface} role="group" aria-label={second?"Soft drum pads":"Drum pads"}>
     {pieces.map((pitch, i) => <button type="button" key={pitch} {...hit(pitch)}
       data-active={active.includes(pitch)||held.includes(pitch)} aria-label={(second?'Soft ':'Play ') + pitchName(pitch, true)}>
       <small>{full?padShortcuts[i]:String(i + 1).padStart(2, '0')}</small>{pitchName(pitch, true)}
     </button>)}
-  </div>
+    </div>
+  </>
   let natural = 0
   return <div className="os-keys" {...surface} role="group" aria-label={second?"Upper piano keyboard":"Piano keyboard"}>
     {pitches.map((label, i) => {
@@ -147,6 +172,7 @@ export function Performance({ drums, kit, fullKit=false, base, play, active, rel
 }
 
 interface GridProps {
+  padBank?:number
   pattern: Pattern
   snap:boolean
   toggleSnap():void
@@ -162,9 +188,9 @@ interface GridProps {
   place(pitch: number, step: number, note?: Note, extend?:boolean,gain?:number,delay?:number): void
   seek(step: number): void
 }
-export function Roll({ pattern, snap, toggleSnap, base, count, first, playing, cursor, selection, meter, multi, audition, place, seek }: GridProps) {
+export function Roll({ pattern, padBank=0, snap, toggleSnap, base, count, first, playing, cursor, selection, meter, multi, audition, place, seek }: GridProps) {
   const drums = pattern.voice === 'drums'
-  const rows = drums ? lanes : pitches.map((_, i) => base + 11 - i)
+  const rows = drums ? (isStudioKit(pattern.starter)?studioKitBanks[padBank].pitches:lanes) : pitches.map((_, i) => base + 11 - i)
   const columns = Array.from({ length: count }, (_, i) => ({step:first+i,...position(first+i,meter)}))
   const roll = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -181,8 +207,8 @@ export function Roll({ pattern, snap, toggleSnap, base, count, first, playing, c
       node.scrollTop+=box.top-node.getBoundingClientRect().top-(head+node.clientHeight-box.height)/2
     })
     return ()=>cancelAnimationFrame(frame)
-  }, [base, drums])
-  return <div className="os-roll" ref={roll} style={{ '--columns': count } as CSSProperties}
+  }, [base, drums, padBank])
+  return <div className="os-roll" data-expanded={isStudioKit(pattern.starter)&&padBank!==0} ref={roll} style={{ '--columns': count } as CSSProperties}
     role="group" aria-label={drums ? 'Drum sequencer' : 'Piano roll'}>
     <div className="os-row os-steps">
       <button aria-label="Snap notes to grid" aria-pressed={snap} onClick={toggleSnap}

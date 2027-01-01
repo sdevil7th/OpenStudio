@@ -4,6 +4,7 @@ import {keyPressure} from './keyPressure'
 import {controlsFor,decodeZones,decodeKeyPressure,expressiveLayers,expressionSlice,zoneSetup,type ImportMode,type Message} from './zoneImport'
 import { validTempo, tempoHelp } from '../metronome/tempo'
 import { compact, sliceControls } from './expression'
+import {studioKitPitches} from './studioKit'
 import {cc,defaults,laneForCC} from './controllerLanes'
 import {performed} from './drumTiming'
 import { noteLimit, type Control, type Gesture, lanes, validatePattern, type Note, type Pattern, type Voice } from './pattern'
@@ -306,6 +307,19 @@ export function excerptFor(song: MidiSong, index: number): Excerpt {
   return { index, first, bars: song.bars <= 1 ? 1 : song.bars <= 2 ? 2 : song.bars===8 ? 8 : 4, voice: part.voice }
 }
 
+// Use the same instrument for every slice of a drum part, even when the
+// pedal or an extended percussion note appears only in a later window.
+export function drumPatch(voice:Voice, notes:Note[], controls?:Control[]) {
+  if (voice==='drums' && (controls?.some(p=>p.lane==='hat') || notes.some(n=>!lanes.includes(n.pitch))))
+    return {starter:'Acoustic kit'}
+}
+
+export function checkPitch(voice:Voice,pitch:number) {
+  if(voice==='drums') check(studioKitPitches.includes(pitch),
+    'No pad for MIDI pitch '+pitch+'. Choose a pitched voice for this part.')
+  else check(pitch>=24 && pitch<=95, 'Use MIDI pitches 24–95.')
+}
+
 // Use absolute tick positions for both edges. The editor converts each grid
 // boundary to its absolute 48 kHz frame via atStep(), just like a drawn note.
 export function midiPattern(song: MidiSong, excerpt: Excerpt) {
@@ -330,8 +344,7 @@ export function midiPattern(song: MidiSong, excerpt: Excerpt) {
     const stop=noteEnd(song,note,voice)
     if (stop <= from) continue
     check(notes.length < noteLimit(bars), 'This part has more than '+noteLimit(bars)+' notes. Choose fewer bars.')
-    check(note.pitch >= 24 && note.pitch <= 95, 'Use MIDI pitches 24–95.')
-    check(voice !== 'drums' || lanes.includes(note.pitch), 'No pad for MIDI pitch ' + note.pitch + '. Choose a pitched sound or another part.')
+    checkPitch(voice,note.pitch)
     const start = (note.start - from) * 4 / ppq, end = (stop - from) * 4 / ppq
     const step = Math.max(0, Math.min(16 * bars - 1, Math.round(start)))
     const length = voice === 'drums' ? 1 : Math.max(1, Math.min(16 * bars - step, Math.round(end) - step))
@@ -341,10 +354,12 @@ export function midiPattern(song: MidiSong, excerpt: Excerpt) {
       ...expressionSlice(note.mpe,Math.max(0,step-Math.round(start)),length) })
   }
   check(notes.length, 'No notes in this range. Choose another bar or part.')
-  const controls=song.useControls && voice!=='drums'
+  const controls=song.useControls
     ? sliceControls(song.performance?.[controlsFor(parts[index])],(first-1)*16,bars*16) : []
-  const selected=song.sustain===false ? controls.filter(p=>p.lane!=='damper') : controls
-  const pattern = validatePattern({ version: 1, tempo, bars, voice, notes, ...(selected.length && {controls:selected}) })
+  const selected=controls.filter(p=>(voice==='drums')===(p.lane==='hat') &&
+    (song.sustain!==false || p.lane!=='damper'))
+  const pattern = validatePattern({ version: 1, tempo, bars, voice, notes,
+    ...drumPatch(voice,notes,selected), ...(selected.length && {controls:selected}) })
   return { pattern, adjusted, tempoRounded: Math.round(60000000 / tempo) !== micros }
 }
 
@@ -408,6 +423,8 @@ export function writeMidi(input: Pattern,switches:readonly Keyswitch[]=[]) {
   // A held pedal must not leak beyond this MIDI region.
   if(controls.some(p=>p.lane==='damper'))
     events.push({step:bars*16,order:1,data:[0xb0|channel,64,0]})
+  if(controls.filter(p=>p.lane==='hat').at(-1)?.value)
+    events.push({step:bars*16,order:1,data:[0xb0|channel,4,0]})
   for(const trigger of triggers){
     // Even with zero lead, setup precedes musical attacks at this tick.
     const {key,velocity:value,type}=trigger
