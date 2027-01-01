@@ -424,6 +424,51 @@ void preBend()
     }
 }
 
+void hatPedal()
+{
+    for (int key : {26,46})
+    {
+        Bank bank;
+        auto hit = [&](int pedal, int block, bool late = false) {
+            bank.reset();
+            bank.configure(rate, {drumKit});
+            if (!late) bank.control(1,4,pedal);
+            bank.noteOn(1,key,105);
+            if (late) bank.control(1,4,pedal);
+            render(bank,4800,block);
+            return render(bank,4800,block);
+        };
+        const auto open = hit(0,64), mid = hit(64,257), closed = hit(127,113);
+        require(rms(open)>rms(mid)*1.8 && rms(mid)>rms(closed)*4, "Continuous hat decay");
+        require(hit(127,255,true)==closed, "Same-frame pedal clipped a new hat");
+        bank.control(1,4,0);
+        const auto lifted = render(bank,2400);
+        require(rms(lifted)<rms(closed), "Reopening a hat restored lost energy");
+        bank.control(1,4,112);
+        render(bank,719);
+        require(bank.active() == 1, "Pedal snapped off a vibrating hat");
+        render(bank,1);
+        require(!bank.active(), "Pedal did not stop the hat");
+        bank.control(1,121,0);
+        bank.noteOn(1,key,105);
+        render(bank,4800);
+        require(rms(render(bank,4800)) > .5*rms(open), "Pedal did not reset");
+    }
+
+    for (int key : {22,42,44,38,51,26,46})
+    {
+        Bank plain, test;
+        const int channel = (key == 26 || key == 46) ? 1 : 0;
+        for (auto* b : {&test,&plain}) {
+            b->configure(rate, {drumKit});
+            b->noteOn(channel,key,96);
+            render(*b,1600);
+        }
+        test.control(0,4,127);
+        require(render(test,3600)==render(plain,3600),"CC4 affected another piece or channel");
+    }
+}
+
 void hats()
 {
     Bank bank;
@@ -464,4 +509,5 @@ int main()
     exportTail();
     partPedal();
     hats();
+    hatPedal();
 }

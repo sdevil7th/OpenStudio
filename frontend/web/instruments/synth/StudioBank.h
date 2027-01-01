@@ -31,7 +31,7 @@ extern "C" const float* studioRender(int model, float colour, float vibrato, flo
               e.pressure>=0 && e.pressure<=1 && e.slide>=-.5f && e.slide<=.5f)) return nullptr;
         if (e.frame!=std::floor(e.frame) || e.type!=std::floor(e.type) || e.pitch!=std::floor(e.pitch) ||
             (e.type==2 && std::abs(e.value)>2) || (e.type==5 && std::abs(e.value)>48) ||
-            (e.type==3 && e.pitch!=0 && e.pitch!=1 && e.pitch!=11 && e.pitch!=64 &&
+            (e.type==3 && e.pitch!=0 && e.pitch!=1 && e.pitch!=4 && e.pitch!=11 && e.pitch!=64 &&
                 e.pitch!=67 && e.pitch!=74) ||
             ((e.type==3 || e.type==4 || e.type==6) && (e.value!=std::floor(e.value) || e.value<(e.type==4 ? 1.f : 0.f)))) return nullptr;
         const unsigned frame = unsigned(e.frame);

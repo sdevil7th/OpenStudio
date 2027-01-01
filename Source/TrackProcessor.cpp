@@ -7212,7 +7212,7 @@ void TrackProcessor::appendScheduledMIDIChaseToBuffer(juce::MidiBuffer& destinat
                 if (reset)
                 {
                     pitchBendChase[ch] = pressureChase[ch] = nullptr;
-                    for (int cc : {1,11,67,74}) ccChase[ch][static_cast<size_t>(cc)] = nullptr;
+                    for (int cc : {1,4,11,67,74}) ccChase[ch][static_cast<size_t>(cc)] = nullptr;
                 }
                 if (change.reassigned)
                 {

@@ -212,6 +212,29 @@ int main()
         for (int manager : {0,15})
             portableFile(*std::make_unique<Compare>(model),manager);
     zones(*std::make_unique<Compare>(4));
+    for (int manager : {0,15})
+    {
+        auto kit = std::make_unique<Compare>(14);
+        const int member = manager == 0 ? 1 : 14;
+        kit->rpn(manager,6,2);
+        kit->cc(member,4,38);
+        kit->cc(manager,4,89);
+        kit->reference.control(member,4,89);
+        kit->on(member,46);
+        kit->check("The most closed pedal should control the hat");
+        kit->cc(member,121,0);
+        kit->check("Member reset lost the manager pedal");
+        kit->cc(member,4,38);
+        kit->cc(manager,4,0);
+        kit->reference.control(member,4,38);
+        kit->check("Opening the manager lost the member pedal");
+        kit->cc(member,121,0);
+        kit->reference.control(member,4,0);
+        kit->check("Member pedal did not reset");
+        kit->cc(manager,4,127);
+        kit->reference.control(member,4,127);
+        kit->check("Pedal choke was not routed");
+    }
     for (int manager : {0,15}) resetControllers(*std::make_unique<Compare>(4),manager);
     for (int cc : {124,125,126,127})
     {

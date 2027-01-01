@@ -20,6 +20,30 @@ bool invalid(float x)
     return (bits > 0 && bits < 0x00800000u) || bits >= 0x7f800000u;
 }
 
+bool hatTail(int rate, int key, int velocity)
+{
+    constexpr int block = 127;
+    float left[block], right[block];
+    bank.reset();
+    StudioPerformance::Settings preset{14};
+    preset.gain = -36;
+    bank.configure(rate,preset);
+    bank.control(0,4,127);
+    bank.noteOn(0,key,velocity);
+    for (int ms : {1580,80})
+    {
+        if (ms == 80) bank.control(0,11,0);
+        for (int remaining = rate*ms/1000; remaining > 0; remaining -= block)
+        {
+            const int n = std::min(block,remaining);
+            bank.render(left,n,right);
+            for (int i=0; i<n; ++i)
+                if (invalid(left[i]) || invalid(right[i])) return false;
+        }
+    }
+    return !bank.active();
+}
+
 int fade(int model,int rate,int controller)
 {
     constexpr int block = 127;
@@ -79,6 +103,7 @@ extern "C" int studioDenormalProbe()
         if(error) failures |= 1<<(model-1);
     }
     if(fade(13,768000,11) | fade(16,8000,7)) failures |= 1<<18;
+    if (!hatTail(48000,46,127) || !hatTail(8000,26,1)) failures |= 1<<19;
     return failures;
 }
 

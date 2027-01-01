@@ -28,6 +28,9 @@ class StudioPerformanceTest(unittest.TestCase):
     def test_bows_and_winds(self):
         self.run_probe("studio_winds.cpp")
 
+    def test_grand_damper_contact(self):
+        self.run_probe("studio_damper.cpp")
+
     def test_grand_excitation_and_decay(self):
         self.run_probe("studio_grand.cpp")
 

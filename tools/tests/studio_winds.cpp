@@ -39,15 +39,15 @@ double rms(const Buffer& x)
     return std::sqrt(sum / x.size());
 }
 
-double at(const Buffer& x, double hz)
+double at(const Buffer& x, double hz, int sampleRate = rate)
 {
     constexpr double tau = 6.283185307179586;
     double re = 0, im = 0;
     for (size_t i = 0; i < x.size(); ++i)
     {
         const double s = x[i] * (1. - std::cos(tau * i / x.size()));
-        re += s * std::cos(tau * i * hz / rate);
-        im += s * std::sin(tau * i * hz / rate);
+        re += s * std::cos(tau * i * hz / sampleRate);
+        im += s * std::sin(tau * i * hz / sampleRate);
     }
     return std::hypot(re, im) / x.size();
 }
@@ -160,6 +160,40 @@ void upperRegister(int kind)
     }
 }
 
+void fluteBreath(int sr)
+{
+    // An overblown fingering briefly colours the air between the first
+    // two partials. Compare with the adjacent bands across different seeds.
+    // This checks where the noise goes, not whether a listener prefers it.
+    // A4 uses the lower register. A permanently enabled breath band
+    // would pass all the upper-note checks but colour this attack too.
+    for (float hz : {440.f, 880.f, 1046.5f, 1318.51f})
+    {
+        const auto power = [sr](const Buffer& audio, double frequency) {
+            const double x = at(audio, frequency, sr);
+            return x*x;
+        };
+        double early = 0, held = 0, neighbours = 0;
+        for (unsigned seed = 1; seed <= 16; ++seed)
+        {
+            Voice voice;
+            voice.start(Voice::flute, float(sr), hz, .70f, seed);
+            const auto attack = render(voice, hz, sr/32);
+            early += power(attack, 1.5*hz);
+            neighbours += .5*(power(attack, 1.25*hz) + power(attack, 1.75*hz));
+            render(voice, hz, sr/4);
+            held += power(render(voice, hz, sr/32), 1.5*hz);
+        }
+        if (hz == 440.f)
+        {
+            check(early < neighbours, "upper flute air leaked into the low register");
+            continue;
+        }
+        check(early > 2.5*neighbours, "flute attack lost its breath band");
+        check(early > 5*held, "flute attack breath did not settle");
+    }
+}
+
 void shortStrokes()
 {
     for (int kind : {Voice::pizzicato, Voice::spiccato})
@@ -180,7 +214,8 @@ int main()
 {
     for (int kind = Voice::violin; kind <= Voice::spiccato; ++kind) controls(kind);
     for (int kind : {Voice::violin, Voice::section, Voice::flute, Voice::tenor}) connected(kind);
-    for (int kind : {Voice::violin, Voice::section, Voice::spiccato, Voice::tenor}) upperRegister(kind);
+    for (int kind : {Voice::violin, Voice::section, Voice::spiccato, Voice::flute, Voice::tenor}) upperRegister(kind);
     registerResponse();
+    for (int sr : {44100,48000,96000}) fluteBreath(sr);
     shortStrokes();
 }

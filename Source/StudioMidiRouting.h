@@ -14,7 +14,7 @@ class StudioMidiRouting
     {
         int wheel = 0, pressure = 0, slide = 64;
         int modulation = 0, volume = 127, expression = 127;
-        int sustain = 0;
+        int sustain = 0, hatPedal = 0;
         bool sostenuto = false, soft = false;
     };
     struct Channel
@@ -75,6 +75,7 @@ class StudioMidiRouting
         switch (cc)
         {
             case 1: value = std::min(127,local.modulation+global.modulation); break;
+            case 4: value = std::max(local.hatPedal,global.hatPedal); break;
             case 7: value = (local.volume*global.volume+63)/127; break;
             case 11: value = (local.expression*global.expression+63)/127; break;
             case 64: value = std::max(local.sustain,global.sustain); break;
@@ -90,7 +91,7 @@ class StudioMidiRouting
         const auto& global = channels[owner(ch)];
         bank.bend(ch,global.pitch());
         bank.pressure(ch,global.controls.pressure/127.f);
-        for (int cc : {1,7,11,64,66,67,74}) sendControl(ch,cc);
+        for (int cc : {1,4,7,11,64,66,67,74}) sendControl(ch,cc);
         gesture(ch);
     }
 
@@ -195,6 +196,7 @@ class StudioMidiRouting
         switch (cc)
         {
             case 1: c.modulation = value; break;
+            case 4: c.hatPedal = value; break;
             case 7: c.volume = value; break;
             case 11: c.expression = value; break;
             case 64: c.sustain = value; break;

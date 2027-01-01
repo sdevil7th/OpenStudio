@@ -25,7 +25,7 @@ struct Result
     std::array<Gesture,17> member {};
     std::array<int,17> capture {};
     std::array<int,17> members {};
-    std::array<int,17> volume {}, fineVolume {};
+    std::array<int,17> volume {}, fineVolume {}, hatPedal {};
     int wheelMessages = 0;
     bool valid = true;
 
@@ -49,6 +49,7 @@ struct Result
             valid = valid && event.samplePosition == 0;
             if (m.isPitchWheel()) { member[ch].wheel = m.getPitchWheelValue(); ++wheelMessages; }
             if (m.isChannelPressure()) member[ch].pressure = m.getChannelPressureValue();
+            if (m.isController() && m.getControllerNumber()==4) hatPedal[ch] = m.getControllerValue();
             if (m.isController() && m.getControllerNumber()==7) volume[ch] = m.getControllerValue();
             if (m.isController() && m.getControllerNumber()==39) fineVolume[ch] = m.getControllerValue();
             if (m.isController() && m.getControllerNumber()==74) member[ch].slide = m.getControllerValue();
@@ -207,6 +208,22 @@ void run(Check check)
     check("mpe_chase_sostenuto_handover_and_capture_order",edge);
     check("mpe_chase_local_and_manager_reset",reset);
     check("mpe_chase_quantized_pedal_endpoint",clock);
+    {
+        Timeline kit;
+        kit.zone(0,1,2);
+        kit.cc(.05,1,4,39);
+        kit.cc(.10,2,4,111);
+        kit.cc(.12,10,4,95);
+        kit.cc(.15,2,121,0);
+        const Result local({kit.clip});
+        kit.cc(.19,2,4,117);
+        kit.cc(.24,1,121,0);
+        const Result resetKit({kit.clip});
+        check("mpe_chase_hi_hat_pedal_obeys_reset_scope",
+              local.valid && local.hatPedal[1]==39 && local.hatPedal[2]==0
+              && resetKit.valid && resetKit.hatPedal[1]==0 && resetKit.hatPedal[2]==0
+              && resetKit.hatPedal[10]==95);
+    }
 
     Timeline zones;
     zones.zone(0,1,2); zones.zone(0,16,2);

@@ -61,7 +61,15 @@ struct Voice
             formant[2].tune(1520, 2.2f, inverseRate);
             formant[3].tune(2710, 1.9f, inverseRate);
         }
-        else if (kind != flute)
+        else if (kind == flute)
+        {
+            // The air column colours the noise of the jet at the embouchure.
+            // Half-widths are in Hz. Reuse the otherwise idle body-filter state.
+            formant[0].tuneNoise(pole(35.f));
+            formant[1].tuneNoise(pole(79.f));
+            formant[2].tuneNoise(pole(64.f));
+        }
+        else
         {
             // Give low section and pizzicato notes a larger resonating body.
             // Once chosen, its modes stay fixed through a bend or slur.
@@ -135,7 +143,7 @@ struct Voice
         wander += pitchDrift * (air * driftScale - wander);
         hiss += breathPole * (air - hiss);
         low += breathBase * (hiss - low);
-        const float texture = noiseScale * (hiss - low);
+        float texture = noiseScale * (hiss - low);
         const float seconds = float(age) * inverseRate;
         if (seconds < 2.0f) ++age;
         onsetPhase = unit(onsetPhase + attackSpeed);
@@ -159,7 +167,23 @@ struct Voice
                                       + .009f * wander - (.002f + .003f*bottom) * transient);
             const float phase = advance(players[0], step);
             const float jet = unit(energy + .070f*wave + .018f*motion + .14f*wander);
-            const float x = airJet(phase, step, jet * (.42f + .58f*attack), bottom, top);
+            const float s = sine(phase), c = sine(wrap(phase + .25f));
+            const float x = airJet(s, 2.f*c, step, jet * (.42f + .58f*attack), bottom, top);
+            // Mix direct lip noise with broad air-column bands. The upper
+            // register can use an overblown fingering: the first moments
+            // of its attack also carry air between the first two partials.
+            const float fundamental = formant[0].noiseBand(air, s, c);
+            const float octave = formant[1].noiseBand(air, 2.f*s*c, c*c-s*s);
+            float wind = .58f*texture + .43f*fundamental
+                + .40f*unit((.48f - 2.f*step)*12.5f)*octave;
+            if (seconds < .1f)
+            {
+                const float p = advance(players[1], 1.5f*step);
+                const float between = formant[2].noiseBand(air, sine(p), sine(wrap(p+.25f)));
+                const float registerWeight = smooth(unit((hz - 465.f)/145.f));
+                wind += .64f*transient*(1.f - 10.f*seconds)*registerWeight*unit((.48f - 1.5f*step)*12.5f)*between;
+            }
+            texture = wind;
             const float breath = .064f + (.072f + .038f*bottom) * (1.f-jet);
             const float chiff = (breath + .30f * transient) * texture * (.87f + .13f * x);
             sample = .220f * (attack * x * (1 + .050f * wave) + chiff * unit(seconds * 330));
@@ -302,6 +326,20 @@ private:
             a = 2 * std::cos(angle) / (1 + alpha);
             b = (alpha - 1) / (1 + alpha);
         }
+        // Demodulate into two quadrature components, low-pass them and
+        // return to the original pitch. The pole stays stable on any bend.
+        void tuneNoise(float coefficient) noexcept
+        {
+            g = coefficient;
+            // Match the direct breath noise across sample rates.
+            a = .51f*std::sqrt(2.f*(2.f-g)/g);
+        }
+        float noiseBand(float noise, float s, float c) noexcept
+        {
+            z1 += g*(s*noise-z1);
+            z2 += g*(c*noise-z2);
+            return a*(s*z1+c*z2);
+        }
         float process(float x) noexcept
         {
             const float y = g * x + z1;
@@ -347,9 +385,8 @@ private:
     }
     // All six components share the same phase clock. Use a recurrence and
     // roll each out at the Nyquist boundary, including during pitch bends.
-    static float airJet(float phase, float step, float jet, float bottom, float top) noexcept
+    static float airJet(float s, float c, float step, float jet, float bottom, float top) noexcept
     {
-        const float s = sine(phase), c = 2.f * sine(wrap(phase + .25f));
         const float h2 = c * s, h3 = c * h2 - s, h4 = c * h3 - h2;
         const float h5 = c * h4 - h3, h6 = c * h5 - h4;
         const float power = jet * (.54f + .46f * jet);

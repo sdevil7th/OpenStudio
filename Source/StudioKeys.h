@@ -3,6 +3,7 @@
 #include "StudioControlSmoothing.h"
 #include "StudioSaw.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 // Self-contained sample-clock models for the native and WebAssembly voices.
@@ -100,7 +101,45 @@ class Voice
         if (count < maxModes)
             partials[count++] = {phase, frequency, amplitude, pole(seconds), tint};
     }
-    float ring(float scale, float tone) noexcept
+    // Mean of sin²(n*pi*x) from x=.12 to .18 along the speaking string.
+    // A partial with a node near the felt, such as n=7, keeps ringing.
+    // Repeat the first four weights for each unison string at compile time.
+    static constexpr int receivingModes = 4;
+    static constexpr auto felt = [] {
+        constexpr float motion[] {
+            .208f,.651f,.951f,.867f,.500f,.176f,.151f,.398f,.672f,.752f,
+            .624f,.447f,.376f,.426f,.500f,.517f,.491f,.489f,.535f,.578f
+        };
+        std::array<std::array<float,maxModes>,3> table {};
+        for (int strings=1; strings<=3; ++strings)
+        {
+            int n=0;
+            for (int i=0; i<20; ++i)
+                for (int j=0; j<(i<receivingModes ? strings : 1); ++j)
+                    table[strings-1][n++] = motion[i];
+        }
+        return table;
+    }();
+    int contactLeft = 0;
+    float contactScale = 0, feltDepth = 0, feltTarget = 0, feltLevel = 0;
+    float depthAtContact() const noexcept
+    {
+        // Let the felt travel 7 ms before a rounded contact pulse.
+        const float x = float(contactLeft)*contactScale;
+        const float amount = unit(std::min((1.f-x)*5.f,x*1.25f));
+        return amount*amount*(3.f-2.f*amount)*feltDepth*feltLevel;
+    }
+
+    float closing() noexcept
+    {
+        // Pedal changes alter pressure without restarting this clock.
+        StudioControl::slew(feltDepth,feltTarget,smoothing);
+        --contactLeft;
+        return depthAtContact();
+    }
+
+    template<bool touching=false>
+    float ring(float scale, float tone, float depth=0.f) noexcept
     {
         float sum = 0;
         for (int i = 0; i < count; ++i)
@@ -113,7 +152,10 @@ class Voice
             if (delta < .48f)
             {
                 const float limit = unit((.48f - delta)*16.f);
-                sum += cosine(advance(m.phase, delta)) * m.level * (1.f + m.tint*tone) * limit;
+                float motion = m.level;
+                if constexpr (touching)
+                    if (i < count-2) motion *= 1.f - depth*felt[pianoStrings-1][i];
+                sum += cosine(advance(m.phase, delta)) * motion * (1.f + m.tint*tone) * limit;
             }
             m.level *= m.damping;
         }
@@ -123,7 +165,6 @@ class Voice
     // The first four piano modes include all the unisons. Only the central
     // motion couples to the bridge. Deposit energy in that existing mode,
     // keeping its phase, damping, tuning and stereo placement intact.
-    static constexpr int receivingModes = 4;
     struct Coupling
     {
         float pending = 0.f, ringing = 0.f;
@@ -217,7 +258,8 @@ class Voice
         const float knock = impact*decay(burst,burstPole)*noise();
         const float edge = sweepDepth*decay(sweep,sweepPole);
         const float tone = colour-.5f + pressure*.28f + edge;
-        const float strings = ring(hz*invRate,tone);
+        const float strings = contactLeft ? ring<true>(hz*invRate,tone,closing())
+                                          : ring(hz*invRate,tone);
         if (coupled) transfer();
         // Very high keys can exhaust every string while the pedal is
         // still down. Retire each spent filter before it reaches denormals.
@@ -590,6 +632,45 @@ class Voice
 
 public:
     float side() const noexcept { return spread; }
+
+    void setFelt(int pedal) noexcept
+    {
+        if (pedal >= 64 && contactLeft)
+        {
+            // Re-pedalling catches the current spectrum. Keep the motion
+            // that survived contact instead of brightening the string again.
+            const float loss = depthAtContact();
+            const auto& weights = felt[pianoStrings-1];
+            for (int i=0; i<count-2; ++i)
+                if (std::abs(partials[i].level) >= 1.e-10f)
+                    partials[i].level *= 1.f - loss*weights[i];
+            if (coupled)
+                for (int i=0; i<receivingModes; ++i)
+                    sympathetic[i].ringing *= 1.f - loss*weights[i*pianoStrings];
+            contactLeft = 0;
+        }
+        const float rest = unit(1.f - pedal/64.f);
+        feltTarget = rest*(.5f+.5f*rest);
+    }
+
+    // Only key or pedal releases can start contact. Draw from the moving
+    // strings, never add a release sample or excite the board from silence.
+    void landFelt(int pedal, float remaining, float releaseMs) noexcept
+    {
+        setFelt(pedal);
+        if (contactLeft || noteHz >= 1200.f) return;
+        float motion = 0;
+        for (int i=0; i<count-2; ++i) motion += std::abs(partials[i].level);
+        const float strength = unit(2.f*gain*motion*remaining);
+        if (strength < 1.e-5f) return;
+        // Taper out below the undamped treble. Soften at long releases
+        // so the dispersing pulse cannot outpace the ordinary fade.
+        const float damped = unit((1200.f-noteHz)*.0025f);
+        feltLevel = (.05f+.20f*strength)*damped*(320.f/std::max(320.f,releaseMs));
+        feltDepth = feltTarget;
+        contactScale = invRate/.072f;
+        contactLeft = int(.079f/invRate+.5f);
+    }
     // Call only at a fresh hammer strike while this key's damper is open.
     // Each list is sorted. The comparison visits at most 4+8 modes and
     // excludes soundboard poles, unison copies and ultrasonic harmonics.

@@ -55,6 +55,46 @@ Both versions had occasional wall-clock overruns during concurrent work.
 Local evidence lives under `instruments-219c4894/sympathetic`.
 Hardware deadlines and perceived realism remain `not_asserted`.
 
+### Damper contact and re-pedalling
+
+Release a firm middle C with the pedal up, with Half pedal, then with
+Sustain. For the last example, lift the pedal and catch the note again
+while it is fading. Listen for a brief change in colour as the felt lands
+and for the remaining string sound when you catch it.
+
+Part-pedalling changes the rate of decay and the balance of harmonics
+during contact. The shorter strings in the top register usually have no
+dampers. [Lehtonen, Askenfelt and Välimäki](https://pubmed.ncbi.nlm.nih.gov/19640015/)
+and [Yamaha on the treble register](https://faq.yamaha.com/uk/s/article/000012300)
+describe these effects. The [Unsampled Piano technical notes](https://unsampled.mgth.fr/docs/parameters/dampers/)
+explain why partials with little movement under the felt lose less energy.
+
+OpenStudio approximates the contact with a short dip in the moving string
+modes. Each mode's weight is its mean squared displacement over 12–18% of
+the string length. The felt travels for 7 ms and applies pressure over the
+next 72 ms. Strike strength, remaining vibration, pedal depth, register and
+release time determine the amount. These timings and dimensions are design
+choices. The effect tapers out by 1,200 Hz. All keys retain the selected
+release envelope. Contact starts when a key is up and neither sustain nor
+sostenuto holds it. Re-pedalling during contact
+keeps the reduced motion of each partial. There is no separate noise source.
+
+`pass` for [the damper checks](../../tools/tests/studio_damper.cpp) in optimized
+and sanitizer builds. An isolated comparison ran 540 cases varying
+pitch, velocity, hold length, release, pedal and sample rate, plus 450
+early and late pedal catches. Tests included repeated half-pedal values,
+block sizes, stereo fold-down, silent strings, panic and exact fade endings.
+
+`diagnostic_only` for tone and runtime. At 48 kHz, middle C at velocity 108
+released after 180 ms with a 320 ms fade showed a 1.69 dB reduction near
+the third partial and 0.28 dB at the fundamental over 7–65 ms. Overall RMS
+over 7–79 ms fell by 0.46 dB with the pedal up and 0.11 dB at CC64 = 40.
+On the test Mac the key voice grew from 840 to 860 bytes. With all 32 keys
+released together, the median paired runtime increased 11.5% over the first
+80 ms and 2.0% over the whole 320 ms fade. The local reports are under
+`instruments-219c4894/damper-proposal`. Hardware performance and subjective
+realism remain `not_asserted`.
+
 ## Acoustic kit
 
 Compare a quiet snare ghost note with an accent, then strike adjacent toms. Several membrane modes relax together after impact, each with its own decay. A separate filtered stick impulse and a longer layer for the snare wires change with velocity. The low kick modes fall in pitch more quickly and further than the toms. See [Scott and Morrison on jazz kit acoustics](https://acousticstoday.org/wp-content/uploads/2022/11/The-Acoustics-of-the-Modern-Jazz-Drum-Kit-E.-K.-Ellington-Scott-and-Andrew-Morrison.pdf) and [Sound On Sound on the snare head and wires](https://www.soundonsound.com/techniques/engineering-drums-live-part-one).
@@ -67,6 +107,12 @@ The model recognizes [General MIDI](https://midi.org/general-midi) percussion nu
 - **Snare.** Play 38 softly, then with an accent, then compare the tighter 40. Displacement of the head shapes the buzz that follows the stick. A ghost stroke still engages the wires while an accent excites higher resonances and sustains the buzz longer. This is a compact approximation of the coupled heads and wire collisions discussed by [Bilbao](https://pubmed.ncbi.nlm.nih.gov/22280714/). The separate cross-stick on 37 models wood against the rim with a damped head.
 - **Hi-hats.** Alternate the tip on 42 and 46 with the broader edge stroke on 22 and 26. The pedal close on 44 lacks the wooden attack. [Yamaha's playing guide](https://data.yamaha.com/files/download/other_assets/1/1354801/DTX-PROX_owners_manual_En_D0.pdf#page=33) distinguishes playing zones and foot closure. A [Gearspace discussion](https://gearspace.com/threads/how-do-i-find-the-right-rythm-for-high-hats.846780/page-2) suggested testing hi-hat dynamics across repeated strokes.
 - **Cymbals.** Compare the bow on 51 with the more focused bell on 53. Try light and firm strokes on crash 49 and the broader China on 52. Nearby pairs of resonances beat against each other. Velocity changes how much energy reaches the upper modes and how long the bright wash lasts. The Colour control shifts the balance. [Nguyen and Touzé](https://perso.ensta.fr/~touze/PDF/2019_BaoCT_TaperedCymbals_JASA.pdf) discuss the impact site, taper and nonlinear plate response. The kit approximates these contrasts with a fixed bank of resonances and two independent bands of filtered noise.
+
+### Closing a ringing hi-hat
+
+Strike an open tip (46) or open edge (26). CC4 at 0 leaves the plates open. Increase it to shorten their decay. Pressing through 112 closes a ringing hat over 15 ms. Striking with the pedal already down gives a short hit. Reopening never brings back the lost ring. A pedal closure alone makes no new sound. Use 44 for a separate foot chick. Notes 22 and 42 stay closed. No other kit pieces follow the pedal.
+
+The [XLN MIDI mapping manual](https://support.xlnaudio.com/hc/en-us/articles/16593408783389-MIDI-Mapping-Window) and [Toontrack controller range discussion](https://www.toontrack.com/forums/topic/hihat-pedal-range-tuning/) informed the polarity and continuous transition. The damping curve and closure threshold are specific to OpenStudio. Some devices send reversed values or cover a narrower range. Adjust the module before playing. Physical pedal calibration remains unverified.
 
 ### Isolated checks
 

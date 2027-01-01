@@ -77,6 +77,8 @@ for(const p of studioVoices){
     for(const [key,label] of [[36,'kick'],[38,'snare'],[42,'closed hat'],[46,'open hat'],[41,'floor tom'],[45,'tom'],
       [49,'crash'],[51,'ride'],[37,'stick'],[44,'pedal hat'],[50,'high tom'],[53,'ride bell']])
       render(p,key,label,[[0,4,key,102]],4)
+    render(p,46,'partly closed pedal',[[0,3,4,64],[0,4,46,105]])
+    render(p,46,'pedal closing',[[0,4,46,105],[200,3,4,38],[290,3,4,80],[350,3,4,120]])
     render(p,46,'hat choke',[[0,4,46,105],[380,4,44,92]])
     render(p,49,'cymbal roll',[66,79,91,102,115].map((v,i)=>[i*140,4,49,v]),5)
     render(p,38,'ghost to accent',[21,40,76,111].map((v,i)=>[i*360,4,38,v]),3)
@@ -95,7 +97,10 @@ for(const p of studioVoices){
     events.push([1240,3,1,58],[2150,0,key,0])
     render(p,key,'pressure and vibrato',events,3)
   }
+  if(p.model===4)
+    render(p,84,'upper air',[[0,4,84,94],[1350,0,84,0]])
   if(p.model===12){
+    render(p,60,'short lift',[[0,4,60,108],[180,0,60,0]])
     for(const [value,label] of [[40,'part pedal'],[127,'full pedal']])
       render(p,48,label,[[0,4,48,101],[200,3,64,value],[450,0,48,0],[1980,3,64,0]],3)
     render(p,60,'pedal catch',[[0,4,60,104],[430,0,60,0],[475,3,64,127],[1770,3,64,0]],3)

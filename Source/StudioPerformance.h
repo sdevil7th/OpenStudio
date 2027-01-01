@@ -31,7 +31,8 @@ struct Channel
 {
     float bend = 0, pressure = 0, slide = 0, wheel = 0, expression = 1, volume = 1;
     float stolen = 0, stolenSide = 0;
-    int damper = 0;
+    int damper = 0, hatPedal = 0;
+    float hatDecay = 1;
     bool sustain = false, soft = false, sostenuto = false;
     std::array<HeldKey,128> held {};
 
@@ -183,12 +184,14 @@ class VoiceBank
         const float lift = pedal / 64.f;
         return ms(std::min(6000.f,preset.release*(1.f+5.f*lift*lift)));
     }
-    void lift(Slot& s) const noexcept
+    void lift(Slot& s, bool contact = true) const noexcept
     {
         if (preset.model != 12) s.releaseIn(ms(preset.release));
         else
         {
-            s.releaseIn(pianoRelease(channels[s.channel].damper));
+            const int pedal = channels[s.channel].damper;
+            s.releaseIn(pianoRelease(pedal));
+            if (contact) s.keys.landFelt(pedal,s.fadeBase,preset.release);
             s.damping = true;
         }
     }
@@ -200,6 +203,7 @@ class VoiceBank
             return;
         }
         if (!s.damping) return;
+        s.keys.setFelt(ch.damper);
         const float remaining = float(s.fade)/s.release;
         if (ch.sustain)
         {
@@ -473,6 +477,21 @@ public:
         switch (cc)
         {
             case 1: c.wheel = value/127.f; break;
+            case 4:
+            {
+                if (!kit() || c.hatPedal == value) break;
+                // Foot control on the two open articulations. Lose energy
+                // continuously as the plates approach. Match the nominal
+                // 288 ms open and 33 ms shut decay constants at the ends.
+                const float depth = value/127.f;
+                c.hatDecay = std::exp(-(1.f/.033f - 1.f/.288f)*depth*depth/rate);
+                if (c.hatPedal < 112 && value >= 112)
+                    for (auto& s : slots)
+                        if (s.channel == ch && (s.note == 26 || s.note == 46) && !s.firstFrame)
+                            s.releaseIn(ms(15));
+                c.hatPedal = value;
+                break;
+            }
             case 7: c.volume = value/127.f; break;
             case 11: c.expression = value/127.f; break;
             case 67: c.soft = value >= 64; break;
@@ -500,7 +519,7 @@ public:
                         // Offline export and Freeze end their source with
                         // All Notes Off. Keep one-shots and existing tails.
                         s.down = s.latched = false;
-                        if (!kit() && !s.fade) lift(s);
+                        if (!kit() && !s.fade) lift(s,false);
                         s.damping = false;
                     }
                 }
@@ -510,6 +529,7 @@ public:
                 // RP-015 retains channel volume and sound controls, including
                 // brightness. MPE resets the per-finger slide separately.
                 c.bend = c.pressure = c.wheel = 0;
+                c.hatPedal = 0; c.hatDecay = 1;
                 c.soft = c.sostenuto = false; c.expression = 1;
                 for (auto& held : c.held) held.bend = held.pressure = held.slide = 0;
                 for (auto& s : slots) if (s.note >= 0 && s.channel == ch)
@@ -579,6 +599,7 @@ public:
             const float tone = std::clamp(preset.colour+c.slide+s.noteSlide,0.f,1.f);
             const float depth = std::min(1.f,preset.vibrato+c.wheel);
             const float volume = amplitude(c);
+            const bool dampHat = kit() && c.hatPedal && (s.note == 26 || s.note == 46);
             // A member's initial gesture can arrive in the same sample as
             // note-on. There is no previous signal to slew from yet.
             if (s.firstFrame)
@@ -600,6 +621,13 @@ public:
                 float x = s.sample(preset.model,frequencyHz)*s.level;
                 float side = right ? s.side(preset.model,x,s.level) : 0;
                 float envelope = s.fadeBase;
+                // Damping compounds on the remaining energy. Raising the
+                // pedal cannot restore a previously attenuated vibration.
+                if (dampHat)
+                {
+                    s.fadeBase *= c.hatDecay;
+                    if (s.fadeBase < 1.e-10f) s.fadeBase = 0;
+                }
                 if (s.life && --s.life == 0) s.releaseIn(ms(20));
                 if (s.fade)
                 {
